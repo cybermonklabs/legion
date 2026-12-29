@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	goruntime "runtime"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,7 +16,6 @@ import (
 type projectRecords struct {
 	record.Store
 	project      string
-	starts       *sync.Map
 	wake         func(issue string, kind record.OutboxKind)
 	live         func()
 	overMoved    func(issue string, left bool)
@@ -29,22 +27,6 @@ type projectRecords struct {
 
 func ProjectRecords(project string) record.Store {
 	return projectRecords{Store: record.NewStore(), project: project}
-}
-
-func (s projectRecords) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
-	return s.MarkStoppedBy(ctx, tx, keys, by, record.StopActorUnnamed)
-}
-
-func (s projectRecords) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
-	changed, err := s.Store.MarkStoppedBy(ctx, tx, keys, by, actor)
-	if err == nil && s.starts != nil {
-		for _, key := range changed {
-			if start, active := s.starts.Load(key); active {
-				return nil, start.(*architectStart)
-			}
-		}
-	}
-	return changed, err
 }
 
 func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
@@ -346,18 +328,11 @@ func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.DropStatusWrites(ctx, tx, issue)
 }
 
-func (s projectRecords) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
+func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
 	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
 		return nil
 	}
-	return s.Store.DropStatusWritesBesideClose(ctx, tx, issue)
-}
-
-func (s projectRecords) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...record.StatusRowKind) error {
-	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
-		return nil
-	}
-	return s.Store.DropStatusWritesOfKinds(ctx, tx, issue, kinds...)
+	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
 }
 
 func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {

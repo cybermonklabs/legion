@@ -109,4 +109,15 @@ func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 		assertStands(t, tasks, "m", record.TaskRunning, 1)
 		assertStands(t, tasks, "a", record.TaskRunning, 1)
 	})
+	t.Run("the completion", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedAWaitsForTheTester(t, h, key)
+		tester := newLiveClaim(t, h, key, claim.RoleTester)
+
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+			Report: tester.report("test", 1)}))
+		tasks := plannedTasks(t, h, key)
+		assertStands(t, tasks, "m", record.TaskDone, 2)
+		assertStands(t, tasks, "a", record.TaskRunning, 1)
+	})
 }

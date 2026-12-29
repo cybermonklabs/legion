@@ -166,12 +166,7 @@ interface AuthHubSocket {
   decided: boolean;
 }
 
-const TLS_HANDSHAKE = 0x16;
-
-export function startAuthHub(
-  withNonce = true,
-  info: Readonly<Record<string, unknown>> = {}
-): AuthHub {
+export function startAuthHub(withNonce = true): AuthHub {
   let admitting = true;
   const answered: AuthHubAnswer[] = [];
   const admitted = new Set<Socket<AuthHubSocket>>();
@@ -185,18 +180,11 @@ export function startAuthHub(
       open(socket) {
         socket.data = { buffered: "", name: "", token: "", decided: false };
         socket.write(
-          infoLine(server.port, {
-            ...(withNonce ? { nonce: randomBytes(12).toString("base64url") } : {}),
-            ...info,
-          })
+          infoLine(server.port, withNonce ? { nonce: randomBytes(12).toString("base64url") } : {})
         );
       },
       data(socket, chunk) {
         const state = socket.data;
-        if (state.buffered === "" && chunk[0] === TLS_HANDSHAKE) {
-          socket.end();
-          return;
-        }
         state.buffered += decoder.decode(chunk);
         let end = state.buffered.indexOf("\r\n");
         while (end >= 0) {

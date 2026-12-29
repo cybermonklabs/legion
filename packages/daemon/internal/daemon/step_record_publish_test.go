@@ -104,6 +104,14 @@ func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, st
 	return dispatch.Issue{}, nil
 }
 
+func (d *stepRecordDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+
+func (d *stepRecordDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 func (d *stepRecordDispatch) received() []stepPut {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -508,12 +516,12 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	for i := range recordType.NumField() {
 		field := recordType.Field(i)
 		if name := field.Name; name != "ID" && name != "PlanRating" && name != "StepExperiment" &&
-			name != "StartCommit" && name != "EndCommit" && name != "Reportable" {
+			name != "StartCommit" && name != "EndCommit" {
 			recordFields[field.Name] = field
 		}
 	}
 	if len(recordFields) != writeType.NumField() {
-		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits, its experiment and its daemon-only Reportable mark, dispatch.StepWrite %d: a field of one is not a field of the other",
+		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
 			len(recordFields), writeType.NumField())
 	}
 	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
@@ -561,9 +569,6 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		{"the rating of a retro", rating},
 	}
 	for i := range recordType.NumField() {
-		if recordType.Field(i).Name == "Reportable" {
-			continue
-		}
 		set := false
 		for _, fixture := range fixtures {
 			set = set || !reflect.ValueOf(fixture.rec).Field(i).IsZero()

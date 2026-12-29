@@ -20,6 +20,7 @@ var forwarded = []struct {
 	{[]string{"config", "check"}, "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting"},
 	{[]string{"controller", "start"}, clicmd.ControllerStartShort},
 	{[]string{"probe-boot"}, clicmd.ProbeBootShort},
+	{[]string{"merge-history-report"}, clicmd.MergeHistoryReportShort},
 }
 
 func forwardAtStartup(args []string) string {

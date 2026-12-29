@@ -327,6 +327,7 @@ func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config, beforeDecis
 			held func() bool) (runtime.Runtime, error) {
 			rt, _, err := burstableLiveRuntimeAt(ctx, cfg, leakCheck, rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
+				opts.KeptPodStart = keptPodStart(st, opts.Project)
 				opts.ProjectReleaseHolds = held
 				opts.RoleApps = roleApps
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {

@@ -94,7 +94,6 @@ func (m *projectMove) releaseRoleMessage(t *testing.T) {
 	})
 	r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{TakeTurn: true})
 	m.awaitMovedRole(t, r.token(m.clean))
-	m.deliveryHeld.Store(nil)
 }
 
 func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {

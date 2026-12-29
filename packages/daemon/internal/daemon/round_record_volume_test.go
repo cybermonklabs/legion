@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -12,10 +15,11 @@ const keptSandboxUID = "uid-sandbox-kept"
 func volumeResetTaken(r *podUpdateRig, operation, pod string) runtime.TakenPod {
 	return runtime.TakenPod{Operation: operation, Claim: r.tokens[claim.RoleImplementer], Issue: podUpdateIssue, PodUID: pod,
 		Why: "the launch replaces the issue's Sandbox and the volume it keeps (the volume carries the reset mark)",
-		Act: runtime.VolumeAct(keptSandboxUID)}
+		Act: runtime.VolumeAct(keptSandboxUID),
+		Err: errors.New("the issue's Sandbox runs no live pod, so no process can read the workspace on its volume")}
 }
 
-func TestALaunchsVolumeRecordSettlesOnlyOnceItsSandboxIsGone(t *testing.T) {
+func TestALaunchsVolumeRecordIsToldOnlyOnceItsSandboxIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.rt.ScriptSuspendedOver(podUpdatePod)
@@ -27,6 +31,9 @@ func TestALaunchsVolumeRecordSettlesOnlyOnceItsSandboxIsGone(t *testing.T) {
 	for range roundSweeps {
 		rig.tick()
 	}
+	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
+		t.Fatalf("the architect was told %+v while the Sandbox and its kept volume stand, want nothing yet", told)
+	}
 	if records := rig.replacementRecords(); records != 1 {
 		t.Fatalf("the store holds %d records while the Sandbox and its kept volume stand, want the launch's record standing", records)
 	}
@@ -35,9 +42,16 @@ func TestALaunchsVolumeRecordSettlesOnlyOnceItsSandboxIsGone(t *testing.T) {
 	for range roundSweeps {
 		rig.tick()
 	}
+	told := rig.architectNotices(record.WorkspaceTakenNotice)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, "No read of the workspace could be made") || !strings.Contains(told[0].Reason, keptSandboxUID) {
+		t.Fatalf("the architect was told %+v once the Sandbox is gone, want one workspace-taken notice naming the Sandbox %s and that no read could be made", told, keptSandboxUID)
+	}
 	rig.s.tellLaunchTook(rig.ctx, taken)
+	if again := rig.architectNotices(record.WorkspaceTakenNotice); len(again) != 1 {
+		t.Fatalf("the architect was told %d times once the launch's late word came, want once", len(again))
+	}
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("pending records after the Sandbox deletion = %d, want none", records)
+		t.Fatalf("the store holds %d records once the notice is queued, want none", records)
 	}
 }
 
@@ -53,5 +67,8 @@ func TestALaunchsVolumeRecordWhoseSandboxRunsALivePodIsForgotten(t *testing.T) {
 	}
 	if records := rig.replacementRecords(); records != 0 {
 		t.Fatalf("the store holds %d records while the Sandbox runs its live pod on the volume, want the launch's forgotten", records)
+	}
+	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
+		t.Fatalf("the architect was told %+v of a delete that was not made, want nothing", told)
 	}
 }

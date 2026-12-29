@@ -49,7 +49,7 @@ func runRows(t *testing.T, pool *pgxpool.Pool, key string) []runRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select issue, generation, task, kind, place, starts, role, claim, run, entry, entry_task, given_task,
 		entry_from, entry_moved_back, plan_artifact, plan_version, branch, coalesce(pr_repo, ''), coalesce(pr_number, 0),
-		coalesce(record->>'agent', '') from retained_runs where issue = $1 order by task, kind, place, starts`, key)
+		coalesce(record->>'agent', '') from step_starts where issue = $1 order by task, kind, place, starts`, key)
 	if err != nil {
 		t.Fatalf("read the runs of %s: %v", key, err)
 	}

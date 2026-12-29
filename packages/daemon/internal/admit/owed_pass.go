@@ -41,7 +41,6 @@ func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 type factRun struct {
 	name     string
 	owedPass bool
-	repairs  bool
 	began    time.Time
 	owes     bool
 	wrote    bool
@@ -50,9 +49,7 @@ type factRun struct {
 
 func startFact(fact intake.Fact, now time.Time) factRun {
 	_, owedPass := fact.(intake.OwedPass)
-	_, named := intake.IssueOf(fact)
-	_, booted := fact.(intake.DaemonBooted)
-	return factRun{name: fmt.Sprintf("%T", fact), owedPass: owedPass, repairs: named || booted, began: now}
+	return factRun{name: fmt.Sprintf("%T", fact), owedPass: owedPass, began: now}
 }
 
 type factReadsKey struct{}
@@ -60,7 +57,6 @@ type factReadsKey struct{}
 type passRun struct {
 	report    PassReport
 	paysWrite bool
-	repairs   bool
 	reads     int
 	paused    bool
 	admitted  int
@@ -79,13 +75,10 @@ func (a *operation) beginPass() *passRun {
 		return a.fact.pass
 	}
 	a.mu.Lock()
-	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	if len(a.retainedListings) != 0 {
-		seen = a.paid
-	}
+	seen, paysWrite := a.owed, a.owedByWrite > a.paid
 	a.mu.Unlock()
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
-		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair}
+		paysWrite: paysWrite}
 	return a.fact.pass
 }
 
@@ -107,7 +100,7 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 }
 
 func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice)
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
 	if err != nil || pending {
 		return err
 	}
@@ -150,7 +143,7 @@ func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 
 func (a *operation) endFact(ctx context.Context) {
 	if a.fact.owes {
-		a.oweOnce(ctx, a.fact.wrote, a.fact.repairs)
+		a.oweOnce(ctx, a.fact.wrote)
 	}
 	if run := a.fact.pass; run != nil {
 		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
@@ -168,21 +161,21 @@ func (a *operation) endFact(ctx context.Context) {
 type factDebtKey struct{ admission *Admission }
 
 type factDebt struct {
-	owes, wrote, repairs bool
-	on                   pgx.Tx
+	owes, wrote bool
+	on          pgx.Tx
 }
 
-func (a *Admission) addDebt(ctx context.Context, wrote, repairs bool) bool {
+func (a *Admission) addDebt(ctx context.Context, wrote bool) bool {
 	debt, ok := ctx.Value(factDebtKey{a}).(*factDebt)
 	if ok {
-		debt.owes, debt.wrote, debt.repairs = true, debt.wrote || wrote, debt.repairs || repairs
+		debt.owes, debt.wrote = true, debt.wrote || wrote
 	}
 	return ok
 }
 
-func (a *Admission) oweOnce(ctx context.Context, wrote, repairs bool) {
-	if !a.addDebt(ctx, wrote, repairs) {
-		afterCommitBeforeNextFact(ctx, func() { a.oweDebt(wrote, repairs) })
+func (a *Admission) oweOnce(ctx context.Context, wrote bool) {
+	if !a.addDebt(ctx, wrote) {
+		afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
 	}
 }
 
@@ -192,8 +185,8 @@ func (a *Admission) settleDebt(ctx context.Context, tx pgx.Tx) {
 		return
 	}
 	debt.on = tx
-	wrote, repairs := debt.wrote, debt.repairs
-	afterCommitBeforeNextFact(ctx, func() { a.oweDebt(wrote, repairs) })
+	wrote := debt.wrote
+	afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
 }
 
 func sameTx(left, right pgx.Tx) bool {
@@ -202,53 +195,11 @@ func sameTx(left, right pgx.Tx) bool {
 		l.Type() == r.Type() && l.Pointer() == r.Pointer()
 }
 
-func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intake.DispatchIssue) {
-	if len(summaries) == 0 {
-		return
-	}
-	afterCommitBeforeNextFact(ctx, func() {
-		a.mu.Lock()
-		if a.retainedListings == nil {
-			a.retainedListings = make(map[string]heldSummary)
-		}
-		queued := false
-		for _, summary := range summaries {
-			if held, found := a.retainedListings[summary.Key]; found && summary.Seq < held.summary.Seq {
-				continue
-			}
-			a.stamps++
-			a.retainedListings[summary.Key] = heldSummary{summary: summary, stamp: a.stamps}
-			queued = true
-		}
-		a.mu.Unlock()
-		if queued {
-			a.oweDebt(true, true)
-		}
-	})
-}
-
-func (a *Admission) clearRetainedListings(listings map[string]heldSummary) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for key, applied := range listings {
-		if a.retainedListings[key].stamp == applied.stamp {
-			delete(a.retainedListings, key)
-		}
-	}
-}
-
 func (a *Admission) owe(wrote bool) {
-	a.oweDebt(wrote, false)
-}
-
-func (a *Admission) oweDebt(wrote, repairs bool) {
 	a.mu.Lock()
 	a.owed++
 	if wrote {
 		a.owedByWrite = a.owed
-	}
-	if repairs {
-		a.owedByRepair = a.owed
 	}
 	owed, timer := a.owed, a.owedTimer
 	a.mu.Unlock()

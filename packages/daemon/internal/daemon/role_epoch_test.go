@@ -113,7 +113,7 @@ func anOwedRecordAfterAHigherEpoch(t *testing.T) {
 	t.Parallel()
 	for _, sender := range []struct{ name, later string }{
 		{"a controller's notice", ""},
-		{"a merge-conflict notice", "ses_other"},
+		{"the merger's message that its pull request left the merge queue", "ses_other"},
 	} {
 		for _, question := range []uint64{7, 6} {
 			t.Run(map[uint64]string{7: "", 6: "control, at the same epoch: "}[question]+sender.name, func(t *testing.T) {

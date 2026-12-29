@@ -589,7 +589,7 @@ readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_
 readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database."
+  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
 projected_model=""
 if [[ -n "$native_attachments" ]]; then
   anthropic_key=synthetic-loopback-only-no-credential

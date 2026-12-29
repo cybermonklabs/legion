@@ -108,7 +108,6 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
-export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
 export {
   Popover,
   type PopoverChangeEventDetails,

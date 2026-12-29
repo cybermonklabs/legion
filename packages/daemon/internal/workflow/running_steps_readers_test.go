@@ -56,61 +56,6 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	return *read
 }
 
-func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {
-	t.Parallel()
-	row := func(kind string, position int, role string, at int) []pods.RunningRow {
-		key := ""
-		if role == "acceptance" {
-			key = "owner"
-		}
-		return []pods.RunningRow{{Task: "a", Kind: kind, Position: position, Role: role, Key: key, At: at}}
-	}
-	step := func(position int, role string) []pods.RunningRow { return row("step", position, role, position) }
-	for _, tc := range []struct {
-		name     string
-		at       phase.Phase
-		heldFrom phase.Phase
-		rows     []pods.RunningRow
-		want     claim.Role
-	}{
-		{name: "admitted", at: phase.Admitted},
-		{name: "awaiting a person", at: phase.AwaitingPerson, rows: step(1, "planner")},
-		{name: "awaiting its children", at: phase.AwaitingChildren, rows: step(2, "implementer")},
-		{name: "planning", at: phase.Planning, rows: step(1, "planner"), want: claim.RolePlanner},
-		{name: "implementing", at: phase.Implementing, rows: step(2, "implementer"), want: claim.RoleImplementer},
-		{name: "testing", at: phase.Testing, rows: step(3, "tester"), want: claim.RoleTester},
-		{name: "reviewing", at: phase.Reviewing, rows: step(4, "reviewer"), want: claim.RoleReviewer},
-		{name: "a step of the deployment", at: phase.Step, rows: step(5, "checker"), want: "checker"},
-		{name: "accepting", at: phase.Accepting, rows: step(6, "acceptance")},
-		{name: "retro", at: phase.Retro, rows: row("retro", 0, "implementer", 2), want: claim.RoleImplementer},
-		{name: "merging", at: phase.Merging, rows: row("merge", 0, "", 0), want: claim.RoleMerger},
-		{name: "verifying", at: phase.Verifying, rows: row("merge", 0, "", 0)},
-		{name: "done", at: phase.Done},
-		{name: "held by a failed claim", at: phase.Held, heldFrom: phase.Implementing, rows: step(2, "implementer")},
-		{name: "held for an escalation", at: phase.Held, heldFrom: phase.Step, rows: step(5, "checker")},
-		{name: "held from its retro by a failed claim", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
-		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for i := range tc.rows {
-				tc.rows[i].Held = tc.at == phase.Held
-			}
-			issue := record.IssueStanding("LEGION-208", pods.StepStanding{Phase: tc.at, HeldFrom: tc.heldFrom, Planned: true, Running: tc.rows})
-			var got []claim.Role
-			for _, step := range OpenStepsOf(issue) {
-				got = append(got, step.Role)
-			}
-			var want []claim.Role
-			if tc.want != "" {
-				want = []claim.Role{tc.want}
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("the steps that take work of an issue at %s (held from %q) are of the roles %v, want %v", tc.at, tc.heldFrom, got, want)
-			}
-		})
-	}
-}
-
 func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
@@ -258,4 +203,59 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			t.Fatalf("the promotion's workers of %s = %v on %v, want %v on %v", key, got, gotClaims, reached, wantClaims)
 		}
 	})
+}
+
+func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {
+	t.Parallel()
+	row := func(kind string, position int, role string, at int) []pods.RunningRow {
+		key := ""
+		if role == "acceptance" {
+			key = "owner"
+		}
+		return []pods.RunningRow{{Task: "a", Kind: kind, Position: position, Role: role, Key: key, At: at}}
+	}
+	step := func(position int, role string) []pods.RunningRow { return row("step", position, role, position) }
+	for _, tc := range []struct {
+		name     string
+		at       phase.Phase
+		heldFrom phase.Phase
+		rows     []pods.RunningRow
+		want     claim.Role
+	}{
+		{name: "admitted", at: phase.Admitted},
+		{name: "awaiting a person", at: phase.AwaitingPerson, rows: step(1, "planner")},
+		{name: "awaiting its children", at: phase.AwaitingChildren, rows: step(2, "implementer")},
+		{name: "planning", at: phase.Planning, rows: step(1, "planner"), want: claim.RolePlanner},
+		{name: "implementing", at: phase.Implementing, rows: step(2, "implementer"), want: claim.RoleImplementer},
+		{name: "testing", at: phase.Testing, rows: step(3, "tester"), want: claim.RoleTester},
+		{name: "reviewing", at: phase.Reviewing, rows: step(4, "reviewer"), want: claim.RoleReviewer},
+		{name: "a step of the deployment", at: phase.Step, rows: step(5, "checker"), want: "checker"},
+		{name: "accepting", at: phase.Accepting, rows: step(6, "acceptance")},
+		{name: "retro", at: phase.Retro, rows: row("retro", 0, "implementer", 2), want: claim.RoleImplementer},
+		{name: "merging", at: phase.Merging, rows: row("merge", 0, "", 0), want: claim.RoleMerger},
+		{name: "verifying", at: phase.Verifying, rows: row("merge", 0, "", 0)},
+		{name: "done", at: phase.Done},
+		{name: "held by a failed claim", at: phase.Held, heldFrom: phase.Implementing, rows: step(2, "implementer")},
+		{name: "held for an escalation", at: phase.Held, heldFrom: phase.Step, rows: step(5, "checker")},
+		{name: "held from its retro by a failed claim", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
+		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range tc.rows {
+				tc.rows[i].Held = tc.at == phase.Held
+			}
+			issue := record.IssueStanding("LEGION-208", pods.StepStanding{Phase: tc.at, HeldFrom: tc.heldFrom, Planned: true, Running: tc.rows})
+			var got []claim.Role
+			for _, step := range OpenStepsOf(issue) {
+				got = append(got, step.Role)
+			}
+			var want []claim.Role
+			if tc.want != "" {
+				want = []claim.Role{tc.want}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the steps that take work of an issue at %s (held from %q) are of the roles %v, want %v", tc.at, tc.heldFrom, got, want)
+			}
+		})
+	}
 }

@@ -40,7 +40,7 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
+	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
 		key, starts).Scan(&at); err != nil {
 		t.Fatalf("read the end of the owner-step of %s run %d: %v", key, starts, err)
 	}

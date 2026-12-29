@@ -17,7 +17,7 @@ func TestAReviewTypeAttestersFailOfAnInputReturnsTheInput(t *testing.T) {
 		planTask{id: "c", steps: []string{"critic"}, agents: []claim.Agent{"critic-c"}, needs: []string{"a"}, state: record.TaskWaiting})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if _, err := tx.Exec(ctx, `update retained_roles set type = 'review' where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
+		if _, err := tx.Exec(ctx, `update plan_steps set type = 'review' where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
 			return err
 		}
 		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, f.issue.Key, 1, "c"), stepPlace(1), record.TaskRunning)

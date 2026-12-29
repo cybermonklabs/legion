@@ -38,14 +38,11 @@ import {
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
-  FORM_PATHS,
   FORM_PROJECTS,
-  FORM_REPLACES,
   FORM_REQUESTED_TOKEN_TYPE,
   FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
-  PATH_TRY_AGAIN,
   PLACEHOLDER_PREFIX,
   SCOPE_READ,
   SUBJECT_TOKEN_TYPE_GOOGLE,
@@ -77,8 +74,6 @@ export interface BrokerToken {
     readonly expiresAt?: string;
     readonly verificationUri?: string;
   } | null;
-  readonly path: string;
-  readonly pathProblem: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
    *  release does, or one outside the form: such a token serves everything but a send to a role. */
@@ -101,10 +96,6 @@ export const RETRY_FIRST_WAIT_MS = 15_000;
 export const RETRY_MAX_WAIT_MS = 5 * 60_000;
 
 export const LIVE_RETRY_LEAST_MS = 1_000;
-
-export const PATH_ASK_EVERY_MS = 30_000;
-
-const REPLACED_NAMED = 16;
 
 export const PENDING_FIRST_WAIT_MS = 2_000;
 export const PENDING_MAX_WAIT_MS = 30_000;
@@ -173,8 +164,6 @@ export interface BrokerTokenClientOptions {
   readonly scope?: string | undefined;
   readonly asOf?: string | undefined;
   readonly approveRequest?: boolean;
-  readonly paths?: readonly string[] | undefined;
-  readonly replaces?: readonly string[] | undefined;
   readonly holderKey?: DpopKey | undefined;
   readonly now?: (() => number) | undefined;
   readonly attemptMs?: number | undefined;
@@ -203,8 +192,6 @@ export class BrokerTokenClient {
   readonly #scope: string;
   readonly #asOf: string;
   readonly #approveRequest: boolean;
-  readonly #paths: string;
-  #replaces: string;
   readonly #now: () => number;
   readonly #attemptMs: number;
   readonly #sleep: (ms: number, signal?: AbortSignal, holdsProcess?: boolean) => Promise<void>;
@@ -243,8 +230,6 @@ export class BrokerTokenClient {
     this.#scope = options.scope ?? "";
     this.#asOf = options.asOf ?? "";
     this.#approveRequest = options.approveRequest === true;
-    this.#paths = (options.paths ?? []).join(" ");
-    this.#replaces = (options.replaces ?? []).slice(0, REPLACED_NAMED).join(" ");
     this.#now = options.now ?? Date.now;
     this.#attemptMs = options.attemptMs ?? TRADE_ATTEMPT_MS;
     this.#sleep = options.sleep ?? sleep;
@@ -377,10 +362,6 @@ export class BrokerTokenClient {
     this.#held = null;
   }
 
-  admitted(): void {
-    this.#replaces = "";
-  }
-
   #jittered(ms: number): number {
     return Math.round(ms / 2 + this.#random() * (ms / 2));
   }
@@ -419,10 +400,7 @@ export class BrokerTokenClient {
           `the secrets broker answered this pod's session ${this.#session} once it was registered, ${Math.round((this.#now() - this.#since) / 1000)} s and ${this.#failed} failed trades after the first`
         );
       }
-      const landed = this.#now();
-      const half = renewalAt(token.expiresAt.getTime(), landed);
-      const renewsAt =
-        token.pathProblem === PATH_TRY_AGAIN ? Math.min(half, landed + PATH_ASK_EVERY_MS) : half;
+      const renewsAt = renewalAt(token.expiresAt.getTime(), this.#now());
       this.#held = { token, renewsAt };
       this.#last = null;
       this.#since = null;
@@ -465,10 +443,7 @@ export class BrokerTokenClient {
     const live = held !== null && now < held.token.expiresAt.getTime();
     if (live) {
       const half = Math.ceil((held.token.expiresAt.getTime() - now) / 2);
-      wait =
-        held.token.pathProblem === PATH_TRY_AGAIN
-          ? PATH_ASK_EVERY_MS
-          : Math.min(wait, Math.max(LIVE_RETRY_LEAST_MS, half));
+      wait = Math.min(wait, Math.max(LIVE_RETRY_LEAST_MS, half));
     }
     wait = Math.max(wait, this.#outageLeft(now));
     this.#nextAt = now + wait;
@@ -573,11 +548,7 @@ export class BrokerTokenClient {
     const { endpoint, answered, raw } = await this.#grant(
       subject,
       signal,
-      {
-        ...(this.#approveRequest ? { [FORM_APPROVE]: "true" } : {}),
-        ...(this.#paths === "" ? {} : { [FORM_PATHS]: this.#paths }),
-        ...(this.#replaces === "" ? {} : { [FORM_REPLACES]: this.#replaces }),
-      },
+      this.#approveRequest ? { [FORM_APPROVE]: "true" } : {},
       progress
     );
     return this.#read(endpoint, answered, raw);
@@ -767,13 +738,6 @@ export class BrokerTokenClient {
         );
       }
     }
-    const told = (name: string): string => {
-      const value = answered[name] ?? "";
-      if (typeof value === "string") return value;
-      throw new BrokerTradeFailedError(
-        `the broker at ${endpoint} answered a ${name} that is no text`
-      );
-    };
     const request = answered["approve_request"];
     const approveRequest =
       typeof request === "object" &&
@@ -801,8 +765,6 @@ export class BrokerTokenClient {
       credentialExpiresAt,
       scope: answered.scope ?? "",
       approveRequest,
-      path: told("envoy_path"),
-      pathProblem: told("envoy_path_problem"),
       authority: decodeSignInAuthority(raw.text) ?? null,
     };
   }

@@ -59,10 +59,10 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bo
 		return err
 	}
 	var over bool
-	err := m.write(ctx, m.withPauseOwed(func(ctx context.Context) (err error) {
+	err := m.write(ctx, func(ctx context.Context) (err error) {
 		over, err = call(ctx)
 		return err
-	}))
+	})
 	if err == nil {
 		m.claim.Over = over
 	}
@@ -165,17 +165,8 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		return nil
 	}
 	_, request := requestName(ev)
-	switch ev.(type) {
-	case CompactEnded, ReportSettled:
-		request = true
-	}
-	if end, numbered := ev.(StreamTurnEnd); request || (numbered && end.Number != 0) {
+	if _, ending := ev.(CompactEnded); request || ending {
 		return m.rereadWait()
-	}
-	if hello, ok := ev.(StreamHello); ok && hello.Generation == m.claim.Generation {
-		// The hello decides nothing until the read, but what it says of its shim stays: its shim
-		// says hello once per connection, and the rebuild keeps it where the row records the process.
-		m.unnumberedShim = !hello.TurnEnds
 	}
 	if m.rereadDropped == nil {
 		m.rereadDropped = map[eventKind]int{}
@@ -255,6 +246,5 @@ func (m *Machine) keepRowsProcess(row Claim) {
 	}
 	if last == nil || !records(last.Incarnation) {
 		m.enrollmentSent = false
-		m.unnumberedShim = false
 	}
 }

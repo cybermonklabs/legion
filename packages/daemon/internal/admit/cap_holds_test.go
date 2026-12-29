@@ -2,19 +2,16 @@ package admit
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -66,16 +63,14 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	var reads []string
-	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1})
 	before := slots(t, pool)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 
-	if got := issue(t, pool, "LEGION-100"); got.Status != "in_progress" || !slices.Contains(reads, got.Key) {
-		t.Fatalf("the root at its gate's opening = %#v with Dispatch reads %v, want it in progress and ready for its selected work", got, reads)
+	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
+		t.Fatalf("the root at its gate's opening = %#v, want its first phase started on the row it already held", got)
 	}
 	assertSlots(t, pool, before)
 }
@@ -123,13 +118,12 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-101"})
 
 	closeTree(t, pool, admission, "second-closed", "LEGION-200", "B")
-	tickWithChildAdmissions(t, pool, admission, "current-child", childAdmissionFixture{"LEGION-101", "LEGION-100", 2})
 
-	if got := issue(t, pool, "LEGION-101"); got.Status != "in_progress" || architectStarts(t, pool, got.Key) != 1 {
-		t.Fatalf("the released child once a row freed = %#v, want it active with one architect", got)
+	if got := issue(t, pool, "LEGION-101"); got.Phase != phase.Planning {
+		t.Fatalf("the released child once a row freed = %#v, want it planning", got)
 	}
 	assertRowHolders(t, pool, "LEGION-101")
-	assertWaitingForSlot(t, pool, nil)
+	assertWaiting(t, pool, nil)
 }
 
 func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
@@ -179,58 +173,13 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 	token := putWorkerClaim(t, pool, root, key, claim.RoleMerger, 1, supervise.StateQueued)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "approved-spec", LatestVersion: 1, ApprovedVersion: new(1)})
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: fixedNow}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(t.Context(), `insert into task_issue_custody (issue) values ($1), ($2)`, root, key); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if got := issue(t, pool, key); got.LiveSlotBinding() != nil {
-		t.Fatalf("the retained merge has a positional slot binding: %+v", got)
+	tick(t, pool, quiet(t, 1), "tick")
+
+	if !claimableStart(t, pool, key) {
+		t.Fatalf("no merger of %s was started; starts = %#v", key, startsOf(t, pool, key))
 	}
-	var readsWithSlot []string
-	pass := func(cap int) {
-		t.Helper()
-		admission := quiet(t, cap)
-		admission.UseTaskReader(func(issue string) {
-			if issue == key && holdsSlot(t, pool, key) {
-				readsWithSlot = append(readsWithSlot, issue)
-			}
-		})
-		admission.UseTaskAdmission(func(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
-			view := dispatch.WorkflowSnapshot{Issue: issue, Project: testProject, Revision: 2, Status: "in_progress",
-				Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}
-			if issue == key {
-				view.Parent = &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "retained-child"}
-				view.Tasks = []dispatch.WorkflowTaskSlot{{Key: "merge", Role: "merger", Ready: true}}
-			}
-			return view, nil
-		}, func(string) {})
-		admission.UseTaskWorkReadiness(func(_ context.Context, view dispatch.WorkflowSnapshot) (bool, error) {
-			return len(view.Tasks) == 1 && view.Tasks[0].Role == "merger" && view.Tasks[0].Ready, nil
-		})
-		ctx := admission.ReadTaskAdmission(t.Context(), []string{root, key})
-		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	seedNoRankRoute(t, pool)
-	pass(1)
-	assertRowHolders(t, pool, root)
-	if len(readsWithSlot) != 0 || claimableStart(t, pool, key) {
-		t.Fatalf("the queued merger ran at capacity: reads %v, starts %v", readsWithSlot, startsOf(t, pool, key))
-	}
-	pass(2)
-	assertRowHolders(t, pool, root, key)
-	if !slices.Contains(readsWithSlot, key) || claimableStart(t, pool, key) {
-		t.Fatalf("the native admission gave Dispatch reads %v and positional starts %v, want the merger refreshed after it got its slot",
-			readsWithSlot, startsOf(t, pool, key))
+	if holdsSlot(t, pool, key) {
+		t.Fatalf("rows = %#v, want %s holding none: merging keeps no row", slots(t, pool), key)
 	}
 }
 

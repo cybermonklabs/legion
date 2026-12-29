@@ -142,6 +142,10 @@ func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, stat
 	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
+func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 func (d *leftDispatch) takes(issue, session string) {
 	d.t.Helper()
 	if !d.claim(issue, dispatch.Claim{Kind: "session", ID: session}) {
@@ -1285,6 +1289,14 @@ type leftPath struct {
 }
 
 var leftPaths = []leftPath{
+	{"startFresh, for a session no store holds any more (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-gone")
+		r.dispatch.takes(leftRoot, "ses-gone")
+		r.must(token, supervise.RequestEnd{Claim: token})
+		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume ses-gone: %w", runtime.ErrSessionFileMissing)})
+		r.must(token, supervise.RequestSpawn{Claim: token, Exempt: true})
+		return token, "ses-gone"
+	}},
 	{"startFresh, for a session the pod's launcher could not look up by its id (SessionLossNotResumedByID)", func(r *leftRig) (claim.Token, string) {
 		token := r.token(leftRoot, claim.RoleImplementer)
 		r.implementingRecord()
@@ -1318,6 +1330,34 @@ var leftPaths = []leftPath{
 		r.dispatch.takes(leftRoot, "ses-profile")
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-profile"
+	}},
+	{"retry's fresh session, from RequestRetry{FreshSession} of a RestartPhase fact", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-restarted")
+		r.dispatch.takes(leftRoot, "ses-restarted")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.apply("restart-fresh", intake.RestartPhase{Issue: leftRoot, Role: claim.RoleImplementer, FreshSession: true})
+		r.runStarts(leftRoot, claim.RoleImplementer)
+		return token, "ses-restarted"
+	}},
+	{"retry's fresh session, from RequestAskedRetry{FreshSession}", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-asked")
+		r.dispatch.takes(leftRoot, "ses-asked")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.AskedByOperator})
+		return token, "ses-asked"
+	}},
+	{"the table's forgetSession, from the operator's legion claims retry --fresh-session", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-retried")
+		r.dispatch.takes(leftRoot, "ses-retried")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.operator(token, "retry", api.RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
+		return token, "ses-retried"
+	}},
+	{"the table's forgetSession, from the controller's fresh_session", func(r *leftRig) (claim.Token, string) {
+		token := r.implementing("ses-controller-fresh")
+		r.dispatch.takes(leftRoot, "ses-controller-fresh")
+		r.controllerFreshSession(leftRoot, claim.RoleImplementer)
+		return token, "ses-controller-fresh"
 	}},
 }
 
@@ -1381,7 +1421,7 @@ var leftControllerPaths = []leftControllerPath{
 		const taken = "ses-controller-taken"
 		holdSessionName(r.t, r.pool, "legion", taken, string(mustClaimToken(r.t, "LEGION-943", claim.RoleImplementer)))
 		token := r.controller(supervise.Claim{State: supervise.StateFailed, Session: taken}, 0)
-		k := newControllerKeeper(r.ctx, r.sup, "legion", time.Minute, quietLogger())
+		k := newControllerKeeper(r.ctx, r.sup, "legion", time.Minute, 0, quietLogger())
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		for range 2 {
@@ -1418,6 +1458,40 @@ func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
 			r.wantReleasedBy(leftRoot, "session:"+left, left)
 			if left := r.claimLeft(leftRoot); left != nil {
 				t.Fatalf("the record of %s names claimLeft %v after the release took the claim, want none", leftRoot, left)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		holds func(r *leftRig, token claim.Token) string
+	}{
+		{"a person's claim stays", func(r *leftRig, _ claim.Token) string {
+			r.dispatch.forces(leftRoot, "alice")
+			return "user:alice"
+		}},
+		{"the new session's claim stays", func(r *leftRig, token claim.Token) string {
+			r.bringUp(token, "ses-new-agent")
+			r.dispatch.takes(leftRoot, "ses-new-agent")
+			return "session:ses-new-agent"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLeftRig(t)
+			token := r.implementing("ses-held-before")
+			r.dispatch.takes(leftRoot, "ses-held-before")
+			r.controllerFreshSession(leftRoot, claim.RoleImplementer)
+			r.wantLeftBehind(token, "ses-held-before")
+			r.dispatch.ends("ses-held-before")
+			holder := tc.holds(r, token)
+			r.dispatch.forbid()
+			r.releases()
+			if got := r.dispatch.holder(leftRoot); got != holder {
+				t.Fatalf("Dispatch shows %s claimed by %q after the left session's release ran, want %s's claim kept", leftRoot, got, holder)
+			}
+			if r.queuedFor("ses-held-before") != nil {
+				t.Fatalf("the release of ses-held-before is still queued after its run, want it ended")
 			}
 		})
 	}

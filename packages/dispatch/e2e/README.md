@@ -644,7 +644,7 @@ The proxy sends every `/_test/` request to both processes and answers with A's, 
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
-For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v56.2.3` on.
+For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v51.5.9` on.
 It skips tags with absent releases, drafts and prereleases, so bare reservation tags are never comparison builds.
 It needs `gh` access to this repository and stops on any other failed release read.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
@@ -683,7 +683,7 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
+That build must be `legion-envoy-v51.5.9` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.

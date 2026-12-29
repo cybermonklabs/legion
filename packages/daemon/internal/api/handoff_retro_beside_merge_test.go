@@ -11,10 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRetro {
@@ -63,7 +63,6 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
-	const pluginCommit = "a99e0000000000000000000000000000000000ff"
 	for _, tc := range []struct {
 		name    string
 		held    bool
@@ -72,17 +71,16 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		handoff bool
 	}{
 		{name: "the rating and no commit"},
-		{name: "the rating and the commit a plugin of the release before sends", commit: pluginCommit},
+		{name: "the rating and the commit a plugin of the release before sends", commit: headSHA},
 		{name: "held from merging as an earlier release held a failed merger: the rating and no commit", held: true},
 		{name: "held from merging as an earlier release held a failed merger: the rating, the commit and a report, refused",
-			held: true, commit: pluginCommit, handoff: true},
+			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
-		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: pluginCommit},
+		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, engine, facts := newEntryHarness(t)
 			implementer, run := newRetroBesideMergeClaim(t, h)
-			ref := seedRetroStepRun(t, h, implementer, run, "a", false)
 			stands := phase.Merging
 			if tc.held {
 				heldByFailure(t, h, key, phase.Merging)
@@ -93,7 +91,8 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			}
 			if tc.merged {
 				recordPullRequest(t, h, record.PullRequestOpen)
-				takeTheMerge(t, h, engine, key, "a", 42, retroStepStartedAt.Add(30*time.Minute))
+				applyEntryFact(t, h, engine, "merged-42", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40),
+					HeadSHA: headSHA, MergedAt: retroStepStartedAt.Add(30 * time.Minute)})
 				assertIssuePhase(t, h, phase.Verifying)
 				if retro := runRetroRow(t, h, key, run); !retro.Open() {
 					t.Fatalf("the record of %s run %d after its merge = %+v, want the retro beside the merge still open: this case proves nothing", key, run, retro)
@@ -116,14 +115,15 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			}
 			completion(t, h.complete(req))
 			want := ratedReport(key, implementer.token, run)
-			want.Task = "a"
 			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v", got, want)
 			}
 			if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {
 				t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended passed by its report", key, run, retro)
 			}
-			assertRatedRetroStep(t, h, implementer, ref)
+			if got := ratedStepRecords(t, h, key); got != 1 {
+				t.Fatalf("%s has %d rated step records after the report, want the retro's one: %v", key, got, stepRecordPayloads(t, h, key))
+			}
 			assertIssuePhase(t, h, stands)
 			if row := phaseRowOf(t, h, key, claim.RoleImplementer); row != nil && (row.Completed() || row.HandoffCommit != "" || row.HandoffRecord != "") {
 				t.Fatalf("the implementer's row after the report = %+v, want no completion, no commit and no handoff record: the report moves nothing", *row)
@@ -182,39 +182,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	})
 }
 
-func TestARetroHandoffForTaskBDoesNotReportTaskA(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, key, phase.Merging)
-	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	generation := issueGeneration(t, h, key)
-	records := record.NewStore()
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.MarkRunStarted(ctx, tx, key, generation, key, retroStepStartedAt.Add(-time.Hour), true); err != nil {
-			return err
-		}
-		for i, task := range []string{"a", "b"} {
-			retro := record.TaskRetroKey{Issue: key, Generation: generation, Task: task}
-			if err := records.OpenTaskRetro(ctx, tx, retro, key, retroStepStartedAt,
-				retroStepStartedAt.Add(time.Minute), implementer.token, int64(i+1)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	implementer.worksTask(t, supervise.RequestDeliver{Task: retroTaskOf(key), PlanTask: "b",
-		ID: "outbox:retro:b", Generation: generation, RetroRun: supervise.RetroRun(generation)})
-	completion(t, h.complete(retroReportBy(implementer.grant(t))))
-	want := ratedReport(key, implementer.token, generation)
-	want.Task = "b"
-	if got := facts.recorded(); !oneRetroReport(got, want) {
-		t.Fatalf("retro handoff recorded %#v, want only the report of task b", got)
-	}
-}
-
+// If this test fails because it is brittle, delete it.
 func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

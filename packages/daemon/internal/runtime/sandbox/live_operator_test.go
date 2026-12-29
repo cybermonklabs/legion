@@ -10,7 +10,6 @@ import (
 	"maps"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -141,15 +140,6 @@ func (r *liveRig) checkPodBaseline() error {
 	if err != nil {
 		return err
 	}
-	generation, err := strconv.ParseUint(agent["LEGION_GENERATION"], 10, 64)
-	if err != nil || generation == 0 {
-		return fmt.Errorf("the agent has no valid launch generation: %q", agent["LEGION_GENERATION"])
-	}
-	overlays := agent["PI_CONFIG_FILES"]
-	staged, found := strings.CutPrefix(overlays, operatorOverlays+":")
-	if !found || strings.Contains(staged, ":") || path.Dir(staged) != generationDir(generation) {
-		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q followed by one settings file in its private generation directory", overlays, operatorOverlays)
-	}
 	stateHome := roleStateHome(claim.Agent(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",
@@ -160,7 +150,6 @@ func (r *liveRig) checkPodBaseline() error {
 	for name, value := range r.pod.Env {
 		want[name] = value
 	}
-	want["PI_CONFIG_FILES"] = overlays
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		if agent[name] != want[name] {
 			return fmt.Errorf("the agent (pid %s) has %s=%q, want %q", pid, name, agent[name], want[name])
@@ -183,10 +172,10 @@ func (r *liveRig) checkPodBaseline() error {
 		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since a role told a temporary directory that does not exist fails its first mktemp", tmp, err)
 	}
 	note("operator", "exec test -d %s: the agent's TMPDIR, a directory, made by the shim before Oh My Pi started", tmp)
-	if shim["PI_CONFIG_FILES"] != overlays {
-		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want %q", shimPid, shim["PI_CONFIG_FILES"], overlays)
+	if shim["PI_CONFIG_FILES"] != operatorOverlays {
+		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want the operator's %q alone", shimPid, shim["PI_CONFIG_FILES"], operatorOverlays)
 	}
-	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s", shimPid, overlays)
+	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s, the operator's alone", shimPid, shim["PI_CONFIG_FILES"])
 	const read = `set -e
 export SETTING=$2
 repo=$(mktemp -d)
@@ -202,7 +191,6 @@ xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SE
 		setting, overlays string
 		want              any
 	}{
-		{"eval.autoBackground.enabled", "agent", true},
 		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact"},
 		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact"},
 	} {

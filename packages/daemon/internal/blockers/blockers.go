@@ -16,15 +16,19 @@ import (
 )
 
 type Row struct {
-	Status            string
-	Blockers          []string
-	CancelledCloseSeq int64
+	Status             string
+	Blockers           []string
+	Seq                int64
+	Merge              *record.BlockerMerge
+	Accepted           map[string]string
+	acceptedGeneration uint64
 }
 
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, CancelledCloseSeq: row.CancelledCloseSeq}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
+			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
 	}
 	return rows
 }
@@ -59,16 +63,10 @@ func Unfinished(rows map[string]Row, key string) []string {
 	return UnfinishedOf(rows, rows[key].Blockers)
 }
 
-// completedByClose reports whether the blocker's done stands as completion. A close its managing
-// parent cancelled ends the issue without finishing the work, so a dependent still waits on it.
-func (row Row) completedByClose() bool {
-	return row.Status == record.DoneStatus && row.CancelledCloseSeq == 0
-}
-
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {
-		if row, ok := rows[blocker]; !ok || !row.completedByClose() {
+		if !finished(rows, blocker) {
 			unfinished = append(unfinished, blocker)
 		}
 	}
@@ -186,13 +184,6 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 	return started
 }
 
-func startedIssueLinks(rows map[string]Row, issue string, facts record.LineFacts) []string {
-	if waits, hasTaskAdmission := facts.TaskIssueWaits[issue]; hasTaskAdmission {
-		return waits
-	}
-	return Unfinished(rows, issue)
-}
-
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) record.StartedWait {
 	rule := facts.Rule.OrMain()
 	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
@@ -209,7 +200,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	}
 	var waits record.StartedWait
 	if rule.LinkWaitGivesBack {
-		waits.Issues = slices.Clone(startedIssueLinks(rows, issue.Key, facts))
+		waits.Issues = UnfinishedStarted(rows, issue.Key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
@@ -238,13 +229,6 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
 	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time,
 ) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
-	return JudgeLineForAdmission(ctx, tx, store, project, issues, slots, facts, rows, now, nil)
-}
-
-// JudgeLineForAdmission lets task promotion judge the supplied candidates' first-phase holds.
-func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
-	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time, taskReady func(record.Issue) bool,
-) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
 	facts.Now = now
 	if rows == nil {
 		rows = map[string]Row{}
@@ -252,6 +236,10 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	started := startedIssues(issues, slots, facts)
 	judged := Judged(issues, nil)
 	for _, issue := range issues {
+		if row := rows[issue.Key]; row.Accepted != nil && row.acceptedGeneration != issue.Generation {
+			row.Accepted, row.acceptedGeneration = nil, issue.Generation
+			rows[issue.Key] = row
+		}
 		if _, begun := started[issue.Key]; begun {
 			judged = append(judged, issue.Key)
 		}
@@ -261,13 +249,6 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 		return rows, facts, nil, nil, err
 	}
 	facts.Held = HeldIssues(rows, issues)
-	if taskReady != nil {
-		for _, issue := range issues {
-			if len(facts.Held[issue.Key]) != 0 && taskReady(issue) {
-				delete(facts.Held, issue.Key)
-			}
-		}
-	}
 	facts.ChildWaits = record.ChildWaitsOf(facts)
 	facts.Waits = startedWaits(rows, issues, started, facts)
 	line, held := record.Waiting(issues, slots, facts)
@@ -282,11 +263,6 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
 	decision, unread := facts.RankState.Decision, facts.RankState.Unread
 	switch {
-	case decision != nil && decision.Project == project && decision.Committed != nil && unread == nil:
-		waiting := SlotWaiters(line, Blocked(rows, issues, line, facts))
-		line = decision.OrderLine(line, waiting, slots)
-		facts.RankCurrent, facts.RankRanked = true, len(line)
-		return rows, facts, line, held, nil
 	case unread != nil && unread.Reason == record.RankReasonNoRoute:
 		facts.RankReason = unread.Reason
 		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true

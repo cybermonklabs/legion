@@ -22,12 +22,6 @@ export const FORM_AS_OF = "as_of";
 
 export const FORM_APPROVE = "approve";
 
-export const FORM_PATHS = "envoy_paths";
-
-export const FORM_REPLACES = "envoy_replaces";
-
-export const PATH_TRY_AGAIN = "try_again";
-
 export const HEADER_DPOP_HOLDER = "DPoP-Holder";
 
 export const SUBJECT_TOKEN_TYPE_KUBERNETES =

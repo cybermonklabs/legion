@@ -47,9 +47,6 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
-	if w.taskClaimObservation(c, state) {
-		return
-	}
 	if state == supervise.StateWorking || state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)
 	}
@@ -96,9 +93,6 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {
-	if c.Pending != nil && c.Pending.TaskLaunch != nil {
-		return
-	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -219,8 +213,6 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 		}
 	}()
 }
-
-const stallBackstopNotice = "worker-stalled"
 
 func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
 	if c.Issue == "" || s.plan.enqueue == nil {

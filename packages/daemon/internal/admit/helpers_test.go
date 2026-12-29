@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -142,24 +140,6 @@ func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID strin
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
-}
-
-func applyDispatchClose(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
-	t.Helper()
-	recorded := issue(t, pool, key)
-	closes := 0
-	for _, row := range effects(t, pool) {
-		if write, ok := row.payload.(record.StatusWrite); ok && row.issue == key && write.Kind == record.CloseStatusRow {
-			closes++
-		}
-	}
-	if closes != 1 || recorded.Status == record.DoneStatus {
-		t.Fatalf("before Dispatch's close %s stands in %s at %s with %d close requests queued (outbox %+v), want one request and the status Dispatch showed kept",
-			key, recorded.Phase, recorded.Status, closes, rowsFor(effects(t, pool), key))
-	}
-	apply(t, pool, admission, "dispatch-closed-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: recorded.LastDispatchSeq + 1,
-		Type: "issue.closed", Status: record.DoneStatus, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
-		HandedOver: recorded.HandedOver, DaemonActor: true}, engine)
 }
 
 var notStateRows = func() string {
@@ -459,22 +439,11 @@ func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries
 
 func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
+	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
 	listed := make([]intake.DispatchIssue, len(summaries))
 	for i, summary := range summaries {
 		listed[i] = intake.ListedIssue(summary)
 	}
-	return reconcileListed(t, pool, admission, listed, target, ackFloorStream, idle)
-}
-
-func provenListing(summary dispatch.IssueSummary, moved int64) intake.DispatchIssue {
-	fact := intake.ListedIssue(summary)
-	fact.TodoMoveSeq = moved
-	return fact
-}
-
-func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64, idle bool) []string {
-	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
 	var refused []string
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
@@ -491,26 +460,4 @@ func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, lis
 	}
 	drainRank(t, pool, admission)
 	return refused
-}
-
-func recordMerged(t *testing.T, pool *pgxpool.Pool, number int, mergeSHA string) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $2 where repo = 'acme/widgets' and number = $1`, number, mergeSHA); err != nil {
-		t.Fatalf("record #%d merged: %v", number, err)
-	}
-}
-
-func takeMergeOf(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, key string, number int, mergeSHA string) {
-	t.Helper()
-	recordMerged(t, pool, number, mergeSHA)
-	if err := store.TransactScoped(engine.OpenFact(context.Background()), testpg.ForProject(pool), "the test's merge take",
-		treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := record.NewStore().Issue(ctx, tx, key)
-			if err != nil || stored == nil {
-				return fmt.Errorf("read %s: %w", key, err)
-			}
-			return engine.TakeMerge(ctx, tx, *stored, "default", "acme/widgets", number, true)
-		}); err != nil {
-		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
-	}
 }

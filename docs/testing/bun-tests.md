@@ -150,7 +150,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
   the build cluster's gVisor has no mask line at all.
   It prints one `kernel probe:` line either way, as `requireKernel` in `packages/envoy/cmd/cipher` does, then skips the row where the kernel lacks the masks, and fails it under `GITHUB_ACTIONS`.
   A row whose claim a shell can show by behaviour makes that read in the test itself and the mask read in a subtest, so the test still proves its claim on gVisor:
-  a non-interactive shell can set no trap for a signal it was started ignoring (`startsIgnoring` in `packages/daemon/internal/daemon/foreground/foreground_test.go`), and a shell started ignoring SIGHUP survives the hangup it sends itself (`ghHangupProbe` in `packages/daemon/cmd/legion/gh_test.go`).
+  a non-interactive shell can set no trap for a signal it was started ignoring (`startsIgnoring` in `packages/daemon/internal/daemon/foreground_test.go`), and a shell started ignoring SIGHUP survives the hangup it sends itself (`ghHangupProbe` in `packages/daemon/cmd/legion/gh_test.go`).
   A row that cannot run because the test process itself was started with its signal ignored is a machine the row cannot run on too:
   it prints one `signal probe:` line either way, skips outside CI and fails under `GITHUB_ACTIONS`, whose runner starts `go test` with every signal at its default (`requireStartedAtDefault` in the same file).
   A skip there would leave `go test` green with nothing proved.

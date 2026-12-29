@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -530,54 +529,32 @@ func (r *scopedCodexTaskRig) drainFailedOwnerPrerequisite(t *testing.T, owner su
 func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	pool := r.daemon.storePool()
-	pool.UseProject(c.Project)
 	records := record.NewStore()
+	repo := readIssue(t, pool, c.Issue).Repo
 	reviewer, err := claim.NewToken(c.Project, c.Issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const number, head = 86, "code"
-	cfg := engineConfig(r.daemon.cfg, "", nil)
-	cfg.Repositories = servedRepositories{scopedTaskRepository: "main", scopedOwnerCorrectedRepo: "main"}
-	engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
-	place, ok := record.PlaceOn(phase.Order, phase.Accepting)
-	if !ok {
-		t.Fatal("the retained workflow has no acceptance step")
-	}
-
-	// The fixture starts with a settled review and pull mirror. The retained core
-	// door creates the acceptance run and its notice for the live outbox to deliver.
-	if err := store.TransactScoped(engine.OpenFact(t.Context()), pool, "accept the scoped review", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := records.Issue(ctx, tx, c.Issue)
-		if err != nil {
-			return err
-		}
-		if issue == nil || issue.Phase != phase.Reviewing {
-			return fmt.Errorf("issue before the approved review = %+v, want reviewing", issue)
-		}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen,
-			Issue: c.Issue, Repo: issue.Repo, Number: number, Branch: claim.IssueBranch(c.Issue), Base: issue.DefaultBranch,
-			HeadSHA: head, CheckedHead: head, Failing: []string{}, Generation: int64(issue.Generation), Snapshot: "settled",
-			CheckRuns:    []record.AttemptRun{{Name: "pr-checks-result", ID: 1}, {Name: "review", ID: 2}},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, StateReadAt: time.Now(),
+			Issue: c.Issue, Repo: repo, Number: number, Branch: claim.IssueBranch(c.Issue),
+			HeadSHA: head, CheckedHead: head, Failing: []string{}, Generation: 1, Snapshot: "settled",
+			CheckRuns: []record.AttemptRun{{Name: "pr-checks-result", ID: 1}, {Name: "review", ID: 2}},
 		}); err != nil {
 			return err
 		}
-		approved := record.PhaseRow{Issue: c.Issue, Role: claim.RoleReviewer, Claim: reviewer,
-			Decision: &record.ReviewDecision{State: "approved", Head: head}}
-		if err := records.PutPhase(ctx, tx, approved); err != nil {
-			return err
-		}
-		started, err := engine.EnterStep(ctx, tx, *issue, "default", place, phase.Accepting, approved, false, "", record.ObligationRef{}, 0, time.Time{})
-		if err != nil {
-			return err
-		}
-		if !started {
-			return fmt.Errorf("the approved review of %s did not start acceptance", c.Issue)
-		}
-		return engine.SettleFact(ctx, tx)
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: c.Issue, Role: claim.RoleReviewer, Claim: reviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: head}})
 	}); err != nil {
-		t.Fatalf("enter acceptance for the approved clean pull request: %v", err)
+		t.Fatalf("record the approved pull request whose merge state is still unknown: %v", err)
+	}
+	result, err := r.apply(t.Context(), "github", "read-clean-merge-state", intake.PullRequestMergeability{
+		Repo: repo, Number: number, Base: "main", HeadSHA: head,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
+	})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the clean merge state: %+v, %v", result.Refusal, err)
 	}
 	if issue := readIssue(t, pool, c.Issue); issue == nil || issue.Phase != phase.Accepting {
 		t.Fatalf("the approved issue after the clean merge state = %+v, want accepting", issue)
@@ -1327,10 +1304,6 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 			c.State, c.Locator, c.WorkingRepository = supervise.StateQueued, nil, nil
 		}
 		c.SessionRun.Backend = runtime.BackendOmp
-		if ownerNotice && key == target {
-			c.LaunchProfile = runtime.RebuiltRoleProfile
-			c.SessionRun.Profile = c.LaunchProfile
-		}
 		if key == selected && role == claim.RoleImplementer {
 			c.SessionRun.Backend = runtime.BackendCodex
 			c.Session = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
@@ -1358,13 +1331,6 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 			seedWorkflowTreeIn(t, st, project, issue)
 		} else {
 			seedWorkflowTreeIn(t, st, project, issue, c)
-			if c.LaunchProfile != "" {
-				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					return record.NewStore().KeepLaunch(ctx, tx, record.LaunchKey{Claim: c.Token, Generation: c.Generation}, c.LaunchProfile)
-				}); err != nil {
-					t.Fatalf("record the retained owner's launch: %v", err)
-				}
-			}
 		}
 		if role == claim.RoleImplementer {
 			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1391,7 +1357,6 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	url := kube.serve(t)
 	log := quietLogger()
 	opts := issueSandboxOptions(t, st, log)
-	opts.Conns = fake.NewConns()
 	opts.Project, opts.DispatchProject = project, cfg.Project
 	opts.Sandbox, err = sandboxConfig(k.Sandbox)
 	if err != nil {

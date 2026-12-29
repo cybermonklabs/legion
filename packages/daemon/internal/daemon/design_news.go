@@ -301,18 +301,6 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 	return workflow.NewsChange{Step: item.Step, HistoryUnread: &unread}, true
 }
 
-const (
-	newsTaskOwnedLine   = "outbox design_changes queued no news-only start of a worker the task workflow owns"
-	newsTaskOwnedReason = "the task path holds no launch of the claim; its news waits for the claim's next start"
-)
-
-// taskClaimHeldTx reports whether the task path holds a launch of the claim (store.TaskClaimHeld).
-func taskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
-	var held bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
-	return held, err
-}
-
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
 	if err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -381,23 +369,9 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		for _, owner := range slices.Sorted(maps.Keys(owners)) {
 			starts = append(starts, owners[owner])
 		}
-		var owned []record.OwedHolder
 		for _, start := range starts {
 			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
 				continue
-			}
-			if start.Role != claim.RoleArchitect {
-				held, err := taskClaimHeldTx(ctx, tx, start.Token)
-				if err != nil {
-					return err
-				}
-				if !held {
-					// The task workflow owns the worker's step, and the task path holds no launch of
-					// this claim: it is a session an earlier release left. A legacy start would serve a
-					// step the task workflow does not stand at, so the news waits for the claim's next start.
-					owned = append(owned, start)
-					continue
-				}
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role,
 				Generation: start.Issue.GenerationOf("start", start.Role), News: true}
@@ -422,10 +396,6 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			for _, start := range queued {
 				r.log.Info("outbox design_changes queued a news-only start", "row", row.ID, "tree", tree, "issue", start.Issue.Key,
 					"role", start.Role)
-			}
-			for _, start := range owned {
-				r.log.Info(newsTaskOwnedLine, "row", row.ID, "tree", tree, "issue", start.Issue.Key, "role", start.Role,
-					"claim", start.Token, "reason", newsTaskOwnedReason)
 			}
 			if raised > 0 || len(queued) > 0 {
 				r.log.Info("outbox design_changes settled the news its tree is owed", "row", row.ID, "tree", tree, "raised", raised, "starts", len(queued))
@@ -552,12 +522,6 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 		return false, fmt.Errorf("read whether the merger of %s is owed news no start can carry yet: %w", issue.Key, err)
 	}
 	return unrecorded, nil
-}
-
-func (w *workflowRuntime) reconcileDesignNewsAtBoot(ctx context.Context, budget time.Duration) error {
-	bounded, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	return w.queueOwedDesignNews(bounded)
 }
 
 func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {

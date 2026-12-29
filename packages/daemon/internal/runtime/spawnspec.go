@@ -61,7 +61,7 @@ func ClaimFile(token claim.Token, name string) string {
 }
 
 var claimFiles = func() []string {
-	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile, OMPWorkerSettingsFile}
+	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile}
 	for _, secret := range LaunchSecrets {
 		names = append(names, strings.ToLower(secret))
 	}

@@ -21,7 +21,7 @@ func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 
 func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, rows int) {
 	t.Helper()
-	if err := pool.QueryRow(t.Context(), `select coalesce(max(starts), 0), count(*) from retained_runs where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
+	if err := pool.QueryRow(t.Context(), `select coalesce(max(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
 		t.Fatalf("read the retro's starts of %s: %v", key, err)
 	}
 	return starts, rows

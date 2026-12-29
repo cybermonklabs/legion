@@ -264,7 +264,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
-	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project); err != nil {
+	if err := st.RetireMergeForwardAtBoot(boot, cfg.Project); err != nil {
 		abandonStart()
 		return err
 	}
@@ -299,6 +299,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
+	claimApps := roleApps(planRole)
 	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
 	if err != nil {
 		abandonStart()
@@ -309,12 +310,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
-		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
 		hold.nameBoot(ctx, workflow.bootRecord)
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
-		workflow.controllerFirstWake, workflow.idleTick = o.controllerFirstWake, o.idleTick
+		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
 		if workflow.rateEvents != nil {
 			workflow.rateEvents.firstTick = o.rateEventsFirstTick
@@ -325,6 +325,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
+		workflow.keptSweepTicks = o.keptSweepTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		plan.identityAs = workflow.identityAs
@@ -333,7 +334,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
-		plan.prepareReview = workflow.ensureReviewObjects
+		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
+		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
+		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.repositoryRoles = workflow.roleFiles.definedRoles
 		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
@@ -346,16 +349,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
-		plan.retireBoundReports = workflow.retireBoundReports
-		plan.readReportRetryStart = workflow.readReportRetryStart
-		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
-		if workflow.taskIssues != nil {
-			plan.checkProcessStart = workflow.checkArchitectProcessStart
-			plan.orderProcessStart = workflow.orderArchitectStart
-			plan.taskStartDue = workflow.taskStartDue
-		}
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		plan.claimWriteRefused = workflow.claimWriteRefused
@@ -420,7 +415,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 
 	var apps appauth.Source
-	claimApps := roleApps(planRole)
 	var pauses *projectPause
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
@@ -466,10 +460,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
-			readinessAttempt(func(attempt context.Context) error {
-				return workflow.connect(attempt, cfg, plan.nats)
-			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
+		err := workflow.openUncountedRuns(opening)
+		cancelOpening()
+		if err == nil {
+			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
+			err = workflow.repairOpenChecks(repairing)
+			cancelRepairing()
+		}
+		if err == nil {
+			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.connect(attempt, cfg, plan.nats)
+				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
 			lane, endLane := context.WithCancel(ctx)
@@ -483,7 +487,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				bound = admissionReconcileBound
 			}
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable))
+				readinessAttempt(workflow.reconcile, bound, dispatch.Unreachable))
 		}
 		if writesMarks && err == nil {
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
@@ -501,6 +505,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
+		}
+		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
+			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
+				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		if err != nil {
 			abandonStart()
@@ -553,19 +565,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err != nil {
 				return err
 			}
-			if err := workflow.recoverReports(settling); err != nil {
-				return err
-			}
 			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
 			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			if err := workflow.recoverLateCounts(settling, bootTimeoutOf(settling)); err != nil {
-				return err
-			}
-			return workflow.reconcileDesignNewsAtBoot(settling, bootTimeoutOf(settling))
+			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
 		}
 	}
 	go func() {

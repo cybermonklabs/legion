@@ -43,7 +43,6 @@ func TestTheOwnerToldMigrationAndItsWayBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restorePositionalStorage(t, st)
 	exec(wayBack)
 	if !read(columns + ` = 0`) {
 		t.Fatal("the way back left a told column of step_starts")

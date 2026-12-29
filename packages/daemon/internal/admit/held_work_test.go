@@ -101,6 +101,18 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 			t.Errorf("%s after promotion = %s with hold %+v, want its original owner stop", heldTesting, got.Phase, got.Hold)
 		}
 	})
+
+	t.Run("the same tree on the default plan its seed writes, as today", func(t *testing.T) {
+		pool, admission, engine := seedFinishingTree(t)
+		closeFinishingTree(t, pool, admission, engine)
+		reopenFinishingTree(t, pool, admission, engine)
+
+		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1), start("step", 3, 1, 2))
+		assertStepWrites(t, pool, inRetro, end("stopped", "retro", 0, 1, 1), start("retro", 0, 1, 2))
+		if n := phaseStarts(t, pool, inRetro, claim.RoleImplementer, phase.Retro); n != 1 {
+			t.Fatalf("the promotion started %s's implementer in retro %d times, want once", inRetro, n)
+		}
+	})
 }
 
 func sameHoldSince(got, want *time.Time) bool {

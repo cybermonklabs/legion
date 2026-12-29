@@ -97,34 +97,32 @@ type QueuedSupervise struct {
 }
 
 type RoleClaim struct {
-	State                 supervise.ClaimState
-	Launch                uint64
-	Tree                  string
-	Session               string
-	CompletedPhase        supervise.PhaseCompletion
-	WorkRevision          supervise.WorkRevision
-	LastStartRow          int64
-	StoppedStartRow       int64
-	UpdateRound           string
-	Role                  claim.Role
-	GivenEntry            int64
-	RoleEntries           supervise.RoleEntries
-	LastReady             time.Time
-	Handshake             supervise.EntryHandshake
-	ServingRetroRun       supervise.RetroRun
-	ServingCheckLook      supervise.CheckLook
-	Pending               *supervise.Delivery
-	ProjectReleaseStopped bool
-	PendingHasText        bool
+	State                   supervise.ClaimState
+	Launch                  uint64
+	Tree                    string
+	Session                 string
+	CompletedPhase          supervise.PhaseCompletion
+	WorkRevision            supervise.WorkRevision
+	LastStartRow            int64
+	UpdateRound             string
+	Step                    supervise.StepRecord
+	ActivityAt              time.Time
+	ActivityBackground      bool
+	ActivityBackgroundSince time.Time
+	ActivityNextReminderAt  time.Time
+	Role                    claim.Role
+	GivenEntry              int64
+	RoleEntries             supervise.RoleEntries
+	LastReady               time.Time
+	Handshake               supervise.EntryHandshake
+	ServingRetroRun         supervise.RetroRun
+	ServingCheckLook        supervise.CheckLook
+	Pending                 *supervise.Delivery
+	ProjectReleaseStopped   bool
+	PendingHasText          bool
 }
 
 func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
-
-// StopHolds reports whether a person's or the controller's stop still holds the role: no start row was written
-// after it (supervise.Claim.StopHolds, spec R36).
-func (c RoleClaim) StopHolds() bool {
-	return supervise.Claim{LastStartRow: c.LastStartRow, StoppedStartRow: c.StoppedStartRow}.StopHolds()
-}
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
@@ -141,6 +139,10 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
 	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
+}
+
+func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (bool, error) {
+	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
 }
 
 func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {

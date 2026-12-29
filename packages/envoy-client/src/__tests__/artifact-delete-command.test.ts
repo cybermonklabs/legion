@@ -358,7 +358,7 @@ describe("a command that names a deleted document", () => {
 
 describe("dispatch artifact-delete", () => {
   // If this test fails because it is brittle, delete it.
-  test("removes an untouched document for good", async () => {
+  test("removes an untouched document for good and promises no restore", async () => {
     const { code, stdout } = await run([
       "artifact-delete",
       "--issue",
@@ -368,6 +368,9 @@ describe("dispatch artifact-delete", () => {
     ]);
 
     expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      "Removed design.md (design-md) of DSP-1 permanently: Dispatch keeps no row of it, and its name takes a new upload.\n"
+    );
     expect(documents.find((document) => document.id === "design-2")).toBeUndefined();
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",

@@ -604,6 +604,45 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
+func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
+	t.Parallel()
+	const root, blocker = "LEGION-208", "LEGION-BLOCKER"
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedSlotted(t, pool, root, "A")
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root, ArtifactID: "artifact-208", LatestVersion: 2}); err != nil {
+			t.Fatalf("seed the root's gate: %v", err)
+		}
+	})
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved", intake.DispatchArtifact{
+		Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice}, admission.engine, admission); err != nil {
+		t.Fatalf("approve the root's design: %v", err)
+	}
+	if got := issue(t, pool, root); got.Phase != phase.Planning || !got.TakenBack {
+		t.Fatalf("the root once its gate opened = %#v, want planning and marked as having run", got)
+	}
+	moved := func(seq int64, status string, waits ...string) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
+			Status: status, Title: root, Rank: "A", HandedOver: handed, Blockers: waits}
+	}
+
+	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
+	if got := issue(t, pool, root); got.Phase != phase.Done || !got.Lingers() || !got.TakenBack {
+		t.Fatalf("the root out of the workflow = %#v, want it done, lingering and still marked", got)
+	}
+	assertSlots(t, pool, nil)
+
+	seedMirror(t, pool, blocker, "in_progress")
+	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo", blocker), admission.engine)
+
+	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack || got.Lingers() {
+		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked, not lingering", got)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, nil)
+}
+
 func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	t.Parallel()
 	const slotted, waiting, child, blocker = "LEGION-208", "LEGION-ROOT", "LEGION-209", "LEGION-BLOCKER"

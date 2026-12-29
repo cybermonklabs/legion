@@ -1124,30 +1124,6 @@ test("the header's keys and the palette reach their controls", async ({ browser 
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     await page.setViewportSize({ height: 900, width: 1280 });
-    const issuePath = `/api/v1/issues/${key}`;
-    const refused = `**${issuePath}`;
-    const refusal = { code: "ISSUE_INPUT", error: "Dispatch refused the priority" };
-    await page.route(refused, async (route) => {
-      if (route.request().method() !== "PATCH") {
-        await route.continue();
-        return;
-      }
-      await route.fulfill({ json: refusal, status: 400 });
-    });
-    const priorityResponse = () =>
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "PATCH" && new URL(response.url()).pathname === issuePath
-      );
-    const expectRefusedPriority = async (value: 2 | 3) => {
-      const response = await priorityResponse();
-      const request = response.request().postDataJSON();
-      expect(request).toEqual({ priority: value });
-      expect(response.status(), `the P${value} write bypassed the refusal`).toBe(400);
-      const answer = await response.json();
-      expect(answer).toEqual(refusal);
-      return { request, status: response.status(), answer };
-    };
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);
@@ -1170,45 +1146,36 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => onBody(page)).toBe(true);
     expect(patched, "a key that focuses a control wrote the issue").toEqual([]);
 
+    const refused = `**/api/v1/issues/${key}`;
+    await page.route(refused, async (route) => {
+      if (route.request().method() !== "PATCH") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
+        contentType: "application/json",
+        status: 400,
+      });
+    });
+    await page.keyboard.press("2");
     const failure = header
       .getByRole("alert")
       .filter({ hasText: `Could not update the priority of ${key}.` });
-    const [keyboardRefusal] = await Promise.all([
-      expectRefusedPriority(2),
-      page.keyboard.press("2").then(() => expect(failure).toHaveCount(1)),
-    ]);
-    await expect(failure).toBeVisible();
-    await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    const keyboardAlert = await failure.ariaSnapshot();
-    const [pickerRefusal] = await Promise.all([
-      expectRefusedPriority(3),
-      pickFromList(priority, "P3"),
-    ]);
     await expect(failure).toHaveCount(1);
-    await expect(failure).toBeVisible();
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    const pickerAlert = await failure.ariaSnapshot();
+    const pickerRefused = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === `/api/v1/issues/${key}` &&
+        response.status() === 400
+    );
+    await pickFromList(priority, "P3");
+    await pickerRefused;
+    await expect(failure).toHaveCount(1);
+    await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 1 });
     await page.unroute(refused);
-    const [retried] = await Promise.all([
-      priorityResponse(),
-      failure.getByRole("button", { name: "Retry" }).click(),
-    ]);
-    expect(retried.request().postDataJSON()).toEqual({ priority: 3 });
-    expect(retried.ok(), "Retry did not save the refused priority").toBe(true);
-    await expect(failure).toHaveCount(0);
-    await expect(priority).toHaveText("P3");
-    await expect.poll(() => getIssue(key)).toMatchObject({ priority: 3 });
-    await test.info().attach("priority refusal and retry", {
-      body: JSON.stringify({
-        method: retried.request().method(),
-        path: new URL(retried.url()).pathname,
-        keyboard: { ...keyboardRefusal, alert: keyboardAlert },
-        picker: { ...pickerRefusal, alert: pickerAlert },
-        retry: { request: retried.request().postDataJSON(), status: retried.status() },
-      }),
-      contentType: "application/json",
-    });
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);

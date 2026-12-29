@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -33,12 +32,12 @@ func TestALostReadmissionStartIsWrittenAgainPastTheTaskOfTheRunBefore(t *testing
 	}
 	sent := len(r.prompts())
 
-	for i := range 3 {
-		applyFactPass(t, r.pool, r.key, fmt.Sprintf("lost-start-pass-%d", i), r.engine, r.admission)
+	for range 3 {
+		r.admitPass()
 	}
 	starts := roleStartRows(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if len(starts) != 1 {
-		t.Fatalf("three fact passes wrote %d architect start rows of %s, want the one start of entry 2: a task of the run "+
+		t.Fatalf("three admission passes wrote %d architect start rows of %s, want the one start of entry 2: a task of the run "+
 			"re-admission ended is no start on its way", len(starts), mainPathRoot)
 	}
 	if got := starts[0].request; got.Entry != 2 || got.Generation != 2 || got.Task == "" {

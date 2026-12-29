@@ -79,7 +79,7 @@ func TestTheArchitectSweepSendsTheOwedEntryWhileTheArchitectHoldsOnlyNews(t *tes
 			}
 			tc.hold(t, pool, token)
 
-			applyFactPass(t, pool, admission, "architect-news")
+			applySweep(t, pool, admission, "architect-news")
 
 			var sent []convergeStart
 			for _, start := range architectSweepStarts(t, pool, root) {

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +14,7 @@ import (
 )
 
 type CoreEvents interface {
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, at time.Time) error
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
 	AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string) error
 	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error
@@ -38,3 +39,7 @@ func (e *Engine) OwedStartFinished(ctx context.Context, tx pgx.Tx, start record.
 }
 
 type CoreDoor func(store record.Store, e *Engine) CoreEvents
+
+func pullRequestEventKey(kind string, pr record.PullRequest, at time.Time) string {
+	return fmt.Sprintf("pull_request:%s:%s#%d:%s:%s", kind, pr.Repo, pr.Number, pr.HeadSHA, at.UTC().Format(time.RFC3339Nano))
+}

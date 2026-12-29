@@ -93,9 +93,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(stepRunWaitsContract) {
 			owed.Wait = nil
 		}
-		if strip < entryNumber(owedWorkIdContract) {
-			owed.WorkID = ""
-		}
 		return owed, took
 	case AnswerState:
 		state, isState := body.(State)
@@ -139,16 +136,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(runningStepContract) {
 			taken = withoutRunningSteps(taken)
-		}
-		if strip < entryNumber(planRegisterAttemptsContract) {
-			taken.Plan.Attempts = nil
-		}
-		if strip < entryNumber(taskPlanRegistrationContract) {
-			taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
-			for i := range taken.Plan.Tasks {
-				task := &taken.Plan.Tasks[i]
-				task.Role, task.Agent, task.Model = "", "", ""
-			}
 		}
 		return taken, took
 	case AnswerRegister:
@@ -604,6 +591,8 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldChildrenFirst, true
 	case record.HeldCloseWaits:
 		return record.HeldAtWork, true
+	case record.HeldRootMergeRead:
+		return record.HeldTreeClosed, true
 	}
 	return "", false
 }
@@ -812,17 +801,6 @@ func withoutDeliveryRank(state State) (State, bool) {
 	moved := state.Admission.Rank != nil
 	state.Admission.Rank = nil
 	return state, moved
-}
-
-func withoutRankRevision(state State) (State, bool) {
-	rank := state.Admission.Rank
-	if rank == nil || rank.Revision == 0 {
-		return state, false
-	}
-	cleared := *rank
-	cleared.Revision = 0
-	state.Admission.Rank = &cleared
-	return state, true
 }
 
 func withLegacyRootRank(issue Issue) Issue {

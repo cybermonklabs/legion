@@ -117,7 +117,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
 	written := StandingWrite{OverMoved: LeftWorkflowForGood(before.status) != LeftWorkflowForGood(issue.Status)}
-	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq)
+	args = append(args, raiseGatewaySeq)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
@@ -190,121 +190,20 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
-// ForgetTodoMove leaves the issue's current todo with no proven move (todo_move_seq 0), which the
-// upsert's greatest() cannot do while the issue stays at todo, so its next listing reads that move
-// from the issue's Dispatch event log.
-func (s *Postgres) ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error {
-	tag, err := tx.Exec(ctx, "update issues set todo_move_seq = 0 where key = $1 and todo_move_seq <> 0", key)
-	if err != nil {
-		return fmt.Errorf("forget the move back to todo of %s: %w", key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
-// MarkStopped records which issue stopped each target that has no stop source yet. It names no
-// actor: such a stop reads as one no session made (StopActorUnnamed).
-func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
-	return s.MarkStoppedBy(ctx, tx, keys, by, StopActorUnnamed)
-}
-
-// MarkStoppedBy records which issue stopped each target that has no stop source yet, and who made
-// that stop (StopActor). A target a session's stop already holds, that a stop by anyone else reaches,
-// loses the session's name, so that session alone cannot clear it (ResumeOwnStop).
-func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
-	rows, err := tx.Query(ctx, `update issues set stopped_by = $2, stop_actor = $3, stop_seq = 0
-		where key = any($1::text[]) and stopped_by = '' returning key`, keys, by, actor)
-	if err != nil {
-		return nil, fmt.Errorf("mark %d issues stopped by %s (%q): %w", len(keys), by, actor, err)
-	}
-	changed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the issues %s's stop marked: %w", by, err)
-	}
-	noteRowsWritten(ctx, rows.CommandTag())
-	held := actor
-	if SessionStop(actor) {
-		held = StopActorDispatch
-	}
-	tag, err := tx.Exec(ctx, `update issues set stop_actor = $3
-		where key = any($1::text[]) and stopped_by <> '' and stop_actor like 'session:%' and stop_actor <> $2`, keys, actor, held)
-	if err != nil {
-		return nil, fmt.Errorf("take a session's name off the stops %s's stop reached: %w", by, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return changed, nil
-}
-
-// ResumeStopped clears the stop of the explicitly resumed issue, and with it the sequence of the
-// event that held it (HoldStopSeq).
-func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where key = $1 and stopped_by <> ''`, key)
-	if err != nil {
-		return nil, fmt.Errorf("clear the stop source of %s: %w", key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	if tag.RowsAffected() == 0 {
-		return nil, nil
-	}
-	return []string{key}, nil
-}
-
-// HoldStopSeq records seq, the sequence in key's own Dispatch event log of the stop event of by that
-// holds key, while by holds it: by's own stop event where key is by, else key's own issue.stopped
-// notice of by's stop. It never lowers the sequence it holds. A todo of key clears the hold only
-// when it is later than that event (record.Issue.TodoClearsHold).
-func (s *Postgres) HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error) {
-	if seq <= 0 {
-		return false, fmt.Errorf("record the stop of %s by %s: the event carries no sequence of %s's own log", key, by, key)
-	}
-	tag, err := tx.Exec(ctx, `update issues set stop_seq = $3 where key = $1 and stopped_by = $2 and stop_seq < $3`, key, by, seq)
-	if err != nil {
-		return false, fmt.Errorf("record the stop of %s by %s at its own %d: %w", key, by, seq, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return tag.RowsAffected() != 0, nil
-}
-
-// ResumeOwnStop clears the stop of key only when key's own stop holds it and actor made that stop:
-// a session resumes only the child it stopped itself, never a stop that reached the child from above
-// it or that a person, the controller or Dispatch's read made (R35, R36).
-func (s *Postgres) ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string) ([]string, error) {
-	if !SessionStop(actor) {
-		return nil, nil
-	}
-	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_actor = ''
-		where key = $1 and stopped_by = $1 and stop_actor = $2`, key, actor)
-	if err != nil {
-		return nil, fmt.Errorf("clear %s's own stop of %s: %w", actor, key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	if tag.RowsAffected() == 0 {
-		return nil, nil
-	}
-	return []string{key}, nil
-}
-
-// IssueStop reads which issue's stop holds key and who made that stop; both are empty when no stop
-// holds it.
-func (s *Postgres) IssueStop(ctx context.Context, tx pgx.Tx, key string) (by, actor string, err error) {
-	err = tx.QueryRow(ctx, `select stopped_by, stop_actor from issues where key = $1`, key).Scan(&by, &actor)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", nil
-	}
-	if err != nil {
-		return "", "", fmt.Errorf("read the stop of %s: %w", key, err)
-	}
-	if by == "" {
-		actor = ""
-	}
-	return by, actor, nil
-}
-
 func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
 		on conflict (issue) do update set held_at = excluded.held_at`, key, at); err != nil {
 		return fmt.Errorf("mark the hold of %s begun at %s: %w", key, at, err)
 	}
+	return nil
+}
+
+func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error {
+	tag, err := tx.Exec(ctx, "update issues set tree_stalled_told_at = $2 where key = $1", root, at)
+	if err != nil {
+		return fmt.Errorf("mark the tree of %s told stalled at %s: %w", root, at, err)
+	}
+	noteRowsWritten(ctx, tag)
 	return nil
 }
 

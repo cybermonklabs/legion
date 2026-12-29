@@ -10,8 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const reviewReadApp = "legion-reviewer[bot]"
@@ -23,6 +29,25 @@ func listedReview(id int64, login, state, commit, submitted string) string {
 	}
 	return fmt.Sprintf(`{"id":%d,"user":{"login":%q},"body":%q,"state":%q,"commit_id":%q%s}`, id, login, fmt.Sprintf("review %d", id), state, commit, when)
 }
+
+const captureHead = "1b9f4c2d8e7a6053f41c2b9d8e7a60534f1c2b9d"
+
+func captureHeadAt(t *testing.T, pool *store.Pool, head string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "update pull_requests set head_sha = $1, checked_head = $1 where issue = 'CAPTURE-1'", head); err != nil {
+		t.Fatalf("move CAPTURE-1's head to %s: %v", head, err)
+	}
+}
+
+func reviewReadRuntime(pool *store.Pool, api string) *workflowRuntime {
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger(), workflowtest.Core)
+	return &workflowRuntime{
+		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"}, engine: engine, handlers: []intake.Handler{engine},
+		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: quietLogger(), githubAPI: api, reviewAppLogin: reviewReadApp, repositories: servedAcme(),
+	}
+}
+
+const captureReviewClaim claim.Token = "legion-capture-capture-1-reviewer"
 
 func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session string) {
 	t.Helper()
@@ -45,6 +70,35 @@ func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session
 		string(token), project, issue, session, sessionFile); err != nil {
 		t.Fatalf("seed the reviewer's claim session: %v", err)
 	}
+}
+
+func completedReviewer(handoff string) record.PhaseRow {
+	return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, HandoffRecord: handoff, HandoffVersion: 1,
+		Summary: "reviewed", CompletedAt: time.Date(2026, 10, 8, 22, 16, 6, 0, time.UTC)}
+}
+
+func reviewerDecision(t *testing.T, pool *store.Pool) string {
+	t.Helper()
+	var state string
+	if err := pool.QueryRow(context.Background(),
+		`select coalesce((select decision->>'state' from phases where issue = 'CAPTURE-1' and role = 'reviewer'), '')`).Scan(&state); err != nil {
+		t.Fatalf("read CAPTURE-1's review decision: %v", err)
+	}
+	return state
+}
+
+func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
+	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
+}
+
+func (d *daemon) submitReview(req api.ReviewSubmitRequest) api.ReviewSubmitResponse {
+	d.t.Helper()
+	status, answer := d.request(http.MethodPost, "/legion/v1/reviews/submit", req, false)
+	var submitted api.ReviewSubmitResponse
+	if status != http.StatusOK || json.Unmarshal(answer, &submitted) != nil || submitted.ReviewID == 0 {
+		d.t.Fatalf("submit_review %s = %d %s, want 200 with GitHub's review id", req.Event, status, answer)
+	}
+	return submitted
 }
 
 type githubReviews struct {
@@ -105,8 +159,3 @@ func (g *githubReviews) serve(w http.ResponseWriter, r *http.Request) bool {
 	_ = json.NewEncoder(w).Encode(answer)
 	return true
 }
-
-const (
-	reviewAppLogin   = "legion-review[bot]"
-	implementerLogin = "legion-implementer[bot]"
-)

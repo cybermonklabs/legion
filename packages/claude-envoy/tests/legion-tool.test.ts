@@ -4,10 +4,8 @@ import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
-import { bearerCredential } from "@legion/envoy-client/bearer"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import { type HandoffRecordFields, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
@@ -26,6 +24,8 @@ async function daemonFixture(name: string): Promise<unknown> {
 }
 
 const DEFECT_RECORDED = { defect: "41", state: "recorded", nextChange: 4 }
+
+const REVIEW_POSTED = { reviewId: 3021984, head: "b".repeat(40) }
 
 interface Request {
   readonly method: string
@@ -48,6 +48,7 @@ async function daemon(
     "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
+    "/legion/v1/reviews/submit": REVIEW_POSTED,
   }
   const requests: Request[] = []
   const stub = (async (input, init) => {
@@ -107,6 +108,10 @@ const paneEnv = {
 
 const noBranchHead = async (): Promise<never> => {
   throw new Error("no branch-head lookup expected")
+}
+
+const noReport = async (): Promise<never> => {
+  throw new Error("no handoff report lookup expected")
 }
 
 const grantRequest = {
@@ -358,144 +363,40 @@ test("handoff_complete sends the report it is given and the commit the pane find
   ])
 })
 
-test("Claude sends a bound review using the head in the report, not the review clone or daemon", async () => {
+test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
   const { client, requests } = await daemon()
-  const run = "00000000-0000-4000-8000-000000000001"
-  const binding = "00000000-0000-4000-8000-000000000002"
-  const report = JSON.stringify({ head: "a".repeat(40) })
-  const env = {
-    ...paneEnv,
-    LEGION_WORKSPACE: "/legion/reviews/acme/widgets/legion-208",
-    DISPATCH_STATE_DIR: scratch(),
-  }
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000003",
-    issue: "LEGION-208",
-    run,
-    launch: 2,
-    session: "ses_reviewer",
-    summary: "Reviewed.",
-    body: report,
-    status: "applied",
-  }
-  const sent: Request[] = []
-  const fetchReport = (async (input, init) => {
-    sent.push({
-      method: init?.method ?? "",
-      path: new URL(input.toString()).pathname,
-      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
-    })
-    return Response.json(receipt)
-  }) as typeof fetch
+  const reviewer = { ...implementer, role: "reviewer" as const }
+  const comments = [{ path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." }]
   const answer = await executeLegionTool(
     {
       daemon: client,
-      claim: () => ({ ...implementer, role: "reviewer", sessionID: "ses_reviewer" }),
-      env,
-      handoffReport: paneHandoffReport(env),
+      claim: () => reviewer,
+      env: paneEnv,
+      handoffReport: noReport,
       branchHead: noBranchHead,
-      dispatch: async () =>
-        new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
     },
     {
-      op: "handoff_complete",
-      summary: "Reviewed.",
-      report,
-      task_report: {
-        run,
-        launch: 2,
-        binding_id: binding,
-        report_write_route: "reports",
-        phase: "reviewing",
-        branch: "legion/LEGION-208.part",
-      },
+      op: "submit_review",
+      event: "request_changes",
+      body: "The test misses the empty case.",
+      comments,
+      pull_request: { repo: "acme/widgets", number: 1247 },
+      head: "a".repeat(40),
     },
   )
-  expect(answer).toEqual(receipt)
-  expect(sent).toEqual([
-    {
-      method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${run}/reports`,
-      body: {
-        launch: 2,
-        binding_id: binding,
-        summary: "Reviewed.",
-        commit: "a".repeat(40),
-        body: report,
-      },
-    },
+  expect(answer).toEqual(REVIEW_POSTED)
+  expect(requests.map(({ path }) => path)).toEqual([
+    "/legion/v1/grants",
+    "/legion/v1/reviews/submit",
   ])
-  expect(requests).toEqual([])
-})
-
-test("Claude completes a bound retro through Dispatch with its optional plan rating", async () => {
-  const { client, requests } = await daemon()
-  const run = "00000000-0000-4000-8000-000000000011"
-  const binding = "00000000-0000-4000-8000-000000000012"
-  const claim = { ...implementer, role: "retro", sessionID: "ses_retro" }
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000013",
-    issue: claim.issue,
-    run,
-    launch: 2,
-    session: claim.sessionID,
-    summary: "Reviewed the plan.",
-    body: "",
-    status: "accepted",
-  }
-  const sent: Request[] = []
-  const fetchReport = (async (input, init) => {
-    const body = JSON.parse(String(init?.body))
-    sent.push({
-      method: init?.method ?? "",
-      path: new URL(input.toString()).pathname,
-      body,
-    })
-    return Response.json({
-      ...receipt,
-      launch: body.launch,
-      rating: body.rating,
-      rating_reason: body.rating_reason,
-    })
-  }) as typeof fetch
-  const adapter = {
-    daemon: client,
-    claim: () => claim,
-    env: { ...paneEnv, DISPATCH_STATE_DIR: scratch() },
-    handoffReport: async (): Promise<never> => {
-      throw new Error("no handoff report expected")
-    },
-    branchHead: noBranchHead,
-    dispatch: async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
-  }
-  const input = {
-    op: "handoff_complete",
-    summary: receipt.summary,
-    task_report: { run, launch: 2, binding_id: binding, phase: "step", report_write_route: "reports" },
-  }
-  const reason = "The plan matched the work."
-  await expect(
-    executeLegionTool(adapter, { ...input, plan_rating: 5, plan_reason: reason }),
-  ).resolves.toEqual({ ...receipt, rating: 5, rating_reason: reason })
-  await expect(
-    executeLegionTool(adapter, { ...input, task_report: { ...input.task_report, launch: 3 } }),
-  ).resolves.toEqual({ ...receipt, launch: 3 })
-  expect(sent).toEqual([
-    {
-      method: "PUT",
-      path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
-      body: {
-        launch: 2, binding_id: binding, summary: receipt.summary, rating: 5, rating_reason: reason,
-      },
-    },
-    {
-      method: "PUT",
-      path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
-      body: { launch: 3, binding_id: binding, summary: receipt.summary },
-    },
-  ])
-  expect(requests).toEqual([])
+  expect(requests.at(-1)?.body).toEqual({
+    grantId: "grant-for-one-command",
+    event: "request_changes",
+    head: "a".repeat(40),
+    body: "The test misses the empty case.",
+    comments,
+    pullRequest: { repo: "acme/widgets", number: 1247 },
+  })
 })
 
 test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {

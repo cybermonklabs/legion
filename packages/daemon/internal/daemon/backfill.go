@@ -207,10 +207,17 @@ func (r backfillRecords) NameIssueRepository(ctx context.Context, tx pgx.Tx, key
 }
 
 func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) error {
-	if _, err := ghrepo.Parse("GitHub's spelling of the repository the backfill wrote on a record", spelled); err != nil {
+	repo, err := ghrepo.Parse("GitHub's spelling of the repository the backfill wrote on a record", spelled)
+	if err != nil {
 		return err
 	}
-	pg.OnCommit(ctx, func() { w.wakeLive() })
+	pg.OnCommit(ctx, func() {
+		w.hearOrPend(ctx, repo)
+		if partner, paired := w.repositories.renames.Partner(repo.String()); paired {
+			w.hearOrPend(ctx, partner)
+		}
+		w.wakeLive()
+	})
 	return nil
 }
 

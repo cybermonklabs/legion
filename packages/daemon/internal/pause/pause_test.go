@@ -63,7 +63,6 @@ type pausedCall struct {
 
 type resumedCall struct {
 	ended   store.Pause
-	owed    []store.PauseLaunch
 	flagged bool
 	logged  bool
 }
@@ -92,11 +91,11 @@ func (f *fakeEffects) Paused(_ context.Context, pause store.Pause, asked []store
 	}
 }
 
-func (f *fakeEffects) Resumed(_ context.Context, ended store.Pause, owed []store.PauseLaunch) {
+func (f *fakeEffects) Resumed(_ context.Context, ended store.Pause) {
 	_, flagged := f.svc.Paused()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.resumed = append(f.resumed, resumedCall{ended: ended, owed: owed, flagged: flagged,
+	f.resumed = append(f.resumed, resumedCall{ended: ended, flagged: flagged,
 		logged: strings.Contains(f.log.String(), "pause: the project is resumed")})
 }
 

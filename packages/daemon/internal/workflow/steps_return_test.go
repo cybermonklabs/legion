@@ -514,7 +514,7 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	var recorded string
-	if err := pool.QueryRow(t.Context(), `select handoff_record from retained_phases where issue = $1 and role = 'tester' and step_task = 'a' and step_place = 2`,
+	if err := pool.QueryRow(t.Context(), `select handoff_record from phases where issue = $1 and role = 'tester' and step_task = 'a' and step_place = 2`,
 		root.Key).Scan(&recorded); err != nil || recorded != "test-1" {
 		t.Fatalf("the tester's row of step 2 records %q (%v), want its late fail recorded, naming test-1", recorded, err)
 	}

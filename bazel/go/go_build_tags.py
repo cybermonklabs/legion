@@ -10,15 +10,12 @@ the module's own files, one per line, each as the whole go flag that selects it:
 and `-tags=` for the set with no tag. No line is ever empty, since a shell's command
 substitution drops trailing empty lines and with them a last set with no tag:
 
-    (
-        cd packages/envoy || exit
-        flags=$(python3 ../../bazel/go/go_build_tags.py . darwin arm64) || exit
-        rc=0
-        while IFS= read -r flag; do
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./... || rc=1
-        done <<< "$flags"
-        [ "$rc" -eq 0 ]
-    )
+    cd packages/envoy && flags=$(python3 ../../bazel/go/go_build_tags.py . darwin arm64)
+    tool=$(go env GOTOOLDIR)/vet rc=0
+    while IFS= read -r flag; do
+      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../bazel/go/go-vet-tool.sh "$flag" ./... || rc=1
+    done <<< "$flags"
+    [ "$rc" -eq 0 ]
 
 The first set is every tag a build constraint of the module names, less each tag the module
 names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for
@@ -31,11 +28,11 @@ the fewer sets there are, the fewer times a change's importers compile. Whether 
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
 toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). For each vet with derived tags,
-bazel/go/vet.bzl adds a `<name>_tag_sets` test. It uses bazel/go/vet-tag-sets.sh to run this
-script with `--covers`, which checks the sets bazel/go/vet_tags_repository.bzl derives from the
-packages' declared tags and the files' build constraints against the files `go list -find`
-selects. go_name_lists.py imports compiled_files, compiled, go and decode_stream.
+(constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
+prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), its
+go_code_rules_vet target (//packages/envoy:code_rules_vet, for linux).
+The Darwin targets run cmd/vet, and the code-rule vet runs cmd/code-rules through go-vet-tool.sh.
 """
 
 import itertools

@@ -37,7 +37,6 @@ import {
 import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
-import { useCardReturn } from "./useCardReturn";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import type {
@@ -240,17 +239,10 @@ export function MarginSheet({
       marginDrawer?.closedByReader() === true ||
       model.readerNavigated()
   );
-  const threadCard = useCardReturn({
-    listShown: drawer ? drawerOpen : sheet.expanded,
-    margin: marginRef,
-    openThread: phoneThread?.key,
-    tab: tab.value,
-    withoutCard: () => (sheet.closedByReader("thread") ? commentsTab.current : null),
-  });
   const threadDialog = useDialog<HTMLElement>({
     onClose: sheet.closeThread,
     open: threadOpen,
-    restoreFocusTo: () => (restoreThread() === null ? null : threadCard.target()),
+    restoreFocusTo: restoreThread,
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
@@ -504,10 +496,7 @@ export function MarginSheet({
               onRetryComments={actions.onRetryComments}
               onSelectCard={onSelectCard}
               onToggleResolved={actions.onToggleResolved}
-              onToggleThread={(key) => {
-                threadCard.pressed(key);
-                actions.onToggleThread(key);
-              }}
+              onToggleThread={actions.onToggleThread}
               pendingActionIds={pendingActionIds}
               resolvedThreads={resolvedThreads}
               foldedAskCount={foldedAskCount}

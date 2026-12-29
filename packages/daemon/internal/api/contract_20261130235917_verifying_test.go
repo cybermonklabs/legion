@@ -98,7 +98,7 @@ func TestAnOlderContractSeesMergingAndNoCloseWait(t *testing.T) {
 			stated: entryNumber(verifyingContract) - 1, phase: phase.Merging},
 		{name: "a caller stating the contract", remote: operator, claims: podClaims(ServingFloor),
 			stated: entryNumber(verifyingContract), phase: phase.Verifying, wait: true},
-		{name: "a caller stating no contract", remote: operator, claims: podClaims(ServingFloor), phase: phase.Verifying},
+		{name: "a caller in no pod stating nothing", remote: operator, claims: podClaims(ServingFloor), phase: phase.Verifying, wait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := stateServer(t, state, tc.claims)

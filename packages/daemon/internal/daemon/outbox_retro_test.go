@@ -147,7 +147,7 @@ func (r *retroOutboxRig) openRetroOnEntry(issue record.Issue, agent claim.Token,
 		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, agent, entry)
+		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, started.Add(workflow.RetroAfterCloseBound), agent, entry)
 	}); err != nil {
 		r.t.Fatalf("open the retro after the close of %s: %v", issue.Key, err)
 	}
@@ -560,6 +560,52 @@ func TestARetroStartReachesTheImplementerWhileTheIssueVerifies(t *testing.T) {
 	_, continueLine, _ := strings.Cut(retroTaskLine(verifying), "\n")
 	if prompts := r.promptsOf(token); len(prompts) != 1 || prompts[0].DeliveryID != "outbox:86" || !strings.Contains(prompts[0].Message, continueLine) {
 		t.Fatalf("the implementer's process was sent %+v, want the retro's task of row 86 once", prompts)
+	}
+}
+
+func TestARetroBoundRowEndsTheRetroAfterItsClose(t *testing.T) {
+	t.Parallel()
+	t.Run("the retro is open", func(t *testing.T) {
+		closed := retroClosedChild()
+		r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+		run := r.openRetroAfterClose(closed, mustClaimToken(t, closed.Key, claim.RoleImplementer))
+		bound := mustOutboxRow(t, closed.Key, record.RetroBound{Generation: run}, time.Now())
+		bound.ID = 75
+		for range 2 {
+			if err := r.runner.execute(r.ctx, bound); err != nil {
+				t.Fatalf("the retro_bound row = %v", err)
+			}
+		}
+		want := intake.RetroBoundEnded{Issue: closed.Key, Generation: run}
+		if got := r.facts.facts(); len(got) != 1 || got[0] != want {
+			t.Fatalf("facts applied = %+v, want %+v once: the row run again is the same event", got, want)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		bound func(r *retroOutboxRig, issue record.Issue, run uint64) record.RetroBound
+	}{
+		{name: "the retro its report ended", bound: func(r *retroOutboxRig, issue record.Issue, run uint64) record.RetroBound {
+			r.endRetroAfterClose(issue, run, record.RetroOutcomePassed, record.RetroEndReport)
+			return record.RetroBound{Generation: run}
+		}},
+		{name: "a row of a run the later run replaced", bound: func(_ *retroOutboxRig, _ record.Issue, run uint64) record.RetroBound {
+			return record.RetroBound{Generation: run - 1}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closed := retroClosedChild()
+			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+			run := r.openRetroAfterClose(closed, mustClaimToken(t, closed.Key, claim.RoleImplementer))
+			row := mustOutboxRow(t, closed.Key, tc.bound(r, closed, run), time.Now())
+			row.ID = 76
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatalf("the retro_bound row = %v, want it finished without acting", err)
+			}
+			if got := r.facts.facts(); len(got) != 0 {
+				t.Fatalf("facts applied = %+v, want none", got)
+			}
+		})
 	}
 }
 
@@ -1331,7 +1377,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			if status, body := r.completionRoute()(machine, retroReport()); status != http.StatusOK {
 				t.Fatalf("the retro's report = %d %s, want 200", status, body)
 			}
-			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run, Task: "default",
+			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
 				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
 			if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)

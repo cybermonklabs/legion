@@ -49,7 +49,6 @@ import {
   removeDocumentRow,
   rowName,
   rowsNotStored,
-  rowsOnALostHistory,
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
@@ -621,24 +620,44 @@ test("safe delete: rows: a row below the delete count is kept and never sent", a
   }
 });
 
+function rowOnALostHistory(id: string, text: string): StoredEditRow {
+  const doc = new Y.Doc();
+  doc.clientID = 4_000_000_011;
+  const paragraph = new Y.XmlElement("paragraph");
+  doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
+  const line = new Y.XmlText();
+  paragraph.insert(0, [line]);
+  line.insert(0, "A history no store holds. ");
+  const lost = Y.encodeStateVector(doc);
+  line.insert(line.length, text);
+  return {
+    artifactId: keptKey(id),
+    at: Date.now(),
+    clientId: doc.clientID,
+    login: "alice",
+    seq: 1,
+    update: [...Y.encodeStateAsUpdate(doc, lost)],
+  };
+}
+
 // SLOW(>=2s): a tab's writable admission restores a row that parks, and the store is watched.
 test("safe delete: rows: a row that parks is kept and never sent", async ({ browser }) => {
   test.setTimeout(120_000);
   const document = await savedEditDocument("Rows parked notes");
   const typed = "Typed on a lost history.";
-  const rows = rowsOnALostHistory(document.id, [typed]);
+  const row = rowOnALostHistory(document.id, typed);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto("/favicon.svg");
-    await seedRows(page, rows);
+    await seedRows(page, [row]);
     await openWritable(page, document);
     await expect
-      .poll(() => unparked(page, document.id, rows), {
+      .poll(() => unparked(page, document.id, [row]), {
         message: "the admission parked the row, and it is still stored",
       })
       .toEqual({ missing: [], notParked: [] });
-    await rowsStay(page, document.id, rows, "the row stays");
+    await rowsStay(page, document.id, [row], "the row stays");
     await neverStored(document.id, typed, "a row that parks is never sent");
   } finally {
     await alice.close();

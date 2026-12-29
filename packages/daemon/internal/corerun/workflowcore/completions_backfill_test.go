@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func backfill(t *testing.T, r *rig) {
@@ -30,9 +29,10 @@ func backfill(t *testing.T, r *rig) {
 	if at < 0 {
 		t.Fatalf("no embedded migration has the version %d", migrations.PhaseCompletedAtBackfill)
 	}
-	if _, err := r.pool.Exec(t.Context(), testpg.WithEarlierTaskStorage(t, all[at].SQL)); err != nil {
-		t.Fatal(err)
-	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, all[at].SQL)
+		return err
+	})
 }
 
 func TestTheBackfillCompletesEachRowThatHoldsACompletion(t *testing.T) {
@@ -64,11 +64,11 @@ func TestTheBackfillCompletesEachRowThatHoldsACompletion(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select moved_at from issues where key = $1`, issueKey).Scan(&movedAt); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `select completed_at from retained_phases where issue = $1 and role = 'implementer' and step_task = 'default'
+		if err := tx.QueryRow(ctx, `select completed_at from phases where issue = $1 and role = 'implementer' and step_task = 'default'
 			and step_place = 2`, issueKey).Scan(&implemented); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `select completed_at from retained_phases where issue = $1 and role = 'tester' and step_task = 'default'
+		return tx.QueryRow(ctx, `select completed_at from phases where issue = $1 and role = 'tester' and step_task = 'default'
 			and step_place = 3`, issueKey).Scan(&tested)
 	})
 	if want := roundedUp(movedAt); !implemented.Equal(want) {
@@ -139,7 +139,7 @@ func TestTheBackfillsWayBackFindsARowTheCoreWroteAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(t.Context(), testpg.WithEarlierTaskStorage(t, block)); err != nil {
+	if _, err := r.pool.Exec(t.Context(), block); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
 	back := map[string]time.Time{"implementer/implemented, written again": {}, "tester/tested, written again": {}}
@@ -176,7 +176,7 @@ func TestTheBackfillKeepsTheReportAMoveCarries(t *testing.T) {
 					HandoffRecord: "rec-impl", HandoffVersion: 1, HandoffSession: "ses-implementer"}); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `update retained_phases set entry_raised_at = $2 where issue = $1 and role = 'implementer'
+				if _, err := tx.Exec(ctx, `update phases set entry_raised_at = $2 where issue = $1 and role = 'implementer'
 					and step_task = 'default' and step_place = 2`, issueKey, tc.raised); err != nil {
 					return err
 				}
@@ -187,7 +187,7 @@ func TestTheBackfillKeepsTheReportAMoveCarries(t *testing.T) {
 			backfill(t, r)
 			var completed time.Time
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				return tx.QueryRow(ctx, `select completed_at from retained_phases where issue = $1 and role = 'implementer' and step_task = 'default'
+				return tx.QueryRow(ctx, `select completed_at from phases where issue = $1 and role = 'implementer' and step_task = 'default'
 					and step_place = 2`, issueKey).Scan(&completed)
 			})
 			if !completed.Equal(tc.completed) {

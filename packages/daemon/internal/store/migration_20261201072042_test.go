@@ -84,7 +84,6 @@ func TestThePlanKeyNamesWayBackDropsTheTableAndTheRollForwardFillsItAgain(t *tes
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	restorePositionalStorage(t, store)
 	seedPlanSteps(t, store, "LEGION-208", 1, [2]string{"implementer", "k"}, [2]string{"tester", "k"}, [2]string{"acceptance", "owner"})
 	nameKeyedSteps(t, store)
 	if _, err := store.Pool().Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation)

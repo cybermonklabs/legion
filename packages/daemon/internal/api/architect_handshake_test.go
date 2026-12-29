@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	entryQueuedField    = "entryQueuedAt"
-	entryConfirmedField = "entryConfirmedAt"
+	entryQueuedField     = "entryQueuedAt"
+	entryConfirmedField  = "entryConfirmedAt"
+	architectStallsField = "architectStalls"
 )
 
 func architectHandshakeState(queued, confirmed time.Time) State {

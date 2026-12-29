@@ -104,8 +104,7 @@ Missing or invalid validity reports the broker unavailable. Zero is expired, wit
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
-The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
-It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
+The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after its decision began.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
@@ -131,7 +130,7 @@ A revocation that the broker commits stops the shared verifier, a batch renewer 
 The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
 So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
 An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
-A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the hub asked for its admission.
+A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the decision that admitted it.
 `TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
 `packages/envoy/internal/ciphertoken/revocation.qnt` states the bound as a Quint model, checked by bounded simulation and not by exhaustive verification.
 Its traces are replayed against the actual verifier, and a mutant that counts from the answer's arrival breaks the bound.
@@ -1394,14 +1393,14 @@ names what is carried:
   `channel` is an id starting with `C`;
 - a `GET` on `files.slack.com`, a file's download.
 
-Before a post that carries the grant's placeholder goes, the proxy checks its channel by Slack's
-`conversations.info`, asked with the grant's real token, and refuses the post when Slack
-calls the conversation a direct message or a group direct message (`is_im` or `is_mpim`), or when
-its answer cannot be read: Slack says only those fields, and not an id's prefix, tell a group direct
-message from a channel, and a group direct message may have a `C` id. An answer that named a channel
-serves that token's posts to that channel for ten minutes. A grant a `project-channels` limit holds
-is asked about too, so a group direct message an owner listed by its `C` id posts nothing, and that
-limit still applies beside this rule.
+Before such a post goes, the proxy asks Slack's `conversations.info` about its channel with the
+grant's real token, and refuses the post when Slack calls the conversation a direct message or a
+group direct message (`is_im` or `is_mpim`), or when its answer cannot be read: Slack says only
+those fields, and not an id's prefix, tell a group direct message from a channel, and a group
+direct message may have a `C` id. An answer that named a channel serves that token's posts to that
+channel for ten minutes. A grant a `project-channels` limit holds is asked about too, so a group
+direct message an owner listed by its `C` id posts nothing, and that limit still applies beside
+this rule.
 
 A request of a private project is the project's own: one for a secret of the project, one from a
 credential that names the project (the list above), or one whose reason names one of the

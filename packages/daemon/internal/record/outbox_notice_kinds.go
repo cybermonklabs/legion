@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 type NoticeKind string
@@ -46,6 +47,7 @@ const (
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"
+	TreeStalledNotice         NoticeKind = "tree-stalled"
 	ArchitectStalledNotice    NoticeKind = "architect-stalled"
 	PodWaitHeldNotice         NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice     NoticeKind = "memory-guard-kill"
@@ -61,7 +63,41 @@ const (
 
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
+type ArchitectStallArm string
+
+const (
+	ArchitectTookNothing      ArchitectStallArm = "took-nothing"
+	ArchitectClaimUnreachable ArchitectStallArm = "claim-unreachable"
+	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
+)
+
+func (a ArchitectStallArm) Words() string {
+	switch a {
+	case ArchitectTookNothing:
+		return "the architect took nothing"
+	case ArchitectClaimUnreachable:
+		return "the architect's claim cannot be reached"
+	case ArchitectSlowBeforeGate:
+		return "the root is slow before its gate"
+	}
+	return string(a)
+}
+
+type ArchitectStall struct {
+	Issue      string
+	Tree       string
+	Generation uint64
+	Arm        ArchitectStallArm
+	At         time.Time
+}
+
 const AgentDecisionNotice NoticeKind = "agent-decision"
+
+func NoticePerClaim(kind NoticeKind) bool {
+	return kind == TreeStalledNotice
+}
+
+const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 const OwnerStepNotice NoticeKind = "owner-step"
 
@@ -72,6 +108,10 @@ const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
+
+const WorkspaceKeptNotice NoticeKind = "workspace-kept"
+
+const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)

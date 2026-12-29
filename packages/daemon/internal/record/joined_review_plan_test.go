@@ -43,7 +43,7 @@ func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 			steps[2].Role, steps[2].Type, steps[2].Agent = "checker", plan.TypeTesting, "checker"
 		})
 	})
-	if _, err := st.Pool().Exec(ctx, "analyze issues, issue_plans, plan_tasks, retained_task_roles"); err != nil {
+	if _, err := st.Pool().Exec(ctx, "analyze issues, issue_plans, plan_tasks, plan_steps"); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 }
@@ -62,7 +62,7 @@ func TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin(t *testing.T) {
 	}
 	analyzed := pgplan.OnePlan(t, raw)
 	var taskLoops float64
-	for _, relation := range []string{"plan_tasks", "retained_task_roles"} {
+	for _, relation := range []string{"plan_tasks", "plan_steps"} {
 		scans := pgplan.Scans(t, analyzed, relation)
 		if len(scans) == 0 {
 			t.Fatalf("the column's plan holds no scan of %s, so it says nothing of how often the read runs:\n%s",

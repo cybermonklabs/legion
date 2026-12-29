@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -74,7 +75,7 @@ func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, agent, 0)
+		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
 	})
 	if run := r.runRetroOf(key); run == nil || !run.RetroBesideMerge || !run.Open() || run.Agent != agent {
 		r.t.Fatalf("the run of %s = %+v, want its retro open beside the merge by %s: the case's own premise", key, run, agent)
@@ -270,6 +271,27 @@ func retroBesideTheMergeTurn(t *testing.T) (*newsPathRig, workerTurn) {
 	return r, turn
 }
 
+func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
+	t.Helper()
+	r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Merging)
+	applyFact(t, r.pool, "github", "merged-"+pathChild, intake.PullRequestMerged{Repo: "acme/widgets", Number: 801,
+		MergeSHA: "merge-801", HeadSHA: pathHead(pathChild), Base: "main", MergedAt: time.Now().UTC()}, r.engine, r.admission)
+	if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Verifying {
+		t.Fatalf("%s stands in %s after its merge, want verifying", pathChild, issue.Phase)
+	}
+	applyFact(t, r.pool, "outbox", "read-"+pathChild, intake.CloseChecksRead{Issue: pathChild, Generation: 1, ReadAt: time.Now().Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: pathChild}}}, r.engine, r.admission)
+	check := readProductionCheck(t, r.pool, r.records, pathChild)
+	if !check.Open() || check.Looks != 1 || !check.LookOpen || check.Role != claim.RoleTester {
+		t.Fatalf("the production check of %s = %+v, want look 1 open for the tester", pathChild, check)
+	}
+	tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
+	if tester.task.CheckLook.Look != 1 || !record.LookHolds(readIssue(t, r.pool, pathChild), &check, claim.RoleTester, tester.task.CheckLook, tester.task.LookID) {
+		t.Fatalf("the tester's task = %+v against check %+v, want a task whose look 1 and look id hold: the case's own premise", tester.task, check)
+	}
+	return r, tester
+}
+
 func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
 	r.t.Helper()
 	if err := turn.machine.Handle(r.ctx, supervise.RequestDeliver{Claim: turn.token, Task: "an operator's task"}); err != nil {
@@ -282,24 +304,6 @@ func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
 			turn.token, held.State, held.Pending)
 	}
 	return held
-}
-
-func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
-	t.Helper()
-	r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Verifying)
-	issue := readIssue(t, r.pool, pathChild)
-	check := openCheck(*issue, "merge-801")
-	check.Role = claim.RoleTester
-	check.Generation, check.OpenedGeneration = issue.Generation, issue.Generation
-	putProductionCheck(t, r.pool, r.records, check)
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, pathChild, record.SuperviseRequest{Op: "start", Tree: pathRoot,
-		Role: check.Role, Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
-		LookID: check.LookID, Task: "Report the production check."}, time.Now()))
-	tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
-	if tester.task.CheckLook.Look != 1 || !record.LookHolds(issue, &check, claim.RoleTester, tester.task.CheckLook, tester.task.LookID) {
-		t.Fatalf("the tester's task = %+v against check %+v, want a task whose look 1 and look ID hold", tester.task, check)
-	}
-	return r, tester
 }
 
 func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
@@ -343,14 +347,14 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		turn := r.implementingTurn(pathChild)
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, "backlog", "park-"+pathChild)
-		var ended bool
+		var suspended bool
 		for _, row := range r.seenSince(mark.row, addressedTo(pathChild, claim.RoleImplementer, turn.token)) {
 			if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "end_session" {
-				ended = true
+				suspended = true
 			}
 		}
-		if !ended {
-			t.Fatalf("the rows addressed to the implementer since the park = %+v, want its session to end: a park of a run with no open retro keeps no claim",
+		if !suspended {
+			t.Fatalf("the rows addressed to the implementer since the park = %+v, want its suspend: a park of a run with no open retro keeps no claim",
 				r.seenSince(mark.row, addressedTo(pathChild, claim.RoleImplementer, turn.token)))
 		}
 		r.toldNothing(mark, turn.token, "the park kept no claim")
@@ -387,6 +391,34 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
 		r.toldNothing(mark, turn.token, "its turn is still the retro's own, with a task queued behind it")
+	})
+
+	t.Run("3 a person's done of a merged child tells the checking role's worker in its phase turn once", func(t *testing.T) {
+		t.Parallel()
+		r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Implementing)
+		r.markRunStarted(pathChild)
+		r.complete(pathChild)
+		if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Testing {
+			t.Fatalf("%s stands in %s after its implementer's completion, want testing", pathChild, issue.Phase)
+		}
+		tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
+		if tester.task.Phase != phase.Testing {
+			t.Fatalf("the tester's task = %+v, want its testing task", tester.task)
+		}
+		applyFact(t, r.pool, "github", "merged-"+pathChild, intake.PullRequestMerged{Repo: "acme/widgets", Number: 801,
+			MergeSHA: "merge-801", HeadSHA: pathHead(pathChild), Base: "main", MergedAt: time.Now().UTC()}, r.engine, r.admission)
+		var pr *record.PullRequest
+		r.inTx(func(tx pgx.Tx) error {
+			var err error
+			pr, err = r.records.MergePullRequestRow(r.ctx, tx, pathChild)
+			return err
+		})
+		if pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-801" {
+			t.Fatalf("the pull request of %s after its merge = %+v, want it merged at merge-801", pathChild, pr)
+		}
+		mark := r.markFor(tester.token)
+		_, moved := r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
+		r.toldTurnStops(mark, tester.token, pathChild, record.DoneStatus, moved, false)
 	})
 
 	t.Run("4 a done while the issue's retro runs in its agent's turn tells that turn nothing", func(t *testing.T) {

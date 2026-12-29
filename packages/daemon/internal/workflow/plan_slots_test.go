@@ -114,7 +114,7 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 					givenTask(t, "Build and accept.", "implementer", "reviewer", "acceptance:owner"))
 			}
 			mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1), give(1)))
-			if _, err := pool.Exec(t.Context(), `update retained_roles set agent = ''
+			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = ''
 				where issue = $1 and generation = $2 and task = 'a' and position = 1`, root.Key, int64(root.Generation)); err != nil {
 				t.Fatalf("leave the legacy implementer with no stored name: %v", err)
 			}

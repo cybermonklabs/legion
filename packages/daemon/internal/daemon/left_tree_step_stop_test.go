@@ -83,7 +83,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	stepRun := func() string {
 		t.Helper()
 		var run string
-		if err := pool.QueryRow(ctx, `select run from retained_runs where issue = $1 and task = 'a' and kind = 'step' and place = 1
+		if err := pool.QueryRow(ctx, `select run from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 1
 			order by starts desc limit 1`, childKey).Scan(&run); err != nil {
 			t.Fatalf("read the implementer's step run: %v", err)
 		}

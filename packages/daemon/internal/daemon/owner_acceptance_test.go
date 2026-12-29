@@ -151,7 +151,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 			return fmt.Errorf("the acceptance's run %+v does not name attempt %d under %s at generation 1", run, starts, agent)
 		}
 		ref := run.Ref
-		if _, err := tx.Exec(ctx, `update retained_runs set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
+		if _, err := tx.Exec(ctx, `update step_starts set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
 			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 			ref.Issue(), int64(ref.Generation()), ref.Task().String(), ref.Kind(), ref.Position(), ref.Starts(), started); err != nil {
 			return err
@@ -316,7 +316,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 		r := newOwnerRig(t, idle)
 		write(t, r, false)
 		var session string
-		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
+		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
 			r.issue.Key).Scan(&session); err != nil {
 			t.Fatalf("read whom the owner step reached: %v", err)
 		}

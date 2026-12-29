@@ -25,9 +25,7 @@ import {
   type HandoffReport,
   type JjRunner,
   pathJj,
-  type StepCopy,
   stepCopy,
-  taskReportStepCopy,
 } from "./handoff-record";
 
 const ISSUE = "LEGION-208";
@@ -312,12 +310,7 @@ test("the implementer of a SHA-256 repository whose branch went after its pull r
       env,
       jj,
       report,
-      step: {
-        workspace: env.LEGION_WORKSPACE,
-        bookmark: "legion/LEGION-208",
-        phase: "implementing",
-        pullRequest: { ...MERGED, head: SHA256_STANDING },
-      },
+      pullRequest: { ...MERGED, head: SHA256_STANDING },
     })
   ).resolves.toEqual({ commit: SHA256_STANDING, report });
   expect(calls).toHaveLength(3);
@@ -627,15 +620,12 @@ test("an implementer whose pushed @- its report does not name is refused naming 
   }
 });
 
-const MERGED: NonNullable<StepCopy["pullRequest"]> = {
+const MERGED: NonNullable<LegionIssue["pullRequest"]> = {
   repo: "acme/widgets",
   number: 1247,
   head: STANDING,
   state: "merged",
 };
-
-const taskStep = (pullRequest: StepCopy["pullRequest"]): StepCopy =>
-  taskReportStepCopy(env, "implementing", undefined, pullRequest);
 
 test("a task's deleted branch uses its own merged pull request, not the issue's or another task's", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
@@ -643,25 +633,30 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
   const branch = `legion/${ISSUE}.b`;
   const remote = `remote_bookmarks(exact:${JSON.stringify(branch)}, exact:"origin")`;
   const claim = "legion-legion-legion-208-implementer-2";
-  const record = {
-    phase: "planning" as const,
-    pullRequest: { ...MERGED, head: TIP },
-    tasks: [
-      {
-        agent: "implementer",
-        claim: "other",
-        state: "running",
-        phase: "implementing",
-        branch: `legion/${ISSUE}`,
-        pullRequest: { ...MERGED, head: HEAD },
-      },
-      { agent: "implementer-2", claim, state: "running", phase: "implementing", branch },
-    ],
-  };
-  const legacy = stepCopy(pane, record, claim);
-  expect(legacy).toEqual({ workspace: `${workspace}.b`, bookmark: branch, phase: "implementing" });
   for (const pullRequest of [MERGED, undefined]) {
-    const step = taskReportStepCopy(pane, legacy.phase, legacy.bookmark, pullRequest);
+    const record = {
+      phase: "planning" as const,
+      pullRequest: { ...MERGED, head: TIP },
+      tasks: [
+        {
+          agent: "implementer",
+          claim: "legion-legion-legion-208-implementer",
+          state: "running",
+          phase: "implementing",
+          branch: `legion/${ISSUE}`,
+          pullRequest: { ...MERGED, head: HEAD },
+        },
+        {
+          agent: "implementer-2",
+          claim,
+          state: "running",
+          phase: "implementing",
+          branch,
+          pullRequest,
+        },
+      ],
+    };
+    const step = stepCopy(pane, record, claim);
     expect(step.pullRequest).toEqual(pullRequest);
     const calls: string[][] = [];
     const jj: JjRunner = async (args, cwd) => {
@@ -673,11 +668,12 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
       throw new Error(`unexpected jj ${args.join(" ")}`);
     };
     const report = findHandoffReport({
-      phase: "planning",
+      phase: record.phase,
       completionPhase: "implementing",
       role: "implementer",
       env: pane,
       step,
+      pullRequest: record.pullRequest,
       report: PUSHED,
       jj,
     });
@@ -691,6 +687,9 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
       expect(calls).toHaveLength(3);
     }
   }
+  const legacy = stepCopy(pane, { phase: "implementing", pullRequest: MERGED }, claim);
+  expect(legacy.pullRequest).toEqual(MERGED);
+  expect(legacy.bookmark).toBe(`legion/${ISSUE}`);
 });
 
 test.each([
@@ -713,11 +712,28 @@ test.each([
   expect(step.workspace).toBe(directory);
 });
 
-test("a task beyond its deleted branch's merged head records the assigned copy and newer head", async () => {
+test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
   const branch = `legion/${ISSUE}.b`;
-  const step = taskReportStepCopy(pane, "implementing", branch, { ...MERGED, head: TIP });
+  const step = stepCopy(
+    pane,
+    {
+      phase: "planning",
+      pullRequest: MERGED,
+      tasks: [
+        {
+          agent: "implementer-2",
+          claim: "legion-legion-legion-208-implementer-2",
+          state: "running",
+          phase: "implementing",
+          branch,
+          pullRequest: { ...MERGED, head: TIP },
+        },
+      ],
+    },
+    "legion-legion-legion-208-implementer-2"
+  );
   const jj: JjRunner = async (args, cwd) => {
     expect(cwd).toBe(`${workspace}.b`);
     return args[2] === "@-" ? STANDING : "";
@@ -737,11 +753,11 @@ test("a task beyond its deleted branch's merged head records the assigned copy a
   expect(error).toBeInstanceOf(Error);
   const message = error?.message ?? "";
   expect(message).toContain(`the pull request on ${branch} merged at ${TIP}`);
+  expect(message).toContain(`jj -R '${workspace}.b' bookmark create <name> -r @`);
   expect(message).toContain(
-    `Record checkout "${workspace}.b", branch ${branch}, and commit ${STANDING}`
+    `git -C '${workspace}.b' fetch origin +${TIP}:refs/tags/legion-merged/${ISSUE}.b`
   );
-  expect(message).toContain("Ask the architect for the assignment that covers that work.");
-  expect(message).not.toContain("new pull request");
+  expect(message).toContain(`jj -R '${workspace}.b' new ${TIP}`);
   expect(message).not.toContain('"$LEGION_WORKSPACE"');
 });
 
@@ -753,7 +769,7 @@ test("an implementer standing on the merged head of the branch GitHub deleted se
       env,
       jj,
       report: PUSHED,
-      step: taskStep(MERGED),
+      pullRequest: MERGED,
     })
   ).resolves.toEqual({ commit: STANDING, report: PUSHED });
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
@@ -768,17 +784,19 @@ test("an implementer standing on another commit than the merged head of its dele
         env,
         jj,
         report: body(named),
-        step: taskStep({ ...MERGED, head: TIP }),
+        pullRequest: { ...MERGED, head: TIP },
       })
     ).rejects.toThrow(
-      `Record checkout "${env.LEGION_WORKSPACE}", branch legion/LEGION-208, and commit ${STANDING}`
+      new Error(
+        `the pull request on legion/LEGION-208 merged at ${TIP}, as the daemon's record of LEGION-208 holds it, and legion/LEGION-208 is not on origin, so this round's commit is ${TIP}, not the commit this workspace stands on, ${STANDING}. Work beyond ${TIP} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${TIP} with no push of legion/LEGION-208: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${TIP}:refs/tags/legion-merged/LEGION-208\` and run \`jj -R "$LEGION_WORKSPACE" new ${TIP}\`; then complete again with your report's \`head\` set to ${TIP}`
+      )
     );
     expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
   }
 });
 
 test("an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push", async () => {
-  const cases: readonly StepCopy["pullRequest"][] = [
+  const cases: readonly LegionIssue["pullRequest"][] = [
     undefined,
     { ...MERGED, state: "open" },
     { ...MERGED, state: "closed" },
@@ -794,45 +812,11 @@ test("an implementer whose branch is not on origin and whose pull request has no
         env,
         jj,
         report: PUSHED,
-        step: taskStep(pullRequest),
+        pullRequest,
       })
     ).rejects.toThrow(pushRefusal(STANDING));
     expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
   }
-});
-
-test("an unpushed legacy implementer branch gets the push command with a Dispatch reader", async () => {
-  const { jj, calls } = fakeJj(false, "");
-  const lookups: [string, string][] = [];
-  await expect(
-    findHandoffReport({
-      ...IMPLEMENTING,
-      env,
-      jj,
-      report: PUSHED,
-      mergedPullForBranch: async (branch, head) => {
-        lookups.push([branch, head]);
-        return undefined;
-      },
-    })
-  ).rejects.toThrow(pushRefusal(STANDING));
-  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
-  expect(lookups).toEqual([["legion/LEGION-208", STANDING]]);
-});
-
-test("a bound implementer defers only a missing origin bookmark to the daemon", async () => {
-  const base = { ...IMPLEMENTING, env, deferMissingBookmark: true };
-  const missingBranch = fakeJj(false, "");
-  await expect(
-    findHandoffReport({ ...base, jj: missingBranch.jj, report: PUSHED })
-  ).resolves.toEqual({ commit: STANDING, report: PUSHED });
-  expect(missingBranch.calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
-  await expect(
-    findHandoffReport({ ...base, jj: missingBranch.jj, report: body(TIP) })
-  ).rejects.toThrow(`not the commit this workspace stands on, ${STANDING}`);
-  await expect(
-    findHandoffReport({ ...base, jj: fakeJj(false, TIP).jj, report: PUSHED })
-  ).rejects.toThrow(pushRefusal(STANDING));
 });
 
 test("an implementer at the merged head of its deleted branch whose report names another head is refused naming the head to set, with no push", async () => {
@@ -843,11 +827,11 @@ test("an implementer at the merged head of its deleted branch whose report names
       env,
       jj,
       report: body(TIP),
-      step: taskStep(MERGED),
+      pullRequest: MERGED,
     })
   ).rejects.toThrow(
     new Error(
-      `your implement report names ${TIP} as its head, not the merged head this workspace stands on, ${STANDING}, at which the pull request on legion/LEGION-208 merged, as this task's pull request names it: complete again with the report's \`head\` set to ${STANDING}`
+      `your implement report names ${TIP} as its head, not the merged head this workspace stands on, ${STANDING}, at which the pull request on legion/LEGION-208 merged, as the daemon's record of LEGION-208 holds it: complete again with the report's \`head\` set to ${STANDING}`
     )
   );
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
@@ -861,7 +845,7 @@ test("an implementer at the merged head whose branch is still on origin without 
       env,
       jj,
       report: PUSHED,
-      step: taskStep(MERGED),
+      pullRequest: MERGED,
     })
   ).rejects.toThrow(pushRefusal(STANDING));
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
@@ -1046,7 +1030,12 @@ test.skipIf(withoutJj)(
       LegionIssueRecordResponse.omit({ tasks: true }).parse(record),
       "legion-legion-legion-208-implementer-2"
     );
-    expect(legacy).toEqual({ workspace, bookmark: own, phase: "implementing" });
+    expect(legacy).toEqual({
+      workspace,
+      bookmark: own,
+      phase: "implementing",
+      pullRequest: record.pullRequest,
+    });
     const earlier = body(issueHead);
     await expect(
       findHandoffReport({
@@ -1288,13 +1277,13 @@ test.skipIf(withoutJj)(
 
     let head = change;
     const merged = { state: "merged", head: change } as const;
-    const report = (pullRequest: StepCopy["pullRequest"]) =>
+    const report = (pullRequest: LegionIssue["pullRequest"]) =>
       findHandoffReport({
         ...IMPLEMENTING,
         env: paneEnv,
         jj: pathJj,
         report: body(head),
-        step: taskReportStepCopy(paneEnv, "implementing", undefined, pullRequest),
+        pullRequest,
       });
     await expect(report(merged)).resolves.toEqual({ commit: change, report: body(change) });
     await expect(report(undefined)).rejects.toThrow(
@@ -1307,7 +1296,7 @@ test.skipIf(withoutJj)(
     const later = await standing();
     head = later;
     await expect(report(merged)).rejects.toThrow(
-      `Record checkout "${workspace}", branch legion/${ISSUE}, and commit ${later}`
+      `the pull request on legion/${ISSUE} merged at ${change}, as the daemon's record of ${ISSUE} holds it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}. Work beyond ${change} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${change} with no push of legion/${ISSUE}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${change}:refs/tags/legion-merged/${ISSUE}\` and run \`jj -R "$LEGION_WORKSPACE" new ${change}\``
     );
   },
   60_000

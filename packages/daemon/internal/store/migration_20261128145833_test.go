@@ -19,12 +19,8 @@ const (
 
 func planStepAgents(t *testing.T, store *Store) []string {
 	t.Helper()
-	roles := "plan_steps"
-	if timesRecorded(t, store, positionalTaskStorageVersion) == 1 {
-		roles = "retained_roles"
-	}
 	return rowsAsText(t, store, `select issue || ' ' || generation || '/' || task || '/' || position || ' ' || agent
-		from `+roles+` order by issue, generation, task, position`)
+		from plan_steps order by issue, generation, task, position`)
 }
 
 func seedPlanSteps(t *testing.T, store *Store, issue string, generation int, steps ...[2]string) {
@@ -96,7 +92,7 @@ func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 		t.Fatalf("the steps of generation 1 read after the migration = %+v, want the key's first named implementer and the owner's unnamed", steps)
 	}
 
-	if _, err := store.Pool().Exec(ctx, "update retained_roles set agent = 'implementer-2' where issue = 'LEGION-208' and generation = 1 and position = 3"); err != nil {
+	if _, err := store.Pool().Exec(ctx, "update plan_steps set agent = 'implementer-2' where issue = 'LEGION-208' and generation = 1 and position = 3"); err != nil {
 		t.Fatalf("name the third step's agent: %v", err)
 	}
 	for _, st := range []*Store{store, reopenStore(t, store)} {
@@ -104,7 +100,7 @@ func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 			t.Fatalf("the third step's agent reads %q, want implementer-2 as it was written", got)
 		}
 	}
-	if _, err := store.Pool().Exec(ctx, "update retained_roles set agent = null"); err == nil || !strings.Contains(err.Error(), "null value") {
+	if _, err := store.Pool().Exec(ctx, "update plan_steps set agent = null"); err == nil || !strings.Contains(err.Error(), "null value") {
 		t.Fatalf("setting agent to null = %v, want the not-null constraint to refuse it", err)
 	}
 }
@@ -116,7 +112,6 @@ func TestThePlanStepAgentWayBackDropsTheColumnAndTheRollForwardNamesEveryStepAga
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	restorePositionalStorage(t, store)
 	seedPlanSteps(t, store, "LEGION-208", 1, [2]string{"implementer", ""}, [2]string{"tester", ""}, [2]string{"acceptance", "owner"})
 	const column = `select count(*)::text from information_schema.columns where table_schema = 'public' and table_name = 'plan_steps' and column_name = 'agent'`
 	const version = `select count(*)::text from schema_version where version = 20261128145833`

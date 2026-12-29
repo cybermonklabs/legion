@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "githubtest",
@@ -16,22 +16,5 @@ go_library(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/programfile",
-    ],
-)
-
-go_test(
-    name = "githubtest_test",
-    srcs = [
-        "gitrepo_identity_test.go",
-        "main_test.go",
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubtest/githubtest_test.tsv",
-    data = glob(["testdata/**"]),
-    embed = [":githubtest"],
-    tags = ["x86_64"],
-    tools = ["jj"],  # keep
-    deps = [
-        "//packages/daemon/internal/fixtureenv",
-        "//packages/daemon/internal/testwait",
     ],
 )

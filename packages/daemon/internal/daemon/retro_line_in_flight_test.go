@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -13,9 +15,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_retro_end_causes.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql",
@@ -28,6 +32,147 @@ type retroLineRig struct {
 	a, b, c *inFlightIssue
 	queued  int64
 	specs   map[string]string
+}
+
+func TestARunOfTheReleaseBeforeKeepsTheRetroBeforeTheMerge(t *testing.T) {
+	t.Parallel()
+	r := newRetroLineRig(t)
+	words := watchPhaseWords(t, r.d)
+	rating := stepRecordsRating
+
+	r.on(r.c.key)
+	r.accept()
+
+	r.on(r.a.key)
+	r.waitPhase(phase.Retro)
+	implementer := r.worker(claim.RoleImplementer)
+	implementer.take()
+	if status, body := r.complete(implementer, r.retroCompletion(&rating)); status != http.StatusOK {
+		t.Fatalf("the completion of the retro the release before delivered to %s's implementer = %d %s, want 200", r.a.key, status, body)
+	}
+	implementer.endTurn()
+	r.waitPhase(phase.Merging)
+	r.merge()
+
+	r.on(r.b.key)
+	r.waitPhase(phase.Retro)
+	implementer = r.worker(claim.RoleImplementer)
+	if prompt := implementer.take(); prompt.DeliveryID != fmt.Sprintf("outbox:%d", r.queued) || !strings.Contains(prompt.Message, "Phase: retro.") {
+		t.Fatalf("%s's implementer was first given delivery %q, %q, want the retro's start the release before queued, outbox:%d",
+			r.b.key, prompt.DeliveryID, prompt.Message, r.queued)
+	}
+	r.finish(implementer, "", r.retroCompletion(&rating), phase.Merging)
+	r.merge()
+
+	r.on(r.c.key)
+	r.retro()
+	r.merge()
+	for _, issue := range []*inFlightIssue{r.a, r.b} {
+		token := r.tokenOf(issue.key, claim.RoleImplementer)
+		if got, kept := r.d.claim(token).Session, issue.sessions[claim.RoleImplementer].id; got != kept {
+			t.Fatalf("%s's implementer did its retro in the session %q, want %q, the one the release before recorded", issue.key, got, kept)
+		}
+	}
+
+	d := r.admitted(retroLineTitles[3], r.number+1)
+	r.walkBesideTheMerge(d, rating, nil)
+
+	r.on(r.c.key)
+	implementers := r.nextChange(r.c, r.number+2)
+	r.walkBesideTheMerge(r.c.key, rating, func() { r.comesBack(r.c, claim.RoleImplementer, implementers) })
+
+	for _, run := range []struct {
+		issue       string
+		generation  uint64
+		besideMerge bool
+	}{{r.a.key, 1, false}, {r.b.key, 1, false}, {r.c.key, 1, false}, {d, 1, true}, {r.c.key, 2, true}} {
+		if err := r.runWalked(run.issue, run.generation, run.besideMerge); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := words.held(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating, planned func()) {
+	t := r.t
+	t.Helper()
+	r.on(issue)
+	r.plan()
+	if planned != nil {
+		planned()
+	}
+	r.implement()
+	r.test()
+	r.review("APPROVED", phase.Accepting)
+	merger := r.tokenOf(issue, claim.RoleMerger)
+	launched := len(launchesOf(r.rt, merger))
+	r.accept()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the start of "+string(merger)+" at the sign-off of "+issue, func() bool {
+		return len(launchesOf(r.rt, merger)) > launched
+	})
+	implementer := r.worker(claim.RoleImplementer)
+	implementer.take()
+	if pending := r.d.claim(implementer.token).Pending; pending == nil || pending.Phase != "" {
+		t.Fatalf("%s's implementer works %+v after the sign-off, want the retro's task, which names no phase", issue, pending)
+	}
+	r.finish(implementer, "", r.retroCompletion(&rating), phase.Merging)
+	r.merge()
+}
+
+func newRetroLineRig(t *testing.T) *retroLineRig {
+	t.Helper()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	st, dsn := storeBefore(t, append(slices.Clone(retroLineLacks), migrationsFrom(t, "_step_runs.up.sql")...)...)
+	proof.st, proof.cfg.PostgresDSN = st, dsn
+	proof.cfg.Project = "RL" + randomSuffix(t)[:6]
+	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
+	proof.cfg.AdmissionCap = 16
+	var err error
+	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &retroLineRig{inFlightRig: &inFlightRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
+		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}}, specs: map[string]string{}}
+	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
+		t.Fatalf("write the Dispatch token file: %v", err)
+	}
+	r.cfg.DispatchURL = r.dispatch.base
+	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Retro line"}, http.StatusCreated, nil)
+	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	var seeded []*inFlightIssue
+	for place, stood := range []phase.Phase{phase.Retro, phase.Retro, phase.Accepting} {
+		status := workflow.PhaseStatus(stood)
+		created, spec := r.approvedIssue(retroLineTitles[place])
+		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
+		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: retroLineTitles[place], number: int(number) + 1 + place, retroBefore: true},
+			stands: stood, sessions: map[claim.Role]inFlightSession{}}
+		r.issues = append(r.issues, issue.walkIssue)
+		r.specs[issue.key] = spec
+		r.github.open("legion/"+issue.key, issue.number)
+		r.seedInFlight(issue, stood, status, created, spec)
+		r.seedDefaultRun(issue)
+		seeded = append(seeded, issue)
+	}
+	r.a, r.b, r.c = seeded[0], seeded[1], seeded[2]
+	r.queued = r.queueRetroStart(r.b)
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate the store the release before left to the branch's schema: %v", err)
+	}
+	r.boot()
+	for _, issue := range seeded {
+		r.on(issue.key)
+		for role := range issue.sessions {
+			r.resume(issue, role)
+		}
+	}
+	r.number = int(number) + len(seeded)
+	return r
 }
 
 func (r *retroLineRig) seedDefaultRun(issue *inFlightIssue) {
@@ -154,33 +299,15 @@ func (r *retroLineRig) comesBack(issue *inFlightIssue, role claim.Role, launched
 
 func (r *retroLineRig) runWalked(issue string, generation uint64, besideMerge bool) error {
 	r.t.Helper()
-	ctx := r.t.Context()
-	var beside, legacyOpened, taskOpened bool
-	var legacyEndedBy string
-	if err := r.st.Pool().QueryRow(ctx, `select r.retro_beside_merge, r.opened_at is not null, r.ended_by,
-		exists (select 1 from task_retros t where t.issue = r.issue and t.generation = r.generation)
-		from run_retros r where r.issue = $1 and r.generation = $2`, issue, int64(generation)).
-		Scan(&beside, &legacyOpened, &legacyEndedBy, &taskOpened); err != nil {
+	var beside, opened bool
+	var endedBy string
+	if err := r.st.Pool().QueryRow(context.Background(), `select retro_beside_merge, opened_at is not null, ended_by from run_retros
+		where issue = $1 and generation = $2`, issue, int64(generation)).Scan(&beside, &opened, &endedBy); err != nil {
 		return fmt.Errorf("read the record of run %d of %s: %w", generation, issue, err)
 	}
-	if beside != besideMerge || legacyOpened || legacyEndedBy != "" || taskOpened != besideMerge {
-		return fmt.Errorf("run %d of %s: retro_beside_merge %t, issue-level retro opened %t and ended by %q, task retro exists %t; want %t, false, empty, %t",
-			generation, issue, beside, legacyOpened, legacyEndedBy, taskOpened, besideMerge, besideMerge)
-	}
-	if !besideMerge {
-		return nil
-	}
-	var openedAt time.Time
-	var endedAt *time.Time
-	var outcome, endedBy string
-	if err := r.st.Pool().QueryRow(ctx, `select opened_at, ended_at, outcome, ended_by from task_retros
-		where issue = $1 and generation = $2 and task = 'default'`, issue, int64(generation)).
-		Scan(&openedAt, &endedAt, &outcome, &endedBy); err != nil {
-		return fmt.Errorf("read the default task's retro of %s run %d: %w", issue, generation, err)
-	}
-	if openedAt.IsZero() || endedAt == nil || outcome != string(record.RetroOutcomePassed) || endedBy != string(record.RetroEndReport) {
-		return fmt.Errorf("default task's retro of %s run %d: opened %v ended %v outcome %q ended by %q; want ended passed by its report",
-			issue, generation, openedAt, endedAt, outcome, endedBy)
+	if beside != besideMerge || opened != besideMerge || besideMerge && endedBy != string(record.RetroEndReport) {
+		return fmt.Errorf("the record of run %d of %s says retro_beside_merge %t, a retro of no phase opened %t and ended by %q; want %t, %t and, opened, ended by its report",
+			generation, issue, beside, opened, endedBy, besideMerge, besideMerge)
 	}
 	return nil
 }

@@ -4311,7 +4311,7 @@ const requiredProseRoutes = [
   [`/api/v2/issues/${X}/result-carries`, "reason", "POST"],
   ["/api/v2/going-requests", "words", "POST"],
   ["/api/v2/going-runs", "words", "POST"],
-  [`/api/v2/issues/${X}/runs/1/reports`, "summary", "PUT"],
+  [`/api/v2/issues/${X}/runs/1/report`, "summary", "PUT"],
   [`/api/v2/issues/${X}/runs/1/report-returns/receipt`, "reason", "PUT"],
 ] as const;
 
@@ -5065,19 +5065,19 @@ const credentialCarryRows: readonly (readonly [
   ["/api/v2/going-requests", "wordſ", "POST", {}],
   ["/api/v2/going-runs", "wordſ", "POST", {}],
   [
-    `/api/v2/issues/${X}/runs/1/reports`,
+    `/api/v2/issues/${X}/runs/1/report`,
     "summary",
     "PUT",
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1" },
   ],
   [
-    `/api/v2/issues/${X}/runs/1/reports`,
+    `/api/v2/issues/${X}/runs/1/report`,
     "rating_reason",
     "PUT",
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1", summary: "Ordinary summary." },
   ],
   [
-    `/api/v2/issues/${X}/runs/1/reports`,
+    `/api/v2/issues/${X}/runs/1/report`,
     "body",
     "PUT",
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1", summary: "Ordinary summary." },
@@ -5429,7 +5429,7 @@ test.each([
   [
     "v2 run report body",
     "PUT",
-    `/api/v2/issues/${X}/runs/1/reports`,
+    `/api/v2/issues/${X}/runs/1/report`,
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1", summary: "Ordinary summary." },
   ],
   ["v1 handoff body", "POST", `/api/v1/issues/${X}/handoffs/implement`, {}],

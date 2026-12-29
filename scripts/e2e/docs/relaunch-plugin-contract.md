@@ -45,7 +45,7 @@ Every role runs Oh My Pi in an Oh My Pi home and profile of the run's own, with 
 Every role's memory overlay turns Hindsight on at a stand-in of the driver's own, which a row has hold the recall of the next prompt carrying that row's marker past the daemon's wait for the turn.
 The rig's runtime has no secrets broker, so it names no Dispatch URL to a role, and the plugins read nothing from Dispatch.
 With `prompt_failure_limit` at 1, that one acknowledged prompt that starts no turn retires the process, and the retirement keeps the claim's session, so its relaunch asks the runtime a Resume of that session.
-The script starts one nats-server with JetStream and HTTP monitoring for the rig, `LEGION_E2E_NATS_BIN`'s or v2.15.4, the version `packages/envoy` pins, built into a directory of the run's own, and names its client and monitoring endpoints to the driver in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`.
+The script starts one nats-server with JetStream and HTTP monitoring for the rig, `LEGION_E2E_NATS_BIN`'s or v2.15.4, the version `packages/envoy` pins, built into a directory of the run's own, and names its client and monitoring endpoints to the driver in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`, as [`forward-count-control.sh`](./forward-count-control.md) does.
 `internal/testnats` lends the rig that server and refuses one older than nats-server 2.15.3, and the driver prints the version it connected to.
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts its own broker beside it, which this driver does not use.
 

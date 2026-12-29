@@ -497,54 +497,6 @@ func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 	}
 }
 
-// A send the listener answers 400 or 413 with its reason refuses the message itself, as a publish
-// does (TestHTTPPublisherTellsARefusalOfTheMessageItselfApart), and stays ErrRefused for every
-// caller that reads only that. Any other refusal, or a 400 or 413 with no reason, stays ErrRefused alone.
-func TestSendTellsARefusalOfTheMessageItselfApart(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		status  int
-		body    string
-		refused *ErrMessageRefused
-	}{
-		{"a message NATS does not take whole", http.StatusRequestEntityTooLarge,
-			`{"error":"bus: the message is too large: nats: maximum payload exceeded"}`,
-			&ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"}},
-		{"a field the listener requires", http.StatusBadRequest, `{"error":"message is required","expected":["message"]}`,
-			&ErrMessageRefused{Status: http.StatusBadRequest, Message: "message is required"}},
-		{"control: a 413 that is not JSON", http.StatusRequestEntityTooLarge, `<html>413 Request Entity Too Large</html>`, nil},
-		{"control: a 400 with no error", http.StatusBadRequest, `{}`, nil},
-		{"control: no such session", http.StatusNotFound, `{"error":"no such session"}`, nil},
-		{"control: a send the listener forbids", http.StatusForbidden, `{"error":"the session may not send to that target"}`, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-					t.Errorf("request = %s %s, want POST /v1/messages/send", r.Method, r.URL.Path)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer server.Close()
-			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_merger", SourceSession: "ses_daemon", Text: "Plum.", IdempotencyKey: "k1", LiveOnly: true})
-			if !errors.Is(err, ErrRefused) {
-				t.Fatalf("a send answered %d = %v, want ErrRefused, which every caller of Send reads", tc.status, err)
-			}
-			var refused ErrMessageRefused
-			if got := errors.As(err, &refused); got != (tc.refused != nil) || got && refused != *tc.refused {
-				t.Fatalf("errors.As(%v, ErrMessageRefused) = %t with %+v, want %+v", err, got, refused, tc.refused)
-			}
-			var denied ErrPublishDenied
-			if errors.As(err, &denied) || errors.Is(err, ErrNoHolder) {
-				t.Fatalf("a send answered %d = %v, want neither a publish denial nor a missing holder", tc.status, err)
-			}
-		})
-	}
-}
-
 func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

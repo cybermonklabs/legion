@@ -3,6 +3,7 @@ set -euo pipefail
 
 case_matrix=(
   'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive'
+  'released-and-closed|close-before-echo|close before echo|parent-waits-close|TestParentWaitsCloseEchoLive'
   'testing-echoes|testing-echo-before-close|testing echo before close|parent-waits-testing-echo|TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive'
   'testing-echoes|late-testing-echo|late testing echo|parent-waits-late-echo|TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive'
   'reopen-before-close-echo|reopen-before-close-echo|reopen before close echo|parent-waits-reopen|TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive'
@@ -17,6 +18,9 @@ case_matrix=(
   'held-boot|held-listing-person|held listing person move|parent-waits-held-person|TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive'
   'retry-person|retry-after-close-person|retry after close person move|parent-waits-retry-close-person|TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive'
   'retry-echo|retry-after-close-echo|retry after close echo|parent-waits-retry-close-echo|TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive'
+  'mirror-reads|stale-marked-todo|stale marked todo|parent-waits-marked-todo|TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive'
+  'mirror-reads|unmarked-mirror-todo|unmarked mirror todo|parent-waits-unmarked-todo|TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive'
+  'mirror-reads|rerun-before-apply|rerun before apply|parent-waits-rerun-todo|TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive'
 )
 parts=()
 declare -A seen_parts=()

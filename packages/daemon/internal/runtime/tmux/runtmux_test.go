@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -332,7 +331,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 		t.Run(fmt.Sprintf("the bootstrap window's cleanup, exiting %t", exits), func(t *testing.T) {
 			var calls []string
 			r := &Runtime{socket: "legion-test", run: runner(bootstrap, exits, &calls)}
-			if _, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, true, runtime.SpawnSpec{}); err == nil {
+			if _, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, true); err == nil {
 				t.Error("openWindowIn = nil, want the cleanup's failure")
 			}
 			if want := []string{"new-window", bootstrap, "kill-window @7"}; !slices.Equal(calls, want) {
@@ -343,7 +342,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 	t.Run("the window ownership marker", func(t *testing.T) {
 		var calls []string
 		r := &Runtime{socket: "legion-test", run: runner("set-option", false, &calls)}
-		_, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, false, runtime.SpawnSpec{})
+		_, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, false)
 		if want := "tmux window ownership marker was ended by signal: killed: lost server"; err == nil || err.Error() != want {
 			t.Errorf("openWindowIn = %v, want %q", err, want)
 		}
@@ -371,7 +370,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{exitCode: -1, signal: "signal: killed", stderr: "lost server"}, nil
 		}}
-		_, err := r.openWindow(ctx, "tree", []string{"true"}, runtime.SpawnSpec{})
+		_, err := r.openWindow(ctx, "tree", []string{"true"})
 		if want := "context canceled\nkill window @7, which the failed launch opened: tmux was ended by signal: killed: lost server"; err == nil || err.Error() != want {
 			t.Errorf("openWindow = %v, want it to say %q", err, want)
 		}
@@ -401,7 +400,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{exitCode: -1, signal: "signal: killed", stderr: "lost server"}, nil
 		}}
-		_, err := r.openWindow(context.Background(), "tree", []string{"true"}, runtime.SpawnSpec{})
+		_, err := r.openWindow(context.Background(), "tree", []string{"true"})
 		want := "tmux window ownership marker failed (exit 1): invalid option\n" +
 			"kill window @7, which the failed launch opened: tmux was ended by signal: killed: lost server\n" +
 			"tmux new-session failed (exit 1): create window failed"
@@ -412,28 +411,11 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			t.Errorf("tmux ran %q, want %q", calls, want)
 		}
 	})
-	t.Run("the issue parked while the tmux session was checked", func(t *testing.T) {
-		refused := errors.New("the architect no longer has a slot")
-		var calls []string
-		r := &Runtime{socket: "legion-test", run: func(_ context.Context, argv []string) (result, error) {
-			calls = append(calls, verb(argv))
-			return result{}, nil
-		}}
-		_, err := r.openWindow(t.Context(), "tree", []string{"true"}, runtime.SpawnSpec{CheckProcessStart: func(context.Context) error {
-			if !slices.Equal(calls, []string{"has-session"}) {
-				t.Fatalf("the final authorization saw tmux calls %v, want only session discovery", calls)
-			}
-			return refused
-		}})
-		if !errors.Is(err, refused) || !slices.Equal(calls, []string{"has-session"}) {
-			t.Fatalf("tmux ran %v and returned %v, want session discovery and the refusal without a new window", calls, err)
-		}
-	})
 	t.Run("select-layout after a split", func(t *testing.T) {
 		var calls []string
 		var logs strings.Builder
 		r := &Runtime{socket: "legion-test", run: runner("select-layout", false, &calls), log: slog.New(slog.NewTextHandler(&logs, nil))}
-		report, err := r.splitWindow(context.Background(), "@7", []string{"true"}, runtime.SpawnSpec{})
+		report, err := r.splitWindow(context.Background(), "@7", []string{"true"})
 		if err != nil || report != (paneReport{window: "@7", pane: "%9", pid: 4242}) {
 			t.Errorf("splitWindow = %+v, %v; want the split pane and no error: an error leaves the pane unowned", report, err)
 		}
@@ -449,7 +431,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{stdout: "%9 4242\n"}, nil
 		}}
-		report, err := r.splitWindow(context.Background(), "@7", []string{"true"}, runtime.SpawnSpec{})
+		report, err := r.splitWindow(context.Background(), "@7", []string{"true"})
 		if err != nil || report != (paneReport{window: "@7", pane: "%9", pid: 4242}) {
 			t.Errorf("splitWindow = %+v, %v; want the split pane and no error: an error leaves the pane unowned", report, err)
 		}

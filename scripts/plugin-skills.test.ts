@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PluginSkillsError, pluginSkills } from "./plugin-skills";
+import { join, resolve } from "node:path";
+import { PLUGINS, PluginSkillsError, pluginSkills } from "./plugin-skills";
 
 const SCRIPT = join(import.meta.dir, "plugin-skills.ts");
+const SKILLS = resolve(import.meta.dir, "..", "skills");
 
 const scratch: string[] = [];
 afterEach(() => {
@@ -90,10 +91,10 @@ test("refuses metadata.plugins that is not a string, naming the file", () => {
   );
 });
 
-test("refuses a plugin name that is not one of the ten, naming the file and the name", () => {
+test("refuses a plugin name that is not one of the five, naming the file and the name", () => {
   const root = skillsRoot({ typo: member("typo", "pi-dispatch pi-dispach") });
   expect(refusal(root)).toStartWith(
-    `${join(root, "typo", "SKILL.md")}'s metadata.plugins names "pi-dispach", which is not one of pi-envoy, pi-dispatch, pi-legion, pi-cipher, claude-envoy, claude-code-dispatch, claude-code-cipher, codex-envoy, codex-dispatch, codex-cipher`
+    `${join(root, "typo", "SKILL.md")}'s metadata.plugins names "pi-dispach", which is not one of ${PLUGINS.join(", ")}`
   );
 });
 
@@ -116,32 +117,24 @@ test("a refusal in a skill that does not name the plugin still refuses the plugi
   );
 });
 
-test("refuses a plugin that is not one of the ten", () => {
+test("refuses a plugin that is not one of the five", () => {
   const root = skillsRoot({ ok: member("ok", "pi-dispatch") });
   for (const plugin of ["@sjawhar/pi-dispatch", "pi-shared", ""]) {
     expect(refusal(root, plugin)).toBe(
-      `${JSON.stringify(plugin)} is not a plugin a skill can name; name one of pi-envoy, pi-dispatch, pi-legion, pi-cipher, claude-envoy, claude-code-dispatch, claude-code-cipher, codex-envoy, codex-dispatch, codex-cipher`
+      `${JSON.stringify(plugin)} is not a plugin a skill can name; name one of ${PLUGINS.join(", ")}`
     );
   }
 });
 
 test("the command prints the repository's skills of the plugin, one a line", () => {
-  const pinned = [
-    "asd-ste100",
-    "asking-well",
-    "dispatch-decision-support",
-    "dispatch-first",
-    "dispatch-writing-specs",
-    "plain-words",
-    "spec-statement-review",
-    "using-dispatch",
-  ];
+  const skills = pluginSkills(SKILLS, "pi-dispatch");
+  expect(skills).toContain("using-dispatch");
   const run = Bun.spawnSync([process.execPath, SCRIPT, "pi-dispatch"], { stderr: "pipe" });
   expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
-  expect(run.stdout.toString()).toBe(pinned.map((name) => `${name}\n`).join(""));
+  expect(run.stdout.toString()).toBe(skills.map((name) => `${name}\n`).join(""));
 });
 
-test("the command refuses an argument that is not one of the ten, and a wrong count", () => {
+test("the command refuses an argument that is not one of the five, and a wrong count", () => {
   const unknown = Bun.spawnSync([process.execPath, SCRIPT, "@sjawhar/pi-dispatch"], {
     stderr: "pipe",
   });

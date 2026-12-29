@@ -163,7 +163,7 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 			execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
 				child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
 			if tc.lostRole {
-				execSQL(t, pool, `update retained_roles set role = 'builder' where issue = $1 and task = 'b'`, child.Key)
+				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1 and task = 'b'`, child.Key)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutPlanRoles(t.Context(), tx, child.Key, child.Generation, 1, []record.PlanRole{
 						{Issue: child.Key, Generation: child.Generation, Role: "builder", PlanVersion: 1, Type: plan.TypeImplementation, Model: "m-b"}})

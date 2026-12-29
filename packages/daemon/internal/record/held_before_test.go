@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestTheHeldWordsThatTakeTheBlockedArmAreTheSevenTheLadderReadsBeforeTheLinks(t *testing.T) {
+func TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks(t *testing.T) {
 	t.Parallel()
 	var before []HeldReason
 	for _, word := range HeldReasons {
@@ -13,7 +13,7 @@ func TestTheHeldWordsThatTakeTheBlockedArmAreTheSevenTheLadderReadsBeforeTheLink
 			before = append(before, word)
 		}
 	}
-	want := []HeldReason{HeldTreeClosed, HeldTreeParked, HeldLabelOff, HeldAncestry, HeldRootAwaitingPerson,
+	want := []HeldReason{HeldRootMergeRead, HeldTreeClosed, HeldTreeParked, HeldLabelOff, HeldAncestry, HeldRootAwaitingPerson,
 		HeldAwaitingChildren, HeldDesignGate}
 	if !slices.Equal(before, want) {
 		t.Errorf("the words HeldBefore reads before dispatch_blocker = %v, want %v", before, want)

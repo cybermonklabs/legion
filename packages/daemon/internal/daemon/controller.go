@@ -37,14 +37,16 @@ type controllerKeeper struct {
 	backoff                time.Duration
 	release                *projectRelease
 	heldLogged, heldReason string
+	turnBound              time.Duration
 	confirm                func(ctx context.Context, c supervise.Claim) error
 	launchProfile          func(ctx context.Context, token claim.Token, generation uint64) (string, error)
 	sameProfile            uint64
 	ticks                  <-chan time.Time
 }
 
-func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
-	return &controllerKeeper{supervisor: sup, project: project, ctx: ctx, log: log, now: time.Now, retryFirst: retryFirst}
+func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst, turnBound time.Duration, log *slog.Logger) *controllerKeeper {
+	return &controllerKeeper{supervisor: sup, project: project, ctx: ctx, log: log, now: time.Now, retryFirst: retryFirst,
+		turnBound: turnBound}
 }
 
 func (k *controllerKeeper) recordLaunchesIn(rt runtime.Runtime, st *store.Store) {
@@ -134,7 +136,7 @@ func (k *controllerKeeper) keep() error {
 		request = supervise.RequestRetry{Claim: token}
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
-		return k.compareProfile(ctx, m)
+		return k.mind(ctx, m)
 	default:
 		return nil
 	}

@@ -52,7 +52,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 	const undecided = record.FaultUndecided
 	forOneSession := func(t *testing.T, reply roleReply) *servedRow {
 		t.Helper()
-		return rowNamed(t, "a merge-conflict notice").served(t, reply)
+		return rowNamed(t, "the merger's message that its pull request left the merge queue").served(t, reply)
 	}
 	forTheController := func(t *testing.T, r *servedRow) {
 		t.Helper()

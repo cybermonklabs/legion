@@ -29,15 +29,50 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		return intake.Result{}, nil
 	}
-	if fact.Role != claim.RoleArchitect {
-		// The task workflow owns every phase worker's step: a ready claim the task path holds no
-		// launch of is a session an earlier release left, and the issue's task reconcile binds or
-		// replaces it. A legacy start here would serve a step the task workflow does not stand at.
-		e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskTaskSynchronized)
-		return intake.Result{}, nil
-	}
-	if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
-		return intake.Result{}, err
+	if fact.Role == claim.RoleArchitect {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
+			return intake.Result{}, err
+		}
+	} else {
+		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return intake.Result{}, err
+		}
+		rows, err := e.store.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		ready, err := claimOf(*issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		scope, stepped, works, err := readyStepOf(*issue, stored, fact.Role, ready, runs)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !works {
+			last, ran, err := claimRun(ctx, e.store, tx, *issue, ready)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			works = ran && last.Ref.Generation() == issue.Generation && last.Role == fact.Role
+		}
+		if !works {
+			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNotWorker)
+			return intake.Result{}, nil
+		}
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready); err != nil {
+			return intake.Result{}, err
+		}
+		if !stepped {
+			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNoStep)
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -122,8 +157,6 @@ const (
 	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
 	ReadyNoTaskQueuedRow     = "a queued start or stop covers the role"
 	ReadyNoTaskCompleted     = "this session completed the assignment"
-
-	ReadyNoTaskTaskSynchronized = "the task workflow owns the role's step"
 )
 
 func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,

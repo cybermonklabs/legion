@@ -246,14 +246,6 @@ func with(s State, change func(*State)) State {
 	return c
 }
 
-func effectKindsOf(effects []Effect) []EffectKind {
-	kinds := []EffectKind{}
-	for _, e := range effects {
-		kinds = append(kinds, e.Kind)
-	}
-	return kinds
-}
-
 func line() []LineStep {
 	return []LineStep{
 		{Phase: Planning, Role: Planner, Claim: cPlanner},
@@ -1476,7 +1468,7 @@ func sequences() []sequence {
 			control: "a recorded report of a left phase keeps MergerOwed",
 			start:   verifying(),
 			steps: []step{
-				{NewReport(200, mergerReport()), with(mergedOnce(), func(s *State) { s.LastEffect = 0 }), nil},
+				{NewReport(200, mergerReport()), mergedOnce(), []Effect{judgeClose(1)}},
 			},
 		},
 		{
@@ -1698,4 +1690,9 @@ func noPlan(s State) State {
 			s.Owed[i].Task = ""
 		}
 	})
+}
+
+func unread(r Report) Report {
+	r.GitHubUnread = true
+	return r
 }

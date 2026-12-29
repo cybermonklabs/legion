@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -13,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -40,7 +40,8 @@ func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token
 		if err := records.MarkRetroStarted(ctx, tx, key, run, retroStepStartedAt); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(ctx, tx, key, run, key, retroStepStartedAt.Add(time.Minute), agent, entry)
+		return records.OpenRetroAfterClose(ctx, tx, key, run, key, retroStepStartedAt.Add(time.Minute),
+			retroStepStartedAt.Add(workflow.RetroAfterCloseBound), agent, entry)
 	}); err != nil {
 		t.Fatalf("open the retro after the close of %s: %v", key, err)
 	}
@@ -73,84 +74,13 @@ func oneRetroReport(got []intake.Fact, want intake.RetroReport) bool {
 	return len(got) == 1 && reflect.DeepEqual(got[0], intake.Fact(want))
 }
 
-func lastRetroReport(t *testing.T, facts *factRecorder) intake.RetroReport {
-	t.Helper()
-	recorded := facts.recorded()
-	if len(recorded) == 0 {
-		t.Fatal("no fact reached the intake")
-	}
-	fact, ok := recorded[len(recorded)-1].(intake.RetroReport)
-	if !ok {
-		t.Fatalf("the fact recorded is %T, want a retro report", recorded[len(recorded)-1])
-	}
-	return fact
-}
-
 func newRetroAfterCloseClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
-	return newRetroAfterCloseClaimOf(t, h, "LEGION-208")
-}
-
-// newRetroAfterCloseClaimOf closes key and has its implementer serve the
-// retro after that close.
-func newRetroAfterCloseClaimOf(t *testing.T, h *harness, key string) (liveClaim, uint64) {
-	t.Helper()
-	seedIssueAt(t, h, key, phase.Done)
-	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	run := seedRetroAfterClose(t, h, key, implementer.token, 0)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	run := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, 0)
 	implementer.worksRetro(t, run)
 	return implementer, run
-}
-
-func seedRetroStepRun(t *testing.T, h *harness, worker liveClaim, generation uint64, task string, ended bool) record.StepRef {
-	t.Helper()
-	var ref record.StepRef
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, worker.issue, generation, task),
-			record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{Claim: worker.token, StartedAt: retroStepStartedAt,
-				Record: func(ref record.StepRef) record.StepRecord {
-					return record.StepRecord{ID: workflow.StepID(worker.issue, generation, ref.Place(), ref.Starts()),
-						Task: task, Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(worker.token),
-						Generation: generation, StartedAt: &retroStepStartedAt}
-				}})
-		if err != nil {
-			return err
-		}
-		ref = run.Ref
-		if ended {
-			_, _, err = records.EndRun(ctx, tx, ref, "")
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("record the retro step of task %s on %s run %d: %v", task, worker.issue, generation, err)
-	}
-	return ref
-}
-
-func assertRatedRetroStep(t *testing.T, h *harness, worker liveClaim, ref record.StepRef) {
-	t.Helper()
-	wantID := workflow.StepID(worker.issue, ref.Generation(), ref.Place(), ref.Starts())
-	wantRating := record.PlanRating{Rating: retroRating, Reason: retroReason}
-	var count int
-	for _, payload := range stepRecordPayloads(t, h, worker.issue) {
-		var row record.StepRecord
-		if err := json.Unmarshal([]byte(payload), &row); err != nil {
-			t.Fatalf("read the step record of %s: %v", worker.issue, err)
-		}
-		if row.PlanRating == nil {
-			continue
-		}
-		count++
-		if row.ID != wantID || row.Task != ref.Task().String() || row.Kind != record.PlaceRetro ||
-			row.Generation != ref.Generation() || row.Agent != string(worker.token) || *row.PlanRating != wantRating {
-			t.Errorf("rated step record = %s, want step %s of task %s on run %d, agent %s, rating %+v",
-				payload, wantID, ref.Task(), ref.Generation(), worker.token, wantRating)
-		}
-	}
-	if count != 1 {
-		t.Fatalf("rated step records = %d, want one for %s", count, wantID)
-	}
 }
 
 func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveClaim, uint64) {
@@ -278,13 +208,186 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 	implementer.owes(t, "the retro after the close of LEGION-208")
 
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, "LEGION-208", run, retroStepStartedAt.Add(time.Hour),
-			record.RetroOutcomeStopped, record.RetroEndAgentGone)
+		_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, "LEGION-208", run, retroStepStartedAt.Add(workflow.RetroAfterCloseBound),
+			record.RetroOutcomeStopped, record.RetroEndBound)
 		return err
 	}); err != nil {
 		t.Fatalf("end the retro after the close of LEGION-208 at its bound: %v", err)
 	}
 	implementer.owesNothing(t)
+}
+
+func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	t.Run("a retro already reported, with the next run's task queued", func(t *testing.T) {
+		h, _, facts := newEntryHarness(t)
+		implementer, run := newRetroAfterCloseClaim(t, h)
+		completion(t, h.complete(retroReportBy(implementer.grant(t))))
+		if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport {
+			t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended by its report", key, run, retro)
+		}
+		h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: testProject, Title: key,
+			Phase: phase.Implementing, Generation: 2, Status: "in_progress"})
+		seedPullRequest(t, h, key, headSHA)
+		const queued = "outbox:implement:2"
+		deliverPhaseTask(t, h, implementer.token, queued, "the task", phase.Implementing, 0, 2)
+		machine, ok := h.supervisor.Machine(implementer.token)
+		if !ok {
+			t.Fatalf("no machine for %s", implementer.token)
+		}
+		if got := machine.Claim().ServingRetro(); got != supervise.RetroRun(run) {
+			t.Fatalf("with generation 2's task queued the claim serves retro run %d, want run %d: without the marker this case proves nothing", got, run)
+		}
+		reported := len(facts.recorded())
+
+		recorder := h.complete(completionOf(t, implementer, "implement", headSHA, 1))
+		if recorder.Code != http.StatusConflict {
+			t.Errorf("step 1: the unrated completion of implementing = %d %s, want 409 HANDOFF_STALE_GENERATION: it is no report of the retro already reported", recorder.Code, recorder.Body)
+		} else {
+			var failure Failure
+			decodeInto(t, recorder, &failure)
+			if failure.Code != "HANDOFF_STALE_GENERATION" || !strings.Contains(failure.Error, queued) || !strings.Contains(failure.Error, "generation-2 task") {
+				t.Errorf("step 1: the refusal of the unrated completion of implementing = %+v, want HANDOFF_STALE_GENERATION naming generation 2's task %s", failure, queued)
+			}
+		}
+		if got := facts.recorded(); len(got) != reported {
+			t.Errorf("step 1: facts = %#v, want the retro's report alone: the refusal is written before any fact is applied", got)
+		}
+		if keys := completionKeys(t, h, key); len(keys) != 0 {
+			t.Errorf("step 1: the refused completion left the processed_events keys %v, want none", keys)
+		}
+
+		if message := refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "retro") {
+			t.Fatalf("step 2: the refusal of the report sent again is %q, want it to name the retro it already recorded", message)
+		}
+		if got := facts.recorded(); len(got) != reported {
+			t.Fatalf("step 2: facts after the report sent again = %#v, want the first report alone", got)
+		}
+
+		if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: queued}); err != nil {
+			t.Fatalf("start generation 2's turn: %v", err)
+		}
+		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)))
+		var runs []uint64
+		for _, fact := range facts.recorded() {
+			if done, ok := fact.(intake.HandoffComplete); ok {
+				runs = append(runs, done.Generation)
+			}
+		}
+		if len(runs) != 1 || runs[0] != 2 {
+			t.Fatalf("step 3: the completions recorded are of runs %v, want generation 2's one", runs)
+		}
+	})
+
+	t.Run("an open retro beside the merge", func(t *testing.T) {
+		h, _, facts := newEntryHarness(t)
+		implementer, run := newRetroBesideMergeClaim(t, h)
+		if retro := runRetroRow(t, h, key, run); !retro.Open() {
+			t.Fatalf("step 4: the record of %s run %d = %+v, want the retro beside the merge open", key, run, retro)
+		}
+
+		rated := retroReportBy(implementer.grant(t))
+		rated.Commit = headSHA
+		completion(t, h.complete(rated))
+		want := ratedReport(key, implementer.token, run)
+		if got := facts.recorded(); !oneRetroReport(got, want) {
+			t.Fatalf("step 4: facts = %#v, want the one report %#v and no phase completion", got, want)
+		}
+	})
+}
+
+func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTask(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	h, engine, facts := newEntryHarness(t)
+	implementer, run := seedRetroBesideMergeClaim(t, h)
+
+	seedEntry(t, h, key, claim.RoleImplementer, 1)
+	machine := implementer.worksTask(t, supervise.RequestDeliver{ID: "outbox:implement:1", Task: "implement LEGION-208",
+		Phase: phase.Implementing, Generation: run, Entry: 1})
+	implementer.worksRetro(t, run)
+	seedPullRequest(t, h, key, headSHA)
+
+	rated := retroReportBy(implementer.grant(t))
+	completion(t, h.complete(rated))
+	if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport {
+		t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended by its report", key, run, retro)
+	}
+	wantReport := ratedReport(key, implementer.token, run)
+	if got := facts.recorded(); !oneRetroReport(got, wantReport) {
+		t.Fatalf("facts after the rated report = %#v, want the one report %#v", got, wantReport)
+	}
+	assertIssuePhase(t, h, phase.Merging)
+
+	applyEntryFact(t, h, engine, "merger-move-back", intake.BackwardMove{Issue: key,
+		Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the change needs another implementation pass"})
+	assertIssuePhase(t, h, phase.Implementing)
+	if current := issueGeneration(t, h, key); current != run {
+		t.Fatalf("the issue is on run %d, want the retro's run %d: the move back must stay within the run", current, run)
+	}
+	row, start := queuedStart(t, h, key, claim.RoleImplementer)
+	if start.Phase != phase.Implementing || start.Generation != run || start.Entry != 2 {
+		t.Fatalf("the returned phase's start = %+v, want implementing entry 2 of run %d", start, run)
+	}
+	queued := fmt.Sprintf("outbox:%d", row)
+	deliverPhaseTask(t, h, implementer.token, queued, start.Task, start.Phase, start.Entry, start.Generation)
+	c := machine.Claim()
+	if pending := c.Pending; pending == nil || pending.ID != queued || pending.Phase != start.Phase ||
+		pending.Entry != start.Entry || pending.Generation != start.Generation || !pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the implementer's delivery = %+v, want %s of phase %s entry %d run %d pending and unconfirmed",
+			pending, queued, start.Phase, start.Entry, start.Generation)
+	}
+	if got := c.ServingRetro(); got != supervise.RetroRun(run) {
+		t.Fatalf("with the returned phase's task queued the claim serves retro run %d, want run %d", got, run)
+	}
+	if serving, entry := c.ServingAt(run, phase.Implementing, claim.RoleImplementer); serving != run || entry != 1 {
+		t.Fatalf("the claim serves run %d entry %d, want run %d entry 1: the unread task must not supply its entry", serving, entry, run)
+	}
+	unrated := completionOf(t, implementer, "implement", headSHA, 1)
+	recorder := h.complete(unrated)
+	if recorder.Code != http.StatusConflict {
+		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY",
+			recorder.Code, recorder.Body)
+	} else {
+		var failure Failure
+		decodeInto(t, recorder, &failure)
+		if failure.Code != "HANDOFF_STALE_ENTRY" || !strings.HasSuffix(failure.Error, coreworkflow.StaleEntryInstruction) {
+			t.Errorf("the unrated implementing completion's refusal = %+v, want HANDOFF_STALE_ENTRY", failure)
+		}
+	}
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Errorf("the refused completion left processed completion keys %v, want none", keys)
+	}
+	reported := len(facts.recorded())
+
+	refused(t, h.complete(rated), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if got := facts.recorded(); len(got) != reported {
+		t.Fatalf("facts after the rated retro report sent again = %#v, want no fact beyond the %d already recorded", got, reported)
+	}
+
+	if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: queued}); err != nil {
+		t.Fatalf("start the returned phase task's turn: %v", err)
+	}
+	completion(t, h.complete(unrated))
+	got := facts.recorded()
+	if len(got) != reported+1 {
+		t.Fatalf("facts after the same completion in the task's turn = %#v, want one new phase completion", got)
+	}
+	last := h.handoffs.written[len(h.handoffs.written)-1]
+	done := lastCompletion(t, facts)
+	if done.Issue != key || done.Role != claim.RoleImplementer || done.Claim != implementer.token ||
+		done.Generation != run || done.Entry != start.Entry || last.body != unrated.Report || done.HandoffRecord != last.record.ID ||
+		done.Report != unrated.Report || done.Commit != unrated.Commit {
+		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d, naming the record written last, %+v", done, start.Entry, run, last.record)
+	}
+	if keys := completionKeys(t, h, key); len(keys) != 1 {
+		t.Fatalf("processed completion keys after the accepted completion = %v, want its one key: the refusal spent none", keys)
+	}
+	assertIssuePhase(t, h, phase.Testing)
+	if current := issueGeneration(t, h, key); current != run {
+		t.Fatalf("the issue is on run %d after the phase completion, want run %d", current, run)
+	}
 }
 
 func TestAnUnratedLateReportOfARetroTheMergersReturnStoppedIsRefusedNotOpen(t *testing.T) {

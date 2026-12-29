@@ -32,6 +32,9 @@ func TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour(t *te
 			if cfg.PodUpdateGrace != tc.want {
 				t.Errorf("PodUpdateGrace = %s, want %s", cfg.PodUpdateGrace, tc.want)
 			}
+			if cfg.WorkerSilence != 30*time.Minute {
+				t.Errorf("WorkerSilence = %s, want its own default untouched by pod_update_grace_minutes", cfg.WorkerSilence)
+			}
 		})
 	}
 }

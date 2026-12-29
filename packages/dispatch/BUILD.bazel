@@ -266,15 +266,6 @@ bun_test(
 )
 
 bun_test(
-    name = "local_instance_support_test",
-    size = "small",
-    srcs = ["e2e/local-instance-support.test.ts"],
-    bun_args = ["e2e/local-instance-support.test.ts"],
-    data = _LANE_DATA,
-    script = "test:harness",
-)
-
-bun_test(
     name = "expert_path_access_test",
     size = "small",
     srcs = ["scripts/expert-path/expert-path-access.test.ts"],

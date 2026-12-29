@@ -31,12 +31,9 @@ func TestMain(m *testing.M) {
 		os.Exit(testnats.Main(m))
 	}
 	testtransport.Install()
-	// fixtureenv unsets every LEGION_ key a test does not name (internal/fixtureenv, Guard), so the
-	// payload export's two inputs are named here with the package's other test inputs.
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
-		"LEGION_CLAIMS_MEASURE",
-		"LEGION_REASON802_WRITE", "LEGION_REASON802_DIR")
+		"LEGION_CLAIMS_MEASURE", "LEGION_BLOCKER_MERGE_BEFORE_CUTOVER")
 	for _, key := range []string{"TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"} {
 		if err := os.Unsetenv(key); err != nil {
 			fmt.Fprintf(os.Stderr, "TestMain: unset %s for child test processes: %v\n", key, err)

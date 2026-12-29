@@ -690,6 +690,72 @@ func TestCatchUpAttemptRetriesOnlyItsOwnBound(t *testing.T) {
 	}
 }
 
+func TestCheckStatesAttemptRetriesOnlyItsOwnBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		tls            bool
+		parentDeadline bool
+	}{
+		{name: "its own bound"},
+		{name: "a TLS refusal joined with its own deadline", tls: true},
+		{name: "its parent's bound", parentDeadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client := boundedCatchUpRig(t, nil, quietLogger())
+			if tc.tls {
+				client.refusal = dispatchTLSAlert()
+			}
+			parent := testwait.Context(t)
+			var attempt context.Context
+			var pass func(error)
+			var cancelAttempt context.CancelFunc
+			if tc.parentDeadline {
+				var cancelParent context.CancelFunc
+				parent, pass, cancelParent = testwait.StandInDeadline(parent)
+				defer cancelParent()
+				attempt, cancelAttempt = context.WithCancel(parent)
+			} else {
+				attempt, pass, cancelAttempt = testwait.StandInDeadline(parent)
+			}
+			defer cancelAttempt()
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				select {
+				case <-client.arrived:
+					pass(nil)
+				case <-attempt.Done():
+				}
+			}()
+			err := w.checkStatesAttempt(parent)(attempt)
+			cancelAttempt()
+			<-ended
+			var transient *dispatch.TransientError
+			switch {
+			case tc.parentDeadline:
+				if !errors.Is(parent.Err(), context.DeadlineExceeded) ||
+					!errors.Is(err, context.DeadlineExceeded) || dispatch.Unreachable(err) || errors.As(err, &transient) {
+					t.Fatalf("check-states catch-up error = %v with parent error %v, want the parent's deadline, not a transient", err, parent.Err())
+				}
+			case tc.tls:
+				if !dispatch.TransportRefusal(err) || dispatch.Unreachable(err) || !errors.Is(err, client.refusal) ||
+					!errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transient) {
+					t.Fatalf("check-states catch-up error = %v, want the TLS refusal joined with the deadline, unchanged and not marked transient", err)
+				}
+			default:
+				if !dispatch.Unreachable(err) || !errors.As(err, &transient) || !errors.Is(err, context.DeadlineExceeded) ||
+					!strings.Contains(err.Error(), "the catch-up attempt reached its own bound while the daemon runs") {
+					t.Fatalf("check-states catch-up error = %v, want the attempt's own bound marked transient", err)
+				}
+			}
+			if !tc.parentDeadline && parent.Err() != nil {
+				t.Fatalf("the daemon's context ended: %v", parent.Err())
+			}
+		})
+	}
+}
+
 func TestCatchUpAttemptStopsWhenItsParentIsCancelled(t *testing.T) {
 	t.Parallel()
 	w, client := boundedCatchUpRig(t, nil, quietLogger())
@@ -986,13 +1052,6 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 	t.Parallel()
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 20}, events: []json.RawMessage{specVersion(19, 4), specApproved(20, 4)}}
 	pool, w := catchUpRig(t, client, 1)
-	var read sync.Mutex
-	var reads []string
-	w.admission.UseTaskReader(func(key string) {
-		read.Lock()
-		defer read.Unlock()
-		reads = append(reads, key)
-	})
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 3, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 			return err
@@ -1015,17 +1074,11 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 			return err
 		}
 		gate := record.SpecGate(gates)
-		if got.Phase != phase.Admitted || got.Awaiting != nil || !classify.DesignGateOpen(*gate) {
-			t.Errorf("Dispatch shows version 4 approved; recovered phase=%s awaiting=%+v gate=%#v, want admitted with no wait and the gate open", got.Phase, got.Awaiting, gate)
+		if got.Phase != phase.Planning || !classify.DesignGateOpen(*gate) {
+			t.Errorf("Dispatch shows version 4 approved; recovered phase=%s gate=%#v, want planning with the gate open", got.Phase, gate)
 		}
 		return nil
 	})
-	read.Lock()
-	asked := slices.Clone(reads)
-	read.Unlock()
-	if !slices.Contains(asked, "CAPTURE-100") {
-		t.Errorf("admission asked Dispatch to read the tasks of %v, want CAPTURE-100, whose first phase starts from its task read", asked)
-	}
 	tasks := captureArchitectTasks(t, pool)
 	if len(tasks) != 1 || !strings.Contains(tasks[0], "approved at version 4") || strings.Contains(tasks[0], "Hand") || strings.Contains(tasks[0], "revise") {
 		t.Fatalf("architect starts = %q, want one, saying the spec is approved at version 4 and asking for no revision", tasks)

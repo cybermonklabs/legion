@@ -509,6 +509,17 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s while paused left %s %s, want %s", step.action, step.token, got.State, step.want)
 			}
 		}
+		h.statuses.issues["LEGION-213"] = dispatch.Issue{Key: "LEGION-213", LastSeq: 5}
+		for _, grantID := range []string{grant, controllerGrant(t, h.harness).GrantID} {
+			reading := h.statuses.issues["LEGION-213"]
+			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grantID, Issue: "LEGION-213", Status: "backlog", ExpectedSequence: reading.LastSeq}, nil)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("set_status while paused = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+		}
+		if len(h.statuses.writes) != 2 {
+			t.Fatalf("Dispatch took %d status writes while paused, want 2: %+v", len(h.statuses.writes), h.statuses.writes)
+		}
 		if recorder := h.request(http.MethodGet, "/healthz", nil, nil); recorder.Code != http.StatusOK {
 			t.Fatalf("healthz while paused = %d; body %s", recorder.Code, recorder.Body)
 		}

@@ -1081,15 +1081,13 @@ func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	}
 }
 
-func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskAtTheTurnEndItsShimReplays(t *testing.T) {
+func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNoTurnIsRunning(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
 	h.conn.SetStreaming(false)
 
 	h.connect()
-	h.wantState(StateWorking)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	wantOwedSentNext(t, h, owed)

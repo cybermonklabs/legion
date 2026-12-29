@@ -209,34 +209,15 @@ func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
 	return probe, nil
 }
 
-// MergeFile merges three blobs through files, since Git 2.53 aborts on `merge-file --object-id` in a repository that --git-dir names:
-// https://github.com/git/git/commit/57246b7c626c18bad5f7a36b9479dea58b73242d
 func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) (string, error) {
-	sides := []string{ours, base, theirs}
-	blobs, err := r.Blobs(ctx, sides)
-	if err != nil {
-		return "", err
-	}
-	scratch, err := os.MkdirTemp("", "legion-carry-merge-file-")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
 	args := make([]string, 0, 6)
-	args = append(args, "merge-file", "-p")
+	args = append(args, "merge-file", "--object-id")
 	if favor != "" {
 		args = append(args, favor)
 	}
-	for i, oid := range sides {
-		file := filepath.Join(scratch, strconv.Itoa(i))
-		if err := os.WriteFile(file, blobs[oid], 0o600); err != nil {
-			return "", err
-		}
-		args = append(args, file)
-	}
-	out, err := r.Run(ctx, nil, args...)
+	out, err := r.Run(ctx, nil, append(args, ours, base, theirs)...)
 	if err == nil {
-		return r.HashBlob(ctx, out)
+		return strings.TrimSpace(string(out)), nil
 	}
 	code := exitCode(err)
 	if code > 0 && code <= 127 {

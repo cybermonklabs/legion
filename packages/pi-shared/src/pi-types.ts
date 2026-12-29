@@ -36,15 +36,6 @@ export interface HostModel {
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
 }
 
-export interface HostSessionStorage {
-  readonly readText: (path: string) => Promise<string>;
-  readonly readTextFrom?: (
-    path: string,
-    offset: number,
-    maxBytes?: number
-  ) => Promise<{ readonly text: string; readonly size: number }>;
-}
-
 export interface SessionContext {
   readonly cwd: string;
   readonly hasUI: boolean;
@@ -69,7 +60,6 @@ export interface SessionContext {
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
     readonly confirmEntry?: (reference: EntryReference) => Promise<DurableEntry>;
-    readonly getStorage?: () => HostSessionStorage;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;

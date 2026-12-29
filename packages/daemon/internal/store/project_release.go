@@ -85,6 +85,9 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
 			}
+			if err = finishQueuedCloseChecks(ctx, tx, project); err != nil {
+				return err
+			}
 			stop, err = projectReleaseStopSet(ctx, tx, project)
 			return err
 		})
@@ -128,6 +131,14 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 		return ProjectRelease{}, false, err
 	}
 	return release, true, nil
+}
+
+func finishQueuedCloseChecks(ctx context.Context, tx pgx.Tx, project string) error {
+	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
+		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
+		return fmt.Errorf("finish the queued close checks of %s: %w", project, err)
+	}
+	return nil
 }
 
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {
@@ -212,16 +223,6 @@ func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at
 		return 0, fmt.Errorf("end the project releases of %s at the boot: %w", project, err)
 	}
 	return ended, nil
-}
-
-func (s *Store) EndedProjectReleaseIDs(ctx context.Context, project string) ([]int64, error) {
-	return ReadOnly(ctx, s.pool, "read project releases ended by boot", func(ctx context.Context, tx pgx.Tx) ([]int64, error) {
-		rows, err := tx.Query(ctx, `select id from project_releases where project = $1 and ended_by = $2 order by id desc`, project, ProjectReleaseEndedByBoot)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[int64])
-	})
 }
 
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {

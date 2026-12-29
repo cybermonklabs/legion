@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -115,15 +114,13 @@ func TestARegistrationDispatchAlreadyApprovedKeepsTheRootsSlotAndStartsPlanning(
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	var reads []string
-	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
 	applyFact(t, pool, admission, "registered-approved-gate",
 		intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
 
-	if root := issue(t, pool, "LEGION-100"); root.Status != "in_progress" || root.Awaiting != nil || !slices.Contains(reads, root.Key) {
-		t.Fatalf("root after approved registration = %#v with task reads %v, want it active and able to take its selected work", root, reads)
+	if root := issue(t, pool, "LEGION-100"); root.Phase != phase.Planning {
+		t.Fatalf("root after approved registration = %#v, want planning", root)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) || gate.ApprovedMark != (record.EventMark{Seq: 9, At: reviewedAt}) {
@@ -240,20 +237,23 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	reviewed := record.EventMark{Seq: 11, At: reviewedAt.Add(time.Minute)}
 	for _, tc := range []struct {
-		name string
-		gate record.DesignGate
-		open bool
+		name  string
+		gate  record.DesignGate
+		open  bool
+		stops phase.Phase
 	}{
 		{
 			name: "a changes request the architect was told of",
 			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
 				ToldChangesVersion: new(4), ToldChangesReason: "name the rollback path", ToldChangesMark: reviewed},
+			stops: phase.Admitted,
 		},
 		{
 			name: "an approval that opened the gate",
 			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
 				ApprovedVersion: new(4), ApprovedMark: reviewed},
-			open: true,
+			open:  true,
+			stops: phase.Planning,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -263,8 +263,6 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 			seedWaiting(t, pool, "LEGION-NEXT", "B")
 			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 			seedGate(t, pool, tc.gate)
-			var reads []string
-			admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 
 			applyFact(t, pool, admission, "register-v4", intake.GateRegistered{
 				Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
@@ -274,8 +272,8 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 			})
 			tick(t, pool, admission, "the-reviews-pass")
 
-			if got := issue(t, pool, "LEGION-100"); got.Status != "in_progress" || got.Awaiting != nil || slices.Contains(reads, got.Key) != tc.open {
-				t.Fatalf("root after a registration older than the review the gate holds = %#v with task reads %v, want active with eligibility %t", got, reads, tc.open)
+			if got := issue(t, pool, "LEGION-100"); got.Phase != tc.stops || got.Awaiting != nil {
+				t.Fatalf("root after a registration older than the review the gate holds = %#v, want it at %s with no wait", got, tc.stops)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {

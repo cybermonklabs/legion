@@ -14,9 +14,13 @@ func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
 		Generation: int64(fact.Generation), Serving: int64(fact.Serving), ClaimHolds: fact.ClaimHolds, Entry: fact.Entry,
 		Commit: storetext.Text(fact.Commit), Verdict: fact.Verdict, Summary: fact.Summary, ReturnTo: int64(fact.ReturnTo),
 		FailedTasks: fact.FailedTasks, Body: fact.Report, Record: fact.HandoffRecord, Version: int64(fact.HandoffVersion),
-		Session: fact.Session, OwnClaim: fact.OwnClaim}
+		Session: fact.Session, GitHubUnread: fact.GitHubUnread, OwnClaim: fact.OwnClaim}
 	if fact.PlanRating != nil {
 		r.Rating, r.Reason = int64(fact.PlanRating.Rating), fact.PlanRating.Reason
+	}
+	if read := fact.AttestationRead; read != nil {
+		r.Read = workflow.AttestationRead{Task: read.Task, Position: int64(read.Position), Entry: read.Entry,
+			Attempt: int64(read.Attempt), Head: read.Head, Inputs: inputsOf(read.Inputs)}
 	}
 	return r
 }

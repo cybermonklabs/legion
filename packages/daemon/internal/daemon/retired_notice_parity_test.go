@@ -3,16 +3,23 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type overNoticeResult struct {
@@ -114,6 +121,68 @@ func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	}
 	if evictedAttempts != 0 || !strings.Contains(evicted, "current=round-old") {
 		t.Fatalf("over ask: %q, %d publishes; want the stored round and no publish", evicted, evictedAttempts)
+	}
+}
+
+type overConflictResult struct {
+	attempts  int
+	remaining int
+	notice    record.ConflictNoticeState
+	role      string
+}
+
+func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
+	t.Helper()
+	ctx := context.Background()
+	publisher := &holderPublisher{}
+	runner, sup, pool, logs := conflictNoticeRunner(t, publisher)
+	st := openClaimsStore(t, pool)
+	onTheClaimsStore(sup, st, keep)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
+		Session: "ses_fixed", Generation: 2})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
+	drainAt(t, runner, 0, "the over tester's conflict notice")
+	attempts, _ := publisher.snapshot()
+	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the workflow no longer owes it")
+	if len(lines) != 1 {
+		t.Fatalf("keep=%t: conflict end lines = %v, want one", keep, lines)
+	}
+	var notice record.ConflictNoticeState
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.ConflictNotice == nil {
+			return errors.New("the conflict notice record is missing")
+		}
+		notice = *pr.ConflictNotice
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	role, _ := lines[0]["role"].(string)
+	return overConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, role: role}
+}
+
+func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
+	t.Parallel()
+	retained := overConflictOutcome(t, true)
+	evicted := overConflictOutcome(t, false)
+	if retained != evicted {
+		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
+	}
+	if evicted.attempts != 0 || evicted.notice.Delivered || evicted.notice.SentLaunch != 0 || evicted.role != string(claim.RoleTester) {
+		t.Fatalf("over conflict notice = %+v, want no publish, no credited launch and the tester's role on the end", evicted)
 	}
 }
 

@@ -108,7 +108,10 @@ func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 				spec := drawnIntoBoth(t, f, dir, role, tc.reversed)
 				argv, pairs := newWindow(t, f, spec)
 				launches++
-				checkWorkerPaneOverlays(t, pairs, f.stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[role], tc.overlays)...)
+				want := "PI_CONFIG_FILES=" + strings.Join(slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[role], tc.overlays), ":")
+				if !slices.Contains(pairs, want) {
+					t.Errorf("the %s's pairs = %q, want %q", role, pairs, want)
+				}
 				prompt := panePrompt(t, role, argv)
 				tail := "Deployment instructions."
 				for _, name := range tc.prompt {
@@ -154,8 +157,11 @@ func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.
 	if nonePrompt := panePrompt(t, claim.RoleTester, without); controlPrompt != nonePrompt {
 		t.Errorf("a control tree's system prompt =\n%s\nwant the one a tree in no experiment gets:\n%s", controlPrompt, nonePrompt)
 	}
+	want := "PI_CONFIG_FILES=" + strings.Join(slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleTester]), ":")
 	for _, pairs := range [][]string{controlPairs, nonePairs} {
-		checkWorkerPaneOverlays(t, pairs, stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleTester])...)
+		if !slices.Contains(pairs, want) {
+			t.Errorf("the pane's pairs = %q, want %q", pairs, want)
+		}
 	}
 }
 

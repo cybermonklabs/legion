@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -354,8 +353,6 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Awaiting: &record.Awaiting{GateVersion: 3, Artifact: "artifact-root"},
 	}
-	var reads []string
-	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, root.Key)
 	takeSlot(t, pool, root.Key)
@@ -370,18 +367,15 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
-	assertResumed(t, pool, "primary document version 3")
-	assertStandsAs(t, pool, root.Key, record.LineFirstPhase, record.PartReturned, true)
-	if !slices.Contains(reads, root.Key) {
-		t.Fatalf("admission asked Dispatch to refresh %v, want %s ready to run its selected work", reads, root.Key)
+	resumed := issue(t, pool, root.Key)
+	if resumed.Phase != phase.Planning || resumed.Awaiting != nil {
+		t.Fatalf("root after approval = %#v, want its wait ended and its first phase started on the row it held", resumed)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow},
 		{Issue: root.Key, Index: 1, AdmittedAt: fixedNow},
 	})
-	if holdsSlot(t, pool, "LEGION-NEXT") || architectStarts(t, pool, "LEGION-NEXT") != 0 {
-		t.Fatal("the root behind the resumed issue started without a free slot")
-	}
+	assertWaiting(t, pool, []string{"LEGION-NEXT"})
 	var statusWrites, architectStarts int
 	for _, effect := range effects(t, pool) {
 		if effect.issue != root.Key {
@@ -499,21 +493,19 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 		intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
-	if got := issue(t, pool, "LEGION-752"); got.Status != "todo" || holdsSlot(t, pool, got.Key) || architectStarts(t, pool, got.Key) != 0 {
-		t.Fatalf("the child before its root resumes = %+v, want todo with no slot or architect start", got)
+	if got := issue(t, pool, "LEGION-752"); got.Phase != phase.Admitted {
+		t.Fatalf("child before its root has a slot = %#v, want it still admitted", got)
 	}
 
 	apply(t, pool, admission, "run-finished", intake.DispatchIssue{
 		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
 		Title: "LEGION-759", Rank: "A", HandedOver: true,
 	}, admission.engine)
-	assertResumed(t, pool, "primary document version 3")
-	tickWithChildAdmissions(t, pool, admission, "current-child-admission", childAdmissionFixture{"LEGION-752", parent, 1})
-	if got := issue(t, pool, "LEGION-752"); got.Status != "in_progress" || !holdsSlot(t, pool, got.Key) {
-		t.Fatalf("the child after its root's resume = %+v, want it active in its own slot", got)
+	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
+		t.Fatalf("root after its resume = %#v, want planning", got)
 	}
-	if starts := architectStartsOf(t, pool, "LEGION-752"); len(starts) != 1 || starts[0].Tree != parent {
-		t.Fatalf("the child after its root's resume has starts %+v, want one architect of %s's tree", starts, parent)
+	if got := issue(t, pool, "LEGION-752"); got.Phase != phase.Planning {
+		t.Fatalf("child after its root's resume = %#v, want planning", got)
 	}
 }
 
@@ -891,8 +883,9 @@ func TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice(t *testing.T) {
 		if !strings.Contains(task, "ask ask-q1") || !strings.Contains(task, "ask ask-q2") || strings.Contains(task, "Handing") || strings.Contains(task, "hand") {
 			t.Fatalf("resume task with the gate open = %q, want both questions named and no hand-back advice", task)
 		}
-		assertAdmittedInItsSlot(t, pool, "the resume")
-		assertStandsAs(t, pool, "LEGION-100", record.LineFirstPhase, record.PartReturned, true)
+		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
+			t.Fatalf("root after the resume = %#v, want planning", got)
+		}
 	})
 	t.Run("the request closed by a changes request", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1000,16 +993,16 @@ func TestARetractionThatOpensAnotherAskKeepsTheRootWaiting(t *testing.T) {
 func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		fact   intake.GateRegistered
-		live   intake.DispatchArtifact
-		answer string
+		name     string
+		fact     intake.GateRegistered
+		live     intake.DispatchArtifact
+		resumeAt phase.Phase
 	}{
 		{
-			name:   "a person approved before the registration read Dispatch",
-			fact:   intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, ApprovedVersion: 4},
-			live:   intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: alice},
-			answer: "was approved",
+			name:     "a person approved before the registration read Dispatch",
+			fact:     intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, ApprovedVersion: 4},
+			live:     intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: alice},
+			resumeAt: phase.Planning,
 		},
 		{
 			name: "a person requested changes before the registration read Dispatch",
@@ -1017,7 +1010,7 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 				ChangesRequestedVersion: 4, ChangesReason: "name the rollback path", ChangesRequestedMark: record.EventMark{Seq: 11}},
 			live: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
 				Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 11}},
-			answer: "requested changes",
+			resumeAt: phase.Admitted,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1028,23 +1021,18 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 			if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("register gate v4: %v", err)
 			}
-			assertResumed(t, pool, tc.answer)
+			assertResumed(t, pool)
 			if row := architectRow(t, pool, "LEGION-100"); row.EntryAwaiting == nil || row.EntryAwaiting.AnsweredDocument == nil ||
 				row.EntryAwaiting.AnsweredDocument.Version != 4 {
 				t.Fatalf("the wait the resume answered = %+v, want it to record version 4, the version the review was of", row.EntryAwaiting)
 			}
-			before := architectRow(t, pool, "LEGION-100")
-			starts := architectStarts(t, pool, "LEGION-100")
 			applyFact(t, pool, admission, "live-review", tc.live)
 			applyFact(t, pool, admission, "seeded-review", tc.live)
-			assertAdmittedInItsSlot(t, pool, "replay of the same review")
-			if got := architectRow(t, pool, "LEGION-100"); got.Entry != before.Entry ||
-				architectStarts(t, pool, "LEGION-100") != starts || starts != 1 {
-				t.Fatalf("review replay changed the architect entry from %d to %d or repeated the start", before.Entry, got.Entry)
+			resumed := issue(t, pool, "LEGION-100")
+			if resumed.Phase != tc.resumeAt || resumed.Awaiting != nil {
+				t.Fatalf("root after the reviews = %#v, want %s with no wait", resumed, tc.resumeAt)
 			}
-			if tc.live.Kind == intake.DispatchArtifactApproved {
-				assertStandsAs(t, pool, "LEGION-100", record.LineFirstPhase, record.PartReturned, true)
-			}
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
 				t.Fatalf("design-changes-requested notices = %#v, want none: the resume task names the answer", told)
 			}
@@ -1314,8 +1302,9 @@ func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 			Key: "LEGION-755", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
 			Title: "LEGION-755", Rank: "B", HandedOver: true,
 		}, admission.engine)
-		assertAdmittedInItsSlot(t, pool, "catch-up of the accepted approval")
-		assertStandsAs(t, pool, "LEGION-100", record.LineFirstPhase, record.PartReturned, true)
+		if resumed := issue(t, pool, "LEGION-100"); resumed.Phase != phase.Planning || resumed.Awaiting != nil {
+			t.Fatalf("root once a slot freed = %#v, want planning with no wait", resumed)
+		}
 		starts := 0
 		for _, effect := range effects(t, pool) {
 			if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == "LEGION-100" && start.Op == "start" && start.Role == claim.RoleArchitect {

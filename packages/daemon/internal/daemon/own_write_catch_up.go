@@ -28,23 +28,6 @@ func (w *workflowRuntime) catchUpOwnWrites(ctx context.Context, key string, pend
 	return w.applyOwnWriteLog(ctx, key, pending, issues, last, check)
 }
 
-func (w *workflowRuntime) catchUpPendingOwnWrite(ctx context.Context, issue intake.DispatchIssue) error {
-	var pending *intake.OwnWritePending
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the status writes of %s: %w", issue.Key, err)
-	}
-	if pending == nil {
-		return nil
-	}
-	return w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
-		return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
-	})
-}
-
 func (w *workflowRuntime) readOwnWriteLog(ctx context.Context, key string, pending *intake.OwnWritePending) ([]intake.DispatchIssue, int64, error) {
 	if pending.InFlight {
 		return nil, 0, pending.Wait()
@@ -104,7 +87,6 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 }
 
 type eventLogEntry struct {
-	id    int64
 	seq   int64
 	issue *intake.DispatchIssue
 }
@@ -113,14 +95,13 @@ func decodeEventLog(project, key string, log []json.RawMessage) ([]eventLogEntry
 	entries := make([]eventLogEntry, 0, len(log))
 	for i, raw := range log {
 		var head struct {
-			ID   int64  `json:"id"`
 			Seq  int64  `json:"seq"`
 			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
-		entry := eventLogEntry{id: head.ID, seq: head.Seq}
+		entry := eventLogEntry{seq: head.Seq}
 		if intake.IsIssueEvent(head.Type) {
 			fact, _, err := intake.DecodeDispatchEvent(project, key, raw)
 			if err != nil {

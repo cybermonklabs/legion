@@ -72,18 +72,13 @@ jobs:
               ([$plan.pi_envoy, $plan.pi_legion, $plan.claude_envoy] |
                 all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver)))) and
             all(["plan_and_reserve", "legion_build", "pi_envoy_build", "pi_legion_build",
-                 "pi_dispatch_build", "claude_envoy_build", "worker_image", "dist_build"][]; $builds[.] | job) and
+                 "pi_dispatch_build", "claude_envoy_build", "worker_image"][]; $builds[.] | job) and
             $builds.plan_and_reserve.result == "success" and
             ($builds.worker_image.result != "success" or
               ($plan.legion_embed_ready and
                ($plan.legion.state == "reserved" or $plan.legion.state == "skipped") and
                $builds.worker_image.outputs.image == ("ghcr.io/" + env.GITHUB_REPOSITORY + "-worker") and
                ($builds.worker_image.outputs.digest | digest))) and
-            ($builds.dist_build.result != "success" or
-              ($plan.legion_embed_ready and $plan.legion.state == "reserved" and
-               $plan.legion.tag == ("legion-v" + $plan.legion.version) and
-               $builds.dist_build.outputs.image == ("ghcr.io/" + env.GITHUB_REPOSITORY + "-dist") and
-               ($builds.dist_build.outputs.digest | digest))) and
             ($builds.legion_build.result != "success" or
               ($plan.legion_embed_ready and $plan.legion.state == "reserved"))
           ' >/dev/null
@@ -342,8 +337,6 @@ jobs:
       LEGION_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state }}
       WORKER_IMAGE: ${{ fromJSON(inputs.builds).worker_image.outputs.image }}
       WORKER_DIGEST: ${{ fromJSON(inputs.builds).worker_image.outputs.digest }}
-      DIST_IMAGE: ${{ fromJSON(inputs.builds).dist_build.outputs.image }}
-      DIST_DIGEST: ${{ fromJSON(inputs.builds).dist_build.outputs.digest }}
     steps:
       - name: Check the caller
         run: |
@@ -502,7 +495,6 @@ jobs:
         with:
           subject-path: assets/*.tar.gz
       - name: Publish Legion
-        id: legion_release
         if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.legion_attest.outcome == 'success' && steps.legion_source.outputs.current == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -512,55 +504,3 @@ jobs:
           notes="$RUNNER_TEMP/notes/legion-notes/release-notes.md"
           printf '\n## Worker image\n\n`%s@%s`\n' "$WORKER_IMAGE" "$WORKER_DIGEST" >> "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-v$LEGION" "$notes" assets/*
-      - name: Check the distribution version tag
-        id: dist_held
-        if: >-
-          !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
-          steps.legion_source.outputs.current == 'true' && steps.legion_release.outcome == 'success' &&
-          fromJSON(inputs.builds).dist_build.result == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/legion-v$LEGION" \
-            --jq '.draft == false and .prerelease == false' | grep -Fx true
-          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$DIST_IMAGE:$LEGION" worker-image.yaml "$DIST_DIGEST")
-          if [ -n "$held" ]; then
-            echo 'present=true' >> "$GITHUB_OUTPUT"
-          fi
-      - id: dist_archive
-        if: ${{ !cancelled() && steps.dist_held.outcome == 'success' && steps.dist_held.outputs.present != 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: legion-dist
-          path: ${{ runner.temp }}
-      - name: Verify the distribution archive digest
-        id: dist_layout
-        if: ${{ !cancelled() && steps.dist_archive.outcome == 'success' }}
-        run: |
-          skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/dist.digest" \
-            "oci-archive:$RUNNER_TEMP/dist.oci.tar" "oci:$RUNNER_TEMP/dist-layout"
-          test "$(cat "$RUNNER_TEMP/dist.digest")" = "$DIST_DIGEST"
-      - name: Attest the distribution index
-        id: dist_attest
-        if: >-
-          !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
-          steps.legion_source.outputs.current == 'true' && steps.dist_layout.outcome == 'success'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ env.DIST_IMAGE }}
-          subject-digest: ${{ env.DIST_DIGEST }}
-      - name: Publish the attested distribution version tag
-        if: >-
-          !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
-          steps.legion_source.outputs.current == 'true' && steps.dist_held.outcome == 'success' &&
-          (steps.dist_held.outputs.present == 'true' || steps.dist_attest.outcome == 'success')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRESENT: ${{ steps.dist_held.outputs.present }}
-        run: |
-          if [ "$PRESENT" != true ]; then
-            skopeo copy --all --preserve-digests "oci:$RUNNER_TEMP/dist-layout" "docker://$DIST_IMAGE:$LEGION"
-            held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$DIST_IMAGE:$LEGION" worker-image.yaml "$DIST_DIGEST")
-            test -n "$held"
-          fi
-          printf '\n## Distribution image\n\n%s@%s (%s)\n' "$DIST_IMAGE" "$DIST_DIGEST" "$LEGION" >> "$GITHUB_STEP_SUMMARY"

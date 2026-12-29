@@ -10,11 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -85,30 +83,17 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 		}
 	})
 
-	seedNoRankRoute(t, pool)
 	admission := newAdmission(t, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	fact := intake.DispatchArtifact{Key: open, ArtifactID: "spec-open", Kind: intake.DispatchArtifactVersion, Version: 2}
-	ctx := context.WithValue(t.Context(), taskAdmissionReadKey{}, map[string]taskAdmissionRead{
-		openChild:   {revision: 1, parent: open, facts: dispatch.WorkflowAdmission{Eligible: true}},
-		closedChild: {revision: 1, parent: closed, facts: dispatch.WorkflowAdmission{Eligible: true}},
-	})
-	applyUnsettled(t, pool, "dispatch", "a document version", fact,
-		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
-	owed, paid, last := admission.OwedPasses()
-	if owed <= paid {
-		t.Fatal("the document write left no admission pass owed")
-	}
-	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := admission.Apply(ctx, tx, intake.OwedPass{Since: last.Began})
-		return err
-	}); err != nil {
-		t.Fatalf("apply the owed pass with one open and one closed tree: %v", err)
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a document version", fact,
+		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
+		t.Fatalf("apply a fact with one open and one closed tree: %v", err)
 	}
 
-	if started := issue(t, pool, openChild); started.Status != "in_progress" || !holdsSlot(t, pool, openChild) || architectStarts(t, pool, openChild) != 1 {
-		t.Errorf("the child of the tree whose gate is open = %+v, want it active with its own slot and architect", started)
+	if started := issue(t, pool, openChild); started.Phase != phase.Planning {
+		t.Errorf("the child of the tree whose gate is open = %s, want it planning", started.Phase)
 	}
-	if held := issue(t, pool, closedChild); held.Status != "todo" || holdsSlot(t, pool, closedChild) || architectStarts(t, pool, closedChild) != 0 {
-		t.Errorf("the child of the tree whose gate is closed = %+v, want it todo with no slot or architect", held)
+	if held := issue(t, pool, closedChild); held.Phase != phase.Admitted {
+		t.Errorf("the child of the tree whose gate is closed = %s, want it still admitted", held.Phase)
 	}
 }

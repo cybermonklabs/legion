@@ -82,6 +82,7 @@ func runBoundaryCases(t *testing.T, otherRoot bool) {
 		{"completed_retro_stays_completed", completedRetroStaysCompleted},
 		{"open_child_does_not_hold_the_retro_start", openChildDoesNotHoldTheRetroStart},
 		{"open_child_holds_the_sign_off", openChildHoldsTheSignOff},
+		{"open_child_holds_the_close", openChildHoldsTheClose},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,7 +224,7 @@ func openChildHoldsTheSignOff(t *testing.T, otherRoot bool) {
 	seedMirrorChild(t, pool, restingNeverLet, "in_progress", basisAncestor)
 
 	held := applyFactsRaw(t, pool, engine)("signoff-held", rootsSignOff(t, pool, engine, basisAncestor))
-	if message := refusedWith(t, held, "SIGNOFF_CHILD_OPEN", restingNeverLet); strings.Contains(message, gatedRoot) {
+	if message := refusedWith(t, held, signOffChildOpen, restingNeverLet); strings.Contains(message, gatedRoot) {
 		t.Fatalf("the refusal %q names %s, which is no child of the ancestor", message, gatedRoot)
 	}
 	if got := phaseOf(t, pool, basisAncestor); got != phase.Accepting {
@@ -236,6 +237,37 @@ func openChildHoldsTheSignOff(t *testing.T, otherRoot bool) {
 	mirrorChild(t, pool, restingNeverLet, basisAncestor, "done", 2)
 	assertBasisSignOffStartsRetro(t, pool, engine)
 	assertOtherRootStillImplementing(t, pool, otherRoot)
+}
+
+func openChildHoldsTheClose(t *testing.T, otherRoot bool) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
+		HandedOver: true, LastDispatchSeq: 1})
+	seedTreeLifecycle(t, pool, basisAncestor)
+	if otherRoot {
+		registerResting(t, pool, applyFacts(t, pool, engine))
+		assertOtherRootRestsOnTheAncestor(t, pool)
+	}
+	seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
+
+	message := refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, restingNeverLet+" (backlog)")
+	if strings.Contains(message, gatedRoot) {
+		t.Fatalf("the refusal %q names %s, which is no child of the ancestor", message, gatedRoot)
+	}
+	if got := phaseOf(t, pool, basisAncestor); got != phase.Admitted {
+		t.Fatalf("the ancestor after the refused close = %s; want it still admitted", got)
+	}
+
+	mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
+	if result := closeRootNow(t, pool, "close-accepted", basisAncestor); result.Refusal != nil {
+		t.Fatalf("the close once the child is in icebox = %+v, want it accepted", result.Refusal)
+	}
+	if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
+		t.Fatalf("the ancestor after the close = %s, want done", got)
+	}
 }
 
 func assertOtherRootStillImplementing(t *testing.T, pool *pgxpool.Pool, otherRoot bool) {
@@ -362,7 +394,7 @@ func onlyBasisSignOffStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseReq
 	var runs, matching int
 	if err := pool.QueryRow(t.Context(), `select count(*),
 		count(*) filter (where run = 'open' and starts = 1 and entry = $2 and task = 'default' and role = 'implementer')
-		from retained_runs where issue = $1 and generation = 1 and kind = 'retro'`, basisAncestor, start.Entry).Scan(&runs, &matching); err != nil {
+		from step_starts where issue = $1 and generation = 1 and kind = 'retro'`, basisAncestor, start.Entry).Scan(&runs, &matching); err != nil {
 		t.Fatalf("read the ancestor's retro runs: %v", err)
 	}
 	if runs != 1 || matching != 1 {

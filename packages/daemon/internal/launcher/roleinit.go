@@ -392,7 +392,6 @@ const (
 )
 
 const RoleInitSetupFailedExit = 71
-const RoleInitMissingCheckoutExit = 72
 
 const RoleLeftExit = 1
 

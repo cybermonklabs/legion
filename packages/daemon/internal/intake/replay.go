@@ -12,9 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/subjectforms"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,25 +25,34 @@ const replayBatch = 100
 const discardReasonRunes = storetext.FarSideErrorRunes
 
 type Records struct {
-	Pool    store.TxPool
-	Spec    ConsumerSpec
-	Held    func(issue string) bool
-	Handoff HandoffHandler
+	Pool         store.TxPool
+	Spec         ConsumerSpec
+	Repositories func() []ghrepo.Repository
+	Held         func(issue string) bool
+	links        *linkIndex
+	created      time.Time
+	Handoff      HandoffHandler
 }
 
 type GiveUps struct {
-	pool     store.TxPool
-	spec     ConsumerSpec
-	held     func(issue string) bool
-	handlers []Handler
-	handoff  HandoffHandler
-	token    string
-	handoffs string
+	pool         store.TxPool
+	spec         ConsumerSpec
+	repositories func() []ghrepo.Repository
+	held         func(issue string) bool
+	links        *linkIndex
+	created      time.Time
+	handlers     []Handler
+	handoff      HandoffHandler
+	token        string
+	handoffs     string
 }
 
 func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if records.Pool == nil {
 		return nil, errors.New("a replay of give-ups needs the Postgres pool they and every fact are kept in")
+	}
+	if records.Repositories == nil {
+		return nil, errors.New("a replay of give-ups needs the repositories GitHub intake hears, which it decodes a GitHub event against")
 	}
 	spec, err := normalizedSpec(records.Spec)
 	if err != nil {
@@ -54,8 +62,8 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, held: records.Held,
-		handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, held: records.Held, links: records.links,
+		created: records.created, handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
 }
 
 type ReplayHeldError struct{ Issue string }
@@ -137,6 +145,15 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
+	created := given.StreamCreated
+	if created.IsZero() {
+		created = g.created
+		if given.StoredAt.Before(created) {
+			created = time.Time{}
+		}
+	}
+	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
+		renames: g.spec.Renames, at: g.spec.Clock.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:
@@ -160,7 +177,7 @@ func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
 			return decodedMessage{}, fmt.Errorf("read the headers stored with the message on %s: %w", given.Subject, err)
 		}
 	}
-	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.spec.RankWatch)
+	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.repositories(), g.links, g.spec.RankWatch)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {
@@ -270,53 +287,4 @@ func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) e
 
 func closedByAnotherReplay(id int64) error {
 	return fmt.Errorf("give-up %d was closed by another replay while this one ran", id)
-}
-
-const settledByIntake = "intake"
-
-func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPool, handlers []Handler, issue DispatchIssue) error {
-	if issue.Observed || issue.Seq <= 0 {
-		return nil
-	}
-	project, _, _ := strings.Cut(issue.Key, "-")
-	var open []record.IntakeFailure
-	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		open, err = record.NewStore().OpenGiveUpsUnder(ctx, tx, spec.Project, dispatchConsumerName(spec.Project), []string{
-			subjectforms.IssueTopicPrefix + issue.Key + ".", subjectforms.IssueTopicPrefix + project + "." + issue.Key + "."})
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the open give-ups of %s's events: %w", issue.Key, err)
-	}
-	gaps := &GiveUps{pool: pool, spec: spec, handlers: handlers}
-	replaying, _ := ctx.Value(replayCloseKey{}).(replayClose)
-	for _, given := range open {
-		if given.ID == replaying.id {
-			continue
-		}
-		if key, _, _ := subjectforms.IssueEventKey(given.Subject); key != issue.Key {
-			continue
-		}
-		decoded, err := decodeMessage(given.Subject, spec.Project, given.Payload, nil)
-		earlier, ok := decoded.Fact.(DispatchIssue)
-		if err != nil || !ok || earlier.Seq >= issue.Seq {
-			continue
-		}
-		answer, err := gaps.Replay(ctx, record.IntakeSelector{ID: given.ID}, settledByIntake)
-		var closed *record.IntakeGiveUpClosedError
-		if errors.As(err, &closed) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("replay give-up %d, the event of %s at %d, before its event at %d: %w", given.ID, issue.Key, earlier.Seq, issue.Seq, err)
-		}
-		for _, replayed := range answer.Replayed {
-			if replayed.Outcome == ReplayFailed {
-				return fmt.Errorf("replay give-up %d, the event of %s at %d, before its event at %d: %s", given.ID, issue.Key, earlier.Seq, issue.Seq, replayed.Error)
-			}
-			spec.Logger.Info("intake: an issue's event settled the event of that issue intake gave up on before it",
-				"issue", issue.Key, "seq", issue.Seq, "given_up_seq", earlier.Seq, "record", given.ID, "outcome", string(replayed.Outcome))
-		}
-	}
-	return nil
 }

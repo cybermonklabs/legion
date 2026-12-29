@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -269,8 +270,12 @@ func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
 	if got := namesOf(claims); !slices.Equal(got, wantNames) {
 		t.Errorf("claim names = %v, want %v", got, wantNames)
 	}
+	wantStates := fmt.Sprintf("%s (working), %s (working)", wantNames[0], wantNames[1])
+	if got := roleStates(claims); got != wantStates {
+		t.Errorf("claim states = %q, want %q", got, wantStates)
+	}
 	if slices.Equal(workingClaims(claims[1:]), wantNames) ||
-		slices.Equal(namesOf(claims[1:]), wantNames) {
+		slices.Equal(namesOf(claims[1:]), wantNames) || roleStates(claims[1:]) == wantStates {
 		t.Error("the second-only list matched both claims")
 	}
 }

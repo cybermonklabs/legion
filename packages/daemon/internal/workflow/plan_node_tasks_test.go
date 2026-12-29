@@ -294,7 +294,7 @@ func TestAnOwnersPlanKeepsTheDefaultTasksBlock(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedDefaultPlan(t, pool, root.Key, root.Generation)
 	own := "default:" + PlanID(root.Key, root.Generation)
-	execSQL(t, pool, `update plan_tasks set block_id = $2, state = 'running', running_kind = 'step', progress.position = 2
+	execSQL(t, pool, `update plan_tasks set block_id = $2, state = 'running', running_kind = 'step', position = 2
 		where issue = $1 and task = 'default'`, root.Key, own)
 	standAsRows(t, pool, root.Key)
 	records := record.NewStore()
@@ -325,7 +325,7 @@ type taskRun struct{ id, block string }
 
 func taskRunsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []taskRun {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select record->>'id', block_id from retained_runs where issue = $1 and task = $2 order by starts`, key, task)
+	rows, err := pool.Query(t.Context(), `select record->>'id', block_id from step_starts where issue = $1 and task = $2 order by starts`, key, task)
 	if err != nil {
 		t.Fatalf("read the runs of %s of %s: %v", task, key, err)
 	}

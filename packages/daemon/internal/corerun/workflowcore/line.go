@@ -18,12 +18,42 @@ type line struct {
 	overNamed bool
 }
 
+func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task string, position int, row record.PhaseRow, role claim.Role, verdict string, failed []string) (map[string]string, bool) {
+	state := workflow.State{Attests: stored.TaskAttestations, Tasks: make([]workflow.Task, 0, len(stored.Tasks))}
+	var reporting workflow.Task
+	for _, l := range linesOf(stored) {
+		t := l.inputTask(issue, false)
+		t.Line = make([]workflow.LineStep, len(l.steps))
+		for i, step := range l.steps {
+			t.Line[i] = workflow.LineStep{Implements: step.Type == plan.TypeImplementation, Attests: record.AttestingStep(step)}
+		}
+		state.Tasks = append(state.Tasks, t)
+		if t.ID == task {
+			reporting = t
+		}
+	}
+	if reporting.ID == "" {
+		return nil, false
+	}
+	var reportRow workflow.Row
+	if row.Decision != nil {
+		reportRow.Decision.State = row.Decision.State
+	}
+	inputs, ready := workflow.SharedReturnReadInputs(state, reporting, int64(position), reportRow, workflow.Report{
+		Role: string(role), Verdict: verdict, FailedTasks: failed,
+	})
+	if !ready {
+		return nil, false
+	}
+	return headsOf(inputs), true
+}
+
 func (l line) inputTask(issue record.Issue, merged bool) workflow.Task {
 	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue, merged), Pass: int64(l.task.Counts.Pass)}
 	if l.planned {
 		t.Needs = slices.Clone(l.task.Needs)
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-		t.JoinedInputs = inputsOf(l.task.JoinedInputs)
+		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 		t.EndedUnmerged = l.task.EndedUnmerged
 	}
 	return t
@@ -33,12 +63,12 @@ func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
 	}
-	_, one := stored.MergingTask()
+	merging, one := stored.MergingTask()
 	named := slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.VerifyingOver })
 	lines := make([]line, len(stored.Tasks))
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		merges := stored.TaskMerges(task.Task) || task.VerifyingOver ||
+		merges := task.Task == merging || task.VerifyingOver ||
 			!one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
@@ -197,18 +227,13 @@ func (l line) state(issue record.Issue, merged bool) workflow.TaskState {
 }
 
 func (l line) verifiesOver(merged bool) bool {
-	if l.overNamed {
-		return l.task.VerifyingOver
-	}
-	return merged || l.task.Place.Kind == record.PlaceMerge || l.after(phase.Merging) != 0
+	return l.task.VerifyingOver || merged || l.task.Place.Kind == record.PlaceMerge ||
+		!l.overNamed && l.after(phase.Merging) != 0
 }
 
 func (l line) at(issue record.Issue) int64 {
 	if l.planned {
 		return l.place(l.task.Place)
-	}
-	if issue.OwnState == record.IssueVerifying {
-		return l.after(phase.Merging)
 	}
 	stands := issue.Phase
 	for i, p := range l.phases {

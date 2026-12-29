@@ -1,10 +1,9 @@
 # How it is built — and the iteration rule
 
 Production builds run in `release.yaml` on pushes to `main`.
-Its `admission` job runs `.github/scripts/release-admission.sh` from a sparse checkout of that one file, with `actions: read` and `contents: read`, outside every queue.
-The script lists this workflow's main-push runs and ends the run without a plan only if a non-completed run is at a strict descendant of its source, so a run that a newer push supersedes before this job starts never waits for `release-production`.
-Only an admitted run calls the reusable `release-plan-reserve.yaml` workflow, which holds `release-production` with `queue: max` and `cancel-in-progress: false`.
-Its read-only job runs the same script again before its full checkout, since a newer push can arrive while the run waits in that queue.
+The reusable `release-plan-reserve.yaml` workflow holds `release-production` with `queue: max` and `cancel-in-progress: false`.
+Before checkout, its read-only job lists this workflow's main-push runs with `actions: read`.
+It ends without a plan only if a non-completed run is at a strict descendant of its source.
 A failed run-list or ancestry read fails without reserving anything.
 Every later production job requires `planned=true`; manual chosen-commit builds are independent of this admission and lock.
 Its read-only job allocates the seven automatic-version families together from one checkout.

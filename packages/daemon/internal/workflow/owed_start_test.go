@@ -82,7 +82,7 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 	return rows
 }
 
-func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, keeps bool) int64 {
+func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, status string, keeps bool) int64 {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {
 		t.Fatalf("the issue is in %s, want %s: the transition applies in the fact's own transaction", got, want)
@@ -99,8 +99,8 @@ func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase,
 		where kind = 'dispatch_status' and issue = $1 order by id desc limit 1), '')`, returnIssue).Scan(&written); err != nil {
 		t.Fatalf("read the Dispatch status write: %v", err)
 	}
-	if written != "" {
-		t.Fatalf("the Dispatch status write says %q, want none: the daemon writes no display stage", written)
+	if written != status {
+		t.Fatalf("the Dispatch status write says %q, want %q", written, status)
 	}
 	return entry
 }
@@ -128,6 +128,25 @@ func assertOwesOneStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry
 	if (state != string(supervise.StateReady) && state != string(supervise.StateIdle)) || pending != 0 {
 		t.Fatalf("the %s's claim is %s with %d pending deliveries, want it ready or idle with none: its task waits in the outbox, not on the claim", role, state, pending)
 	}
+}
+
+func assertStartForCountsTheQueuedStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		root, err := store.Issue(t.Context(), tx, returnIssue)
+		if err != nil {
+			return err
+		}
+		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, role)})
+		if err != nil {
+			return err
+		}
+		if StartFor(runs[token], *root, 1, stands) {
+			t.Fatalf("StartFor says the %s needs a start, want the queued one the slot holds counted", role)
+		}
+		return nil
+	})
 }
 
 func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry int64, task string, now time.Time) {
@@ -170,6 +189,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 		engine       func() *Engine
 		role         claim.Role
 		want         phase.Phase
+		status       string
 		keeps        bool
 		task         string
 	}{
@@ -186,7 +206,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			second: intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the migration is still to be written"},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
-			role:   claim.RoleImplementer, want: phase.Implementing, task: "the migration is still to be written",
+			role:   claim.RoleImplementer, want: phase.Implementing, status: "in_progress", task: "the migration is still to be written",
 		},
 		{
 			name: "a backward move",
@@ -198,7 +218,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
-			role:   claim.RoleReviewer, want: phase.Reviewing, task: "the packet names no migration",
+			role:   claim.RoleReviewer, want: phase.Reviewing, status: "needs_review", task: "the packet names no migration",
 		},
 		{
 			name: "an operator's retry of the current entry",
@@ -222,7 +242,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			tc.seed(t, pool)
-			seedReturningWorker(t, pool, tc.role)
+			token := seedReturningWorker(t, pool, tc.role)
 			engine := tc.engine()
 
 			applyRefusingNothing(t, pool, engine, tc.fact)
@@ -234,12 +254,13 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 				}
 			}
 
-			entry := assertTransitionApplied(t, pool, tc.want, tc.role, tc.keeps)
+			entry := assertTransitionApplied(t, pool, tc.want, tc.role, tc.status, tc.keeps)
 			task := startTask(t, pool, tc.role)
 			if task == "" || !strings.Contains(task, tc.task) {
 				t.Fatalf("the %s's task %q, want the last transition's, naming %q", tc.role, task, tc.task)
 			}
 			assertOwesOneStart(t, pool, tc.role, entry, task, engine.now())
+			assertStartForCountsTheQueuedStart(t, pool, tc.role, token, tc.want)
 			assertTheSlotDeliversOnce(t, pool, tc.role, entry, task, engine.now())
 		})
 	}

@@ -33,7 +33,6 @@ type ProductionCheck struct {
 	ClosedAt         *time.Time
 	Outcome          CheckOutcome
 	FailedLooks      int
-	RetryNotBefore   *time.Time
 	RelookSeq        int64
 	ResultFloor      int64
 	Generation       uint64
@@ -73,14 +72,6 @@ func (c ProductionCheck) CountsFor(generation uint64, merge Merge) bool {
 
 func (c ProductionCheck) Reassesses(issue Issue) bool {
 	return len(c.ReassessmentReasons(issue)) > 0
-}
-
-func (c ProductionCheck) CanRunIn(issue Issue) bool {
-	if generation := CheckGeneration(c); generation != 0 && generation != issue.Generation || c.ReplacedAssessment(issue) {
-		return false
-	}
-	return !RunsAgain(issue) || c.Reassesses(issue) ||
-		c.Task != "" && c.Generation != 0 && c.Generation == issue.Generation && c.RelookSeq == 0
 }
 
 func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
@@ -178,7 +169,7 @@ func lookFails(issue *Issue, check *ProductionCheck, role claim.Role, look super
 		return lookNoIssue
 	case check == nil:
 		return lookNoCheck
-	case !check.CanRunIn(*issue):
+	case RunsAgain(*issue) && !check.Reassesses(*issue):
 		return lookIssueRunsAgain
 	case !check.Open():
 		return lookCheckClosed

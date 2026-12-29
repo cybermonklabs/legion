@@ -251,11 +251,6 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	}
 }
 
-const (
-	inputReadFetch = `git -C "$LEGION_WORKSPACE" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`
-	inputReadShow  = `git -C "$LEGION_WORKSPACE" show <revision>`
-)
-
 func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *testing.T) {
 	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
 	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
@@ -271,15 +266,13 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	stored.Steps["b"][1].Type = plan.TypeReview
 
 	critic := branchOfferText(t, issue, stored, stepPlace(2))
-	hasPrefix(t, "critic", critic, issueCopy)
-	holds(t, "critic", critic, "Phase: step. Task: b. Step 2 of 4: critic.")
-	if want := " a at `" + pinned + "`."; !strings.HasSuffix(critic, want) {
-		t.Fatalf("the critic's input revisions end with an unexpected value: brief %q, want suffix %q", critic, want)
-	}
-	holds(t, "critic", critic, inputReadFetch)
-	holds(t, "critic", critic, inputReadShow)
+	body := taskAfterCopyOffer(t, "critic", critic, issueCopy, "Use the issue's working copy for read-only inspection.")
+	hasPrefix(t, "critic", body, "Continue root. Issue: LEGION-208. Phase: step. Task: b. Step 2 of 4: critic.")
+	holds(t, "critic", critic, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`)
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" show <revision>`)
 	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
-		"git/refs", "git merge", "git push")
+		"git/refs", "Merge each listed commit", "push the result")
 
 	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
 		t.Fatalf("pinned input is already local before the fetch: %s", out)
@@ -309,24 +302,23 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	}
 
 	implementer := branchOfferText(t, issue, stored, stepPlace(3))
-	hasPrefix(t, "implementer", implementer, taskCopy)
-	holds(t, "implementer", implementer, "`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
-	holds(t, "implementer", implementer, "Phase: implementing. Task: b. Step 3 of 4: implementer.")
-	holds(t, "implementer", implementer, "a at `"+pinned+"`.")
-	lacks(t, "implementer", implementer, newer)
+	body = taskAfterCopyOffer(t, "implementer", implementer, taskCopy,
+		"`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
+	hasPrefix(t, "implementer", body, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 3 of 4: implementer.")
+	holds(t, "implementer", body, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result.")
 
 	reviewer := branchOfferText(t, issue, stored, stepPlace(4))
-	hasPrefix(t, "reviewer", reviewer, taskCopy)
-	holds(t, "reviewer", reviewer, "Phase: reviewing. Task: b. Step 4 of 4: reviewer.")
+	body = taskAfterCopyOffer(t, "reviewer", reviewer, taskCopy, "Open this task's working copy: `")
+	hasPrefix(t, "reviewer", body, "Continue root. Issue: LEGION-208. Phase: reviewing. Task: b. Step 4 of 4: reviewer.")
 	holds(t, "reviewer", reviewer, "--name legion-208.b --revision legion/LEGION-208.b")
-	lacks(t, "reviewer", reviewer, "git/refs", "--from", "git push", pinned, newer)
+	lacks(t, "reviewer", reviewer, "git/refs", "--from", "push the result", "Input revisions:")
 
 	pushed := l.Push(l.Commit("inputs/a", map[string]string{"work.txt": "implemented\n"}, "implementation"), "legion/LEGION-208.b")
-	remoteRefs = gitState(l.Origin)
-	offer, _, _ := strings.Cut(reviewer[len(taskCopy):], "\n")
-	_, command, opened := strings.Cut(offer, "`")
-	checkout, _, closed := strings.Cut(command, "`")
-	if !opened || !closed {
+	const checkoutOpening = "Open this task's working copy: `"
+	_, offer, _ := strings.Cut(reviewer, checkoutOpening)
+	checkout, _, ok := strings.Cut(offer, "`.")
+	if !ok {
 		t.Fatalf("the reviewer's brief gives no checkout command: %q", reviewer)
 	}
 	if out, err := l.Shell(checkout); err != nil {
@@ -335,16 +327,13 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	if got := l.Do(l.Beside("legion-208.b"), l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy"); got != pushed {
 		t.Fatalf("the reviewer's working copy starts at %s, want the implementer's pushed head %s", got, pushed)
 	}
-	if got := gitState(l.Origin); got != remoteRefs {
-		t.Fatalf("the reviewer's checkout changed the remote refs: got %q, want %q", got, remoteRefs)
-	}
 }
 
 func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *testing.T) {
 	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /old/LEGION-208.b.\n"
 	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
-	const savedMergeInstructions = " Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
-	const oldInputs = " Input revisions: a at `old-head-a`." + savedMergeInstructions
+	const oldInputs = " Input revisions: a at `old-head-a`." +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
 	const legacyConflict = " This task starts from the work of task a." +
 		" GitHub could not join the work of task a into this branch: their changes conflict." +
 		" Before your own work, join it in your working copy: `jj git fetch`, then `jj new @- a@origin -m \"join\"`," +
@@ -353,10 +342,10 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 	const preparation = "Run `legion working-copy --branch legion/LEGION-208.b --from old-head-a` to create the branch on origin if missing and prepare this working copy.\n"
 	const refreshedPreparation = preparation + "For task a, read its input commit with `git ls-remote --exit-code origin refs/heads/legion/LEGION-208`." +
 		" Read each ref once. Use the same first input commit for `--from` and the merge." +
-		savedMergeInstructions + "\n" +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result.\n" +
 		"Use these branch and input instructions in place of the ones in the saved brief below.\n"
 	const checkout = "Open this task's working copy: `jj workspace add example`.\n"
-	kept := " Reason: keep the saved reason." + ownersText("Input revisions: a at `owner-head-a`.") + "Keep the send suffix."
+	kept := " Reason: keep the saved reason." + ownersText("Example instructions, not to be changed:"+oldInputs) + "Keep the send suffix."
 	issue := record.Issue{Key: joinTextKey, Title: "new title", DefaultBranch: "main", Repo: "acme/widgets"}
 	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner critic implementer reviewer"},
 		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
@@ -377,10 +366,10 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			const steps = " Steps: 1 planner, 2 critic, 3 implementer, 4 reviewer then Legion's retro and merge."
 			opening := "Continue old title. Issue: LEGION-208. " + tc.opening[:strings.Index(tc.opening, " Task:")] +
 				" is part of the title. Issue: LEGION-208. " + tc.opening + steps
-			if tc.oldOffer == "" {
+			if tc.oldInputs == legacyConflict {
 				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
 			}
-			w := walkOfTask(issue.Key, stored, stored.Tasks[1])
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
 			w.Place = tc.place
 			told, err := planToldOf(issue, stored, "b")
 			if err != nil {
@@ -398,18 +387,11 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			}
 			queued = textEngine().WorkingCopyAtSend(queued, issue.Key, ghrepo.MustParse("acme/widgets"))
 			if queued != held {
-				t.Fatalf("queued brief differs from the held brief: got %q, want %q", queued, held)
+				t.Fatalf("queued brief = %q, want the held brief %q", queued, held)
 			}
-			hasPrefix(t, tc.role, held, issueCopy)
-			holds(t, tc.role, held, "old title")
-			holds(t, tc.role, held, tc.opening)
-			holds(t, tc.role, held, inputReadFetch)
-			holds(t, tc.role, held, inputReadShow)
-			lacks(t, tc.role, held, "new title", "legion/LEGION-208.b", "old-head-a", "legion working-copy", "workspace add",
-				"jj git push", "git ls-remote --exit-code origin refs/heads/legion/LEGION-208")
-			beforeOwnerText, ok := strings.CutSuffix(held, kept)
-			if !ok || !strings.HasSuffix(beforeOwnerText, " a at `head-a`.") {
-				t.Fatalf("the held brief = %q, want the new input immediately before the unchanged saved suffix %q", held, kept)
+			body := taskAfterCopyOffer(t, tc.role, held, issueCopy, "Use the issue's working copy for read-only inspection.")
+			if want := opening + " Input revisions: a at `head-a`." + kept; body != want {
+				t.Fatalf("saved brief body = %q, want %q", body, want)
 			}
 			for _, unchanged := range []string{
 				held,
@@ -609,6 +591,30 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)
 		}
 	})
+}
+
+func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := textEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+	starts := len(superviseRowsOf(t, pool, root.Key, "start"))
+
+	if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
+		t.Fatalf("the merge was refused: %+v", result.Refusal)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying {
+		t.Fatalf("%s stands in %s after its merge, want verifying", root.Key, issue.Phase)
+	}
+	for _, start := range superviseRowsOf(t, pool, root.Key, "start")[starts:] {
+		if start.CheckLook == 0 {
+			t.Fatalf("the merge wrote the start %+v, want only a production check's: verifying starts no phase worker", start)
+		}
+	}
 }
 
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {

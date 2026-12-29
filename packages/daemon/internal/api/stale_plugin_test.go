@@ -194,11 +194,11 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
 			}, nil)
+			completed := h.complete(HandoffCompleteRequest{
+				GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
+			})
 
 			if !tc.inTurn {
-				completed := h.complete(HandoffCompleteRequest{
-					GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
-				})
 				wantRefusal(t, ready, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 				refused(t, grants, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 				refused(t, completed, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
@@ -214,6 +214,9 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			decodeInto(t, grants, &grant)
 			if grant.GrantID == "" {
 				t.Fatalf("the grant %+v carries no handle, so the turn has nothing to push with", grant)
+			}
+			if completed.Code != http.StatusOK {
+				t.Fatalf("handoff/complete from a claim whose relaunch is held = %d, want 200; body %s", completed.Code, completed.Body)
 			}
 		})
 	}
@@ -418,8 +421,12 @@ func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *t
 
 	grant := controllerGrant(t, h)
 
-	refused(t, h.request(http.MethodPost, "/legion/v1/issues/pod-update",
-		PodUpdateRequest{GrantID: grant.GrantID, Issue: "LEGION-208"}, nil), http.StatusNotFound, "NO_POD")
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
+		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7,
+	}, nil)
+	if recorder.Code == http.StatusConflict {
+		t.Fatalf("operator-bearer grant redeem = 409, want no stale refusal; body %s", recorder.Body)
+	}
 
 	sessionRecorder := h.controllerSessionGrant("ses_operator", registration.Secret)
 	refusedSaying(t, sessionRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StaleControllerContract(stale, DaemonAPIVersion()).Message)

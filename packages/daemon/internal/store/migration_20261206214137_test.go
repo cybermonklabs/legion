@@ -49,7 +49,6 @@ func TestTaskAttestationsMigrationPreservesOldRunsAndRollsBack(t *testing.T) {
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('task_branch', 'LEGION-208', '{"generation":1,"task":"c","attempt":1,"readAttestations":true}', 0, now(), ''),
 		('task_branch', 'LEGION-208', '{"generation":1,"task":"c","attempt":1}', 0, now(), '')`)
-	restorePositionalStorage(t, st)
 	back := wayBackOf(t, version, "task attestation")
 	exec(back)
 	exec(back)

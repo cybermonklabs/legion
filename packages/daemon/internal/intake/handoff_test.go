@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -235,7 +236,7 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	requireLogLine(t, logs, "level=ERROR", "intake: a message was given up", "consumer="+consumer, "delivered=21 ", "reason=bound")
 
-	records := Records{Pool: pool, Spec: run.spec}
+	records := Records{Pool: pool, Spec: run.spec, Repositories: func() []ghrepo.Repository { return nil }}
 	off, err := NewGiveUps(records)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
@@ -283,7 +284,7 @@ func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 		t.Fatalf("a dropped hand-off asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
 	}
 
-	records := Records{Pool: pool, Spec: run.spec}
+	records := Records{Pool: pool, Spec: run.spec, Repositories: func() []ghrepo.Repository { return nil }}
 	for _, tc := range []struct {
 		seq     uint64
 		dropped bool

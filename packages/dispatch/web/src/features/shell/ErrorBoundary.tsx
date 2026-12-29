@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import { documentsWithUnsavedInput, onUnsavedInput } from "@legion/proof-editor/editing-session";
 import { Component, type ErrorInfo, type ReactNode, useSyncExternalStore } from "react";
 
@@ -40,11 +39,13 @@ function ReloadDispatch(): ReactNode {
           </div>
         </>
       ) : null}
-      <div className="mt-3 flex">
-        <Button onClick={reload.press} variant="link">
-          Reload Dispatch
-        </Button>
-      </div>
+      <button
+        className={`mt-3 text-sm font-medium underline ${dangerText}`}
+        onClick={reload.press}
+        type="button"
+      >
+        Reload Dispatch
+      </button>
     </>
   );
 }

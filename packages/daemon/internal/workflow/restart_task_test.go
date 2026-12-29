@@ -192,7 +192,7 @@ func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
-	if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the type of the critic: %v", err)
 	}
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

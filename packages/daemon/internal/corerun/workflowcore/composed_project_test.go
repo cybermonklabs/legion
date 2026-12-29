@@ -82,7 +82,7 @@ func TestConcurrentIssuesKeepDistinctOriginalStartIdentities(t *testing.T) {
 			t.Fatal(err)
 		}
 		var runClaim string
-		if err := r.pool.QueryRow(t.Context(), `select claim from retained_runs
+		if err := r.pool.QueryRow(t.Context(), `select claim from step_starts
 			where issue = $1 and kind = 'step' and place = 2 and run = 'open'`, issue).Scan(&runClaim); err != nil {
 			t.Fatal(err)
 		}

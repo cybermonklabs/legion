@@ -104,13 +104,13 @@ func issueRows(ctx context.Context, pool *pgxpool.Pool) (map[string]string, erro
 	return keyedRows(ctx, pool, `select key, md5(i::text
 		|| coalesce((select string_agg(p::text, ',' order by p::text) from issue_plans p where p.issue = i.key), '')
 		|| coalesce((select string_agg(p::text, ',' order by p::text) from plan_tasks p where p.issue = i.key), '')
-		|| coalesce((select string_agg(p::text, ',' order by p::text) from retained_roles p where p.issue = i.key), '')) from issues i`)
+		|| coalesce((select string_agg(p::text, ',' order by p::text) from plan_steps p where p.issue = i.key), '')) from issues i`)
 }
 
 func startRows(ctx context.Context, pool *pgxpool.Pool) (map[string]string, error) {
 	return keyedRows(ctx, pool, `select distinct on (issue, task, kind, place) issue || ' ' || task || ' ' || kind || ' ' || place,
 		starts || ' ' || run || ' of ' || count(*) over (partition by issue, task, kind, place) || ' runs'
-		from retained_runs order by issue, task, kind, place, starts desc`)
+		from step_starts order by issue, task, kind, place, starts desc`)
 }
 
 func keyedRows(ctx context.Context, pool *pgxpool.Pool, query string) (map[string]string, error) {

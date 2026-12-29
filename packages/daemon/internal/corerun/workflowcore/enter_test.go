@@ -64,7 +64,7 @@ func TestARunOffItsTasksLineKeepsItsRecordedPhase(t *testing.T) {
 	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update step_starts set attempt.place = 9 where issue = $1 and role = 'tester'`, issueKey)
+		_, err := tx.Exec(ctx, `update step_starts set place = 9 where issue = $1 and role = 'tester'`, issueKey)
 		return err
 	})
 	var found []workflow.Run

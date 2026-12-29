@@ -56,6 +56,9 @@ func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
 		return err
 	}
+	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", RoleConfigRoles); err != nil {
+		return err
+	}
 	hookRoles := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })
 	for index, hook := range cfg.Hooks {
 		for _, role := range hook.Roles {
@@ -69,12 +72,14 @@ func checkDeploymentRoleKeys(cfg Config) error {
 
 func checkDefaultSteps(cfg Config) error {
 	deployment := cfg.Deployment()
+	deployment.DefaultSteps = true
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		steps := cfg.Projects[key].DefaultSteps
 		if steps == nil {
 			continue
 		}
-		if refusals := plan.DefaultStepRefusals(steps, deployment); len(refusals) > 0 {
+		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
+		if refusals := plan.Refusals(task, deployment); len(refusals) > 0 {
 			reasons := make([]string, len(refusals))
 			for i, refusal := range refusals {
 				reasons[i] = refusal.Reason

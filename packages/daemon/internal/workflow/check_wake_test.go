@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -154,58 +156,78 @@ func TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport(t *testing.T
 
 func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) {
 	t.Parallel()
-	rig := childCheckRig(t)
-	rig.clock.now = checkOpened.Add(30 * time.Minute)
-	rig.apply("unreported", failedClaim("LEGION-209", claim.RoleTester))
+	for _, tc := range []struct {
+		name string
+		end  intake.Fact
+	}{
+		{name: "its bound", end: intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "look bound", OpenedAt: checkOpened}},
+		{name: "a failed claim", end: failedClaim("LEGION-209", claim.RoleTester)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := childCheckRig(t)
+			rig.clock.now = checkOpened.Add(30 * time.Minute)
+			rig.apply("unreported", tc.end)
 
-	retry := rig.clock.now.Add(CheckLookBound)
-	check := productionCheck(t, rig.pool, "LEGION-209")
-	if check == nil || !check.Open() || check.LookOpen || check.WakeAt == nil || !check.WakeAt.Equal(retry) {
-		t.Fatalf("the check after the look nobody reported = %+v, want it open with its wake a look bound out, at %s", check, retry)
-	}
-	row := onlyWake(t, rig.pool, "LEGION-209")
-	if !row.nextAt.Equal(retry) {
-		t.Fatalf("the check_wake row is due %s, want the retry at %s", row.nextAt, retry)
-	}
-	due := decodeWake(t, row)
-	if due.Look != 1 || !due.OpenedAt.Equal(checkOpened) || !strings.HasPrefix(due.Reason, "the retry of a look nobody reported") {
-		t.Fatalf("the check_wake row = %+v, want look 1's retry as its reason", due)
-	}
+			retry := rig.clock.now.Add(CheckLookBound)
+			check := productionCheck(t, rig.pool, "LEGION-209")
+			if check == nil || !check.Open() || check.LookOpen || check.WakeAt == nil || !check.WakeAt.Equal(retry) {
+				t.Fatalf("the check after the look nobody reported = %+v, want it open with its wake a look bound out, at %s", check, retry)
+			}
+			row := onlyWake(t, rig.pool, "LEGION-209")
+			if !row.nextAt.Equal(retry) {
+				t.Fatalf("the check_wake row is due %s, want the retry at %s", row.nextAt, retry)
+			}
+			due := decodeWake(t, row)
+			if due.Look != 1 || !due.OpenedAt.Equal(checkOpened) || !strings.HasPrefix(due.Reason, "the retry of a look nobody reported") {
+				t.Fatalf("the check_wake row = %+v, want look 1's retry as its reason", due)
+			}
 
-	rig.clock.now = retry
-	rig.apply("wake", intake.CheckWakeDue{Issue: "LEGION-209", Look: due.Look, OpenedAt: due.OpenedAt, Reason: due.Reason})
-	check = productionCheck(t, rig.pool, "LEGION-209")
-	if check.Looks != 2 || !check.LookOpen || check.WakeAt != nil {
-		t.Fatalf("the check at its retry = %+v, want look 2 open with no wake standing", check)
-	}
-	starts := superviseRowsOf(t, rig.pool, "LEGION-209", "start")
-	if len(starts) != 2 || starts[1].CheckLook != 2 || starts[1].Role != claim.RoleTester {
-		t.Fatalf("start rows = %+v, want the retry's look 2 handed to the tester", starts)
+			rig.clock.now = retry
+			rig.apply("wake", intake.CheckWakeDue{Issue: "LEGION-209", Look: due.Look, OpenedAt: due.OpenedAt, Reason: due.Reason})
+			check = productionCheck(t, rig.pool, "LEGION-209")
+			if check.Looks != 2 || !check.LookOpen || check.WakeAt != nil {
+				t.Fatalf("the check at its retry = %+v, want look 2 open with no wake standing", check)
+			}
+			starts := superviseRowsOf(t, rig.pool, "LEGION-209", "start")
+			if len(starts) != 2 || starts[1].CheckLook != 2 || starts[1].Role != claim.RoleTester {
+				t.Fatalf("start rows = %+v, want the retry's look 2 handed to the tester", starts)
+			}
+		})
 	}
 }
 
 func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
 	t.Parallel()
-	rig := childCheckRig(t)
-	wake := checkOpened.Add(time.Hour)
-	rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge", WakeAt: &wake})
-	rig.clock.now = checkOpened.Add(checkBound)
-	rig.apply("bound", intake.CheckBound{Issue: "LEGION-209"})
-	if check := productionCheck(t, rig.pool, "LEGION-209"); !check.Last || !check.LookOpen || check.Looks != 2 {
-		t.Fatalf("the check at its bound = %+v, want its last look 2 open", check)
-	}
-	before := len(checkWakeRows(t, rig.pool, "LEGION-209"))
+	for _, tc := range []struct {
+		name string
+		end  intake.Fact
+	}{
+		{name: "its bound", end: intake.CheckLookEnded{Issue: "LEGION-209", Look: 2, Cause: "look bound", OpenedAt: checkOpened}},
+		{name: "a failed claim", end: failedClaim("LEGION-209", claim.RoleTester)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := childCheckRig(t)
+			wake := checkOpened.Add(time.Hour)
+			rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge", WakeAt: &wake})
+			rig.clock.now = checkOpened.Add(checkBound)
+			rig.apply("bound", intake.CheckBound{Issue: "LEGION-209"})
+			if check := productionCheck(t, rig.pool, "LEGION-209"); !check.Last || !check.LookOpen || check.Looks != 2 {
+				t.Fatalf("the check at its bound = %+v, want its last look 2 open", check)
+			}
+			before := len(checkWakeRows(t, rig.pool, "LEGION-209"))
 
-	rig.apply("unreported", failedClaim("LEGION-209", claim.RoleTester))
-	check := productionCheck(t, rig.pool, "LEGION-209")
-	if check.Open() || check.Outcome != record.CheckNotRun || check.LookOpen || check.WakeAt != nil {
-		t.Fatalf("the check after its last look's failed claim = %+v, want it closed as not run with no wake", check)
-	}
-	if got := len(checkWakeRows(t, rig.pool, "LEGION-209")); got != before {
-		t.Fatalf("check_wake rows = %d, want the %d the last look started with: no look follows it", got, before)
-	}
-	if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/tester"] != 1 {
-		t.Fatalf("issue_close rows = %v, want the tester's once at the close", got)
+			rig.apply("unreported", tc.end)
+			check := productionCheck(t, rig.pool, "LEGION-209")
+			if check.Open() || check.Outcome != record.CheckNotRun || check.LookOpen || check.WakeAt != nil {
+				t.Fatalf("the check after its last look's %s = %+v, want it closed as not run with no wake", tc.name, check)
+			}
+			if got := len(checkWakeRows(t, rig.pool, "LEGION-209")); got != before {
+				t.Fatalf("check_wake rows = %d, want the %d the last look started with: no look follows it", got, before)
+			}
+			if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/tester"] != 1 {
+				t.Fatalf("issue_close rows = %v, want the tester's once at the close", got)
+			}
+		})
 	}
 }
 
@@ -260,6 +282,25 @@ func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 		rig := childCheckRig(t)
 		rig.apply("pass", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "driven in production"})
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Reason: "the agent's own wake"})
+	})
+
+	t.Run("a check a later merge replaced", func(t *testing.T) {
+		rig := newCheckRig(t)
+		seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		first := checkOpened.Add(-24 * time.Hour)
+		closed := first.Add(2 * time.Hour)
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{
+				Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41",
+				OpenedAt: first, BoundAt: first.Add(checkBound), Role: claim.RoleTester, Looks: 1, LookWakeAt: &first,
+				LastWakeKind: wakeMerge, LastWakeDetail: "merge-41", LastWakeAt: &first, ClosedAt: &closed, Outcome: record.CheckNotRun,
+			})
+		})
+		rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+		rig.closeChild()
+		rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge",
+			WakeAt: new(checkOpened.Add(time.Hour))})
+		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: first, Reason: "the first check's wake"})
 	})
 
 	t.Run("a look the check has left", func(t *testing.T) {

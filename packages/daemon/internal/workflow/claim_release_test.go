@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -139,27 +138,6 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 				t.Fatalf("queued rows = %v, want %v", got, tc.kinds)
 			}
 		})
-	}
-}
-
-func TestAGoverningRootStopLeavesTheOperatorsTreeAlone(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root, child := "LEGION-208", "LEGION-209"
-	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
-		DefaultBranch: "main", Rank: "U", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
-	seedAt(t, pool, record.Issue{Key: child, Tree: root, Parent: &root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
-		DefaultBranch: "main", Rank: "V", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
-	seedOperatorTree(t, pool, root)
-	applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("person-backlog",
-		intake.DispatchIssue{Key: root, Status: "backlog", Type: "issue.updated", Seq: 2, Rank: "U", Title: root,
-			ResolvedRepo: "sjawhar/legion", PersonActor: "smoke", StatusChanged: true})
-	if got := issueRecord(t, pool, root); got.StoppedBy != root {
-		t.Fatalf("the stop of %s was recorded as %q, want its own key", root, got.StoppedBy)
-	}
-	if got := issueRecord(t, pool, child); got.StoppedBy != "" || got.Phase != phase.Implementing {
-		t.Fatalf("the operator's member %s after the governing root stopped is at %s, stopped by %q; want its work left alone",
-			child, got.Phase, got.StoppedBy)
 	}
 }
 

@@ -55,28 +55,6 @@ func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	}
 }
 
-func TestTheRootArchitectWithAHeldRefreshRetriesAfterItsLaunchFailureWindow(t *testing.T) {
-	t.Parallel()
-	h := windowHarnessOf(t, rootClaim(), true)
-	h.m.deps.HeldRefreshPending = func(_ context.Context, issue string) (bool, error) {
-		return issue == rootClaim().Issue, nil
-	}
-	h.launch()
-	first := h.clock.Now()
-	for launch := 1; launch < failureLimit; launch++ {
-		failBeforeReady(h)
-		h.wantStarts(h.token, launch+1)
-	}
-	h.observe(runtime.Gone)
-	wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
-	h.wantBudgets(Budgets{LaunchFailures: failureLimit})
-
-	h.advance(first.Add(time.Hour).Sub(h.clock.Now()))
-	h.wantStarts(h.token, failureLimit+1)
-	h.wantState(StateLaunching)
-	h.wantNoFailure()
-}
-
 func failedWithinTheHour(failures int) Claim {
 	c := queuedClaim()
 	c.State, c.Generation = StateFailed, failureLimit

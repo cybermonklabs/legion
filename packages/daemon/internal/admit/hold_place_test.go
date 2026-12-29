@@ -69,7 +69,7 @@ func TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot(t *te
 				if holdsSlot(t, pool, "LEGION-9") {
 					t.Fatalf("slots between the two releases = %#v, want none for LEGION-9: the catch-up's hold is the one release never bypasses", slots(t, pool))
 				}
-				assertWaitingForSlot(t, pool, []string{"LEGION-9"})
+				assertWaiting(t, pool, []string{"LEGION-9"})
 				admission.ReleaseCatchUp("LEGION-9")
 				tick(t, pool, admission, "tick-released")
 			},
@@ -81,21 +81,13 @@ func TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot(t *te
 			admission := newAdmission(t, 2, nil)
 			tc.hold(t, admission)
 
-			tickWithChildAdmissions(t, pool, admission, "tick-held", childAdmissionFixture{"LEGION-2", "LEGION-1", 1})
+			tick(t, pool, admission, "tick-held")
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}})
-			assertWaitingForSlot(t, pool, []string{"LEGION-9"})
-			if starts := architectStarts(t, pool, "LEGION-2"); starts != 1 {
-				t.Fatalf("the admitted child has %d architect starts, want one", starts)
-			}
+			assertWaiting(t, pool, []string{"LEGION-9"})
 
 			tc.release(t, pool, admission)
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
-			assertWaitingForSlot(t, pool, nil)
-			childStarts := architectStarts(t, pool, "LEGION-2")
-			rootStarts := architectStarts(t, pool, "LEGION-9")
-			if childStarts != 1 || rootStarts != 1 {
-				t.Fatalf("after the held root took its place, the child has %d starts and the root %d, want one each", childStarts, rootStarts)
-			}
+			assertWaiting(t, pool, nil)
 		})
 	}
 }

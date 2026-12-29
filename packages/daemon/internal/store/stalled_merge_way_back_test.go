@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -18,19 +17,13 @@ func TestTheStalledMergeWayBackLeavesOnlyTheTargetTickUnmarked(t *testing.T) {
 	st := migratedStore(t)
 	insert := func(project string, marked bool) record.OutboxRow {
 		t.Helper()
-		row, err := record.NewOutboxRow(project, record.ControllerNotice{Kind: record.TickNotice, OpenCapabilities: []string{"secrets"}}, time.Now())
+		notice := record.ControllerNotice{Kind: record.TickNotice, OpenCapabilities: []string{"secrets"}}
+		if marked {
+			notice.StalledMerges = []record.StalledMerge{{Issue: project + "-10", Task: "default", Repo: "acme/widgets", Number: 41}}
+		}
+		row, err := record.NewOutboxRow(project, notice, time.Now())
 		if err != nil {
 			t.Fatal(err)
-		}
-		if marked {
-			var fields map[string]any
-			if err := json.Unmarshal(row.Payload, &fields); err != nil {
-				t.Fatal(err)
-			}
-			fields["stalledMerges"] = []map[string]any{{"issue": project + "-10", "task": "default", "repo": "acme/widgets", "number": 41}}
-			if row.Payload, err = json.Marshal(fields); err != nil {
-				t.Fatal(err)
-			}
 		}
 		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, $2, $3, 2, $4, 'retry') returning id`, string(row.Kind), row.Issue, row.Payload, row.NextAt).Scan(&row.ID); err != nil {
@@ -50,7 +43,7 @@ func TestTheStalledMergeWayBackLeavesOnlyTheTargetTickUnmarked(t *testing.T) {
 	unmarked := read(insert("LEGION", false))
 	other := read(insert("LEGIONX", true))
 	decodeBefore := func(row record.OutboxRow) error {
-		return decodeWithout(row.Payload, record.ControllerNotice{}, nil)
+		return decodeWithout(row.Payload, record.ControllerNotice{}, []string{"StalledMerges"})
 	}
 	if err := decodeBefore(marked); err == nil || !strings.Contains(err.Error(), `unknown field "stalledMerges"`) {
 		t.Fatalf("the marked tick no longer exercises the old decoder: %v", err)

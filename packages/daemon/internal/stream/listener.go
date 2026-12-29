@@ -44,8 +44,6 @@ type Options struct {
 	Log          *slog.Logger
 	Listen       func(network, address string) (net.Listener, error)
 	Modes        paneuser.Modes
-
-	RecordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 }
 
 type Listener struct {
@@ -67,8 +65,6 @@ type Listener struct {
 	started           time.Time
 	narrowed          bool
 	registrations     uint64
-
-	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 
 	wg sync.WaitGroup
 }
@@ -121,8 +117,6 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
-
-		recordTaskScopeEnd: opts.RecordTaskScopeEnd,
 	}
 	if ln != nil {
 		l.wg.Add(1)
@@ -452,14 +446,13 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 		return nil, "connection closed before hello_ack"
 	}
 	conn := newConn(nc, token, l.timeout, l.log, l.events)
-	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
 	l.registrations++
 	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
-	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
+	if err := conn.writer.WriteFrame(shimwire.HelloAck{}); err != nil {
 		return nil, "connection closed before hello_ack"
 	}
 	l.conns[token] = conn
-	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity, TurnEnds: hello.TurnEnds})
+	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity})
 	close(l.registered)
 	l.registered = make(chan struct{})
 	return conn, ""

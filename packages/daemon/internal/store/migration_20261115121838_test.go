@@ -24,7 +24,9 @@ func TestTheControllerNoticesNoReleaseWritesAreGoneAfter20261115121838(t *testin
 	queue("controller_notice", "LEGION-210", `{"kind":"tree-stalled","reason":"LEGION-210 has stopped. The tree has been quiet for 7.0 hours."}`)
 	queue("notice", "LEGION-211", `{"kind":"session-lost","role":"implementer","reason":"the session store holds no session for this claim"}`)
 
-	migrateThrough(t, store, dropControllerWakesVersion)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the drop of the controller notices: %v", err)
+	}
 
 	var stranded int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'controller_notice'

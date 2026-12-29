@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,6 +65,67 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 		if got := issue(t, pool, key); got.Tree != finishedRoot || got.Generation != 1 {
 			t.Fatalf("%s = %#v, want it left in %s's tree until its own hand-over event", key, got, finishedRoot)
 		}
+	}
+}
+
+func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) {
+	t.Parallel()
+	pool, admission, engine := seedFinishingTree(t)
+	if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1"}, engine, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("merge %s = %+v, %v", finishedRoot, result.Refusal, err)
+	}
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying || got.Lingers() {
+		t.Fatalf("the merged root = %#v, want it in verifying, not lingering", got)
+	}
+	for _, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting} {
+		if got := issue(t, pool, key); got.Generation != 1 || got.Tree != finishedRoot {
+			t.Fatalf("%s after its root's merge = %#v, want it untouched in %s's tree", key, got, finishedRoot)
+		}
+	}
+	if result, err := applyRankedFact(t, context.Background(), pool, "github", "follow-up-opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 2, Branch: "legion/LEGION-1", HeadSHA: "follow-up", UpdatedAt: fixedNow.Add(time.Hour)}, engine, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("open a follow-up pull request from %s's branch = %+v, %v", finishedRoot, result.Refusal, err)
+	}
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying {
+		t.Fatalf("the merged root once a follow-up pull request opened = %#v, want it still in verifying", got)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		pr, err := record.NewStore().PullRequestOnBranch(context.Background(), tx, finishedRoot, claim.IssueBranch(finishedRoot))
+		if err != nil || pr == nil || pr.Number != 1 || pr.State != record.PullRequestMerged {
+			t.Fatalf("the root's pull request once a follow-up opened = %+v, %v, want #1 merged", pr, err)
+		}
+	})
+
+	park := func(seq int, key string) {
+		t.Helper()
+		apply(t, pool, admission, "park-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: int64(seq) + 4, Type: "issue.updated", Status: "backlog", Title: key, Parent: finishedRoot, Rank: "B"}, engine)
+	}
+	for seq, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting, unstarted} {
+		park(seq, key)
+		if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying {
+			t.Fatalf("the root once %s was parked = %#v, want it still waiting in verifying", key, got)
+		}
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		opened := fixedNow.Truncate(time.Microsecond)
+		if err := record.NewStore().PutProductionCheck(context.Background(), tx, record.ProductionCheck{Issue: finishedRoot, Project: "LEGION", Tree: finishedRoot,
+			Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1", OpenedAt: opened, BoundAt: opened.Add(time.Hour), Role: claim.RoleTester, Looks: 1,
+			ClosedAt: &opened, Outcome: record.CheckRecorded, Generation: 1}); err != nil {
+			t.Fatalf("seed the root's recorded production check: %v", err)
+		}
+	})
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "read", intake.CloseChecksRead{Issue: finishedRoot, Generation: 1, ReadAt: fixedNow.Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: finishedRoot}}}, engine, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
+	}
+	settleOwedPasses(t, pool, admission)
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
+		t.Fatalf("the root at the read after its last child left = %#v, want it done and lingering", got)
+	}
+	assertSlots(t, pool, nil)
+
+	expireLinger(t, pool, admission, engine)
+	if got := handOvers(t, pool); len(got) != 0 {
+		t.Fatalf("hand-overs once the linger ended = %v, want none: every member was parked before the close", got)
 	}
 }
 
@@ -122,7 +184,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := tx.Exec(context.Background(), `update retained_runs set record = $7
+					if _, err := tx.Exec(context.Background(), `update step_starts set record = $7
 						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 						run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 						t.Fatal(err)
@@ -177,6 +239,10 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					{Issue: child, Audience: record.AudienceArchitect, Versions: map[record.DesignStep]int{record.DesignStepSpec: 2}},
 					{Issue: child, Audience: record.AudienceHolder, Versions: map[record.DesignStep]int{record.DesignStepSpec: 1}},
 				}
+				if tc.role != claim.RoleArchitect {
+					want = append(want, record.DesignTold{Issue: child, Audience: record.AudienceHolder, Agent: claim.Agent(tc.role),
+						Versions: map[record.DesignStep]int{record.DesignStepSpec: 1}})
+				}
 				if err != nil || len(told) != len(want) {
 					t.Fatalf("the told rows of the handed-over child = %#v, %v; want its holder's row kept at spec 1, the %s's record started from it at spec 1, and its architect's at spec 2", told, err, tc.role)
 				}
@@ -203,7 +269,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 			if tc.role == claim.RoleArchitect {
 				startsAt = ""
 			}
-			if starts := phaseStarts(t, pool, child, tc.role, startsAt); tc.role == claim.RoleArchitect && starts != 1 {
+			if starts := phaseStarts(t, pool, child, tc.role, startsAt); starts != 1 {
 				t.Fatalf("starts of %s at %q = %d, want one", tc.role, startsAt, starts)
 			}
 			if tc.role == claim.RoleArchitect {
@@ -320,7 +386,7 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := tx.Exec(ctx, `update retained_runs set record = $7
+					if _, err := tx.Exec(ctx, `update step_starts set record = $7
 						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 						historical.Ref.Issue(), int64(historical.Ref.Generation()), seed.task, historical.Ref.Kind(),
 						historical.Ref.Position(), historical.Ref.Starts(), body); err != nil {
@@ -448,6 +514,9 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 			t.Fatalf("handed-over root = %#v, %v; want generation 2 with no gate carried", handedRoot, err)
 		}
 	})
+	if starts := phaseStarts(t, pool, child, claim.RoleMerger, phase.Merging); starts != 1 {
+		t.Fatalf("merger starts at merging = %d, want one: the carried phase still resumes", starts)
+	}
 }
 
 func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testing.T) {
@@ -510,6 +579,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 		at   phase.Phase
 		hold *record.Hold
 	}{
+		{name: "merging", at: phase.Merging},
 		{name: "held from testing", at: phase.Held, hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -534,14 +604,25 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 			})
 
 			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+			var mergerTasks []string
 			var held []record.Notice
 			for _, effect := range effects(t, pool) {
 				if effect.issue != child {
 					continue
 				}
+				if request, ok := effect.payload.(record.SuperviseRequest); ok && request.Op == "start" && request.Role == claim.RoleMerger {
+					mergerTasks = append(mergerTasks, request.Task)
+				}
 				if notice, ok := effect.payload.(record.Notice); ok && notice.Kind == "held" {
 					held = append(held, notice)
 				}
+			}
+			if tc.hold == nil {
+				want := "Working copy: branch legion/" + child + ".\nContinue " + child + ". Issue: " + child + ". Phase: merging. Resume the existing phase work."
+				if len(mergerTasks) != 1 || mergerTasks[0] != want {
+					t.Fatalf("carried merger tasks = %q, want one resuming merging: %q", mergerTasks, want)
+				}
+				return
 			}
 			want := record.Notice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldEscalated)}
 			if len(held) != 1 || !reflect.DeepEqual(held[0], want) {
@@ -607,10 +688,14 @@ func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 			t.Fatalf("stale hand-over fence = %#v, %v, want none", handover, err)
 		}
 	})
+	var reasserted int
 	for _, effect := range effects(t, pool) {
-		if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == child {
-			t.Fatalf("status write %+v queued for the child after the stale hand-over, want none: Dispatch's status stands", write)
+		if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == child && write.Status == "in_progress" && write.ObservedStatus == "todo" {
+			reasserted++
 		}
+	}
+	if reasserted != 1 {
+		t.Fatalf("reasserted child writes = %d, want one", reasserted)
 	}
 }
 
@@ -741,6 +826,9 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	})
 	if starts := architectStarts(t, pool, child.Key); starts != 1 {
 		t.Fatalf("architect starts = %d, want one", starts)
+	}
+	if starts := phaseStarts(t, pool, child.Key, claim.RoleImplementer, phase.Retro); starts != 1 {
+		t.Fatalf("retro implementer starts = %d, want one", starts)
 	}
 
 	apply(t, pool, admission, "person-hands-over-unstarted", intake.DispatchIssue{Key: unstarted.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",

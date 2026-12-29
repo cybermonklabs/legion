@@ -62,9 +62,6 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 type reviveSession struct {
 	replacementReason string
 	newCodexHome      bool
-	// liftsStop lifts the claim's stop mark (Machine.liftStop) once the admission is written: an asked retry,
-	// an asked fresh session or an exempt spawn is a start written after the stop.
-	liftsStop bool
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
@@ -141,11 +138,6 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
 	}
-	if session.liftsStop {
-		if err := m.liftStop(ctx); err != nil {
-			return err
-		}
-	}
 	if admitted != nil {
 		admitted()
 	}
@@ -186,9 +178,6 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 }
 
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
-	if errors.Is(err, ErrStartStopped) {
-		return err
-	}
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
 			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
@@ -251,45 +240,15 @@ func (m *Machine) watchAgain() {
 }
 
 type waitingRelaunch struct {
-	retry  func(context.Context) error
-	kind   WakeKind
-	until  time.Time
-	report ReportWait
+	retry func(context.Context) error
+	kind  WakeKind
+	until time.Time
 }
 
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
 	m.arm(TimerRelaunch, wait, "")
-}
-
-// RetryWaitingLaunch tries at once the launch that waits out its relaunch timer, as when the admission
-// its start waited for is given. It answers whether a launch waited; a launch that waits for a report
-// or waits out its launch failures keeps its timer.
-func (m *Machine) RetryWaitingLaunch() bool {
-	m.mu.Lock()
-	defer m.unlock()
-	m.section = "RetryWaitingLaunch"
-	a, armed := m.timers[TimerRelaunch]
-	if !armed || m.evicted.Load() || m.relaunch == nil || m.relaunch.report != (ReportWait{}) || !m.relaunch.until.IsZero() {
-		return false
-	}
-	if a.cancel != nil {
-		a.cancel.Stop()
-	}
-	go m.fire(Timer{Claim: m.claim.Token, Kind: TimerRelaunch, Generation: m.claim.Generation, Seq: a.seq, DeliveryID: a.deliveryID})
-	return true
-}
-
-func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again func(context.Context) error) error {
-	m.disarm(TimerRelaunch)
-	m.relaunch = &waitingRelaunch{report: report, kind: m.pluginRelaunch.waitsUnder(),
-		retry: m.retryHolding(m.pluginRelaunch, again)}
-	if m.claim.Locator == nil && m.claim.State != StateLaunching {
-		m.claim.State = StateLaunching
-		return m.persist(ctx)
-	}
-	return nil
 }
 
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {

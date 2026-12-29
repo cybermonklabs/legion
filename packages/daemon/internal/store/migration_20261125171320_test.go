@@ -100,7 +100,7 @@ func TestTheLaunchTotalsMigrationLeavesEveryRowReadable(t *testing.T) {
 	if applied := timesRecorded(t, store, launchTotalsVersion); applied != 1 {
 		t.Fatalf("schema_version records %d rows of %d, want the migration applied once", applied, launchTotalsVersion)
 	}
-	if got := rowsAsText(t, store, `select row(issue, starts, start_totals is null)::text from retained_runs`); !slices.Equal(got, []string{"(LEGION-208,2,t)"}) {
+	if got := rowsAsText(t, store, `select row(issue, starts, start_totals is null)::text from step_starts`); !slices.Equal(got, []string{"(LEGION-208,2,t)"}) {
 		t.Fatalf("the starts after the migration (issue, starts, no start totals) = %v, want the start of the release before with none", got)
 	}
 	if got, want := storedStart(t, store, testing3), startWords(2, tester, started, record.RunOpen, false); got != want {
@@ -168,7 +168,6 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		t.Fatalf("control: the queued end holds the keys %v, want set_model and answers among them, which the release before refuses", keys)
 	}
 
-	restorePositionalStorage(t, store)
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, launchTotalsVersion, launchTotalsRelease), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of %s: %v", launchTotalsRelease, err)
 	}

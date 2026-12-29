@@ -1,8 +1,6 @@
 ---
 name: legion-fast-feedback
 description: "Use when you start planning, building or testing a change, before the first edit or test run. Use it again when one try takes longer than a few minutes."
-metadata:
-  plugins: pi-legion
 ---
 
 # Fast feedback

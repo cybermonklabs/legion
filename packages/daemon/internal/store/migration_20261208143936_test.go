@@ -95,7 +95,6 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 		t.Fatalf("control: the kept start %v decodes as the release before reads it, want it refused for its start commit", kept)
 	}
 
-	restorePositionalStorage(t, store)
 	for run := 1; run <= 2; run++ {
 		exec(wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 		for _, column := range []string{"start_commit", "end_commit"} {
@@ -127,8 +126,8 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 			[]byte(kept[0]), "startCommit")
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want step commits and retained task history", applied, err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the one the way back re-armed", applied, err)
 	}
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
 		t.Fatalf("after the roll forward the start reads as %s, want %s", got, want)
@@ -206,10 +205,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("%s, the run of %+v names the commits %q and %q, want %q and %q", when, place, gotStart, gotEnd, start, end)
 		}
 	}
-	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the upgrade", testing3, testStart, testEnd)
 	readsCommits("after the upgrade", reviewing4, reviewStart, "")
-	restorePositionalStorage(t, store)
 
 	const folded = `select concat_ws(' ', place, starts, agent, run, quote_literal(start_commit), quote_literal(end_commit))
 		from step_starts where issue = 'LEGION-208' order by place`
@@ -242,10 +239,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
 		t.Fatalf("the runs after the roll forward = %q, want %q", got, upgraded)
 	}
-	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
-	restorePositionalStorage(t, store)
 
 	execAll(t, store, timersRemovedWayBack, wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease), workerEventsFenceWayBack, blockerMergeWayBack,
 		sharedReturnReportsFenceWayBack, fenceWayBack)
@@ -265,7 +260,6 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
 		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
-	applyVersion(t, store, positionalTaskStorageVersion)
 	readsCommits("after the full roll forward", testing3, "", "")
 	readsCommits("after the full roll forward", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {

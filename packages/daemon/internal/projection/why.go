@@ -41,19 +41,10 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	}
 	for _, issue := range own {
 		view, projected := state.Issues[issue.Key]
-		if !projected {
+		if !projected || !record.InWorkflow(issue) {
 			continue
 		}
 		_, waiting := inLine[issue.Key]
-		if waiting && issue.StoppedBy != "" && view.WaitingLine == nil {
-			view.Why = &api.WhyView{State: api.WhyWaiting, Reason: fmt.Sprintf(
-				"The stop of %s holds this issue's place. Its own authorized move to todo is required before it can take a slot.", issue.StoppedBy)}
-			state.Issues[issue.Key] = view
-			continue
-		}
-		if !record.InWorkflow(issue) {
-			continue
-		}
 		_, held := blocked[issue.Key]
 		var why *api.WhyView
 		switch {
@@ -93,7 +84,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			}
 			cause := causes[issue.Key]
 			if issue.Phase == phase.Verifying && !treeStopped(cause.Reason) {
-				why = &api.WhyView{State: api.WhyWaiting, Reason: verifyingReason}
+				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
 				break
 			}
 			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
@@ -108,7 +99,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 }
 
 func treeStopped(reason record.HeldReason) bool {
-	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
 }
 
 func nextChangeStartWaitReason(issue record.Issue) string {
@@ -117,7 +108,8 @@ func nextChangeStartWaitReason(issue record.Issue) string {
 		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
-	return fmt.Sprintf("The saved start for %s is missing the final head of pull request #%d.",
+	return fmt.Sprintf("Its next change's start at %s waits for the final head of #%d, the merge the change's branch starts from: "+
+		"a head that the record names, or that a read of GitHub gives. The record names none.",
 		claim.IssueBranch(issue.Key), start.Number)
 }
 
@@ -158,6 +150,10 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 }
 
 var heldSentences = map[record.HeldReason]heldSentence{
+	record.HeldRootMergeRead: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
+		return "Its tree's root, " + heldBy + ", has a request for new work that waits for the daemon's read of its earlier merge, " +
+			"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."
+	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
@@ -259,5 +255,3 @@ func englishIssues(keys []string) string {
 	}
 	return strings.Join(keys[:len(keys)-1], ", ") + " and " + keys[len(keys)-1]
 }
-
-const verifyingReason = "It waits in verifying for Dispatch to verify its close."

@@ -45,6 +45,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	a.Pending = &planning
 	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
+	head := strings.Repeat("c", 40)
+	r.pullRequest(Y, 4201, head)
 	r.seed(r.root(W, phase.Implementing), r.running(W, claim.RoleImplementer, supervise.StateReady))
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
 	q := "Q" + randomSuffix(t)
@@ -98,7 +100,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 
 	r.applyFact("listener", "wake-b", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(B), At: r.clock.Now(), Report: "report-b"})
-	r.enqueue(Y, record.RoleMessage{Role: string(C), Body: "Read the issue before you continue."})
+	r.applyFact("github", "checks-c", intake.PullRequestChecks{Repo: liveRepo, Number: 4201, HeadSHA: head, Failing: []string{"build"}})
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
 	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
@@ -132,7 +134,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 			claim             claim.Token
 		}{
 			{"B's wake", X, string(record.OutboxKindSupervise), B},
-			{"C's role message", Y, string(record.OutboxKindRoleMessage), C},
+			{"C's CI settlement", Y, string(record.OutboxKindRoleMessage), C},
 			{"A's notice", X, string(record.OutboxKindHookPrompt), A},
 			{"the start of X's next phase", X, string(record.OutboxKindSupervise), implementerOfX},
 		} {
@@ -142,7 +144,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 		r.noneDue(state.Paused.Held)
 		if starts := r.startRows(Y, claim.RoleImplementer); len(starts) != 0 {
-			return fmt.Sprintf("C's starts = %v, want none: its role message is work the pause holds", starts)
+			return fmt.Sprintf("C's starts = %v, want none: its CI settlement is a role message the pause holds", starts)
 		}
 		return ""
 	}
@@ -189,9 +191,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if launched := r.rt.launchesOf(E); len(launched) != 1 {
 		t.Fatalf("E was launched %d times, want only its boot launch: its parked relaunch does not run", len(launched))
 	}
-
-	if deleted := r.rt.deletedPods(); len(deleted) != 0 {
-		t.Fatalf("the runtime deleted the pods of %v while the project is paused, want none", deleted)
+	if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
+		t.Fatalf("%d releases declined while the project is paused, want none: the pause marks no release", declined)
 	}
 	held := r.state().Paused.Held
 
@@ -322,45 +323,21 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
-		c := inIssueWorkspace(r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle))
+		c := r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle)
 		switch n {
 		case unfinished:
-			c = r.readyInIssueWorkspace(r.issue(n), claim.RoleImplementer)
+			c = r.running(r.issue(n), claim.RoleImplementer, supervise.StateReady)
 		case parked:
 			c = r.unfinished(r.issue(n), claim.RoleImplementer)
 		}
-		root := r.root(r.issue(n), phase.Implementing)
-		root.LastDispatchSeq = pauseTaskWorkRevision
-		r.seed(root, c)
+		r.seed(r.root(r.issue(n), phase.Implementing), c)
 	}
 	queued := r.issue(roles + 1)
 	queuedArchitect := r.token(queued, claim.RoleArchitect)
-	// Each role's work but the parked one's comes by task launch: the task workflow owns its step
-	// (workflow/catch_up.go claimReady), and the task-synchronized engine resumes no positional step by
-	// rule (workflow/resume.go).
-	work := r.taskWork()
-	for n := 1; n <= roles; n++ {
-		if n != parked {
-			work.give(r.issue(n), claim.RoleImplementer)
-		}
-	}
 	trace := r.traced()
 	r.boot()
 
-	testwait.WithinPolling(t, 3*time.Minute, 500*time.Millisecond, "the boot to give each role but the parked one its task's launch", func() bool {
-		for n := 1; n <= roles; n++ {
-			if n == parked {
-				continue
-			}
-			if !work.bound(r.issue(n), "ses-"+string(worker(n))) {
-				return false
-			}
-			if c := r.claim(worker(n)); c.Pending == nil || c.Pending.TaskLaunch == nil {
-				return false
-			}
-		}
-		return true
-	})
+	testwait.Eventually(t, "the boot to hand role 92 its phase's task", func() bool { return r.claim(worker(unfinished)).Pending != nil })
 	r.parkRelaunch(worker(parked))
 
 	r.pauseProject()

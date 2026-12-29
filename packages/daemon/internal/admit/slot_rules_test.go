@@ -285,20 +285,18 @@ func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 	putIssue(t, pool, root)
 	takeSlot(t, pool, "LEGION-1")
 	children := []string{"LEGION-2", "LEGION-3", "LEGION-4"}
-	var grants []childAdmissionFixture
 	for i, child := range children {
-		grants = append(grants, childAdmissionFixture{child, "LEGION-1", 2})
 		parent := "LEGION-1"
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 			Title: child, Tree: "LEGION-1", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo",
 			Rank: string(rune('B' + i)), LastDispatchSeq: 2})
 	}
 
-	tickWithChildAdmissions(t, pool, admission, "released", grants...)
+	applyFact(t, pool, admission, "released", intake.ControllerTick{})
 
 	for _, child := range children {
-		if got := issue(t, pool, child); got.Status != "in_progress" || architectStarts(t, pool, child) != 1 {
-			t.Fatalf("%s = %#v, want it active with one architect and a slot of its own", child, got)
+		if got := issue(t, pool, child); got.Phase != phase.Planning {
+			t.Fatalf("%s = %#v, want it planning on a row of its own", child, got)
 		}
 	}
 	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-4")
@@ -307,7 +305,7 @@ func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 	putIssue(t, pool, root)
 	oweStart(t, pool, "LEGION-1", "LEGION-1", phase.Implementing)
 
-	assertWaitingForSlot(t, pool, []string{"LEGION-1"})
+	assertWaiting(t, pool, []string{"LEGION-1"})
 
 	applyFact(t, pool, admission, "root-implementing", intake.ControllerTick{})
 

@@ -126,13 +126,20 @@ type source struct {
 	experiments     []config.Experiment
 	settings        api.Settings
 	noPluginInstall func(c supervise.Claim) bool
+	architectStalls architectStallReader
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
 	stateRun        string
 }
 
+type architectStallReader interface {
+	ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error)
+}
+
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
-	catchUps *catchUpPacing, stateRun string,
+	architectStalls architectStallReader, catchUps *catchUpPacing,
+	stateRun string,
 ) *source {
 	return &source{
 		store:           st,
@@ -156,6 +163,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
 		noPluginInstall: noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
+		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
 		dispatchTokens:  dispatchTokensOf(cfg, s.runtime),
@@ -212,6 +220,18 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, claims, s.registrations())
 	}
+	if s.architectStalls != nil {
+		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
+		if err != nil {
+			return api.State{}, nil, err
+		}
+		for key, arms := range stalls {
+			if view, shown := state.Issues[key]; shown {
+				view.ArchitectStalls = arms
+				state.Issues[key] = view
+			}
+		}
+	}
 	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
@@ -219,6 +239,30 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	for key, hold := range holds {
 		if view, shown := state.Issues[key]; shown {
 			view.PodHold = api.PodHoldViewOf(hold)
+			state.Issues[key] = view
+		}
+	}
+	releases, err := store.WorkspaceReleaseRecordsOfProjectTx(ctx, tx, s.projectToken)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	for key, records := range releases {
+		if view, shown := state.Issues[key]; shown {
+			view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(records))
+			state.Issues[key] = view
+		}
+	}
+	keys := make([]string, 0, len(state.Issues))
+	for key := range state.Issues {
+		keys = append(keys, key)
+	}
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, keys)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	for key, reviews := range submitted {
+		if view, shown := state.Issues[key]; shown {
+			view.SubmittedReviews = api.SubmittedReviewViewsOf(reviews)
 			state.Issues[key] = view
 		}
 	}
@@ -326,6 +370,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	if !shown {
 		return state, nil
 	}
+	if s.architectStalls != nil && claim.IsTreeRoot(key, view.Tree) {
+		if view.ArchitectStalls, err = s.architectStalls.ArchitectStallArmsOf(ctx, tx, key); err != nil {
+			return api.State{}, err
+		}
+	}
 	hold, standing, err := s.store.StandingPodHoldTx(ctx, tx, s.projectToken, key)
 	if err != nil {
 		return api.State{}, err
@@ -333,6 +382,18 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	if standing {
 		view.PodHold = api.PodHoldViewOf(hold)
 	}
+	releases, err := store.WorkspaceReleaseRecordsTx(ctx, tx, s.projectToken, key)
+	if err != nil {
+		return api.State{}, err
+	}
+	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
+		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
+	}
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, []string{key})
+	if err != nil {
+		return api.State{}, err
+	}
+	view.SubmittedReviews = api.SubmittedReviewViewsOf(submitted[key])
 	state.Issues[key] = view
 	return state, nil
 }

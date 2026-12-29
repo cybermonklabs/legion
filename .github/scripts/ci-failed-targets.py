@@ -624,21 +624,6 @@ def revision(text):
     return text
 
 
-def saved_failures(path, args, phase):
-    """The failed targets of this phase, and its first error, in the record this job wrote earlier for this command."""
-    try:
-        saved = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return [], None
-    same = dict(version=1, producer=args.producer, run_id=args.run_id, head_sha=args.head_sha, command=args.command)
-    if args.command is None or not isinstance(saved, dict) or any(saved.get(key) != value for key, value in same.items()):
-        return [], None
-    rows = saved.get('failed_targets')
-    rows = [row for row in rows if isinstance(row, dict) and row.get('phase') == phase] if isinstance(rows, list) else []
-    error = saved.get('first_error')
-    return rows, error if isinstance(error, dict) and error.get('phase') == phase else None
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bep', type=Path)
@@ -655,9 +640,6 @@ def main():
     parser.add_argument('--producer', required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--xml-index', type=Path, help='JSON object mapping BEP XML URIs to paths relative to this index')
-    parser.add_argument('--saved', type=Path,
-                        help='record this job wrote earlier for this command, whose failed targets and first error of this phase '
-                             'this record keeps if it cannot read the whole event file')
     args = parser.parse_args()
     if args.termination == 'exited' and (args.command is None or args.exit_code is None or not 0 <= args.exit_code < 124 or args.exit_code == 8):
         parser.error('exited requires the Bazel command and its non-interrupted exit code')
@@ -674,11 +656,6 @@ def main():
               for label, config, kind, status in sorted(evidence.failures)]
     error = evidence.first_error()
     first_error = error and dict(phase=phase, text=error)
-    if args.saved and evidence.state != 'complete':
-        rows, saved_error = saved_failures(args.saved, args, phase)
-        named = {(row['label'], row['configuration'], row['kind']) for row in failed}
-        failed += [row for row in rows if (row.get('label'), row.get('configuration'), row.get('kind')) not in named]
-        first_error = saved_error or first_error
     if args.earlier:
         earlier = json.loads(args.earlier.read_text(encoding='utf-8'))
         # Bazel gives one target different configurations in a build and in a test.

@@ -26,8 +26,9 @@ import (
 )
 
 // The intake writes one envoy.durable_ack line for each answer it sends on its legion-go-PROJECT-*
-// durables, run in process: an applied Dispatch fact's acknowledgement, a listener wake's
-// acknowledgement, the nak of a Dispatch fact whose handler fails, and that fact's give-up at its second delivery,
+// durables, run in process: an applied Dispatch fact's acknowledgement and a captured pull-request
+// message's on the GitHub durable,
+// the nak of a Dispatch fact whose handler fails, and that fact's give-up at its second delivery,
 // which the server takes as a term, as its advisory of the terminated message shows, and which
 // writes one give_up line and no term line. Each line names the durable's logical name, the
 // stream sequence, the subject's family and the delivery count. A CONSUMER.INFO of a missing
@@ -44,37 +45,37 @@ func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 	t.Run("on fresh names", answerLinesOnFreshNames)
 }
 
-// A missing notification stream is reported when the intake opens it and when a fresh wake
-// consumer tries to recreate at its retained position. The first answer names STREAM.INFO
-// and the second names CONSUMER.CREATE.
+// A daemon on fresh names that recreates its GitHub durable at a saved stream sequence first reads
+// the info of ENVOY_NOTIFICATIONS, to learn whether the stream still holds that sequence. That
+// read's answer writes its own envoy.jetstream_api_error line, of family STREAM.INFO and caller
+// readNotificationStream, and no create follows it: here the server holds no such stream, so it
+// answers 10059.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
+func TestTheGitHubRecreateWritesTheLineOfItsStreamRead(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
 	js := testnats.JetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	ctx := testwait.Context(t)
-	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); !errors.Is(err, jetstream.ErrStreamNotFound) {
-		t.Fatalf("OpenConsumers with no %s = %v, want %v", notificationStream, err, jetstream.ErrStreamNotFound)
-	}
+	spec.GitHubGap = func(context.Context) error { return nil }
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
 	defer d.close()
-	wake := WakeConsumerName(spec.Project)
-	create := d.create(jetstream.ConsumerConfig{Durable: wake, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy})
-	if _, err := create(ctx, consumernames.FreshName(wake), consumernames.Start{Seq: 5}); !errors.Is(err, jetstream.ErrStreamNotFound) {
-		t.Fatalf("the recreate of %s at stream sequence 5 on a server with no %s = %v, want %v", wake, notificationStream, err, jetstream.ErrStreamNotFound)
+	github := githubConsumerName(spec.Project)
+	create := d.create(jetstream.ConsumerConfig{Durable: github, AckPolicy: jetstream.AckExplicitPolicy})
+	if _, err := create(testwait.Context(t), consumernames.FreshName(github), consumernames.Start{Seq: 5}); !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatalf("the recreate of %s at stream sequence 5 on a server with no %s = %v, want %v", github, notificationStream, err, jetstream.ErrStreamNotFound)
 	}
-	code := int(jetstream.JSErrCodeStreamNotFound)
-	want := []eventlinetest.APIError{
-		{Family: "STREAM.INFO", Code: code, Caller: "readNotificationStream"},
-		{Family: "CONSUMER.CREATE", Code: code, Caller: "durableNames.create"},
+	var written []map[string]any
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.jetstream_api_error" {
+			written = append(written, entry)
+		}
 	}
-	if got := lines.APIErrors(t); !slices.Equal(got, want) {
-		t.Fatalf("the missing stream wrote the API error lines %+v, want %+v", got, want)
+	if len(written) != 1 || written[0]["family"] != "STREAM.INFO" || written[0]["code"] != float64(10059) || written[0]["caller"] != "readNotificationStream" {
+		t.Fatalf("the recreate wrote the API error lines %v, want one of family STREAM.INFO, code 10059 and caller readNotificationStream", written)
 	}
 }
 
@@ -238,31 +239,23 @@ func answerLinesOnFreshNames(t *testing.T) {
 	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
 	dispatch := dispatchConsumerName(spec.Project)
-	wake := WakeConsumerName(spec.Project)
 	physical := currentName(t, pool, dispatch)
-	physicalWake := currentName(t, pool, wake)
 	if physical == dispatch {
 		t.Fatalf("on fresh names %s's consumer is %s, its logical name, so the row tests nothing", dispatch, physical)
 	}
-	if physicalWake == wake {
-		t.Fatalf("on fresh names %s's consumer is %s, its logical name, so the row tests nothing", wake, physicalWake)
-	}
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
-	woken := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-fresh-answer"))
 	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	waitGivenUp(t, pool, dispatch, failing.Sequence)
 	assertAcknowledgedThrough(t, stream, physical, failing)
-	assertAcknowledgedThrough(t, stream, physicalWake, woken)
 	stop()
 
 	want := sortedAnswerLines(
 		answerLine{dispatch, "dispatch", "ack", applied.Sequence, 1},
-		answerLine{wake, "legion", "ack", woken.Sequence, 1},
 		answerLine{dispatch, "dispatch", "nak", failing.Sequence, 1},
 		answerLine{dispatch, "dispatch", "give_up", failing.Sequence, 2},
 	)
 	if got := answerLinesOf(lines.Entries(t)); !slices.Equal(got, want) {
-		t.Errorf("through %s and %s the intake wrote the answer lines %+v, want %+v: two acknowledgements, a nak and a give-up, each naming its logical consumer", physical, physicalWake, got, want)
+		t.Errorf("through %s the intake wrote the answer lines %+v, want %+v: an acknowledgement, a nak and a give-up, each naming the logical name %s", physical, got, want, dispatch)
 	}
 }
 
@@ -279,14 +272,14 @@ func answerLinesOnFixedNames(t *testing.T) {
 	}
 	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
-	dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+	dispatch, github := dispatchConsumerName(spec.Project), githubConsumerName(spec.Project)
 	nextTerm := watchTerms(t, js, dispatch)
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
-	woken := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-fixed-answer"))
+	run := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	waitGivenUp(t, pool, dispatch, failing.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, failing)
-	assertAcknowledgedThrough(t, stream, wake, woken)
+	assertAcknowledgedThrough(t, stream, github, run)
 	if term := nextTerm(); term.StreamSeq != failing.Sequence || term.Deliveries != 2 {
 		t.Errorf("the first message %s terminated is %+v, want the given-up fact's, stream sequence %d at its delivery 2", dispatch, term, failing.Sequence)
 	}
@@ -306,7 +299,7 @@ func answerLinesOnFixedNames(t *testing.T) {
 
 	want := sortedAnswerLines(
 		answerLine{dispatch, "dispatch", "ack", applied.Sequence, 1},
-		answerLine{wake, "legion", "ack", woken.Sequence, 1},
+		answerLine{github, "github", "ack", run.Sequence, 1},
 		answerLine{dispatch, "dispatch", "nak", failing.Sequence, 1},
 		answerLine{dispatch, "dispatch", "give_up", failing.Sequence, 2},
 	)

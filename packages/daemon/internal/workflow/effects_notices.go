@@ -11,34 +11,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, reason string) error {
-	switch at {
-	case phase.Done:
-		if issue.DispatchStatus != record.DoneStatus {
-			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
-				return err
-			}
-			return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
+func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
+	if status == "" || issue.Status == status {
+		if reason == "" {
+			return nil
 		}
-	case phase.AwaitingChildren, phase.Planning, phase.Implementing, phase.Step:
-		if issue.DispatchStatus == "todo" {
-			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
-				return err
-			}
-			return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", issue.DispatchStatus, reason))
-		}
-	}
-	if reason != "" {
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
 	}
-	return nil
-}
-
-func repairStatus(status string) string {
-	if record.ArchitectDisplayStatus(status) {
-		return "in_progress"
+	if record.OutOfWorkflow(status) {
+		return e.enqueue(ctx, tx, issue.Key, record.CloseStatusWrite(status, issue.Status, "", issue.Generation))
 	}
-	return status
+	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
 }
 
 func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason string) string {
@@ -100,26 +83,14 @@ func ChildReenteredNotice(child, root string) record.Notice {
 }
 
 func ChildStartedNotice(child, root string, first phase.Phase, waited []string) record.Notice {
-	why := childAdmissionReason(waited)
+	why := "it reached the front of the waiting line and took an admission slot"
+	if len(waited) != 0 {
+		why = fmt.Sprintf("it no longer waits on %s: each is done or has its required merges on the default branch",
+			strings.Join(waited, ", "))
+	}
 	reason := fmt.Sprintf("%s starts %s under %s: %s. Its own architect starts with it and owns it while that architect "+
 		"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed "+
 		"notices, a worker-died or worker-stalled of its architect, and its other notices while its architect does not "+
 		"hold its role, which the daemon's holdsRole decides", child, first, root, why)
 	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
-}
-
-func ChildAdmittedNotice(child, root string, waited []string) record.Notice {
-	reason := fmt.Sprintf("%s was admitted under %s: %s. Its own architect is queued and owns its decomposition, "+
-		"children and acceptance while holding the role. You hear its child-status and child-closed notices, a worker-died "+
-		"or worker-stalled of its architect, and its other notices while its architect does not hold the role",
-		child, root, childAdmissionReason(waited))
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
-}
-
-func childAdmissionReason(waited []string) string {
-	if len(waited) == 0 {
-		return "it reached the front of the waiting line and took an admission slot"
-	}
-	return fmt.Sprintf("it no longer waits on %s: each is done or has its required merges on the default branch",
-		strings.Join(waited, ", "))
 }

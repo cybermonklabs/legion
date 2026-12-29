@@ -167,11 +167,10 @@ func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandb
 		StorageClass: "standard", IssueVolume: resource.MustParse("1Gi"), StreamURL: "tcp://127.0.0.1:13371", Resources: defaultReservations(t),
 		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 		Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
-		BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour,
-		SlowCommandTimeout: 5 * time.Minute,
-		Tokens:             issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
+		BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
+		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
 		ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, log),
-		GitHubDirs:           legionDirs, Log: log,
+		GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: log,
 		RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
 	}
 }
@@ -920,41 +919,5 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	if after.Status != "done" || after.Lingers() {
 		t.Fatalf("%s after the look's start = %q lingering until %v, want it left done under a tree that does not linger",
 			root.Key, after.Status, after.LingerUntil)
-	}
-}
-
-func TestAQueuedProductionCheckLookDoesNotStartAfterAnAncestorStop(t *testing.T) {
-	t.Parallel()
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	root := checkRoot()
-	root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
-	putOutboxIssue(t, pool, records, root)
-	child := root
-	child.Key, child.Parent, child.Phase, child.Status = "LEGION-209", &root.Key, phase.Verifying, "testing"
-	putOutboxIssue(t, pool, records, child)
-	putProductionCheck(t, pool, records, openCheck(child, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, token := queuedImplementer(t, sup, child)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
-		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + child.Key}, nil
-		}}}
-	row := checkStart(t, child, 1)
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()},
-		quietLogger(), workflowtest.Core)
-	applyFact(t, pool, "dispatch", "person-stops-parent",
-		intake.DispatchIssue{Key: root.Key, Seq: root.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog",
-			PersonActor: "smoke", StatusChanged: true, Title: root.Title, Rank: root.Rank, ResolvedRepo: root.Repo}, engine)
-	if got := readIssue(t, pool, child.Key); got.StoppedBy != root.Key || got.Phase != phase.Done {
-		t.Fatalf("ancestor stop left %s at %s with stopped_by=%q; want done, stopped by %s", got.Key, got.Phase, got.StoppedBy, root.Key)
-	}
-	if err := runner.execute(t.Context(), row); err != nil {
-		t.Fatalf("a stale look should finish without acting: %v", err)
-	}
-	if got := machine.Claim(); got.LastStartRow == row.ID || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("queued look of stopped %s: last start=%d and %d resumes, want row %d not to start the checker",
-			token, got.LastStartRow, len(rt.CallsOf("Resume")), row.ID)
 	}
 }

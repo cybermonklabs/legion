@@ -7,12 +7,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *tasksRig) siblingTestAtOwnCommit(c *stepClaimant, step taskStep) {
@@ -90,6 +94,153 @@ func (r *tasksRig) siblingDescribe() string {
 	return out
 }
 
+func siblingWalk(t *testing.T, p tasksPlan, testers []string, ownCommit bool) *tasksRig {
+	r := newTasksRig(t, false)
+	r.seedLegacyTasksPlan(p)
+	r.openGate(phase.Implementing)
+	completed := map[string]bool{}
+	checked := false
+	for steps := 0; !r.done; steps++ {
+		if steps > 40 {
+			t.Fatalf("the walk took 40 steps without reaching done; the record:%s", r.siblingDescribe())
+		}
+		c, step := r.nextStep("the next step of " + r.key)
+		tester := false
+		for _, id := range testers {
+			tester = tester || id == step.task
+		}
+		if tester && step.phase == string(phase.Testing) {
+			inputs := make([]string, 0, len(p.needs[step.task]))
+			for _, id := range p.needs[step.task] {
+				inputs = append(inputs, r.lasts[id])
+			}
+			r.prepareLegacyTask(c, step, inputs...)
+			if ownCommit {
+				r.siblingTestAtOwnCommit(c, step)
+			} else {
+				r.workStep(c, step)
+			}
+			completed[step.task] = true
+		} else {
+			r.workStep(c, step)
+		}
+		if !checked && len(completed) == len(testers) {
+			checked = true
+			if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool {
+				states := r.taskStates()
+				for _, id := range testers {
+					if states[id] != record.TaskDone {
+						return false
+					}
+				}
+				return true
+			}) {
+				t.Fatalf("within 2m after every tester passed, %v did not all stand done; the record:%s", testers, r.siblingDescribe())
+			}
+		}
+	}
+	if !checked {
+		t.Fatalf("the walk reached done before every tester %v completed", testers)
+	}
+	return r
+}
+
 func (r *tasksRig) siblingHolds(of, commit string) bool {
 	return commit != "" && of != "" && r.ancestor(commit, of)
+}
+
+func (r *tasksRig) siblingReadScoped(id, input, sib string) {
+	r.t.Helper()
+	plan, evidence := r.siblingPlan()
+	task, _ := plan.TaskOf(id)
+	key := fmt.Sprintf("attestation:%s:%s:1", input, sib)
+	compared, ready := plan.ReadInputs(id, evidence)
+	sibRead, ok := compared[key]
+	if !ready || !ok {
+		r.t.Fatalf("the record's ReadInputs of %s = %v (ready %v), want it to name %s; the record:%s", id, compared, ready, key, r.siblingDescribe())
+	}
+	if got, want := task.JoinedInputs[record.ReadInputsKey(id)], record.ReadInputsDigest(compared); got != want {
+		r.t.Fatalf("%s's read digest = %q, want %q, the digest of %v; the record:%s", id, got, want, compared, r.siblingDescribe())
+	}
+	if !plan.ReadStands(task, evidence) {
+		r.t.Fatalf("%s's read does not stand for the record's inputs; the record:%s", id, r.siblingDescribe())
+	}
+	if held, has := task.JoinedInputs[key]; has || r.siblingHolds(task.JoinedHead, sibRead) {
+		r.t.Fatalf("%s holds its sibling's attestation head %s (joined %q, head %s), so the walk does not reach the fence; the record:%s",
+			id, sibRead, held, task.JoinedHead, r.siblingDescribe())
+	}
+	if task.State != record.TaskDone {
+		r.t.Fatalf("%s stands %s, want done; the record:%s", id, task.State, r.siblingDescribe())
+	}
+}
+
+func TestSiblingTestersAtTheirOwnCommitsFinish(t *testing.T) {
+	t.Parallel()
+	r := siblingWalk(t, tasksPlan{order: []string{"w", "t", "v", "m"},
+		needs: map[string][]string{"t": {"w"}, "v": {"w"}, "m": {"t", "v"}},
+		steps: map[string]string{"w": "implementer", "t": "tester", "v": "tester", "m": "implementer reviewer"}},
+		[]string{"t", "v"}, true)
+	r.siblingReadScoped("t", "w", "v")
+	r.siblingReadScoped("v", "w", "t")
+}
+
+func TestSiblingTestersOfDifferentNeedsFinish(t *testing.T) {
+	t.Parallel()
+	r := siblingWalk(t, tasksPlan{order: []string{"w", "x", "t", "v", "m"},
+		needs: map[string][]string{"t": {"w", "x"}, "v": {"w"}, "m": {"t", "v"}},
+		steps: map[string]string{"w": "implementer", "x": "implementer", "t": "tester", "v": "tester", "m": "implementer reviewer"}},
+		[]string{"t", "v"}, false)
+	r.siblingReadScoped("v", "w", "t")
+}
+
+func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.seedLegacyTasksPlan(tasksPlan{order: []string{"w", "x", "v", "d", "m"},
+		needs: map[string][]string{"v": {"w", "x"}, "d": {"w"}, "m": {"d", "v"}},
+		steps: map[string]string{"w": "implementer", "x": "implementer", "v": "tester", "d": "implementer reviewer", "m": "implementer reviewer"}})
+	r.openGate(phase.Implementing)
+	var dFirst string
+	for steps := 0; !r.done; steps++ {
+		if steps > 40 {
+			t.Fatalf("the walk took 40 steps without reaching done; the record:%s", r.siblingDescribe())
+		}
+		c, step := r.nextStep("the next step of " + r.key)
+		switch {
+		case step.phase == string(phase.Testing) && step.task == "v":
+			r.prepareLegacyTask(c, step, r.lasts["w"], r.lasts["x"])
+			r.workStep(c, step)
+		case step.phase == string(phase.Implementing) && step.task == "d" && r.took("d", phase.Implementing) > 1:
+			r.siblingImplementMerging(c, step, []string{"v"})
+		case step.phase == string(phase.Implementing) && step.task == "m" && r.took("m", phase.Implementing) > 1:
+			r.siblingImplementMerging(c, step, []string{"d", "v"})
+		case step.phase == string(phase.Merging):
+			if r.taskStates()["d"] != record.TaskDone {
+				t.Fatalf("m's merge began while d stands %s; the record:%s", r.taskStates()["d"], r.siblingDescribe())
+			}
+			r.workStep(c, step)
+		default:
+			r.workStep(c, step)
+			if step.task == "d" && step.phase == string(phase.Implementing) && dFirst == "" {
+				dFirst = r.lasts["d"]
+			}
+		}
+	}
+	plan, evidence := r.siblingPlan()
+	var vRead string
+	for _, a := range evidence {
+		if a.Task == "w" && a.Attester == "v" && a.Verdict == "pass" {
+			vRead = a.ReadHead
+		}
+	}
+	d, _ := plan.TaskOf("d")
+	if r.siblingHolds(dFirst, vRead) {
+		t.Fatalf("d's first head %s already holds v's read head %s, so the walk does not reach the fence", dFirst, vRead)
+	}
+	if got := r.took("d", phase.Implementing); got < 2 {
+		t.Fatalf("d implemented %d time(s); want it returned once its head %s lacked v's read head %s; the record:%s", got, dFirst, vRead, r.siblingDescribe())
+	}
+	if !r.siblingHolds(d.JoinedHead, vRead) {
+		t.Fatalf("d is %s at %s, which lacks v's read head %s; the record:%s", d.State, d.JoinedHead, vRead, r.siblingDescribe())
+	}
 }

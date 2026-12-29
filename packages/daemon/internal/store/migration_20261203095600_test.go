@@ -46,7 +46,6 @@ func TestMigrationJoinReports(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the reports of the steps that run together: %v", err)
 	}
-	restorePositionalStorage(t, st)
 	if got := rowsAsText(t, st, planTasksStand); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
@@ -96,7 +95,6 @@ func TestMigrationJoinReports(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate again after the way back: %v", err)
 	}
-	restorePositionalStorage(t, st)
 	if got, want := rowsAsText(t, st, planTasksJoin), append(slices.Clone(none), "c reported {} returns to 0"); !slices.Equal(got, want) {
 		t.Fatalf("the tasks after the roll forward read %v, want %v: the way back drops what the release before neither writes nor reads", got, want)
 	}

@@ -180,7 +180,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 			}
 		})
 	}
-	if _, err := pool.Exec(ctx, `update retained_roles set role = 'implementer'
+	if _, err := pool.Exec(ctx, `update plan_steps set role = 'implementer'
 		where issue = $1 and generation = 2 and task = $2 and position = 2`, key, planwords.DefaultTask); err != nil {
 		t.Fatalf("change the lead's planned role: %v", err)
 	}

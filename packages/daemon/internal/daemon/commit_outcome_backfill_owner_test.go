@@ -20,11 +20,12 @@ import (
 )
 
 type laterRig struct {
-	w      *workflowRuntime
-	direct *store.Pool
-	fault  *testdb.CommitFault
-	logs   *syncBuffer
-	mu     sync.Mutex
+	w       *workflowRuntime
+	direct  *store.Pool
+	fault   *testdb.CommitFault
+	logs    *syncBuffer
+	mu      sync.Mutex
+	publish int
 }
 
 const backfillRetryLine = "workflow backfill: the records without their repository columns were not read, listed or written"
@@ -44,7 +45,16 @@ func newLaterRig(t *testing.T) *laterRig {
 		dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-REVIEW", ResolvedRepo: "acme/widgets"}}},
 		dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
-		liveWake:        make(chan struct{}, 16), log: log}
+		heardWake:       make(chan struct{}, 1), liveWake: make(chan struct{}, 16), log: log,
+		setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
+			if !slices.Equal(repositoryNames(repos), []string{"Acme/Widgets"}) {
+				t.Errorf("GitHub intake told to hear %v, want Acme/Widgets alone", repositoryNames(repos))
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.publish++
+			return nil
+		}}
 	return r
 }
 
@@ -61,7 +71,7 @@ func (r *laterRig) run() error {
 func (r *laterRig) work() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return map[string]int{"live record reads asked": len(r.w.liveWake)}
+	return map[string]int{"GitHub intake publications of Acme/Widgets": r.publish, "live record reads asked": len(r.w.liveWake)}
 }
 
 func backfillLaterOwner(t *testing.T) *ownerRig {
@@ -96,9 +106,9 @@ func backfillLaterUnknown(t *testing.T) {
 	wantLater(t, r, 0, "before the store answers:")
 	r.fault.Refuse(false)
 	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the backfill's read once the store says the write committed", func() bool {
+		"the backfill's publication and read once the store says the write committed", func() bool {
 			work := r.work()
-			return work["live record reads asked"] == 1
+			return work["GitHub intake publications of Acme/Widgets"] == 1 && work["live record reads asked"] == 1
 		})
 	if err := r.run(); err != nil {
 		t.Fatalf("the backfill's next run = %v, want nil", err)

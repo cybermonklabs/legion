@@ -661,13 +661,8 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if !shaped.Settings.reviewRoundCapShown {
 					t.Error("the state served at the floor carries no `review_round_cap` stand-in")
 				}
-				if !shaped.Settings.blockerMergeEndsWaitShown {
-					t.Error("the state served at the floor carries no `blocker_merge_ends_wait` stand-in")
-				}
 			case AnswerIssueRecord:
-				recorded := state.Issues[recordGoldenIssue]
-				recorded.PullRequest = pullRequestFieldsState().Issues["LEGION-208"].PullRequest
-				body, _ := shapeAnswer(AnswerIssueRecord, recorded, ServingFloor, ServingFloor)
+				body, _ := shapeAnswer(AnswerIssueRecord, state.Issues[recordGoldenIssue], ServingFloor, ServingFloor)
 				shaped, isIssue := body.(Issue)
 				if !isIssue {
 					t.Fatalf("the record answer was shaped to %T, want an Issue", body)
@@ -741,16 +736,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 				if shaped, _ := shapeAnswer(AnswerOwed, owed, entryNumber(stepRunWaitsContract), entryNumber(stepRunWaitsContract)); !reflect.DeepEqual(shaped, any(owed)) {
 					t.Errorf("the owed answer was shaped to %+v at the step-run waits entry's number, want the body it was given", shaped)
-				}
-				identified := owedWorkIDContractBody()
-				beforeID := entryNumber(owedWorkIdContract) - 1
-				withoutID := identified
-				withoutID.WorkID = ""
-				if shaped, _ := shapeAnswer(AnswerOwed, identified, beforeID, beforeID); !reflect.DeepEqual(shaped, any(withoutID)) {
-					t.Errorf("the owed answer was shaped to %+v below the owed-work-id entry, want it without `workId`, which owedWorkIdContract added, and with `wait`", shaped)
-				}
-				if shaped, _ := shapeAnswer(AnswerOwed, identified, entryNumber(owedWorkIdContract), entryNumber(owedWorkIdContract)); !reflect.DeepEqual(shaped, any(identified)) {
-					t.Errorf("the owed answer was shaped to %+v at the owed-work-id entry's number, want the body it was given", shaped)
 				}
 			default:
 				body := map[string]string{"shape": "unmoved"}

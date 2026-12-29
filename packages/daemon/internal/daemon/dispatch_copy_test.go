@@ -153,7 +153,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 				slotted, waiter, blocker, blocker, other)
 		}
 	})
-	t.Run("a reparented queued issue's Dispatch event", func(t *testing.T) {
+	t.Run("the release's read", func(t *testing.T) {
 		const tree = "CAPTURE-1"
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{}, 2)
@@ -161,10 +161,8 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		seedWaitingRoot(t, pool, waiter, "B")
 		seedTickMirror(t, pool, blocker, "in_progress", 1)
 
-		applyCopyFact(t, w, "dispatch", "queued-root-reparented", intake.DispatchIssue{
-			Key: waiter, Parent: tree, Status: "todo", Blockers: []string{blocker}, Seq: 4,
-			Type: "issue.updated", Title: waiter, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets",
-		})
+		applyCopyFact(t, w, "api", "waves/adopt", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{
+			{Issue: waiter, Parent: tree, Status: "todo", BlockedBy: []string{blocker}, Seq: 4}}})
 
 		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
 			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the read's 4", waiter, got.blockers, got.blockersSeq, blocker)
@@ -176,8 +174,11 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		if recorded == nil || recorded.Tree != tree || recorded.Phase != phase.Admitted {
 			t.Fatalf("%s = %#v, want it in the tree of %s at admitted: its first phase waits on %s", waiter, recorded, tree, blocker)
 		}
-		if slotted := tickSlotted(t, pool); slices.Contains(slotted, waiter) {
-			t.Fatalf("slots = %v, want none for %s: it waits on %s, which is in progress", slotted, waiter, blocker)
+		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
+			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
+		}
+		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
+			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress, and %s holds no slot in awaiting_children", slotted, waiter, blocker, tree)
 		}
 	})
 }

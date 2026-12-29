@@ -14,6 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+type ReviewEvent string
+
+const (
+	ReviewApprove        ReviewEvent = "approve"
+	ReviewRequestChanges ReviewEvent = "request_changes"
+	ReviewComment        ReviewEvent = "comment"
+)
+
 type SubmittedReview struct {
 	Request     string
 	Issue       string
@@ -29,7 +37,6 @@ type SubmittedReview struct {
 	RecordedAt  time.Time
 	Before      []int64
 	AttemptedAt *time.Time
-	Assigned    bool
 }
 
 func (s SubmittedReview) check() error {
@@ -86,8 +93,7 @@ func (s *Postgres) StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitte
 		submitted.Session, submitted.Entry, submitted.RecordedAt.UTC(), submitted.Before); err != nil {
 		return SubmittedReview{}, fmt.Errorf("record the review submission of %s: %w", submitted.Issue, err)
 	}
-	stored, err := scanSubmittedReview(tx.QueryRow(ctx, `select `+submittedReviewColumns+` from submitted_reviews where issue = $1 and request = $2`,
-		submitted.Issue, submitted.Request))
+	stored, err := scanSubmittedReview(tx.QueryRow(ctx, `select `+submittedReviewColumns+` from submitted_reviews where request = $1`, submitted.Request))
 	if err != nil {
 		return SubmittedReview{}, fmt.Errorf("read the review submission of %s: %w", submitted.Issue, err)
 	}
@@ -101,8 +107,8 @@ func (s *Postgres) SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, sub
 	if submitted.AttemptedAt != nil && submitted.Before == nil {
 		return errors.New("a review create needs its pre-create list")
 	}
-	tag, err := tx.Exec(ctx, `update submitted_reviews set before_reviews = $3, attempted_at = $4
-		where issue = $1 and request = $2 and review_id is null`, submitted.Issue, submitted.Request, submitted.Before, submitted.AttemptedAt)
+	tag, err := tx.Exec(ctx, `update submitted_reviews set before_reviews = $2, attempted_at = $3
+		where request = $1 and review_id is null`, submitted.Request, submitted.Before, submitted.AttemptedAt)
 	if err != nil {
 		return fmt.Errorf("record the review create attempt of %s: %w", submitted.Issue, err)
 	}
@@ -119,13 +125,12 @@ func (s *Postgres) PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted 
 	if submitted.ReviewID == 0 {
 		return fmt.Errorf("record the submitted review of %s: it names no review of GitHub's", submitted.Issue)
 	}
-	tag, err := tx.Exec(ctx, `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, review_id, submitted_at, recorded_at, before_reviews, assigned)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-		on conflict (request) do update set review_id = excluded.review_id, submitted_at = excluded.submitted_at,
-			assigned = submitted_reviews.assigned or excluded.assigned
+	tag, err := tx.Exec(ctx, `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, review_id, submitted_at, recorded_at, before_reviews)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		on conflict (request) do update set review_id = excluded.review_id, submitted_at = excluded.submitted_at
 		where submitted_reviews.review_id is null or submitted_reviews.review_id = excluded.review_id`,
 		submitted.Request, submitted.Issue, submitted.Repo, submitted.Number, submitted.Head, submitted.Event, string(submitted.Claim),
-		submitted.Session, submitted.Entry, submitted.ReviewID, nullTime(submitted.SubmittedAt), submitted.RecordedAt.UTC(), submitted.Before, submitted.Assigned)
+		submitted.Session, submitted.Entry, submitted.ReviewID, nullTime(submitted.SubmittedAt), submitted.RecordedAt.UTC(), submitted.Before)
 	if err != nil {
 		return fmt.Errorf("record the submitted review %d of %s: %w", submitted.ReviewID, submitted.Issue, err)
 	}
@@ -163,15 +168,27 @@ func (s *Postgres) SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string
 	return &stored, nil
 }
 
-func (s *Postgres) CompletedReviewsForPull(ctx context.Context, tx pgx.Tx, review SubmittedReview) ([]SubmittedReview, error) {
-	rows, err := tx.Query(ctx, `select `+submittedReviewColumns+` from submitted_reviews
-		where issue = $1 and claim = $2 and ($3 = '' or session = $3) and entry = $4 and lower(repo) = lower($5)
-		    and number = $6 and event = $7 and review_id is not null`,
-		review.Issue, review.Claim, review.Session, review.Entry, review.Repo, review.Number, review.Event)
-	if err != nil {
-		return nil, fmt.Errorf("read completed reviews of %s#%d: %w", review.Repo, review.Number, err)
+func (s *Postgres) SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error) {
+	if len(issues) == 0 {
+		return nil, nil
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SubmittedReview, error) {
-		return scanSubmittedReview(row)
-	})
+	rows, err := tx.Query(ctx, `select `+submittedReviewColumns+` from submitted_reviews
+		where issue = any($1) and review_id is not null
+		order by issue, coalesce(submitted_at, recorded_at) desc, review_id desc`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the submitted reviews: %w", err)
+	}
+	defer rows.Close()
+	byIssue := map[string][]SubmittedReview{}
+	for rows.Next() {
+		stored, err := scanSubmittedReview(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read a submitted review: %w", err)
+		}
+		byIssue[stored.Issue] = append(byIssue[stored.Issue], stored)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the submitted reviews: %w", err)
+	}
+	return byIssue, nil
 }

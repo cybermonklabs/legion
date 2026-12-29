@@ -1826,8 +1826,7 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   try {
     boot()
     await turn()
-    expect(inbox[0]).toContain("`legion/LEGION-208`")
-    expect(inbox[0]).toContain("dispatch handoff-read --issue LEGION-208")
+    expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
     expect(await record()).toEqual({
       state: "active",
       count: 0,

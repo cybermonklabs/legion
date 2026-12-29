@@ -4,10 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { holdSecret, scrub, scrubError } from "@legion/contracts/held-secrets"
 import { LegionRegisterResponse } from "@legion/contracts/legion-api"
-import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
-import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import {
   callReadyWithRetry,
   createLegionDaemonClient,
@@ -64,16 +61,22 @@ const ImplementerOp = z.enum([
   "report_defect",
 ])
 const ToolOp = z.object({ op: ImplementerOp })
-const ToolInput = ToolOp.extend({ ...phaseOpParameters(z), ...WORKING_COPY_PARAMETERS })
+const ToolInput = ToolOp.extend({ ...phaseOpParameters(z), ...WORKING_COPY_PARAMETERS }).omit({
+  body: true,
+  comments: true,
+  event: true,
+  pull_request: true,
+  merged_pull_request: true,
+})
 const tool = {
   name: "legion",
   description:
     "Perform a workflow operation for this Legion implementer. " +
     "Use read_record to read the daemon's issue record. " +
-    "Use prepare_working_copy to open your assigned branch. Use the returned workspace when preparation succeeds. Follow the role's recovery instructions when it fails. " +
+    "Use prepare_working_copy to open your assigned branch and use the workspace it returns as your working directory. " +
     "Pass from when the task names a branch's starting revision, or base and merged_head when it names the merge a next change starts from. " +
-    "Call handoff_complete with a summary and the implementation report as JSON text after pushing the commit you name in head on the assigned branch. " +
-    "Open or reuse a pull request only when the assignment calls for one. Give the exact pushed head and omit pull_request when the assignment calls only for a push. A refused completion moves nothing. " +
+    "Call handoff_complete with a summary and the implementation report as JSON text after pushing the " +
+    "commit the report names in head and opening its pull request. A refused completion moves nothing. " +
     "Follow its remedy and retry only when the response tells you to. " +
     "Use request_backward_move to request an earlier phase of your own task. " +
     "Use declare_wait to tell the daemon what you are waiting on and when to wake you. " +
@@ -240,16 +243,6 @@ async function authorizedClaim(
   return { ...registration, secret: holdSecret(registration.secret), sessionID: marker.threadId }
 }
 
-async function roleDispatch(session: string): Promise<DispatchClient | undefined> {
-  const env = process.env
-  const settings = await sessionDispatchSettings(sessionConfigFile("codex", env), env, {
-    cwd: process.cwd(),
-    session,
-  })
-  const active = activeDispatchSettings(settings.dispatch)
-  return active === null ? undefined : new DispatchClient(active.url, active.credential)
-}
-
 async function serveRole(config: RoleConfig): Promise<void> {
   const server = new Server(
     { name: "legion", version: BUILD.version },
@@ -306,7 +299,6 @@ async function serveRole(config: RoleConfig): Promise<void> {
               build: BUILD,
               handoffReport: paneHandoffReport(process.env, jj),
               branchHead: (step) => findPushedBranchHead({ env: process.env, step, jj }),
-              dispatch: () => roleDispatch(claim.sessionID),
               restart: { signal },
             },
             args,

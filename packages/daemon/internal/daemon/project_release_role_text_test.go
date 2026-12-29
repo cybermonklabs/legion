@@ -2,13 +2,11 @@ package daemon
 
 import (
 	"encoding/json"
-	"fmt"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
@@ -35,10 +33,8 @@ func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
 			t.Fatalf("decode the release's ask to the %s, %q: %v", role, asks[0].Text, err)
 		}
-		for _, want := range []string{fmt.Sprintf(`"release:%d"`, release.ID), "ready_for_update", release.BoundAt.UTC().Format(time.RFC3339)} {
-			if !strings.Contains(text, want) {
-				t.Errorf("the release's ask to the %s does not name %q:\n%s", role, want, text)
-			}
+		if want := supervise.ReleaseTask(projectReleaseRound(release.ID), pair.key, release.BoundAt); text != want {
+			t.Errorf("the release's ask to the %s is:\n%s\nwant the release's text:\n%s", role, text, want)
 		}
 	}
 }

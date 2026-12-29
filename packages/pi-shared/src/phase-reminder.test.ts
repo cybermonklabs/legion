@@ -200,15 +200,6 @@ interface Rig {
   readonly taskReads: TaskInput[];
 }
 
-const forgetOf = (input: TaskInput): string | undefined =>
-  "forget" in input ? input.forget : undefined;
-
-const carriedOf = (input: TaskInput): string | undefined =>
-  "carried" in input ? input.carried : undefined;
-
-const listed = (values: readonly (string | undefined)[]): string[] =>
-  values.filter((value) => value !== undefined);
-
 function rig(options: {
   readonly sendReminder?: (
     reminder: string,
@@ -1813,7 +1804,7 @@ test("a reply a turn overtook is sent nowhere, and a pending delivery's is named
     const reading = Promise.withResolvers<void>();
     const { reminder, timers, sent, taskReads } = rig({
       task: (input) => {
-        if (forgetOf(input) !== undefined) return Promise.resolve({ task: "" });
+        if (input.forget !== undefined) return Promise.resolve({ task: "" });
         reading.resolve();
         return answer.promise;
       },
@@ -1834,7 +1825,7 @@ test("a reply a turn overtook is sent nowhere, and a pending delivery's is named
       label
     ).toEqual([]);
     expect(
-      listed(taskReads.map(forgetOf)),
+      taskReads.flatMap((input) => (input.forget === undefined ? [] : [input.forget])),
       label
     ).toEqual([...forgets]);
   }
@@ -1854,7 +1845,7 @@ test("a failed send of a pending delivery's task names it back to the daemon to 
     await reminder.armResumeReminder();
     await fireLast(timers);
     expect(
-      listed(taskReads.map(forgetOf)),
+      taskReads.flatMap((input) => (input.forget === undefined ? [] : [input.forget])),
       label
     ).toEqual([...forgets]);
     expect(
@@ -2286,9 +2277,9 @@ test("the turn that carries a sent task's text names its delivery to the daemon,
   expect(sent).toEqual([recordedTask(TASK)]);
   reminder.turnStarted();
   await reminder.inputStarted("Continue with the review.");
-  expect(taskReads.map(carriedOf)).toEqual([undefined]);
+  expect(taskReads.map((input) => input.carried)).toEqual([undefined]);
   await reminder.inputStarted(recordedTask(TASK));
-  expect(taskReads.map(carriedOf)).toEqual([undefined, "outbox:42"]);
+  expect(taskReads.map((input) => input.carried)).toEqual([undefined, "outbox:42"]);
   await reminder.inputStarted(recordedTask(TASK));
   expect(taskReads).toHaveLength(2);
 
@@ -2311,9 +2302,9 @@ test("a card Oh My Pi reports failed late keeps the hold, arms a timer that read
       sendReminder: (text, failed) => omp(text, failed),
     });
     const named = (word: "carried" | "forget") =>
-      listed(taskReads.map((input) => (word === "forget" ? forgetOf(input) : carriedOf(input))));
+      taskReads.flatMap((input) => (input[word] === undefined ? [] : [input[word]]));
     const asks = () =>
-      taskReads.filter((input) => forgetOf(input) === undefined && carriedOf(input) === undefined);
+      taskReads.filter((input) => input.forget === undefined && input.carried === undefined);
     await reminder.armResumeReminder();
     await fireLast(timers);
     if (fails) answer.reject(new Error("the session began to dispose"));
@@ -2362,7 +2353,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (turnStarts) reminder.turnStarted();
     await fireLast(timers);
     expect(
-      listed(taskReads.map(forgetOf)),
+      taskReads.flatMap((input) => (input.forget === undefined ? [] : [input.forget])),
       label
     ).toEqual([]);
     expect(
@@ -2379,7 +2370,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
       reminder.turnStarted();
       await drained();
       expect(
-        listed(taskReads.map(carriedOf)),
+        taskReads.flatMap((input) => (input.carried === undefined ? [] : [input.carried])),
         label
       ).toEqual(seen ? ["outbox:42"] : []);
     }
@@ -2397,9 +2388,9 @@ test("a send's late rejection and its post-send timer share one retry, in either
       task: async () => ({ task: TASK, deliveryId: "outbox:42" }),
       sendReminder: (text, failed) => omp(text, failed),
     });
-    const forgets = () => taskReads.filter((input) => forgetOf(input) !== undefined);
+    const forgets = () => taskReads.filter((input) => input.forget !== undefined);
     const asks = () =>
-      taskReads.filter((input) => forgetOf(input) === undefined && carriedOf(input) === undefined);
+      taskReads.filter((input) => input.forget === undefined && input.carried === undefined);
     await reminder.armResumeReminder();
     await fireLast(timers);
     expect(

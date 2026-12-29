@@ -260,7 +260,7 @@ func readStepStartRow(t *testing.T, pool *pgxpool.Pool, issue string, place reco
 	var row stepStartRow
 	var at *time.Time
 	if err := pool.QueryRow(t.Context(), `select starts, claim, started_at, run, coalesce(record->>'id', ''), coalesce((record->>'generation')::bigint, 0)
-		from retained_runs where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place).
+		from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place).
 		Scan(&row.starts, &row.agent, &at, &row.run, &row.id, &row.generation); err != nil {
 		t.Fatalf("read the row of %s %+v: %v", issue, place, err)
 	}

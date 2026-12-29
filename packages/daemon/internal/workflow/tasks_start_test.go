@@ -19,6 +19,77 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	noAct := record.TaskPlace{}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"b"}, state: record.TaskWaiting},
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
+		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
+	ranBefore(t, pool, root.Key, root.Generation, "e", "tester")
+
+	firstStep(t, pool, engine, root.Key)
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskWaiting, noAct)
+	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
+	assertTask(t, tasks, "e", record.TaskWaiting, noAct)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s at its first step stands in %s (hold %+v), want implementing, where a and b run", root.Key, issue.Phase, issue.Hold)
+	}
+	want := []claim.Token{agentClaim(t, root.Key, "implementer"), agentClaim(t, root.Key, "implementer-2")}
+	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(got, want) {
+		t.Fatalf("the implementer's starts of %s name the claims %v, want %v: one for the agent of a's step and one for b's", root.Key, got, want)
+	}
+
+	seedTaskPRs(t, pool, root.Key, "b", "c", "d")
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
+	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Contains(got, agentClaim(t, root.Key, "implementer-3")) {
+		t.Fatalf("the implementer's starts of %s name the claims %v, want one of c's agent implementer-3", root.Key, got)
+	}
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
+
+	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "e", record.TaskWaiting, noAct)
+
+	taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "d", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "e", record.TaskRunning, stepPlace(1))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing {
+		t.Fatalf("%s while e tests stands in %s, want testing", root.Key, issue.Phase)
+	}
+
+	taskMoves(t, pool, engine, root.Key, "e", TriggerTesterPassed, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Merging || issue.Hold != nil {
+		t.Fatalf("%s after e passed stands in %s (hold %+v), want merging, with the retro beside it: e is the task that merges", root.Key, issue.Phase, issue.Hold)
+	}
+	if row, found := runRetroOf(t, pool, root.Key, root.Generation); !found || !row.open() {
+		t.Fatalf("the run_retros row of %s after e passed = %+v (found %t), want the retro beside the merge open", root.Key, row, found)
+	}
+}
+
 func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -422,10 +493,12 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerRetroCompleted, "")
 	}
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
-	takeMergeIssue(t, pool, engine, root.Key, root.Repo, 42, "merge-a", "head")
+	mustSpend(t, "the merge of a's pull request", apply("merged-a",
+		intake.PullRequestMerged{Repo: root.Repo, Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
 	if got := issueAt(t, pool, root.Key); got != phase.Verifying {
 		t.Fatalf("%s after the merge stands in %s, want verifying", root.Key, got)
 	}
+	assertDefects(true)
 }
 
 func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *testing.T) {
@@ -476,7 +549,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
-			root.Status, root.DispatchStatus = "todo", "todo"
+			root.Status = "todo"
 			seedIssue(t, pool, root)
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)
@@ -500,7 +573,7 @@ func TestTheGatesOpeningStartsAPlanRoleThatIsATasksFirstStep(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
-	if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the type of the critic: %v", err)
 	}
 

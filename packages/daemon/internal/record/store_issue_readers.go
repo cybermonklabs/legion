@@ -104,39 +104,6 @@ func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, k
 	return issues, nil
 }
 
-type dispatchDescendantsKey struct{}
-
-type dispatchDescendants struct {
-	source string
-	keys   []string
-}
-
-// WithDispatchDescendants carries the descendants of source that a walk of Dispatch's children read
-// in this fact, closed, parked and unrecorded ones included. RootsBeneath of source then also reaches
-// the trees among them, and beneath them, that this daemon's records cannot chain to source, as
-// beneath an intermediate it does not record.
-func WithDispatchDescendants(ctx context.Context, source string, keys []string) context.Context {
-	return context.WithValue(ctx, dispatchDescendantsKey{}, dispatchDescendants{source: source, keys: keys})
-}
-
-func dispatchDescendantsOf(ctx context.Context, key string) []string {
-	if walked, ok := ctx.Value(dispatchDescendantsKey{}).(dispatchDescendants); ok && walked.source == key && walked.keys != nil {
-		return walked.keys
-	}
-	return []string{}
-}
-
-func (s *Postgres) RootsBeneath(ctx context.Context, tx pgx.Tx, project, key string) ([]Issue, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	issues, err := queryIssues(ctx, tx, string(rootsBeneathSQL), project, key, dispatchDescendantsOf(ctx, key))
-	if err != nil {
-		return nil, fmt.Errorf("read the tree roots beneath %s of project %s: %w", key, project, err)
-	}
-	return issues, nil
-}
-
 func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

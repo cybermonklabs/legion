@@ -26,17 +26,6 @@ func wayBackOf(t *testing.T, version int, what string) string {
 	return block
 }
 
-func restorePositionalStorage(t *testing.T, store *Store) {
-	t.Helper()
-	execAll(t, store, wayBackOf(t, positionalTaskStorageVersion, "the task cutover"))
-}
-
-func taskRetrosWayBack(t *testing.T) string {
-	t.Helper()
-	return wayBackOf(t, positionalTaskStorageVersion, "the task cutover") + "\n" +
-		wayBackOf(t, migrations.TaskRetros, "the release that keeps each task's retro")
-}
-
 type droppedColumn struct {
 	table, column string
 }
@@ -175,7 +164,7 @@ var (
 func (s rollBackStore) row(key, kind string, place int, run string) {
 	s.t.Helper()
 	at := fmt.Sprintf("%s %d", kind, place)
-	s.exec(fmt.Sprintf(`insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, record, entry, branch, role)
+	s.exec(fmt.Sprintf(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
 		values ('%[1]s', 1, 'default', '%[2]s', %[3]d, 2, 'agent of %[1]s', '2026-11-17T01:00:00Z', '%[4]s',
 		jsonb_strip_nulls(jsonb_build_object('id', md5('%[1]s %[2]s %[3]d')::uuid, 'task', 'default', 'step', %[3]d, 'kind', '%[2]s',
 			'role', '%[5]s', 'type', nullif('%[6]s', ''), 'agent', 'agent of %[1]s', 'generation', 1, 'started_at', '2026-11-17T01:00:00Z')),
@@ -194,7 +183,6 @@ func (s rollBackStore) recordID(place string) string {
 
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
-	s.exec(taskRetrosWayBack(s.t))
 	s.exec(wayBackOf(s.t, noRoundCountVersion, noRoundCountRelease))
 	s.exec(wayBackOf(s.t, generationBoundsVersion, generationBoundsRelease))
 	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
@@ -205,8 +193,8 @@ func (s rollBackStore) wayBack() {
 
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 8 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the eight the ways back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 6 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the way back re-armed", applied, err)
 	}
 }
 
@@ -218,7 +206,7 @@ type keptStart struct {
 
 func (s rollBackStore) starts() map[string]keptStart {
 	s.t.Helper()
-	rows, err := s.store.Pool().Query(s.t.Context(), `select issue || ' ' || kind || ' ' || place, run, starts, coalesce(record->>'id', '') from retained_runs`)
+	rows, err := s.store.Pool().Query(s.t.Context(), `select issue || ' ' || kind || ' ' || place, run, starts, coalesce(record->>'id', '') from step_starts`)
 	if err != nil {
 		s.t.Fatalf("read step_starts: %v", err)
 	}
@@ -575,7 +563,7 @@ func TestTheWayBackOfTheStepRecordsKeepsEveryOtherRow(t *testing.T) {
 	for _, seed := range []string{
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'testing', 1, 'testing', 'A', 1)`,
-		`insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, record, entry, branch, role)
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
 			values ('LEGION-208', 1, 'default', 'step', 3, 4, 'legion-legion-legion-208-tester', '2026-11-17T01:00:00Z', 'open', '{"id": "kept"}', 3, 'legion/LEGION-208', 'tester'),
 			('LEGION-208', 1, 'default', 'step', 2, 2, 'legion-legion-legion-208-implementer', '2026-11-17T00:00:00Z', 'ended', null, 2, 'legion/LEGION-208', 'implementer')`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
@@ -590,7 +578,7 @@ func TestTheWayBackOfTheStepRecordsKeepsEveryOtherRow(t *testing.T) {
 	read := func(query string) []string { return rowsAsText(t, store, query) }
 	const (
 		outbox   = `select row(id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)::text from outbox order by id`
-		starts   = `select row(s.*)::text from retained_runs s order by issue, kind, place`
+		starts   = `select row(s.*)::text from step_starts s order by issue, kind, place`
 		versions = `select version::text from schema_version order by version`
 	)
 	outboxBefore, startsBefore, versionsBefore := read(outbox), read(starts), read(versions)

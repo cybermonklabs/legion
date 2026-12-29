@@ -23,10 +23,10 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 		s.Rows = append(s.Rows, workflow.Row{Task: "default", Place: 4, Role: "reviewer", Claim: "legion-legion-legion-208-reviewer",
 			Commit: "h4", Record: "rec-review", Version: 1, Completed: ms(epoch)})
 	})
-	if n := r.count(`select count(*) from retained_phases where issue = $1 and role = 'reviewer' and step_task = '' and step_place = 0 and handoff_record = 'rec-review'`, issueKey); n != 1 {
+	if n := r.count(`select count(*) from phases where issue = $1 and role = 'reviewer' and step_task = '' and step_place = 0 and handoff_record = 'rec-review'`, issueKey); n != 1 {
 		t.Errorf("reviewer rows of no step holding the review = %d, want 1", n)
 	}
-	if n := r.count(`select count(*) from retained_phases where issue = $1 and role = 'reviewer' and step_task = 'default'`, issueKey); n != 0 {
+	if n := r.count(`select count(*) from phases where issue = $1 and role = 'reviewer' and step_task = 'default'`, issueKey); n != 0 {
 		t.Errorf("reviewer rows of the step = %d, want none: the row of no step stands for it", n)
 	}
 }
@@ -48,7 +48,7 @@ func TestLoaderSortsAndDeduplicatesPhaseRows(t *testing.T) {
 		return nil
 	})
 	if _, err := r.pool.Exec(t.Context(), `insert into phases select * from phases
-		where issue = $1 and role = 'tester' and source = row('default', 3)::retained_phase_source`, issueKey); err == nil ||
+		where issue = $1 and role = 'tester' and step_task = 'default' and step_place = 3`, issueKey); err == nil ||
 		!strings.Contains(err.Error(), "23505") {
 		t.Fatalf("duplicating the tester's source row = %v, want primary-key refusal 23505", err)
 	}
@@ -92,13 +92,13 @@ func TestATaskTheStepStartsGetsItsBranch(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '', running_kind = '', progress.position = 0 where issue = $1`, issueKey)
+		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '', running_kind = '', position = 0 where issue = $1`, issueKey)
 		return err
 	})
 	r.carry("start", func(s *workflow.State) {
 		s.Tasks[0].State, s.Tasks[0].At = workflow.TaskRunning, 1
 	})
-	if n := r.count(`select count(*) from retained_tasks where issue = $1 and task = 'default' and branch = $2
+	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and branch = $2
 		and state = 'running' and running_kind = 'step' and position = 1 and step_wait = ''`, issueKey, claim.IssueBranch(issueKey)); n != 1 {
 		t.Fatalf("running tasks at step 1 on the issue's own branch without a wait = %d, want 1", n)
 	}

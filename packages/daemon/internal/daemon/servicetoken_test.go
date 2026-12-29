@@ -222,13 +222,10 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		t.Fatalf("the hub lists the workflow connection as %+v, want one connection named %q authorized as %s", listed, name, tokenUser)
 	}
 
-	for _, consumer := range []string{dispatchGrantConsumer, wakeGrantConsumer, keptGrantConsumer} {
+	for _, consumer := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, keptGrantConsumer} {
 		if _, err := stream.Consumer(t.Context(), consumer); err != nil {
 			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", consumer, err, tokenPermissionRefusals(logs, hub))
 		}
-	}
-	if _, err := stream.Consumer(t.Context(), githubGrantConsumer); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		t.Fatalf("the auth service workflow created the retired GitHub durable or failed to read it: %v", err)
 	}
 
 	exception := make(chan []byte, 1)
@@ -366,9 +363,8 @@ func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	retired := "legion-go-" + r.cfg.Project + "-github"
 	for _, row := range rows {
-		if !row.Intake || row.Name == retired {
+		if !row.Intake {
 			continue
 		}
 		testwait.Eventually(r.t, "the scoped daemon to pull from "+row.Name, func() bool {

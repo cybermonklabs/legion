@@ -179,18 +179,17 @@ type Roles interface {
 }
 
 type HTTPPublisher struct {
-	baseURL       string
-	token         string
-	sourceSession string
-	client        *http.Client
+	baseURL string
+	token   string
+	client  *http.Client
 }
 
 func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
-func NewWithTransport(baseURL string, transport http.RoundTripper, sourceSession string) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), sourceSession: sourceSession, client: &http.Client{
+func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -210,12 +209,8 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return Published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
-	var sourceSession string
-	if strings.HasPrefix(topic, RoleTopicPrefix) {
-		sourceSession = p.sourceSession
-	}
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{SourceSession: sourceSession, Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
@@ -499,9 +494,6 @@ type Message struct {
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
-	if m.SourceSession == "" {
-		m.SourceSession = p.sourceSession
-	}
 	send := listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
@@ -537,9 +529,6 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
 		if failure.Class == fault.Permanent {
-			if refused, ok := messageRefusal(response.StatusCode, refusal, err); ok {
-				return fmt.Errorf("%w: %w: %w", err, ErrRefused, refused)
-			}
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
 		return err
@@ -549,18 +538,3 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 }
 
 var ErrRefused = errors.New("the listener refused the message")
-
-// messageRefusal reads a send's 400 or 413 answer the way a publish reads it
-// (fault.EnvoyPublishFailure): with the listener's reason in its body, the listener refused the
-// message itself, and the same message is refused however often it is sent. Any other answer, and a
-// 400 or 413 with no reason, is no such refusal.
-func messageRefusal(status int, body []byte, cause error) (ErrMessageRefused, bool) {
-	if status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge {
-		return ErrMessageRefused{}, false
-	}
-	failure := fault.EnvoyPublishFailure(fault.EnvoyPublish, status, body, cause)
-	if failure.Class != fault.Permanent || failure.Code != fault.EnvoyMessageRefusedCode {
-		return ErrMessageRefused{}, false
-	}
-	return ErrMessageRefused{Status: status, Message: failure.Message}, true
-}

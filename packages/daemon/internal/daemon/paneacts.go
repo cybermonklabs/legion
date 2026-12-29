@@ -103,7 +103,7 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 	if origin.URL != "" {
 		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git)
 	}
-	return workspace.PrepareReviewSnapshots(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
+	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
 }
 
 func (a ownActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
@@ -186,10 +186,7 @@ func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review
 		asked.OriginURL, asked.CredentialDir, answers.Token = origin.URL, a.credentialDir(stateDir), origin.Token
 		asked.GitBase, asked.GitCA = origin.Git.Base, ca
 	}
-	answer, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
-	if err != nil && ctx.Err() == nil && answer.MissingHead != "" && answer.MissingHead == review.head {
-		return &workspace.MissingReviewHead{Head: answer.MissingHead, Err: err}
-	}
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
 	return err
 }
 

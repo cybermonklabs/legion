@@ -1,21 +1,12 @@
-"""Checks that the operator CLI does not link the harness on any release platform.
+"""Checks that the operator CLI does not link the harness on any release platform."""
 
-Each test lists the CLI's dependencies through go_legion_release, using the module cache and
-platforms declared by @legion_release_modules.
-"""
-
-load("@legion_release_modules//:platforms.bzl", "PLATFORMS")
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/go:module_proxy.bzl", "go_import_skeleton")
+
+_RELEASE_PLATFORMS = ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"]
 
 def harness_boundary_tests():
     """Declare one dependency check per release platform, without linking the CLI test binary."""
-    go_import_skeleton(
-        name = "release_import_skeleton",
-        srcs = ["//packages/daemon:legion_go_srcs"],
-        visibility = ["@legion_release_modules//:__pkg__"],
-    )
-    for platform in PLATFORMS:
+    for platform in _RELEASE_PLATFORMS:
         go_test(
             name = "legion_dependencies_" + platform.replace("/", "_") + "_test",
             size = "small",
@@ -26,8 +17,11 @@ def harness_boundary_tests():
                 "//packages/daemon:legion_go_srcs",
             ],
             deadline = 55,
-            env = {"LEGION_TEST_DEPENDENCY_TARGET": platform},
-            tools = ["go_legion_release", "source_tree"],
+            env = {
+                "LEGION_TEST_DEPENDENCY_TARGET": platform,
+                "LEGION_TEST_DEPENDENCY_TARGETS": ",".join(_RELEASE_PLATFORMS),
+            },
+            tools = ["go", "source_tree"],
             deps = [
                 "//packages/daemon/internal/testwait",
                 "//packages/envoy/testcheckout",

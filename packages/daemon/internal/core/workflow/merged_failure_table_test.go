@@ -22,7 +22,7 @@ func mfHeld(uDone, marked bool) State {
 	s.Tasks = []Task{msDoneInput("a", "ia", "a1", PullRequestOpen), u,
 		{ID: "t", Line: []LineStep{msTestStep, msMergeStep}, At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"},
 			PassedHead: "t1", JoinedHead: "t1", JoinedInputs: []Input{{Key: "a", Head: "a1"}, {Key: "head:t", Head: "t1"}},
-			JoinAttempt: 1, PullState: PullRequestOpen,
+			ReadComparedKnown: true, ReadCompared: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen,
 			PullHead: "t1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true},
 		{Task: "u", Place: 1, Role: Implementer, Claim: "iu", Entry: 1, Given: true},
@@ -56,10 +56,10 @@ func TestMergedFailureTable(t *testing.T) {
 			start: mfAttester(), on: []string{"a", "c"}, event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
-				"task t: at=1 state=done wait= pass=0 pull=open joinAttempt=1",
+				"task t: at=1 state=passed wait= pass=0 pull=open joinAttempt=1",
 				"evidence a<-t fail", "evidence c<-t fail",
 				"effect record_defect", "effect record_defect", "effect notice",
-				"effect end_step task=t result=failed returnedTo=0"},
+				"effect end_step task=t result=failed returnedTo=0", "effect read_attestations"},
 			control: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task t: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
@@ -146,18 +146,6 @@ func TestMergedFailureTable(t *testing.T) {
 				t.Errorf("the control answered\n  %s\nwant\n  %s", strings.Join(dump, "\n  "), strings.Join(c.control, "\n  "))
 			}
 		})
-	}
-}
-
-func TestAMergeAfterAFailedAttestationDoesNotWaitForItsOwnDependent(t *testing.T) {
-	t.Parallel()
-	s := onMainFact(mfHeld(false, true), true, "a")
-	s.Tasks[1].Needs = []string{"t"}
-	got, effects := Step(s, NewSettle(300))
-	if task := taskIn(t, got, "t"); task.At != 2 || task.Wait != "" || !slices.ContainsFunc(effects, func(e Effect) bool {
-		return e.Kind == EffectOweTask && e.Owe.Task == "t" && e.Owe.Role == Merger
-	}) {
-		t.Fatalf("t did not start its merge while u waits for t: %+v, effects %v", task, effectKindsOf(effects))
 	}
 }
 

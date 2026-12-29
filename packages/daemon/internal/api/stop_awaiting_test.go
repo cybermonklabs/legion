@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -18,12 +20,14 @@ import (
 
 func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 	t.Parallel()
-	const root = "LEGION-208"
+	const root, task = "LEGION-208", "a"
 	for _, tc := range []struct {
-		name string
-		task string
+		name  string
+		task  string
+		gives bool
 	}{
 		{name: "with no plan given", task: "default"},
+		{name: "with the owner's plan", task: task, gives: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -33,6 +37,15 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 				Project: testProject, Title: root, Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 				LastDispatchSeq: 3, Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}})
 			architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+			if tc.gives {
+				h.handoffs.documents = map[string]string{planDoc: root}
+				h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
+				h.handoffs.plans = map[string]dispatch.DocumentVersion{}
+				h.handoffs.givePlan(planDoc, 1, taskBlock(task, "implementer reviewer"))
+				if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
+					t.Fatalf("the owner's plan for %s while it waits on a person = %d %s, want 200", root, given.Code, given.Body)
+				}
+			}
 			before := planTaskStates(t, h, root)
 
 			refusal := intake.TaskAwaitsPerson(root, tc.task)
@@ -42,7 +55,7 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 			if got == nil || got.Phase != phase.AwaitingPerson || got.Hold != nil || got.Awaiting == nil || got.Awaiting.Ask != "ask-1" {
 				t.Fatalf("%s once its stop was refused = %#v, want it still awaiting the person on ask-1 with no hold", root, got)
 			}
-			if after := planTaskStates(t, h, root); len(after) != len(before) {
+			if after := planTaskStates(t, h, root); len(after) != len(before) || (tc.gives && after[task] != record.TaskWaiting) {
 				t.Fatalf("the plan tasks of %s once its stop was refused = %v, want them as they stood before it, %v", root, after, before)
 			}
 		})

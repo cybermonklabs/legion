@@ -3,7 +3,6 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -26,9 +25,9 @@ func TestALateReportOfTheCurrentLookIsRecorded(t *testing.T) {
 			if check == nil || !check.LookOpen {
 				t.Fatalf("the check before its look ended = %+v, want look 1 open", check)
 			}
-			rig.apply("tester-failed", failedClaim("LEGION-209", claim.RoleTester))
+			rig.apply("bound", intake.CheckLookEnded{Issue: "LEGION-209", OpenedAt: check.OpenedAt, Look: 1, Cause: "look bound"})
 			if ended := productionCheck(t, rig.pool, "LEGION-209"); ended == nil || ended.LookOpen || !ended.Open() {
-				t.Fatalf("the check after its look's tester failed = %+v, want the look ended and the check open", ended)
+				t.Fatalf("the check after its look's bound = %+v, want the look ended and the check open", ended)
 			}
 
 			if got := refusalCode(rig.apply("late", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: tc.verdict, Summary: "drove it"})); got != "" {

@@ -48,7 +48,7 @@ import {
   tester,
 } from "./ask-card";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
-import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { modelRequests, setModelRules } from "./fake-model-helpers";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -62,10 +62,6 @@ const SIDE_QUESTION = "They selected these words in it and asked what they mean"
 
 function popover(page: Page): Locator {
   return page.locator("[data-define-popover]");
-}
-
-function stillDefining(page: Page): Locator {
-  return popover(page).getByRole("status", { exact: true, name: `Defining “${WORDS}”…` });
 }
 
 async function define(page: Page, surface: Surface, hand: Hand): Promise<string> {
@@ -255,9 +251,7 @@ test("an unresponsive asking session gets no side question, and an answer past t
   const seeded: Seeded = await seedSurface("reading pane");
   await setLiveSessions([TESTER]);
   const { link } = await definingBlockLink(seeded);
-  const rule = defineRule(WORDS, MEANING, [link]);
-  const meaningFirst = { ...rule.reply, pauseAfter: rule.reply.text?.indexOf(',"words"') };
-  await setModelRules([{ ...rule, once: true, reply: meaningFirst }, rule]);
+  await setModelRules([defineRule(WORDS, MEANING, [link])]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -266,9 +260,6 @@ test("an unresponsive asking session gets no side question, and an answer past t
     await setSessionState(TESTER.session_id, "unresponsive");
     await define(page, "reading pane", hand);
     await expect(popover(page)).toContainText(MEANING);
-    await expect(stillDefining(page)).toHaveCount(1);
-    expect(await releaseModelCalls()).toBe(1);
-    await expect(stillDefining(page)).toHaveCount(0);
     await expect(popover(page).locator("[data-define-agent]")).toHaveCount(0);
     expect(await sideQuestions()).toHaveLength(0);
     await page.keyboard.press("Escape");

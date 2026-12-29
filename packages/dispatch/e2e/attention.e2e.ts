@@ -134,7 +134,6 @@ test("a reader at the Conversation top follows a new card", async ({ browser }) 
   }
 });
 
-// SLOW(>=2s): Write enough real events to cross the Activity tab's 200-row page boundary.
 test("loading older Activity rows keeps the reader anchor", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Older events" });
@@ -179,40 +178,6 @@ test("loading older Activity rows keeps the reader anchor", async ({ browser }) 
     await expect.poll(async () => (await anchor.boundingBox())?.y).toBe(before);
   } finally {
     await context.close();
-  }
-
-  for (const { above, options, reader } of [
-    { above: 24, options: {}, reader: "a reader just above the page's end" },
-    {
-      above: 0,
-      options: { hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } },
-      reader: "a reader on a phone",
-    },
-  ]) {
-    const readerContext = await asUser(browser, "alice", options);
-    try {
-      const page = await readerContext.newPage();
-      await page.goto(`/issues/${issue.key}/activity`);
-      const loadOlder = page.getByRole("button", { name: "Load older" });
-      await loadOlder.scrollIntoViewIfNeeded();
-      await page.evaluate((by) => window.scrollBy(0, -by), above);
-      await expect(loadOlder).toBeInViewport({ ratio: 1 });
-
-      const rows = page.locator("[data-event-seq]");
-      const sequence = await rows.last().getAttribute("data-event-seq");
-      const anchor = page.locator(`[data-event-seq="${sequence}"]`);
-      const before = (await anchor.boundingBox())?.y;
-      await loadOlder.click();
-
-      await expect(rows, reader).toHaveCount(206);
-      const focused = rows.nth(199).or(rows.nth(200)).locator(":focus");
-      await expect(focused, `${reader}: the last row before, or the first added`).toBeInViewport({
-        ratio: 1,
-      });
-      expect((await anchor.boundingBox())?.y, reader).toBe(before);
-    } finally {
-      await readerContext.close();
-    }
   }
 });
 

@@ -234,7 +234,7 @@ func ownerStepNotices(t *testing.T, r *pauseDaemonRig, issue string) int {
 
 func ownerStepReceipts(t *testing.T, r *pauseDaemonRig, issue string) map[int64]string {
 	t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select starts, owner_told_session from retained_runs
+	rows, err := r.pool.Query(r.ctx, `select starts, owner_told_session from step_starts
 		where issue = $1 and kind = 'step' and place = 5 and owner_told_session <> '' order by starts`, issue)
 	if err != nil {
 		t.Fatalf("read the receipts of %s's owner steps: %v", issue, err)

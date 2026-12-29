@@ -55,7 +55,9 @@ type overrides struct {
 	controllerFirstWake     time.Duration
 	controllerTicks         <-chan time.Time
 	keeperTicks             <-chan time.Time
+	keptSweepTicks          <-chan time.Time
 	idleTick                time.Duration
+	mergeStateRetry         time.Duration
 	catchUpRetry            time.Duration
 	catchUpRootTimeout      time.Duration
 	catchUpAttemptBound     time.Duration
@@ -66,6 +68,7 @@ type overrides struct {
 	bootCallBegan           func(call string, began, deadline time.Time)
 	appCalls                *appCallBounds
 	refreshClock            legionclock.Clock
+	entrySweep              time.Duration
 	owedRest                time.Duration
 	owedPasses              func(*owedPassTimer)
 	gate                    func(ctx context.Context) error
@@ -99,7 +102,9 @@ type overrides struct {
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
+	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
+	statusWriteRead         func(ctx context.Context, route, issue string)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
@@ -126,6 +131,9 @@ type plan struct {
 	recordedRepository      func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	reviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	firstMessageKeepEnds    func(ctx context.Context, c supervise.Claim) (time.Time, error)
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
@@ -141,14 +149,11 @@ type plan struct {
 	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	retroAfterCloseHolds    func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
-	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
-	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
@@ -160,7 +165,6 @@ type plan struct {
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
-	taskStartDue            func(supervise.Claim)
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
 	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
@@ -213,8 +217,6 @@ type plan struct {
 	secretsLogin            *cipher.Client
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
-	checkProcessStart       func(context.Context, supervise.Claim) error
-	orderProcessStart       runtime.OrderProcessStart
 	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
@@ -222,6 +224,8 @@ type plan struct {
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
+	statusWriteRead         func(ctx context.Context, route, issue string)
+	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -316,9 +320,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
-		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
+		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,

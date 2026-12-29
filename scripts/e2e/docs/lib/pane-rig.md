@@ -43,7 +43,6 @@ Each item below names a function, then what it does.
 
   makes the run's work and evidence directories, lays out what the daemon and its panes read, starts the transcript and takes the `EXIT` trap.
   LABEL begins the run's last line, SLUG names its directories, and EVIDENCE is a fresh directory under `TMPDIR` when it is empty.
-  The sockets of the two tmux servers are in a short directory of the run's own under `/tmp` (`mktemp -d /tmp/pane-rig.XXXXXX`), not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` or process number puts `$work` past it.
   The layout is settled here, before anything is built or started, so a caller that writes the daemon's own keys writes them where the daemon reads them
 
 - `pane_rig_prerequisites`
@@ -97,7 +96,7 @@ Each item below names a function, then what it does.
 - `pane_rig_teardown STATUS`
 
   what the `EXIT` trap runs, which never fails, since a teardown that did would hide the condition that failed:
-  the daemon by its recorded pid and start time (SIGTERM, then SIGKILL only if that same process still runs after the 20-second grace), the daemon's private tmux server and the outer one by their sockets, whose directory it then removes, the port keeper, the nats-server by its process group, and the run's own database dropped.
+  the daemon by its recorded pid and start time (SIGTERM, then SIGKILL only if that same process still runs after the 20-second grace), the daemon's private tmux server and the outer one by their sockets, the port keeper, the nats-server by its process group, and the run's own database dropped.
   Nothing else on the box is signalled, and the work directory of a run that did not pass is kept and named
 
 - `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`

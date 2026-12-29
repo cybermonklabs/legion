@@ -77,6 +77,29 @@ func markGivenEntry(t *testing.T, pool *pgxpool.Pool, token claim.Token, entry i
 	}
 }
 
+func taskedStartEntries(t *testing.T, pool *pgxpool.Pool, issue string) []int64 {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select coalesce((payload->>'entry')::bigint, 0) from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> ''
+		order by id`, issue)
+	if err != nil {
+		t.Fatalf("list the entries the starts of %s are of: %v", issue, err)
+	}
+	defer rows.Close()
+	var named []int64
+	for rows.Next() {
+		var entry int64
+		if err := rows.Scan(&entry); err != nil {
+			t.Fatalf("read an entry a start of %s is of: %v", issue, err)
+		}
+		named = append(named, entry)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list the entries the starts of %s are of: %v", issue, err)
+	}
+	return named
+}
+
 func owedStarts(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
 	t.Helper()
 	var owed []midPhaseStart
@@ -199,8 +222,8 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				taskGeneration: 1, confirmed: true, repaired: true,
 				why: "the daemon's own end of a worker's session leaves it with no task and nothing else to start it, which is what this repair exists for"},
 			{name: "a failed claim", root: "LEGION-520", key: "LEGION-521", stands: phase.Testing,
-				generation: 1, state: supervise.StateFailed, taskGeneration: 1, confirmed: true,
-				why: "a claim that spent its launch budget is no missing agent: the repair starts it no more, so its launch failures stay bounded"},
+				generation: 1, state: supervise.StateFailed, taskGeneration: 1, confirmed: true, repaired: true,
+				why: "a claim that spent its launch budget runs nothing, so its slot holds a worker with no task"},
 			{name: "a queued claim", root: "LEGION-530", key: "LEGION-531", stands: phase.Testing,
 				generation: 1, state: supervise.StateQueued, taskGeneration: 1, confirmed: true, repaired: true,
 				why: "nothing was ever launched for a queued claim, so its slot holds a worker with no task"},
@@ -235,7 +258,7 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 			}
 			before[row.key] = seeded
 		}
-		applyFactPass(t, pool, quiet(t, len(rows)), "fact")
+		tick(t, pool, quiet(t, len(rows)), "tick")
 
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
@@ -251,11 +274,29 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 					}
 					return
 				}
+				if len(got) != 1 {
+					t.Fatalf("the start rows of %s after the pass = %+v, want the one row that carries the task (workflow.StartOrOwe): %s",
+						row.key, got, row.why)
+				}
+				tasked := got
 				role := recordtest.LineRole(row.stands)
+				if tasked[0].role != role || !tasked[0].needsSlot {
+					t.Fatalf("the start %s carries a task on after the pass = %+v, want the %s's, held for the issue's own slot: the repair starts the worker of the phase the issue stands in, and its task waits for the slot, as the start of a worker in a phase that keeps one does (record.SlotRule.PhaseKeepsSlot)",
+						row.key, tasked[0], role)
+				}
+				if want := seededEntryTask(row.key); tasked[0].task != want {
+					t.Fatalf("the task the start of %s carries = %q, want the %q its phase entry names: the repair sends the work the record holds for that entry, so the worker is given the task it is owed rather than one composed again",
+						row.key, tasked[0].task, want)
+				}
+				named := taskedStartEntries(t, pool, row.key)
 				onRow, work := entryOf(t, pool, row.key, role)
 				if onRow != seededEntry || work != seededEntryTask(row.key) {
 					t.Fatalf("the entry the %s of %s stands on after the pass is %d naming %q, want the entry %d and work %q it already stood on: the repair raises none, so a completion still in flight is never refused for an entry nothing delivered",
 						role, row.key, onRow, work, seededEntry, seededEntryTask(row.key))
+				}
+				if len(named) != 1 || named[0] != onRow {
+					t.Fatalf("the entries the starts of %s are of = %d, want the one %d its role stands on: %s",
+						row.key, named, onRow, row.why)
 				}
 			})
 		}

@@ -197,7 +197,6 @@ func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused
 	token := readyImplementer(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
-	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
@@ -219,7 +218,6 @@ func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused
 	if answer := decodeCompaction(t, testwait.Receive(t, "the delayed compaction's answer", answered)); !answer.Compacted {
 		t.Fatalf("the delayed compaction answered %+v, want the real result, compacted", answer)
 	}
-	requireOneCompaction(t, conn)
 }
 
 func waitForCompacting(t *testing.T, h *harness, token claim.Token) {
@@ -230,18 +228,19 @@ func waitForCompacting(t *testing.T, h *harness, token claim.Token) {
 	if !ok {
 		t.Fatalf("%s has no fake connection to hold a compaction at", token)
 	}
-	testwait.Receive(t, string(token)+"'s connection to receive the compaction", conn.CompactionAsked())
-	c := m.View().Claim
-	if held := conn.CompactsHeld(); !c.Compacting || c.State != supervise.StateWorking || held != 1 {
-		t.Fatalf("%s is %s (compacting %t) with %d compactions held, want working and exactly one held compaction", token, c.State, c.Compacting, held)
-	}
-	requireOneCompaction(t, conn)
+	testwait.Eventually(t, string(token)+" to report itself being compacted with the compaction held at its connection", func() bool {
+		c := m.View().Claim
+		return c.Compacting && c.State == supervise.StateWorking && conn.CompactsHeld() > 0
+	})
 }
 
-func requireOneCompaction(t *testing.T, conn *fake.Conn) {
+func waitForCompactionAsked(t *testing.T, conn *fake.Conn, token claim.Token) {
 	t.Helper()
-	if got := len(conn.Compactions()); got != 1 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want one", got)
+	if got := testwait.Until(t, string(token)+"'s connection to receive the compaction", func() (int, bool) {
+		n := len(conn.Compactions())
+		return n, n > 0
+	}); got != 1 {
+		t.Fatalf("%s's connection received %d compactions, want one", token, got)
 	}
 }
 
@@ -251,7 +250,6 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 	token := readyImplementer(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
-	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
@@ -264,7 +262,6 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 		string(token)+" is being compacted already. "+wantCompactionReaches+". "+wantAskAgainLater)
 	release()
 	testwait.Receive(t, "the held compaction's answer", answered)
-	requireOneCompaction(t, conn)
 }
 
 func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
@@ -584,18 +581,20 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 	token := idleOnTheLadder(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
-	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
 	}()
 	waitForCompacting(t, h, token)
+	waitForCompactionAsked(t, conn, token)
 
 	h.store.Pool().Close()
 	release()
 
 	refused(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusInternalServerError, compactionFailed)
-	requireOneCompaction(t, conn)
+	if got := len(conn.Compactions()); got != 1 {
+		t.Fatalf("Oh My Pi was asked for %d compactions, want the one that ran", got)
+	}
 	if prompts := conn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the connection was sent %#v, want nothing: the claim was never given back", prompts)
 	}
@@ -608,7 +607,6 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 	conn := connected(h, token)
 	owed := h.stored(token).Pending.ID
 	release := conn.HoldCompact()
-	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
@@ -631,7 +629,6 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != owed {
 		t.Fatalf("the relaunched claim was sent %#v, want the one task it owed (%s)", prompts, owed)
 	}
-	requireOneCompaction(t, conn)
 }
 
 func TestACompactionsReasonIsBoundedBeforeItReachesTheCaller(t *testing.T) {

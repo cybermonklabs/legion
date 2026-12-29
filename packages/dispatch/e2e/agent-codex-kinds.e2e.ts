@@ -1,6 +1,5 @@
 /** @stack real the row streams a session's frames to an open live view one at a time over the
- *  relay, then answers the view's replay with the same frames after a reload; a second row drops
- *  the live socket, and the reconnected view reads a page of earlier turns through the relay */
+ *  relay, then answers the view's replay with the same frames after a reload */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -15,8 +14,8 @@ import {
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
-import { disconnectLiveSockets, publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
-import { connect, isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
+import { publishAgentStreamFrame } from "./api";
+import { isLiveSocket } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -31,41 +30,9 @@ const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("ut
 
 const EVENT_ID_PREFIX = "e:";
 
-interface ToolHeaders {
-  readonly ended: string;
-  readonly running: string;
-}
-
-const TOOL_HEADERS: Readonly<Record<string, ToolHeaders>> = {
-  call_20: {
-    ended: "exec_command echo step done",
-    running: "exec_command echo step running…",
-  },
-  "context-remaining-call": {
-    ended: "get_context_remaining done",
-    running: "get_context_remaining running…",
-  },
-  "custom-call": {
-    ended: "apply_patch done",
-    running: "apply_patch running…",
-  },
-  "image-generation": {
-    ended: "image_generation done",
-    running: "image_generation running…",
-  },
-  "search-call": {
-    ended: "tool_search done",
-    running: "tool_search running…",
-  },
-  "shell-call": {
-    ended: "local_shell done",
-    running: "local_shell running…",
-  },
-  "web-search": {
-    ended: "web_search Codex rollout format done",
-    running: "web_search Codex rollout format running…",
-  },
-};
+const TOOL_DONE = "done";
+const TOOL_RUNNING = "running…";
+const TOOL_FAILED = "failed";
 const NO_ARGUMENTS = "(no arguments)";
 
 interface ToolCard {
@@ -110,13 +77,11 @@ function toolCard(
   call: Extract<AgentStreamPart, { type: "tool-call" }>,
   result: AgentStreamToolResult | undefined
 ): ToolCard {
-  const headers = TOOL_HEADERS[call.toolCallId];
-  if (headers === undefined) {
-    throw new Error(`no header is written for tool call ${call.toolCallId}`);
-  }
+  const failed = result?.isError === true ? [TOOL_FAILED] : [];
+  const outcome = result === undefined ? TOOL_RUNNING : TOOL_DONE;
   return {
     args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
-    header: result === undefined ? headers.running : headers.ended,
+    header: [call.toolName, ...failed, outcome].join(" "),
     output: result === undefined || result.output === "" ? null : result.output,
   };
 }
@@ -549,138 +514,6 @@ test("a Codex session's live view shows each kind of its conversation under its 
     );
     for (const expected of all) await expectRow(view, expected, "after a reload");
     expect(errors, "uncaught errors on the page").toEqual([]);
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): the view reconnects within the live socket's spread of up to 2 s, then reads a page.
-test("a Codex call that failed while the live socket was down says failed once the view reads the page that fills the gap", async ({
-  browser,
-}) => {
-  const id = crypto.randomUUID();
-  await setLiveSessions([
-    {
-      capabilities: [...DELIVERY_CAPABILITIES],
-      dir: "/workspaces/codex",
-      last_seen: Date.now() - 5_000,
-      machine_id: "codex-host",
-      roles: [],
-      session_id: id,
-      title: "Codex",
-    },
-  ]);
-  const callId = "call_late";
-  const call = {
-    kind: "message",
-    message: {
-      at: 1_000,
-      id: "turn-call",
-      parts: [
-        {
-          argsText: '{"cmd":"make test"}',
-          toolCallId: callId,
-          toolName: "exec_command",
-          type: "tool-call",
-        },
-      ],
-      role: "assistant",
-      streaming: false,
-    },
-    seq: 1,
-    v: 1,
-  } satisfies AgentStreamFrame;
-  const result = (isError: boolean, seq: number) =>
-    ({
-      kind: "tool-result",
-      result: {
-        at: 1_100,
-        isError,
-        output: "Process exited with code 1",
-        toolCallId: callId,
-        toolName: "exec_command",
-      },
-      seq,
-      v: 1,
-    }) satisfies AgentStreamFrame;
-  const said = (index: number, text: string, seq: number) =>
-    ({
-      kind: "message",
-      message: {
-        at: 1_000 + index * 100,
-        id: `turn-${index}`,
-        parts: [{ text, type: "text" }],
-        role: "assistant",
-        streaming: false,
-      },
-      seq,
-      v: 1,
-    }) satisfies AgentStreamFrame;
-  const keptText = "The last turn before the socket dropped.";
-  const missedText = "A turn written while the socket was down.";
-  const laterText = "The first turn of the replay after the reconnect.";
-  const kept = said(2, keptText, 3);
-  const missed = said(3, missedText, 5);
-  const later = said(5, laterText, 6);
-  const gapCursor = "before turn 5";
-  await publishAgentStreamFrame(
-    id,
-    { earlier: null, frames: [call, result(false, 2), kept], session_id: id, v: 1 },
-    "replay"
-  );
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    let holding = false;
-    const held = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
-      if (holding) {
-        held.resolve();
-        await released.promise;
-      }
-      connect(route);
-    });
-    await page.goto(`/agents/${id}/live`);
-    const view = frontLiveView(page);
-    const thread = view.getByTestId("agent-thread");
-    const tool = thread.getByTestId("agent-tool-call");
-    await expect(thread.getByText(keptText)).toBeVisible();
-    await expect(tool.getByText("done", { exact: true })).toBeVisible();
-
-    holding = true;
-    await disconnectLiveSockets();
-    await held.promise;
-    await publishAgentStreamFrame(id, result(true, 4));
-    await publishAgentStreamFrame(id, missed);
-    await publishAgentStreamFrame(id, later);
-    await publishAgentStreamFrame(
-      id,
-      { earlier: gapCursor, frames: [later], session_id: id, v: 1 },
-      "replay"
-    );
-    await publishAgentStreamHistory(
-      id,
-      gapCursor,
-      [call, result(true, 4), kept, missed].map((frame) => ({ ...frame, seq: 1 }))
-    );
-    const read = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return (
-        url.pathname === `/api/v1/agents/${id}/stream/history` &&
-        url.searchParams.get("before") === gapCursor
-      );
-    });
-    holding = false;
-    released.resolve();
-    expect((await read).status()).toBe(200);
-    await expect(thread.getByText(laterText)).toBeVisible();
-    await expect(thread.getByText(missedText)).toBeVisible();
-    await expect(thread.getByTestId("agent-history-gap")).toHaveCount(0);
-    await expect(tool).toHaveCount(1);
-    await expect(tool.getByText("failed", { exact: true })).toBeVisible();
-    await expect(tool.getByText("done", { exact: true })).toHaveCount(0);
   } finally {
     await context.close();
   }

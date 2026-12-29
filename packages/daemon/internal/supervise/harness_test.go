@@ -1352,13 +1352,10 @@ func (h *harness) launch() {
 	h.wantState(StateLaunching)
 }
 
-// connect registers the claim's connection and sends the shim's hello. The harness's shim numbers
-// its turn ends, as this release's shim does; a test of a shim from before numbered turn ends
-// sends its own hello.
 func (h *harness) connect() {
 	h.t.Helper()
 	h.conns.Register(h.token, h.conn)
-	h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true})
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 }
 
 func (h *harness) register() {

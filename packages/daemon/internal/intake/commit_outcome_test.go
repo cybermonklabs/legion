@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const factCommitMatch = "legion_take_exclusive"
@@ -167,99 +166,6 @@ func TestAFactCutBeforeItsCommitRunsNoHookAndItsRetryApplies(t *testing.T) {
 	}
 	if n := writeCount(t, rig.direct); n != 1 {
 		t.Errorf("%d writes committed after the retry, want one", n)
-	}
-}
-
-type pendingProcessStart struct {
-	settle func(context.Context) error
-}
-
-func (*pendingProcessStart) Error() string { return "process start is pending" }
-
-func (p *pendingProcessStart) SettleProcessStart(ctx context.Context) error {
-	return p.settle(ctx)
-}
-
-func TestApplyFactSettlesAnOwnedProcessStartAndCommitsOnce(t *testing.T) {
-	t.Parallel()
-	raw := migratedPool(t)
-	createWrites(t, raw)
-	pool := testpg.ForProject(raw)
-	const source, eventID = "dispatch", "pending-process-start"
-	fact := DispatchIssue{Key: "LEGION-208"}
-	var commits atomic.Int32
-	var attempts, settlements int
-	pending := &pendingProcessStart{settle: func(ctx context.Context) error {
-		settlements++
-		if pg.CommitScoped(ctx) {
-			t.Error("the process settled inside a write transaction")
-		}
-		if writes := writeCount(t, raw); writes != 0 {
-			t.Errorf("before settling the process, %d committed writes, want 0", writes)
-		}
-		return nil
-	}}
-	handle := handlerFunc(func(ctx context.Context, tx pgx.Tx, got Fact) (Result, error) {
-		attempts++
-		if issue, ok := got.(DispatchIssue); !ok || issue.Key != fact.Key {
-			t.Errorf("attempt %d received %+v, want the original fact for %s", attempts, got, fact.Key)
-		}
-		if _, err := hooked(&commits).Apply(ctx, tx, got); err != nil {
-			return Result{}, err
-		}
-		if settlements == 0 {
-			return Result{}, pending
-		}
-		return Result{}, nil
-	})
-	got, err := ApplyFact(t.Context(), pool, source, eventID, fact, handle)
-	if err != nil || got.Duplicate {
-		t.Fatalf("ApplyFact = %+v, %v, want the original event applied", got, err)
-	}
-	again, err := ApplyFact(t.Context(), pool, source, eventID, fact, handle)
-	if err != nil || !again.Duplicate {
-		t.Fatalf("replaying the same event = %+v, %v, want a duplicate", again, err)
-	}
-	if writes := writeCount(t, raw); attempts != 2 || settlements != 1 || writes != 1 || commits.Load() != 1 {
-		t.Errorf("attempts=%d settlements=%d writes=%d commit hooks=%d, want 2, 1, 1, 1", attempts, settlements, writes, commits.Load())
-	}
-}
-
-func TestApplyFactReturnsThePendingProcessToTheTransactionOwner(t *testing.T) {
-	t.Parallel()
-	pool := testpg.ForProject(migratedPool(t))
-	pending := &pendingProcessStart{settle: func(context.Context) error {
-		t.Error("ApplyFact tried to settle a process from a joined transaction")
-		return errors.New("cannot settle inside the transaction")
-	}}
-	handle := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
-		return Result{}, pending
-	})
-	err := store.TransactScoped(t.Context(), pool, "own the pending intake fact", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
-		_, err := ApplyFact(ctx, pool, "dispatch", "joined-start", DispatchIssue{Key: "LEGION-208"}, handle)
-		if !errors.Is(err, pending) {
-			t.Errorf("inside the outer transaction ApplyFact returned %v, want the same pending error", err)
-		}
-		return err
-	})
-	if !errors.Is(err, pending) {
-		t.Errorf("the transaction returned %v, want the pending error", err)
-	}
-}
-
-func TestApplyFactPreservesAnOwnedProcessSettlementError(t *testing.T) {
-	t.Parallel()
-	pool := testpg.ForProject(migratedPool(t))
-	refused := errors.New("the process could not settle")
-	pending := &pendingProcessStart{settle: func(context.Context) error { return refused }}
-	var attempts int
-	handle := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
-		attempts++
-		return Result{}, pending
-	})
-	_, err := ApplyFact(t.Context(), pool, "dispatch", "refused-settlement", DispatchIssue{Key: "LEGION-208"}, handle)
-	if err != refused || attempts != 1 {
-		t.Errorf("ApplyFact tried %d times and returned %v, want one attempt and the settlement error", attempts, err)
 	}
 }
 

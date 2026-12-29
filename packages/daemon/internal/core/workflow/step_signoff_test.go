@@ -162,10 +162,8 @@ func signOffSequences() []sequence {
 
 func TestStepSignOffOnAnAttestingPlan(t *testing.T) {
 	t.Parallel()
-	noMerge := with(atSignOff(), func(s *State) {
-		s.Attests = true
-		s.Tasks[0].Line = signOffLine()[:4]
-	})
+	signed := with(atSignOff(), func(s *State) { s.Attests = true })
+	noMerge := with(signed, func(s *State) { s.Tasks[0].Line = signOffLine()[:4] })
 	for _, c := range []struct {
 		name  string
 		start State
@@ -173,6 +171,7 @@ func TestStepSignOffOnAnAttestingPlan(t *testing.T) {
 		wait  string
 		ended bool
 	}{
+		{"the default steps' line: the merge's gate holds the task at its acceptance", signed, 3, WaitAttestation, true},
 		{"a line with no merge: the task moves on to its retro", noMerge, 4, "", true},
 	} {
 		got, effects := Step(c.start, NewSettle(300))
@@ -244,7 +243,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			PullRequest: PullRequest{State: PullRequestOpen, Head: "j0", Number: 12, Task: "u"},
 			Tasks: []Task{
 				{ID: "u", Line: implementing(cImplA), At: 1, State: TaskRunning, PassedHead: "h0", JoinedHead: "h0",
-					JoinedInputs: []Input{{Key: "head:u", Head: "h0"}}, PullState: PullRequestOpen, PullHead: "j0"},
+					JoinedInputs: []Input{{Key: "head:u", Head: "h0"}}, ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "j0"},
 				{ID: "t", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}, {Phase: Accepting, Role: Architect, Claim: owner, Owner: true}},
 					At: 2, State: TaskRunning, Needs: []string{"u"}, JoinedHead: "j0", JoinedInputs: []Input{{Key: "u", Head: uInput}}, JoinAttempt: 1},
 			},
@@ -263,7 +262,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 		rejoins bool
 	}{
 		{"t's joined inputs hold u at h0: the sign-off leaves its join stale, and t is joined again", "h0", true},
-		{"control: t's joined inputs hold u at j0: its join stays current, and t is done", "j0", false},
+		{"control: t's joined inputs hold u at j0: its join stays current, and t stays passed", "j0", false},
 	} {
 		s := start(c.uInput)
 		u := Report{Key: "u-impl", Claim: cImplA, Role: Implementer, Task: "u", Generation: 3, Serving: 3, Entry: 2, Commit: "j0",
@@ -273,7 +272,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: u's report: refused %q, u passed %v at %q; want u passed at j0\n%s", c.name, signOffRefusal(effects),
 				stepsPassed(s.Tasks[0]), s.Tasks[0].PassedHead, encoded(effects))
 		}
-		if !joinedCurrent(s.Tasks, s.Tasks[1], s.Attests) {
+		if !joinedCurrent(s.Tasks, s.Tasks[1]) {
 			t.Fatalf("%s: after u passed at j0, t's join is not current; the route needs it current through its joined head", c.name)
 		}
 		s, effects = Step(s, NewSignOff(300, "t"))
@@ -281,11 +280,11 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: the sign-off was refused %q", c.name, signOffRefusal(effects))
 		}
 		after := s.Tasks[1]
-		current := joinedCurrent(s.Tasks, after, s.Attests)
+		current := joinedCurrent(s.Tasks, after)
 		started := slices.ContainsFunc(effects, func(e Effect) bool {
 			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "t"
 		})
-		wantState, wantAttempt := TaskDone, int64(1)
+		wantState, wantAttempt := TaskPassed, int64(1)
 		if c.rejoins {
 			wantState, wantAttempt = TaskRunning, 2
 		}
@@ -322,18 +321,18 @@ func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 		rejoins bool
 	}{
 		{"b's join holds a at h1: the sign-off of a leaves it stale, and b is joined again", "h1", true},
-		{"control: b's join holds a at h2: it stays current, and b is done", "h2", false},
+		{"control: b's join holds a at h2: it stays current, and b stays passed", "h2", false},
 	} {
 		s, effects := Step(start(c.aHead), NewSettle(300))
 		a, b := s.Tasks[0], s.Tasks[1]
 		if !stepsPassed(a) || a.PassedHead != "h2" {
 			t.Fatalf("%s: the settle left a %s at %d, passed at %q; want the sign-off pass to pass it at h2\n%s", c.name, a.State, a.At, a.PassedHead, encoded(effects))
 		}
-		current := joinedCurrent(s.Tasks, b, s.Attests)
+		current := joinedCurrent(s.Tasks, b)
 		started := slices.ContainsFunc(effects, func(e Effect) bool {
 			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "b"
 		})
-		wantState, wantAttempt := TaskDone, int64(1)
+		wantState, wantAttempt := TaskPassed, int64(1)
 		if c.rejoins {
 			wantState, wantAttempt = TaskRunning, 2
 		}
@@ -354,7 +353,7 @@ func TestAnAgentAvailableJoinsNoStaleTaskAgain(t *testing.T) {
 			{ID: "b", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, At: 1, State: TaskPassed, Needs: []string{"a"},
 				PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "a", Head: "h1"}}, JoinAttempt: 1},
 		}}
-	if joinedCurrent(s.Tasks, s.Tasks[1], s.Attests) {
+	if joinedCurrent(s.Tasks, s.Tasks[1]) {
 		t.Fatalf("b's join is current before the event; the state is not the one the targeted re-settle left")
 	}
 	got, effects := Step(s, NewAgentAvailable(310, s.Generation))

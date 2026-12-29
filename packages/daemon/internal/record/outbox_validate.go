@@ -1,8 +1,6 @@
 package record
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -50,12 +48,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return value.validate()
 	case CorePoint:
 		return value.validate()
-	case RunReportRead:
-		if uuid.Validate(value.Run) != nil || value.Receipt != "" && uuid.Validate(value.Receipt) != nil {
-			return fmt.Errorf("a report read requires a run id and may name a receipt id")
-		}
-		if value.Cancel && (value.Launch == 0 || value.Receipt != "") {
-			return fmt.Errorf("a report cancellation names a launch, not a receipt")
+	case TaskAttestationRead:
+		if value.Task == "" {
+			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
 		}
 	case WaitDue:
 		if value.ID == "" {
@@ -73,38 +68,114 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Parent == "" || value.Tree == "" || value.Ran == "" {
 			return fmt.Errorf("a re-parent seed names the root's new parent, the live tree that parent is in and why the root stays a tree of its own")
 		}
+	case CloseRead:
+		if value.Generation == 0 {
+			return fmt.Errorf("a read of the checks names the generation it was queued for")
+		}
+	case CloseWaitPublish:
+		if value.Generation == 0 {
+			return fmt.Errorf("a publish of the close's wait names the generation whose wait it writes")
+		}
+	case MergeRead:
+		return validMergeRead(issue, value)
 	case IssueSuspend:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
+		}
+	case IssueWorkspaceCheck:
+		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
+			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
+		}
+		if value.Launcher && len(value.CloseRoles) > 0 {
+			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
+		}
+		if value.Close && !value.Launcher {
+			return fmt.Errorf("a close's workspace check that stops no role is read by the pod's launcher")
+		}
+		if value.Launcher && value.Claim != "" {
+			return fmt.Errorf("a workspace check the pod's launcher reads is read by no claim's shim, so it names no claim")
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
 		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
-	case ClosedChildCheckNotice:
-		p := value.Proof
-		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" ||
-			value.Resends < 0 || value.ResendOf < 0 || (value.ResendOf > 0) != (value.Resends > 0) ||
-			!claim.IsIssueKey(p.Parent) || p.Parent == issue || !claim.IsIssueKey(p.Tree) || p.Tree == issue ||
-			p.ParentTask == "" || p.Generation == 0 || p.CloseEvent <= 0 || p.CloseSeq <= 0 ||
-			p.ResultEvent <= 0 || p.ResultEvent == p.CloseEvent || p.ResultSeq <= p.CloseSeq || p.ResultID == "" {
-			return fmt.Errorf("a closed-child check notice requires the verified close, result, parent task and child generation")
-		}
-		return validateNotice(issue, value.Notice)
 	case Notice:
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		return validateNotice(issue, value)
+		if err := value.validateObligation(); err != nil {
+			return err
+		}
+		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
+			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
+		}
+		if value.Question != nil {
+			return fmt.Errorf("a %s notice carries a question; only a controller's agent-question notice does", value.Kind)
+		}
+		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
+			return err
+		}
+		decision, spec := SpecDecision(value.Kind)
+		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
+			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
+		}
+		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
+			return fmt.Errorf("a %s notice carries a review's mark or document; "+
+				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
+		}
+		if value.Decision != "" || value.Root != "" {
+			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
+		}
+		if catchUp := value.CatchUp; catchUp != nil && catchUp.Kept != nil {
+			if err := catchUp.Kept.validate(); err != nil {
+				return err
+			}
+		}
+		if value.Update != nil {
+			return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
+		}
+		if value.Pause != nil {
+			return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
+		}
+		if value.Slots != nil {
+			return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
+		}
+		if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
+			return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
+		}
+		if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
+			return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
+		}
+		if volume := value.Volume; volume != nil && (volume.PodUID == "" || volume.Trimmer == "" || volume.Episode <= 0) {
+			return fmt.Errorf("a volume-near-full notice requires the pod it is of, the trimmer that swept it and the episode it was in")
+		}
+		if err := validateNoticeFailure(value.Kind, value.Failure); err != nil {
+			return err
+		}
+		if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
+			return err
+		}
+		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
+			return err
+		}
+		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
+			return err
+		}
+		if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
+			return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
+		}
+		if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("a goal-check notice requires its opening and the architect role")
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
-		}
-		if value.HeldSince != nil {
-			return fmt.Errorf("a controller notice does not carry the start of a stale-plugin refresh hold")
 		}
 		if value.GoalCheck != nil {
 			return fmt.Errorf("a controller notice does not carry a goal opening")
@@ -358,18 +429,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.validate(); err != nil {
 			return err
 		}
-	case TaskLaunchExecution:
-		e := value.Execution
-		if !claim.IsIssueKey(value.SourceIssue) || value.Launch == 0 || uuid.Validate(value.Attempt) != nil ||
-			uuid.Validate(e.TeamRun) != nil || uuid.Validate(e.BindingID) != nil {
-			return fmt.Errorf("launch execution requires the source issue and exact attempt, launch, team and binding")
-		}
-		if e.ExecutionModel == nil && e.EndedAt == nil && e.ScopeEnd == nil ||
-			e.ExecutionModel != nil && !steprecord.AgentTextHolds(*e.ExecutionModel) ||
-			e.EndedAt != nil && e.EndedAt.IsZero() ||
-			e.ScopeEnd != nil && !e.ScopeEnd.Valid() {
-			return fmt.Errorf("launch execution requires an observed model, a nonzero process end, or exact scope evidence")
-		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")
@@ -379,6 +438,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
 			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
+		}
+	case CheckLook:
+		if value.Look <= 0 {
+			return fmt.Errorf("check look bound requires the look it bounds")
+		}
+	case RetroBound:
+		if value.Generation == 0 {
+			return fmt.Errorf("retro bound requires the run it bounds")
 		}
 	case PhaseEnded:
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
@@ -435,6 +502,26 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Text == "" {
 			return fmt.Errorf("an update ask carries the text the sweep built for its round")
 		}
+	case MergeQueueRead:
+		if value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a merge-queue read names the pull request it reads and the head that left the queue; it names #%d at %q", value.Number, value.Head)
+		}
+	case MergeQueueRemoval:
+		if value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a merge-queue removal names the pull request that left the queue and the head it left at; it names #%d at %q", value.Number, value.Head)
+		}
+	case ConflictConfirm:
+		if value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a conflict confirm names the pull request it reads again and the head the first read found conflicting; it names #%d at %q", value.Number, value.Head)
+		}
+		if value.FirstReadAt.IsZero() {
+			return fmt.Errorf("a conflict confirm names when the first read it reads again was made; its read of #%d at %q names no time", value.Number, value.Head)
+		}
+	case ForwardMergeRead:
+		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
+			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
+				value.ID, value.Generation, value.Number, value.Head)
+		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)
@@ -448,13 +535,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Decision != nil && value.Decision.ID == "" {
 			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
 		}
-	case ReturnedReport:
-		if !claim.IsRole(value.Role) || value.Claim == "" || value.Session == "" ||
-			value.Launch == 0 || uuid.Validate(value.Run) != nil || uuid.Validate(value.Receipt) != nil ||
-			strings.TrimSpace(value.Reason) == "" {
-			return fmt.Errorf("a returned report notice names its role, claim, session, run, launch, receipt and reason")
-		}
-		return namedClaim(value.Claim, issue)
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)
@@ -516,86 +596,18 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.Validate(); err != nil {
 			return err
 		}
+	case PullRequestLinkRead:
+		if value.Repo == "" || value.Number < 1 {
+			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
+				value.Repo, value.Number)
+		}
+	case PullRequestBranchRead:
+		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
+			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
+				value.Generation, value.Repo, value.Number, value.Branches)
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
-	}
-	return nil
-}
-
-func validateNotice(issue string, value Notice) error {
-	if err := value.validateObligation(); err != nil {
-		return err
-	}
-	if value.Kind == RefreshHeldNotice {
-		if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
-			return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
-	} else if value.HeldSince != nil {
-		return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)
-	}
-	if (value.Kind == "catch-up") != (value.CatchUp != nil) {
-		return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
-	}
-	if value.Question != nil {
-		return fmt.Errorf("a %s notice carries a question; only a controller's agent-question notice does", value.Kind)
-	}
-	if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
-		return err
-	}
-	decision, spec := SpecDecision(value.Kind)
-	if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
-		return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
-	}
-	if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
-		return fmt.Errorf("a %s notice carries a review's mark or document; "+
-			"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
-	}
-	if value.Decision != "" || value.Root != "" {
-		return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
-	}
-	if catchUp := value.CatchUp; catchUp != nil && catchUp.Kept != nil {
-		if err := catchUp.Kept.validate(); err != nil {
-			return err
-		}
-	}
-	if value.Update != nil {
-		return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
-	}
-	if value.Pause != nil {
-		return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
-	}
-	if value.Slots != nil {
-		return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
-	}
-	if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
-		return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
-	}
-	if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
-		return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
-	}
-	if volume := value.Volume; volume != nil && (volume.PodUID == "" || volume.Trimmer == "" || volume.Episode <= 0) {
-		return fmt.Errorf("a volume-near-full notice requires the pod it is of, the trimmer that swept it and the episode it was in")
-	}
-	if err := validateNoticeFailure(value.Kind, value.Failure); err != nil {
-		return err
-	}
-	if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
-		return err
-	}
-	if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
-		return err
-	}
-	if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
-		return err
-	}
-	if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
-		return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
-	}
-	if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
-		return fmt.Errorf("a goal-check notice requires its opening and the architect role")
 	}
 	return nil
 }
@@ -709,18 +721,4 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
-}
-
-// DecodePublishedNotice reads the notice a publish to an architect carried (Notice.Published) back
-// from a listener's exception: the fields of Notice and no other, of any kind. A closed-check-failed
-// notice is published plain though no plain notice row takes its kind (validNoticeKind), so its
-// exception is read here and held to the notice kept with its published key.
-func DecodePublishedNotice(payload []byte) (Notice, error) {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	var notice Notice
-	if err := decoder.Decode(&notice); err != nil {
-		return Notice{}, fmt.Errorf("decode a published notice: %w", err)
-	}
-	return notice, nil
 }

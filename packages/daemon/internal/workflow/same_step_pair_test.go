@@ -65,7 +65,7 @@ func TestARepeatedTesterFailWithNoImplementationStepFiresTheWorkBackHook(t *test
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
-	if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the implementer step's type as review: %v", err)
 	}
 

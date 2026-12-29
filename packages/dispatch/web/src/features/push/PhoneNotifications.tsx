@@ -1,4 +1,3 @@
-import { Checkbox } from "@legion/design/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -6,7 +5,8 @@ import { ApiError, apiErrorMessage } from "../../api/client";
 import { anyPendingMutation, useKeyedMutationState } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { heldChoice } from "../../components/held-press";
+import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
   disablePush,
@@ -94,11 +94,13 @@ export function PhoneNotifications(): ReactNode {
       >
         Phone notifications
       </h2>
-      <div className="mt-3 flex">
-        <Checkbox
+      <label className={`mt-3 flex items-center gap-2 text-sm font-medium ${textPrimaryOnCanvas}`}>
+        {/* biome-ignore lint/plugin: a native checkbox input; the shared design's migration replaces it */}
+        <input
           aria-describedby={reason ? "phone-notifications-status" : undefined}
           checked={on}
-          {...heldPress(held, () => {
+          className={`size-4 shrink-0 rounded-xs refused:opacity-50 ${checkboxAccent}`}
+          {...heldChoice(held, () => {
             if (!key || !current) return;
             if (anyPendingMutation(queries, changing)) return;
             const writeOut = pressWriteOut(pressOfWrite());
@@ -115,10 +117,10 @@ export function PhoneNotifications(): ReactNode {
                 : { turn: "on", key, login, current, writeOut }
             );
           })}
-          label="Notify me on this device"
-          weight="medium"
+          type="checkbox"
         />
-      </div>
+        Notify me on this device
+      </label>
       {reason ? (
         <p
           className={`mt-1 text-sm ${textSecondaryOnCanvas}`}

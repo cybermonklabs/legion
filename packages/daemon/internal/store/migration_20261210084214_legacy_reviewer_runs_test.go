@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,7 +27,6 @@ const (
 	legacyReviewerRunsVersion        = 20261210084214
 	legacyStepRunsVersion            = 20261207052831
 	pullRequestMergeReadFenceVersion = 20261223125516
-	legacyPreparedJoinInputsVersion  = 20261228153516
 )
 
 var legacyReviewNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
@@ -90,10 +90,10 @@ const legacyRuns = `select concat_ws(' ', issue, generation, task, kind, place, 
 	coalesce(pr_repo || '#' || pr_number, 'no-pull-request'),
 	coalesce(to_char(started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'no-moment'),
 	case when record is null then 'unrecorded' else 'recorded' end)
-	from retained_runs order by issue, task, kind, place, starts`
+	from step_starts order by issue, task, kind, place, starts`
 
 const legacyStanding = `select concat_ws(' ', 'issue', key, generation, phase, coalesce(held_from, '-'), quote_literal(issue_state)) from issues
-	union all select concat_ws(' ', 'task', issue, generation, task, state, running_kind, position, quote_literal(hold_reason)) from retained_tasks
+	union all select concat_ws(' ', 'task', issue, generation, task, state, running_kind, position, quote_literal(hold_reason)) from plan_tasks
 	union all select concat_ws(' ', 'queued', kind, issue) from outbox
 	order by 1`
 
@@ -185,6 +185,35 @@ func nextReviewerStart(t *testing.T, st *store.Store, key string, generation uin
 	return starts
 }
 
+func reviewDecisions(t *testing.T, st *store.Store, keys ...string) map[string]string {
+	t.Helper()
+	decisions := map[string]string{}
+	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: "LEGION", Now: legacyReviewNow})
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			view := state.Issues[key]
+			decisions[key] = "-"
+			if view.PullRequest != nil {
+				decisions[key] = view.PullRequest.ReviewDecision
+			}
+			for _, pr := range view.PullRequests {
+				of := key + " task " + pr.Task
+				if _, twice := decisions[of]; twice {
+					return fmt.Errorf("the state serves %s two pull requests of task %q", key, pr.Task)
+				}
+				decisions[of] = pr.ReviewDecision
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("project the state: %v", err)
+	}
+	return decisions
+}
+
 func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string]string {
 	t.Helper()
 	found := make(map[string]string, len(keys))
@@ -230,10 +259,6 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.VerifyingOverVersion)
 	store.ApplyVersion(t, st, store.CarriedTaskAttestationsVersion)
 	store.ApplyVersion(t, st, pullRequestMergeReadFenceVersion)
-	store.ApplyVersion(t, st, migrations.ExplicitNonMergingTasks)
-	store.ApplyVersion(t, st, migrations.MergeHeadConfirmation)
-	store.ApplyVersion(t, st, migrations.RetainedTaskHistory)
-	store.ApplyVersion(t, st, legacyPreparedJoinInputsVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"
@@ -256,17 +281,6 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 		t.Fatalf("the runs after the rolled-back starts = %q, want them as they stood: %q", got, runs)
 	}
 
-	restore := func() {
-		t.Helper()
-		block, err := migrations.WayBack(migrations.RetainedTaskHistory)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := st.Pool().Exec(ctx, block); err != nil {
-			t.Fatal(err)
-		}
-	}
-	restore()
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -278,6 +292,10 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 		"LEGION-307 1 default step 4 0 legion-legion-legion-307-reviewer reviewer ended 2 'review it' '' 'testing' f '' 0 "+
 			"legion/LEGION-307 no-pull-request 2026-11-16T09:30:00Z unrecorded")
 	slices.Sort(want)
+	served := map[string]string{
+		"LEGION-301": "approved", "LEGION-301 task default": "approved", "LEGION-303": "approved", "LEGION-303 task default": "approved",
+		"LEGION-305": "approved", "LEGION-305 task default": "approved", "LEGION-307": "approved", "LEGION-307 task default": "approved",
+	}
 	assertServed := func(when string) {
 		t.Helper()
 		got := legacyRows(t, st, legacyRuns)
@@ -298,6 +316,9 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 		if got := nextReviewerStart(t, st, "LEGION-305", 2, 6); got != 4 {
 			t.Fatalf("the next start of LEGION-305's reviewing step %s counts %d, want 4, one past the run the migration wrote", when, got)
 		}
+		if got := reviewDecisions(t, st, keys...); !reflect.DeepEqual(got, served) {
+			t.Fatalf("the review decisions the state serves %s = %q, want %q", when, got, served)
+		}
 	}
 	assertServed("after the migration")
 
@@ -315,9 +336,8 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	assertServed("after the way back")
 
-	restore()
-	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("the roll forward = %d migrations, %v; want the reviewer runs and the retained history again", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
 	}
 	if got := legacyRows(t, st, legacyVersionRows); !reflect.DeepEqual(got, []string{"1"}) {
 		t.Fatalf("the version rows of the migration after the roll forward = %q, want one", got)
@@ -418,6 +438,11 @@ func TestTheBootGivesAStandingReviewerAfterAnEarlierGenerationsUncountedRunItsEn
 			"legion/LEGION-306 sjawhar/legion#56 2026-11-18T10:00:00Z recorded")
 	if got := legacyRows(t, st, legacyRuns); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the runs after the boot = %q, want the uncounted run ended under its own key and the reviewer's run open with its row's entry: %q", got, want)
+	}
+	if got, want := reviewDecisions(t, st, "LEGION-306"), map[string]string{
+		"LEGION-306": "changes_requested", "LEGION-306 task default": "changes_requested",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the review decisions the state serves after the boot = %q, want %q", got, want)
 	}
 	if again := openUncountedRuns(t, st); again != 0 || !reflect.DeepEqual(legacyRows(t, st, legacyRuns), want) {
 		t.Fatalf("a second boot opened %d runs, want none and the runs unchanged", again)

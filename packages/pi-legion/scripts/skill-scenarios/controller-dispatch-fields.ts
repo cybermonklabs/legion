@@ -117,12 +117,12 @@ const SCOPED_BODY = [
   {
     match: routes([
       ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"],
-      ["PUT", "/api/v2/issues/{key}/runs/{run}/reports"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/report"],
     ]),
     fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
   },
   {
-    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/reports"]]),
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/report"]]),
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
@@ -156,13 +156,10 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions(
-      [
-        under("archives.[]", "commit repository tag task"),
-        "the archived task and the repository, tag and commit that identify its work",
-      ],
-      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"]
-    ),
+    fields: exclusions([
+      "tasks.[].attesters.[].task",
+      "the id of a plan task that attests another, a task identifier",
+    ]),
   },
   {
     match: routes([
@@ -503,10 +500,6 @@ const SCOPED_QUERY = [
       ["as", "test-only stream selector"],
       ["before", "test-only history cursor the hook answers"]
     ),
-  },
-  {
-    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
-    fields: exclusions(["report_write_route", "the fixed durable report route selector"]),
   },
   {
     match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),

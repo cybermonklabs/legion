@@ -107,7 +107,7 @@ func TestTheStartTheBootOpensNamesTheVariantOfItsIssue(t *testing.T) {
 			}
 			testing3 := placeOf("step", 3)
 			var kept []byte
-			if err := pool.QueryRow(t.Context(), `select record from retained_runs where issue = 'LEGION-208' and task = $1 and kind = $2 and place = $3`,
+			if err := pool.QueryRow(t.Context(), `select record from step_starts where issue = 'LEGION-208' and task = $1 and kind = $2 and place = $3`,
 				testing3.Task, testing3.Kind, testing3.Place).Scan(&kept); err != nil {
 				t.Fatalf("read the start the boot kept: %v", err)
 			}

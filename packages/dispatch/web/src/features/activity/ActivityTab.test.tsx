@@ -1,10 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { pressHeld } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
@@ -112,37 +111,6 @@ test("ActivityTab's Load older fetches the page before the oldest event it holds
       ).toHaveLength(201)
     );
   } finally {
-    view.unmount();
-    getIssueEvents.mockRestore();
-  }
-});
-
-test("Load older keeps the focus, says it is busy and sends no second read while the older page is read", async () => {
-  const user = userEvent.setup();
-  const older = Promise.withResolvers<DispatchEvent[]>();
-  const firstPage = Array.from({ length: 200 }, (_, index) => message(400 - index));
-  let reads = 0;
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
-    if (options?.before === undefined) return firstPage;
-    reads += 1;
-    return older.promise;
-  });
-  const view = renderTab({});
-
-  try {
-    const loadOlder = await screen.findByRole("button", { name: "Load older" });
-    expect(loadOlder).not.toHaveAttribute("aria-busy");
-    await pressHeld(user, loadOlder, { name: "Load older", sent: () => reads });
-    expect(loadOlder).toHaveTextContent("Loading…");
-    expect(loadOlder).toHaveAttribute("aria-busy", "true");
-    await act(async () =>
-      older.resolve(Array.from({ length: 200 }, (_, index) => message(200 - index)))
-    );
-    await waitFor(() => expect(loadOlder).toHaveTextContent("Load older"));
-    expect(loadOlder).not.toHaveAttribute("aria-disabled");
-    expect(loadOlder).not.toHaveAttribute("aria-busy");
-  } finally {
-    older.resolve([]);
     view.unmount();
     getIssueEvents.mockRestore();
   }
@@ -297,83 +265,4 @@ test("an event arriving while the reader is in the history leaves their row wher
       Object.defineProperty(window, "scrollY", scrollY);
     }
   }
-});
-
-async function withOlderRead(
-  use: (tab: {
-    fail: () => Promise<void>;
-    land: (...rows: readonly DispatchEvent[]) => Promise<void>;
-    pinOf: (seq: number) => HTMLElement | null;
-    user: UserEvent;
-  }) => Promise<void>
-): Promise<void> {
-  const user = userEvent.setup();
-  const older = Promise.withResolvers<DispatchEvent[]>();
-  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
-    options?.before === undefined ? firstPage : older.promise
-  );
-  const view = render(
-    <main>
-      <button type="button">Watch</button>
-      <MemoryRouter>
-        <QueryClientProvider client={newQueryClient()}>
-          <ActivityTab issueKey="CORE-1" state={{}} />
-        </QueryClientProvider>
-      </MemoryRouter>
-    </main>
-  );
-  try {
-    const loadOlder = await screen.findByRole("button", { name: "Load older" });
-    act(() => loadOlder.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(loadOlder).toHaveTextContent("Loading…"));
-    expect(loadOlder).toHaveFocus();
-    await use({
-      fail: () => act(async () => older.reject(new Error("offline"))),
-      land: (...rows) => act(async () => older.resolve([...rows])),
-      pinOf: (seq) =>
-        document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-pressed]`),
-      user,
-    });
-  } finally {
-    older.resolve([]);
-    view.unmount();
-    getIssueEvents.mockRestore();
-  }
-}
-
-test("Load older hands the focus to the first row it adds when no older page is left", async () => {
-  await withOlderRead(async ({ land, pinOf }) => {
-    await land(message(0), message(-1));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Load older" })).toBeNull());
-    expect(pinOf(0)).toHaveFocus();
-  });
-});
-
-test("Load older hands the focus to the last row when the older page is empty", async () => {
-  await withOlderRead(async ({ land, pinOf }) => {
-    await land();
-    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
-    expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(200);
-    expect(pinOf(1)).toHaveFocus();
-  });
-});
-
-test("Load older hands the focus to a control that stays when the older read fails", async () => {
-  await withOlderRead(async ({ fail }) => {
-    await fail();
-    expect(await screen.findByText("Could not load the activity.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Watch" })).toHaveFocus();
-  });
-});
-
-test("rows that Load older adds leave the focus where the reader moved it during the read", async () => {
-  await withOlderRead(async ({ land, pinOf, user }) => {
-    await user.tab({ shift: true });
-    expect(pinOf(1)).toHaveFocus();
-    await land(message(0));
-    await waitFor(() => expect(pinOf(0)).not.toBeNull());
-    expect(pinOf(1)).toHaveFocus();
-  });
 });

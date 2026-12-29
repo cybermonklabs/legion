@@ -33,7 +33,8 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
 			return err
 		}
-		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", nil)
+		read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
+		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read)
 	})
 	r.carry("attester-attempt", func(s *workflow.State) {
 		if len(s.Tasks) != 2 {
@@ -46,7 +47,7 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 		b.At, b.State, b.JoinAttempt = 1, workflow.TaskRunning, 1
 		b.JoinedInputs = []workflow.Input{{Key: "a", Head: "head-a"}}
 	})
-	if n := r.count(`select count(*) from retained_tasks where issue = $1 and task = 'b' and state = 'running'
+	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'b' and state = 'running'
 		and position = 1 and step_wait = '' and join_attempt = 1 and joined_head = '' and joined_inputs->>'a' = 'head-a'`, issueKey); n != 1 {
 		t.Fatalf("tasks with the new attestation attempt and saved input = %d, want 1", n)
 	}
@@ -55,16 +56,17 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 	}
 }
 
-func TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle(t *testing.T) {
+func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		returns   bool
-		wantA     workflow.TaskState
-		wantPlace int64
+		name        string
+		returns     bool
+		wantA       workflow.TaskState
+		wantPlace   int64
+		wantNotices int
 	}{
-		{name: "with a deferred return", returns: true, wantA: workflow.TaskRunning, wantPlace: 1},
-		{name: "without a return", wantA: workflow.TaskPassed, wantPlace: 2},
+		{name: "with a deferred return", returns: true, wantA: workflow.TaskRunning, wantPlace: 1, wantNotices: 0},
+		{name: "without a return", wantA: workflow.TaskPassed, wantPlace: 2, wantNotices: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -87,13 +89,18 @@ func TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle(t *testing.T) {
 				if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
 					return err
 				}
-				if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", nil); err != nil {
+				read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
+				if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read); err != nil {
 					return err
 				}
 				if err := standTask(ctx, tx, "b", contractStep(2), record.TaskRunning); err != nil {
 					return err
 				}
-				return standTask(ctx, tx, "merge", contractMerge, record.TaskDone)
+				if err := standTask(ctx, tx, "merge", contractMerge, record.TaskDone); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `update issues set next_change = generation where key = $1`, issueKey)
+				return err
 			})
 
 			runner := r.scripted(func(s *workflow.State) {
@@ -114,6 +121,20 @@ func TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle(t *testing.T) {
 				got[0].id != "a" || got[0].state != tc.wantA || got[0].at != tc.wantPlace ||
 				got[1].id != "b" || got[1].state != workflow.TaskDone {
 				t.Fatalf("tasks after the settle = %+v, want a %s at step %d and b done", got, tc.wantA, tc.wantPlace)
+			}
+			notices, finished := 0, 0
+			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
+				if notice.Kind != "next-change" {
+					continue
+				}
+				notices++
+				if notice.Role == claim.RoleArchitect && strings.Contains(notice.Reason, "finished without opening a pull request") {
+					finished++
+				}
+			}
+			if notices != tc.wantNotices || finished != tc.wantNotices {
+				t.Errorf("next-change notices after the settle = %d, finished-work notices to the architect = %d, want %d of each",
+					notices, finished, tc.wantNotices)
 			}
 		})
 	}

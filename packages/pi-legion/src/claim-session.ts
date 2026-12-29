@@ -48,7 +48,6 @@ export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
     readonly startShutdown?: () => Promise<void> | undefined;
-    readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
@@ -66,11 +65,6 @@ export function createClaimSession(
     bootToken: string,
     daemon: LegionDaemonClient
   ): Promise<void> => {
-    const replayTaskReports = (): void => {
-      if (!stopped.signal.aborted && context.sessionManager.getSessionId() === sessionID) {
-        deps.replayTaskReports?.(sessionID, stopped.signal);
-      }
-    };
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
     const retryState = { conditioned: false, legacy: false };
@@ -106,13 +100,7 @@ export function createClaimSession(
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
       registerRetryBudgetMs: registerRetryBudgetMs(process.env, logger),
       recordClaimStep: claimStepRecord(process.env),
-      onRoleRegained: (listener) => {
-        onEnvoyRoleRegained(async (role, reason) => {
-          await listener(role, reason);
-          if (role === capability?.claimToken) replayTaskReports();
-        });
-        replayTaskReports();
-      },
+      onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",

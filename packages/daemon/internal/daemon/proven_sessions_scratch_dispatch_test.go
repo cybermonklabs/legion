@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
@@ -33,6 +34,24 @@ type provenSessionsCheck struct {
 }
 
 var errTaken = errors.New("Dispatch took the forged write")
+
+func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatch, on bool, say func(string, ...any)) *provenSessionsRun {
+	t.Helper()
+	p := &provenSessionsRun{on: on, say: say}
+	p.stepRecordsRig = newStepRecordsRigWith(t, proof, scratch, 1, func(r *stepRecordsRig) {
+		if !r.dispatch.stop() {
+			t.Fatal("Dispatch did not stop cleanly before its start with the parent-status rule")
+		}
+		r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project)
+		r.dispatch.start()
+		if on {
+			r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/proven-sessions", map[string]any{}, http.StatusOK, nil)
+		}
+	})
+	p.architect = p.worker(claim.RoleArchitect)
+	p.forged = p.newSession("forged_architect")
+	return p
+}
 
 func (p *provenSessionsRun) checks() []provenSessionsCheck {
 	return []provenSessionsCheck{
@@ -283,4 +302,30 @@ func answerNote(answer []byte) string {
 		return string(answer[:300]) + "…"
 	}
 	return strings.TrimSpace(string(answer))
+}
+
+func TestDispatchJudgesAManagingArchitectFromTheDaemonsProof(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name string
+		on   bool
+	}{
+		{"proven sessions on", true},
+		{"proven sessions off", false},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			p := newProvenSessionsRun(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), run.on, t.Logf)
+			err := p.judge(func(check provenSessionsCheck) error {
+				err := check.run()
+				if err != nil {
+					t.Logf("%s fails: %v", check.name, err)
+				}
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
 }

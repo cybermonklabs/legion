@@ -39,16 +39,16 @@ func TestMigrationIssuePlansRefusesABadRoleAndAPlace(t *testing.T) {
 	}{
 		{
 			name: "a role spelled with a capital",
-			refused: `insert into retained_task_roles (issue, generation, task, member, role, type)
-				values ('LEGION-208', 0, 'a', row(1, false), 'Implementer', 'implementation')`,
-			stored: `insert into retained_task_roles (issue, generation, task, member, role, type)
-				values ('LEGION-208', 0, 'a', row(1, false), 'implementer', 'implementation')`,
+			refused: `insert into plan_steps (issue, generation, task, position, role, type)
+				values ('LEGION-208', 0, 'a', 1, 'Implementer', 'implementation')`,
+			stored: `insert into plan_steps (issue, generation, task, position, role, type)
+				values ('LEGION-208', 0, 'a', 1, 'implementer', 'implementation')`,
 			constraint: "plan_steps_role_check",
 		},
 		{
 			name:       "a running act of a kind no plan has",
 			refused:    `update plan_tasks set running_kind = 'review' where issue = 'LEGION-208' and task = 'a'`,
-			stored:     `update plan_tasks set running_kind = 'step', progress.position = 1 where issue = 'LEGION-208' and task = 'a'`,
+			stored:     `update plan_tasks set running_kind = 'step', position = 1 where issue = 'LEGION-208' and task = 'a'`,
 			constraint: "plan_tasks_running_kind_check",
 		},
 		{

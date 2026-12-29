@@ -153,13 +153,12 @@ const (
 )
 
 type ActLine struct {
-	Kind        string      `json:"kind"`
-	Text        string      `json:"text,omitempty"`
-	Workspace   WorkspaceAt `json:"workspace,omitempty"`
-	Reason      string      `json:"reason,omitempty"`
-	Path        string      `json:"path,omitempty"`
-	Error       string      `json:"error,omitempty"`
-	MissingHead string      `json:"missing_head,omitempty"`
+	Kind      string      `json:"kind"`
+	Text      string      `json:"text,omitempty"`
+	Workspace WorkspaceAt `json:"workspace,omitempty"`
+	Reason    string      `json:"reason,omitempty"`
+	Path      string      `json:"path,omitempty"`
+	Error     string      `json:"error,omitempty"`
 }
 
 type ActReply struct {

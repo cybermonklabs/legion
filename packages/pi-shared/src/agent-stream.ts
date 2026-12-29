@@ -32,7 +32,6 @@ import {
   capAgentStreamText,
   formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
-  isAgentStreamHistoryCursor,
   isTypableCommandName,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
@@ -60,7 +59,6 @@ import {
   TranscriptRows,
   type UncountedRows,
 } from "./agent-stream-history";
-import { toolCallTitle } from "./agent-stream-tool-title";
 import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
 import { storedFacts, storedTag, stringField } from "./read-once";
@@ -416,13 +414,11 @@ function conversationParts(content: unknown): AgentStreamPart[] {
     } else if (part.type === "thinking" && typeof part.thinking === "string") {
       parts.push({ text: capAgentStreamText(part.thinking, partChars), type: "reasoning" });
     } else if (part.type === "toolCall" && typeof part.id === "string") {
-      const title = toolCallTitle(part.arguments);
       parts.push({
         argsText: capAgentStreamText(renderArguments(part.arguments), toolChars),
         toolCallId: part.id,
         toolName: typeof part.name === "string" ? part.name : "tool",
         type: "tool-call",
-        ...(title === undefined ? {} : { title }),
       });
     } else if (typeof part.type === "string") {
       parts.push({ text: blockPlaceholder(part.type), type: "text" });
@@ -809,7 +805,7 @@ function workEntry({
 }
 
 function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
-  const { activity, agent, endedAt, startedAt, toolCount, transcriptCursor } = subagent;
+  const { activity, agent, endedAt, startedAt, toolCount } = subagent;
   return {
     id: workText(subagent.id),
     title: workText(subagent.title),
@@ -819,7 +815,6 @@ function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
     ...(startedAt !== undefined && { startedAt }),
     ...(endedAt !== undefined && { endedAt }),
     ...(toolCount !== undefined && { toolCount }),
-    ...(isAgentStreamHistoryCursor(transcriptCursor) && { transcriptCursor }),
   };
 }
 
@@ -932,8 +927,7 @@ export class AgentStreamPublisher {
   attachHistory<M, Body>(
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
-    hasEarlier: () => boolean = () => false,
-    secret: Uint8Array = randomBytes(32)
+    hasEarlier: () => boolean = () => false
   ): void {
     this.#seq += 1;
     const history: AttachedHistory = {
@@ -946,7 +940,7 @@ export class AgentStreamPublisher {
         }
         return this.#transcriptPage(history, boundary, transcript);
       },
-      secret,
+      secret: randomBytes(32),
       sessionID,
       unwatchedThrough: this.#seq,
       announcedUnwatchedThrough: undefined,

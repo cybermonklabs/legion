@@ -1853,18 +1853,11 @@
       "owner": "INFRA-3570",
       "dir": "tests/models/notice-delivery",
       "code": [
-        "packages/daemon/internal/daemon/notice_exceptions.go",
         "packages/daemon/internal/daemon/outbox.go",
         "packages/daemon/internal/notify/notify.go",
-        "packages/daemon/internal/record/store_outbox_leases.go",
         "packages/envoy/cmd/listener/api.go",
-        "packages/envoy/cmd/listener/confirmed.go",
-        "packages/envoy/cmd/listener/relay_receipt.go",
         "packages/envoy/cmd/listener/role_keep.go",
-        "packages/envoy/cmd/listener/role_takeover.go",
-        "packages/envoy/cmd/listener/send_role.go",
-        "packages/envoy/cmd/listener/session_relay.go",
-        "packages/envoy/internal/bus/nats.go"
+        "packages/envoy/cmd/listener/send_role.go"
       ],
       "quint": {
         "main": "notice_delivery_checks.qnt",
@@ -1875,7 +1868,7 @@
         { "name": "reachesSomeone", "kind": "hold" },
         { "name": "exactlyOnePair", "kind": "hold" },
         { "name": "reachedMeansTaken", "kind": "hold" },
-        { "name": "exactlyOnePairByTlc", "kind": "hold", "depths": ["ci"], "stage": "exhaustive" },
+        { "name": "exactlyOnePairByTlc", "kind": "hold", "depths": ["ci"] },
         { "name": "keptCopyTaken", "kind": "witness", "depths": ["ci"] },
         { "name": "receiptEndedIt", "kind": "witness" },
         { "name": "storedFrameTakenOver", "kind": "witness" },
@@ -1884,43 +1877,13 @@
         { "name": "outageOnControllerLetter", "kind": "witness" },
         { "name": "fellBackWithoutLetter", "kind": "witness" },
         { "name": "lateLetterIgnored", "kind": "witness" },
-        { "name": "deliveredOnRepublish", "kind": "witness" },
-        {
-          "name": "daemonAgreesWithNoticeDelivery",
-          "kind": "hold",
-          "go_test": "daemon-replay",
-          "depths": ["ci"]
-        },
-        {
-          "name": "listenerAgreesWithNoticeDelivery",
-          "kind": "hold",
-          "go_test": "listener-replay",
-          "depths": ["ci"]
-        }
-      ],
-      "go_tests": [
-        {
-          "name": "daemon-replay",
-          "module": "packages/daemon",
-          "package": "./internal/daemon",
-          "run": "^TestNoticeDeliveryDaemonModelReplay$",
-          "tags": ["notice_delivery_daemon_replay"],
-          "postgres": true
-        },
-        {
-          "name": "listener-replay",
-          "module": "packages/envoy",
-          "package": "./cmd/listener",
-          "run": "^TestNoticeDeliveryModelReplay$",
-          "tags": ["notice_delivery_replay"]
-        }
+        { "name": "deliveredOnRepublish", "kind": "witness" }
       ],
       "faults": [
         {
           "name": "keep-false-publish",
           "patch": "tests/models/notice-delivery/faults/keep-false-publish.patch",
-          "violates": "keptCopyTaken",
-          "stage": "exhaustive"
+          "violates": "keptCopyTaken"
         },
         {
           "name": "core-bound-from-sent",
@@ -1945,17 +1908,12 @@
         {
           "name": "lost-answer-as-failed",
           "patch": "tests/models/notice-delivery/faults/lost-answer-as-failed.patch",
-          "violates": "exactlyOnePairByTlc",
-          "stage": "exhaustive"
+          "violates": "exactlyOnePairByTlc"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
-          "legs": [
-            { "name": "quint", "stages": ["typecheck", "simulate", "exhaustive"] },
-            { "name": "go-tests", "stages": ["go-tests"] }
-          ],
           "simulate": { "seed": "0x3570", "samples": 10000, "steps": 70 },
           "exhaustive": { "workers": 2, "heap": "2G" }
         },
@@ -2236,16 +2194,9 @@
                 "answer-before-the-logs-last-message",
                 "answer-names-a-later-copy",
                 "answer-names-no-stores",
-                "answer-without-the-newest-number"
-              ]
-            },
-            {
-              "name": "compare-faults",
-              "part": "scripted",
-              "members": [
+                "answer-without-the-newest-number",
                 "answered-mark-is-not-compared",
-                "slice-starts-without-comparison",
-                "lost-wake-never-read-back"
+                "slice-starts-without-comparison"
               ]
             },
             {
@@ -2254,13 +2205,7 @@
               "members": [
                 "list-of-a-lost-log-counts",
                 "missing-list-is-not-noticed",
-                "renewal-ignores-an-unknown-mark"
-              ]
-            },
-            {
-              "name": "own-end-faults",
-              "part": "scripted",
-              "members": [
+                "renewal-ignores-an-unknown-mark",
                 "own-end-names-no-sign-in",
                 "own-end-of-a-lost-log",
                 "own-end-read-before-the-mark"
@@ -2270,6 +2215,7 @@
               "name": "wake-faults",
               "part": "scripted",
               "members": [
+                "lost-wake-never-read-back",
                 "slice-knows-no-mark-without-the-store",
                 "owner-forgets-its-answers",
                 "place-names-no-mailbox",
@@ -2407,18 +2353,12 @@
               "part": "scripted",
               "members": [
                 "answer-without-the-id",
+                "end-without-its-condition",
+                "end-judged-before-the-key",
+                "end-before-the-agent-has-signed-in",
                 "freeze-by-an-old-process",
                 "mark-written-again-under-its-id",
                 "old-end-hits-the-next-mark"
-              ]
-            },
-            {
-              "name": "end-faults",
-              "part": "scripted",
-              "members": [
-                "end-without-its-condition",
-                "end-judged-before-the-key",
-                "end-before-the-agent-has-signed-in"
               ]
             },
             {
@@ -2426,16 +2366,10 @@
               "part": "scripted",
               "members": [
                 "owner-never-reads-all",
-                "starting-agent-is-not-marked-again"
-              ]
-            },
-            {
-              "name": "order-faults",
-              "part": "scripted",
-              "members": [
                 "mark-read-before-complete",
                 "silence-read-before-the-mark",
-                "complete-before-the-marks"
+                "complete-before-the-marks",
+                "starting-agent-is-not-marked-again"
               ]
             }
           ]

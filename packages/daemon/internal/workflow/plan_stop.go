@@ -61,15 +61,6 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return nil, err
 	}
-	launches, err := record.TaskReportLaunches(ctx, tx, s.issue.Key, s.walk.Task)
-	if err != nil {
-		return nil, err
-	}
-	for _, launch := range launches {
-		if err := e.enqueue(ctx, tx, s.issue.Key, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Cancel: true}); err != nil {
-			return nil, err
-		}
-	}
 	stood, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
 		return nil, err
@@ -292,7 +283,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	from := s.standsAt()
 	if from == phase.Merging {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, s.Task(), record.RetroEndRestart); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
 			return err
 		}
 	}
@@ -331,15 +322,15 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		to = phase.AwaitingChildren
 	}
 	status := PhaseStatus(to)
-	if err := e.status(ctx, tx, issue, to, ""); err != nil {
-		return err
+	if status != issue.DispatchStatus {
+		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, "")); err != nil {
+			return err
+		}
 	}
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
-	if status != "" {
-		s.issue.Status = status
-	}
+	s.issue.Status = status
 	moved := s.issue
 	begun := record.WaitedStart{StartReason: withCarried(reason, carried), StartPull: pull.snapshot(), StepWaitFrom: phase.Held, StartMovedBack: true,
 		Readmission: readmissionIn(ctx, issue.Key)}
@@ -371,7 +362,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	return nil
+	return e.pullRequestOnEntry(ctx, tx, s)
 }
 
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {

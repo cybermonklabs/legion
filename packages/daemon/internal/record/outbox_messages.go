@@ -14,10 +14,9 @@ import (
 )
 
 type MessagePost struct {
-	Body           string                  `json:"body"`
-	Artifact       *MessageArtifact        `json:"artifact,omitempty"`
-	HookPrompts    *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
-	NoticeFallback bool                    `json:"notice_fallback,omitempty"`
+	Body        string                  `json:"body"`
+	Artifact    *MessageArtifact        `json:"artifact,omitempty"`
+	HookPrompts *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
 }
 
 type UndeliveredHookPrompts struct {

@@ -259,6 +259,9 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		if !holdsSlot(t, pool, parent) {
 			t.Fatalf("%s holds no row once its last open child closed, want the one it gave back", parent)
 		}
+		if got := issue(t, pool, parent).Phase; got != phase.Planning {
+			t.Fatalf("%s stands in %s once its wait ended, want planning: the row comes back and the line offers its first phase in the same pass", parent, got)
+		}
 	})
 
 	t.Run("a blocker whose done reaches the daemon through the periodic turn's re-read", func(t *testing.T) {

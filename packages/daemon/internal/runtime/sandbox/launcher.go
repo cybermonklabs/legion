@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -479,6 +478,9 @@ func (e startRefusal) Unwrap() error {
 }
 
 func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
+	if d.beforeStart != nil {
+		d.beforeStart(ctx, token)
+	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	if err != nil {
 		return err
@@ -654,14 +656,11 @@ func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, 
 	if !result.OK {
 		return fmt.Errorf("launcher %s stop generation %d: %s", token, command.Generation, result.Error)
 	}
-	if command.ProveScope && !result.ScopeEnded {
-		return fmt.Errorf("launcher %s did not prove the process scope of generation %d ended", token, command.Generation)
-	}
 	if session != nil {
 		session.mu.Lock()
 		if child := session.state.Child; child != nil && child.Generation == command.Generation {
 			session.state.Child = nil
-			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation, ScopeEnded: result.ScopeEnded}
+			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation}
 		}
 		session.mu.Unlock()
 	}
@@ -754,11 +753,6 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
-	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
-		values = append(values,
-			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
-			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
-	}
 	if r.captureSessionEvidence && l.runsOMP() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
@@ -766,21 +760,8 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if files == nil {
 		files = map[string]string{}
 	}
-	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil && len(r.gitCA) != 0 {
-		files[workspace.GitOriginCASecret] = string(r.gitCA)
-		values = append(values, workspace.GitOriginCAFileVariable+"="+dir+"/"+workspace.GitOriginCASecret)
-	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	if l.spec.UsesOMPWorkerSettings() {
-		name := runtime.OMPWorkerSettingsFile
-		files[name] = runtime.OMPWorkerSettingsYAML
-		overlays := dir + "/" + name
-		if configured := shimwire.EnvValue(values, settingsOverlays); configured != "" {
-			overlays = configured + ":" + overlays
-		}
-		values = append(shimwire.WithoutEnv(values, settingsOverlays), settingsOverlays+"="+overlays)
-	}
 	if l.promptArms != "" {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
 		files[name] = l.promptArms
@@ -797,8 +778,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
-		TaskScope: l.spec.TaskScope,
-		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
+		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
 		GitHubCredential: l.gitHubCredential,
 	}
 	if !l.runsCodex() {

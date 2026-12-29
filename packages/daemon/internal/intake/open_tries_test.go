@@ -70,7 +70,7 @@ type opened struct {
 func openThroughSilence(t *testing.T, ctx context.Context, clk *clocktest.Fake, stream *silentStream, config jetstream.ConsumerConfig, unanswered int) opened {
 	t.Helper()
 	return throughSilence(t, clk, stream, unanswered, func() opened {
-		consumer, err := openConsumer(ctx, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config)
+		consumer, err := openConsumer(ctx, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
 		return opened{consumer, err}
 	})
 }

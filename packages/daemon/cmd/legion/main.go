@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/control"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -195,6 +197,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	fmt.Fprintln(stdout, awaitingSummary(state.Issues))
 	fmt.Fprintln(stdout, checksSummary(openChecks(state.Issues)))
+	fmt.Fprintln(stdout, mergeWaitsSummary(mergeWaits(state.Issues)))
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
@@ -470,6 +473,93 @@ func checksSummary(checks []issueCheck) string {
 		len(checks), oldest.issue, oldest.check.PullRequest, merge, oldest.check.Role, look, oldest.check.NextWakeAt.UTC().Format(time.RFC3339))
 }
 
+type issueMergeWait struct {
+	issue string
+	wait  api.MergeWaitView
+	pull  *api.PullRequestView
+	own   *api.PullRequestView
+}
+
+func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
+	var waits []issueMergeWait
+	for key, issue := range issues {
+		if issue.MergeWait != nil {
+			var pull *api.PullRequestView
+			if len(issue.Tasks) > 0 {
+				tasks := make([]plan.Task, len(issue.Tasks))
+				for i := range issue.Tasks {
+					task := &issue.Tasks[i]
+					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
+				}
+				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+					for i := range issue.Tasks {
+						task := &issue.Tasks[i]
+						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
+							pull = task.PullRequest
+							break
+						}
+					}
+				}
+			}
+			if pull == nil {
+				pull = issue.PullRequest
+				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
+					pull = &issue.PullRequests[i].PullRequestView
+				}
+			}
+			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
+		}
+	}
+	slices.SortFunc(waits, func(a, b issueMergeWait) int {
+		return cmp.Or(olderHead(a.wait.HeadUpdatedAt, b.wait.HeadUpdatedAt), cmp.Compare(a.issue, b.issue))
+	})
+	return waits
+}
+
+func olderHead(a, b *time.Time) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return 1
+	case b == nil:
+		return -1
+	}
+	return a.Compare(*b)
+}
+
+func mergeWaitsSummary(waits []issueMergeWait) string {
+	if len(waits) == 0 {
+		return "merge waits: none"
+	}
+	oldest := waits[0]
+	head := oldest.wait.WaitsOn
+	if len(head) > 7 {
+		head = head[:7]
+	}
+	number := "#unrecorded"
+	if pull := oldest.pull; pull != nil {
+		number = "#" + strconv.Itoa(pull.Number)
+		if oldest.own != nil && !strings.EqualFold(pull.Repo, oldest.own.Repo) {
+			number = pull.Repo + number
+		}
+	}
+	var reading string
+	state, at := oldest.wait.MergeState, oldest.wait.StateReadAt
+	switch {
+	case state != "" && at != nil:
+		reading = "GitHub said " + state + ", read " + at.UTC().Format(time.RFC3339)
+	case state != "":
+		reading = "GitHub said " + state + ", read time not recorded"
+	case at != nil:
+		reading = "read " + at.UTC().Format(time.RFC3339) + " with no merge state"
+	default:
+		reading = "no read recorded for this head"
+	}
+	return fmt.Sprintf("merge waits: %d; the oldest head, %s %s, head %s, %s",
+		len(waits), oldest.issue, number, head, reading)
+}
+
 type issueRound struct {
 	issue string
 	round string
@@ -582,7 +672,9 @@ func heldSummary(held []api.HeldOutboxRow) string {
 type entryBehind struct {
 	issue, task  string
 	role         legionclaim.Role
+	numbered     bool
 	entry, given int64
+	arms         []record.ArchitectStallArm
 }
 
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
@@ -590,14 +682,22 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
+			if len(issue.ArchitectStalls) == 0 {
+				continue
+			}
+			row := entryBehind{issue: key, role: legionclaim.RoleArchitect, arms: issue.ArchitectStalls}
+			if entry, given, works := architectEntry(issue); works {
+				row.numbered, row.entry, row.given = true, entry, given
+			}
+			behind = append(behind, row)
 			continue
 		}
 		if phaseWorkerBehind(issue.PhaseEntryRole, issue.PhaseEntry, issue.GivenEntry) {
-			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, entry: issue.PhaseEntry, given: issue.GivenEntry})
+			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, numbered: true, entry: issue.PhaseEntry, given: issue.GivenEntry})
 		}
 		for _, task := range issue.Tasks {
 			if phaseWorkerBehind(task.PhaseEntryRole, task.PhaseEntry, task.GivenEntry) {
-				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole,
+				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole, numbered: true,
 					entry: task.PhaseEntry, given: task.GivenEntry})
 			}
 		}
@@ -609,21 +709,40 @@ func phaseWorkerBehind(role legionclaim.Role, entry, given int64) bool {
 	return role != "" && role != legionclaim.RoleArchitect && entry != given
 }
 
+func architectEntry(issue api.Issue) (entry, given int64, works bool) {
+	if issue.PhaseEntryRole == legionclaim.RoleArchitect {
+		return issue.PhaseEntry, issue.GivenEntry, true
+	}
+	for _, task := range issue.Tasks {
+		if task.PhaseEntryRole == legionclaim.RoleArchitect {
+			return task.PhaseEntry, task.GivenEntry, true
+		}
+	}
+	return 0, 0, false
+}
+
 func entrySummary(issues map[string]api.Issue) string {
 	behind := entriesBehind(issues)
 	if len(behind) == 0 {
-		return "roles not given their phase entry: none"
+		return "roles not given their phase entry, and roots a wake names: none"
 	}
 	named := make([]string, len(behind))
 	for i, row := range behind {
-		numbers := fmt.Sprintf("entry %d, given %d", row.entry, row.given)
+		parts := make([]string, 0, 2+len(row.arms))
+		if row.numbered {
+			parts = append(parts, fmt.Sprintf("entry %d", row.entry), fmt.Sprintf("given %d", row.given))
+		}
+		for _, arm := range row.arms {
+			parts = append(parts, arm.Words())
+		}
 		if row.task != "" {
-			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, numbers)
+			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, strings.Join(parts, ", "))
 		} else {
-			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, numbers)
+			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, strings.Join(parts, ", "))
 		}
 	}
-	return fmt.Sprintf("roles not given their phase entry: %d — %s", len(behind), strings.Join(named, "; "))
+	return fmt.Sprintf("roles not given their phase entry, and roots a wake names: %d — %s",
+		len(behind), strings.Join(named, "; "))
 }
 
 func wakesWaitingSummary(wakes []api.WakeWaiting) string {

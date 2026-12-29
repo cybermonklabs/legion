@@ -305,10 +305,8 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 
 			store.reserved = false
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
-			// A stop by a person or the controller holds against a spawn, a queued start (spec R36), so the
-			// agent's own start after the cleanup is then a retry asked after the stop, which lifts it.
 			var own Event = RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
-			if stopped == StateQueued && !h.claim().StopHolds() {
+			if stopped == StateQueued {
 				own = RequestSpawn{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
 			}
 			h.must(own)

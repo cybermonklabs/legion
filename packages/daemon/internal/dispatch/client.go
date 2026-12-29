@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -147,25 +148,6 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 		issues = append(issues, issue.summary())
 	}
 	return issues, nil
-}
-
-func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, error) {
-	var response struct {
-		Project  string      `json:"project"`
-		Revision *int64      `json:"revision"`
-		Keys     []string    `json:"keys"`
-		Unread   *RankUnread `json:"unread"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/projects/"+url.PathEscape(project)+"/rank-order", nil, &response); err != nil {
-		return RankOrder{}, err
-	}
-	if response.Unread != nil {
-		return RankOrder{}, fmt.Errorf("Dispatch could not read the committed order of %s (%s): %s", project, response.Unread.Code, response.Unread.Reason)
-	}
-	if response.Project != project || response.Keys == nil || response.Revision == nil || *response.Revision < 0 {
-		return RankOrder{}, fmt.Errorf("Dispatch returned an invalid committed order for %s", project)
-	}
-	return RankOrder{Project: project, Revision: *response.Revision, Keys: response.Keys}, nil
 }
 
 func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error) {
@@ -387,47 +369,31 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	return answered, nil
 }
 
-// CheckIssueAdmission checks an active issue or advances a todo issue under the saved reservation key.
-func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
-	status := ""
-	requestKey := ""
-	if moveToActive {
-		status = "in_progress"
-		requestKey = "legion:admission:" + reservation
+func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error) {
+	var response issueResponse
+	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(write.Issue), write.Key, daemonWrite{
+		Status:                    write.Status,
+		ExpectedSequence:          write.Sequence,
+		RefuseOpenForeignChildren: true,
+		Actor:                     c.actor(write.Issue),
+	}, &response); err != nil {
+		return Issue{}, err
 	}
-	var response struct {
-		issueResponse
-		AdmissionChecked bool `json:"admission_checked"`
+	return response.issue(), nil
+}
+
+func (c *HTTPClient) SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error) {
+	var response issueResponse
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue.Key)+"/status-writes",
+		statusWriteKey(writeID, issue.LastSeq, keyRound), markedStatusWrite{
+			Status:           status,
+			ExpectedSequence: issue.LastSeq,
+			WriteID:          writeID,
+			Actor:            c.actor(issue.Key),
+		}, &response); err != nil {
+		return Issue{}, err
 	}
-	err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), requestKey, struct {
-		ExpectedSequence int64  `json:"expected_sequence"`
-		CheckAdmission   bool   `json:"check_admission"`
-		Status           string `json:"status,omitempty"`
-		Actor            actor  `json:"actor"`
-	}{revision, true, status, c.actor(key)}, &response)
-	var refusal *Error
-	if !moveToActive && (Missing(err) || errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED") {
-		return 0, nil
-	}
-	if moveToActive && VerdictOf(err) == Refused &&
-		errors.As(err, &refusal) && refusal.Code != IdempotencyKeyReused {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	if !response.AdmissionChecked {
-		return 0, fmt.Errorf("Dispatch did not confirm admission for %s", key)
-	}
-	issue := response.issue()
-	standing := issue.LastSeq == revision
-	if moveToActive {
-		standing = issue.LastSeq > revision && issue.Status == status
-	}
-	if issue.Key != key || !issue.HandedOver || !standing {
-		return 0, fmt.Errorf("Dispatch admission for %s answered %s at revision %d with status %q", key, issue.Key, issue.LastSeq, issue.Status)
-	}
-	return issue.LastSeq, nil
+	return response.issue(), nil
 }
 
 func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
@@ -789,15 +755,14 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-// NoticeBody names an issue post and whether its author matches the client that writes notices.
+// NoticeBody is the body of one post of an issue, with Event, the type of the event that created
+// it: comment.created, or message.created for a notice a daemon before comments posted.
 type NoticeBody struct {
-	Event    string
-	Body     string
-	ByWriter bool
+	Event string
+	Body  string
 }
 
 func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
-	writer := c.actor(key)
 	before := int64(0)
 	bodies := []NoticeBody{}
 	for {
@@ -819,7 +784,7 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 			if event.CreatedAt.Before(since) {
 				return bodies, nil
 			}
-			var whole func(ctx context.Context, key, id string) (noticePost, error)
+			var whole func(ctx context.Context, key, id string) (string, error)
 			switch event.Type {
 			case "comment.created":
 				whole = c.commentBody
@@ -844,20 +809,15 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 			if post.Body == "" {
 				return nil, fmt.Errorf("decode %s event %d for %s: payload body is required", event.Type, event.Seq, key)
 			}
-			author := event.Actor
-			byWriter := author.actor == writer && (author.Proven || c.session == "" && author.Owner == nil)
 			body := post.Body
 			if post.BodyTruncated {
 				read, err := whole(ctx, key, post.ID)
 				if err != nil {
 					return nil, err
 				}
-				// Only the original, unedited post can complete a cut creation event.
-				byWriter = byWriter && read.ID == post.ID && read.EditedAt == nil &&
-					strings.HasPrefix(read.Body, post.Body)
-				body = read.Body
+				body = read
 			}
-			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body, ByWriter: byWriter})
+			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil
@@ -874,37 +834,35 @@ func present(member json.RawMessage) bool {
 	return len(member) > 0 && string(member) != "null"
 }
 
-type noticePost struct {
-	ID       string     `json:"id"`
-	Body     string     `json:"body"`
-	EditedAt *time.Time `json:"edited_at"`
-}
-
-func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (noticePost, error) {
+func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (string, error) {
 	var response struct {
-		Comment noticePost `json:"comment"`
+		Comment struct {
+			Body string `json:"body"`
+		} `json:"comment"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v1/comments/"+url.PathEscape(id), nil, &response); err != nil {
-		return noticePost{}, fmt.Errorf("read Dispatch comment %s of %s: %w", id, key, err)
+		return "", fmt.Errorf("read Dispatch comment %s of %s: %w", id, key, err)
 	}
 	if response.Comment.Body == "" {
-		return noticePost{}, fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
+		return "", fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
 	}
-	return response.Comment, nil
+	return response.Comment.Body, nil
 }
 
-func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (noticePost, error) {
+func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, error) {
 	var response struct {
-		Message noticePost `json:"message"`
+		Message struct {
+			Body string `json:"body"`
+		} `json:"message"`
 	}
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/messages/" + url.PathEscape(id)
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
+		return "", fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
 	}
 	if response.Message.Body == "" {
-		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: the message carries no body", id, key)
+		return "", fmt.Errorf("read Dispatch message %s of %s: the message carries no body", id, key)
 	}
-	return response.Message, nil
+	return response.Message.Body, nil
 }
 
 func ArtifactPath(id string) string {
@@ -1235,11 +1193,7 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
-func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
-	return c.callWithHeaders(ctx, client, method, path, key, body, decoded, nil)
-}
-
-func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) (_ []byte, err error) {
 	withTimeout := context.WithTimeout
 	if c.requestClock != nil {
 		if clk := c.requestClock(method, path); clk != nil {
@@ -1279,9 +1233,6 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
 	if err != nil {
 		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
-	}
-	for name, values := range headers {
-		request.Header[name] = values
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
@@ -1360,8 +1311,9 @@ func sessionActor(session string) actor {
 
 func dispatchError(status int, statusText string, payload []byte) *Error {
 	var response struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+		Code   string          `json:"code"`
+		Error  string          `json:"error"`
+		Issues json.RawMessage `json:"issues"`
 	}
 	if err := json.Unmarshal(payload, &response); err != nil {
 		response.Error = strings.TrimSpace(string(payload))
@@ -1369,5 +1321,27 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 	if response.Error == "" {
 		response.Error = statusText
 	}
-	return &Error{Status: status, Code: response.Code, Message: response.Error}
+	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
+	if len(response.Issues) == 0 {
+		return refusal
+	}
+	switch response.Code {
+	case ForeignChildOpen:
+		_ = json.Unmarshal(response.Issues, &refusal.Issues)
+	case ParentStatusConflict:
+		var holding []struct {
+			Key      string `json:"key"`
+			Status   string `json:"status"`
+			Relation string `json:"relation"`
+		}
+		if json.Unmarshal(response.Issues, &holding) != nil {
+			return refusal
+		}
+		for _, issue := range holding {
+			if issue.Relation == "child" || issue.Relation == "descendant" {
+				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
+			}
+		}
+	}
+	return refusal
 }

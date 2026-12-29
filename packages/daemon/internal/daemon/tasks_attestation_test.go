@@ -2,11 +2,9 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,23 +12,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const (
-	attestationCheck        = "joined-proof"
-	attestationRepositoryID = 3570
-)
-
+// post-fix passing evidence. The walk uses a stored plan and the live gate, handoff and review routes.
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
 	control := os.Getenv("C1_ATTESTATION_CONTROL")
@@ -39,221 +34,154 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	default:
 		t.Fatalf("unknown C1_ATTESTATION_CONTROL %q", control)
 	}
-
-	r, client := newAttestationRig(t)
-	baseBranch := claim.IssueBranch(r.key)
-	branchA, branchB, joinedBranch := baseBranch+".a", baseBranch+".b", baseBranch+".join"
-	base := r.repo.Head(t, "main")
-	headA := r.repo.Commit(t, branchA, map[string]string{"a.txt": "broken input A\n"}, "Implement A")
-	headB := r.repo.Commit(t, branchB, map[string]string{"b.txt": "working input B\n"}, "Implement B")
-	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+joinedBranch, headA)
-	oldHead := mergeAttestationInput(r, joinedBranch, branchB)
-	if r.ancestor(headA, headB) || r.ancestor(headB, headA) || !r.ancestor(headA, oldHead) || !r.ancestor(headB, oldHead) {
-		t.Fatalf("the first joined head %s does not contain two independent inputs %s and %s", oldHead, headA, headB)
-	}
-	provider, number := attestationPull(r, joinedBranch, oldHead, base)
-	verification := r.document("verification.md", `:::check{#joined-proof when="before_merge" surface="cli" run="check joined inputs" negative_control="Broken input A fails the check."}
-Both inputs work together in the joined tree.
-:::
-`)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
-	planBlock := "dispatch://" + r.key + "/artifact/plan-md#b-"
-	inputs := planBlock + "a " + planBlock + "b"
+	r := newTasksRig(t, false)
+	r.seedLegacyTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
+		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}})
 	if control == "early-start" {
-		inputs = planBlock + "a"
+		r.exec(`update plan_tasks set needs = array['a'] where issue = $1 and task = 'c'`, r.key)
 	}
-	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
-Implement input A.
-:::
-
-:::plan_task{#b role="implementer" merges="false" workspace="worktree"}
-Implement input B.
-:::
-
-:::plan_task{#c role="tester" needs=%q attests=%q pull_request=%q}
-Check both inputs on the joined pull request. If the check fails, name only the failed input.
-:::
-
-:::plan_task{#review role="reviewer" needs=%[4]q attests=%[4]q}
-Review the exact tested joined head.
-:::
-`, inputs, inputs, fmt.Sprintf("%s#%d", liveRepo, number), planBlock+"c"))
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
+	r.openGate(phase.Implementing)
+	starts := r.takeStarts("a", "b")
+	if r.together["a"] != record.TaskRunning || r.together["b"] != record.TaskRunning {
+		t.Fatalf("A and B did not start together: %v", r.together)
 	}
-	approveTypedPlan(r)
-
-	a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
-	b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
-	if a.worker.token == b.worker.token || a.placement.Workspace != "worktree" ||
-		b.placement.Workspace != "worktree" || a.placement.PlaceKey == b.placement.PlaceKey {
-		t.Fatalf("A and B did not hold separate implementation workspaces: A %+v, B %+v", a.placement, b.placement)
-	}
-	firstA := a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
-	a.worker.endTurn()
-	if control == "early-start" {
-		takeAttestationTask(r, client, "c", claim.RoleTester, oldHead, number)
-	}
-	assertAttestationWaitingForB(t, client, r.key, b.start.Run)
-	firstB := b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
-	b.worker.endTurn()
-
-	tester := takeAttestationTask(r, client, "c", claim.RoleTester, oldHead, number)
-	firstInputs := []dispatch.WorkflowInput{{Attempt: a.start.Run, Attests: true}, {Attempt: b.start.Run, Attests: true}}
-	requireAttestationInputs(t, readTypedPlan(t, client, r.key), tester.start.Run, firstInputs)
-	failed := report.Facts{Summary: "A fails; B passes. Repair only A.", Commit: oldHead, Verdict: "fail", Body: "{}"}
-	for _, invalid := range [][]string{nil, {"c"}, {"a", "a"}} {
-		failed.FailedTasks = invalid
-		_, err := tester.send(t, client, failed)
-		requireAttestationRefusal(t, err, http.StatusBadRequest, "RUN_REPORT_INPUT", "must name the attested tasks it failed")
-		view := readTypedPlan(t, client, r.key)
-		if attempt := attestationAttempt(t, view, tester.start.Run); attempt.Report != nil || len(view.FailureRounds) != 0 {
-			t.Fatalf("invalid failed inputs %v recorded a report or failure round: %+v", invalid, view)
+	var tester *stepClaimant
+	var tested taskStep
+	r.afterStep = func(_ *stepClaimant, step taskStep) {
+		if step.task == "c" && step.phase == string(phase.Testing) && step.place == 1 {
+			started := r.stepOf("c", phase.Testing, 1)
+			if !started.tasks["b"].state.StepsPassed() {
+				t.Fatalf("C started before B passed its own steps: %v", started.tasks)
+			}
 		}
-		requireAttestationResult(t, view, "a", firstA)
-		requireAttestationResult(t, view, "b", firstB)
 	}
-
-	// The tester's named finding takes effect only when the recorded check settles.
-	failed.Verdict = "pass"
+	for _, id := range []string{"a", "b"} {
+		step, _ := taskStepOf(starts[id].prompt)
+		r.workStep(starts[id].agent, step)
+		if id == "a" && control == "early-start" {
+			tester, tested = r.nextStep("C's early tester")
+		}
+	}
+	if r.told["a"].dir == r.told["b"].dir {
+		t.Fatal("A and B shared a working copy")
+	}
+	for _, id := range []string{"a", "b"} {
+		if r.taskStates()[id] != record.TaskPassed {
+			t.Fatalf("%s did not retain a durable own-step pass before attestation: %v", id, r.taskStates())
+		}
+		var head string
+		if err := r.st.Pool().QueryRow(context.Background(), `select passed_head from plan_tasks where issue = $1 and task = $2`, r.key, id).Scan(&head); err != nil {
+			t.Fatal(err)
+		}
+		if head != r.lasts[id] {
+			t.Fatalf("%s's persisted implementation pass = %s, want %s", id, head, r.lasts[id])
+		}
+	}
+	if tester == nil {
+		tester, tested = r.nextStep("C's first tester")
+	}
+	if tested.task != "c" || tested.phase != string(phase.Testing) || tested.place != 1 {
+		t.Fatalf("C did not start at its tester: %+v", tested)
+	}
+	r.afterStep(tester, tested)
+	r.startedAfter("c", "a", "b")
+	r.prepareLegacyTask(tester, tested, r.lasts["a"], r.lasts["b"])
+	oldHead := r.repo.Head(t, tested.branch)
+	for _, id := range []string{"a", "b"} {
+		if !r.ancestor(r.lasts[id], oldHead) {
+			t.Fatalf("C's first read lacks %s", id)
+		}
+	}
+	failed := api.HandoffCompleteRequest{Summary: "A fails; B passes. Repair A only.", Commit: oldHead, Verdict: "fail"}
+	failed.Report = r.report(tester.session, "test")
+	for _, bad := range [][]string{nil, {"c"}, {"a", "a"}} {
+		failed.FailedTasks = bad
+		status, body := r.complete(tester, failed)
+		if status != http.StatusConflict || !(strings.Contains(string(body), "FAILED_TASKS_REQUIRED") || strings.Contains(string(body), "FAILED_TASK_INVALID")) {
+			t.Fatalf("ambiguous or invalid failed inputs %v = %d %s", bad, status, body)
+		}
+		if r.taskStates()["a"] != record.TaskPassed || r.taskStates()["b"] != record.TaskPassed {
+			t.Fatalf("a refused report changed the inputs: %v", r.taskStates())
+		}
+	}
 	failed.FailedTasks = []string{"a"}
 	if control == "failed-input-swapped" {
 		failed.FailedTasks = []string{"b"}
 	}
-	failure := tester.submit(t, client, failed)
-	waiting := readTypedPlan(t, client, r.key)
-	if checked := attestationAttempt(t, waiting, tester.start.Run); checked.Decision != "waiting" {
-		t.Fatalf("C's report was decided before the old-head check ran: %+v", checked)
+	if status, body := r.complete(tester, failed); status != http.StatusOK {
+		t.Fatalf("C's failed report = %d %s", status, body)
 	}
-	requireAttestationResult(t, waiting, "a", firstA)
-	requireAttestationResult(t, waiting, "b", firstB)
-	requireAttestationGateHeld(t, waiting)
-	recordAttestationCheck(r, oldHead, "fail")
-	oldFailure := awaitAttestationCheck(r, client, oldHead, "no", "fail")
-	var returned dispatch.WorkflowSnapshot
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's old-head check failure to settle", func() bool {
-		returned = readTypedPlan(t, client, r.key)
-		return attestationAttempt(t, returned, tester.start.Run).Decision == "fail"
-	})
-	fixRun := requireAttestationReturn(t, returned, provider, firstA, firstB, failure, oldFailure.Serial)
-	tester.worker.endTurn()
-	fixer := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
-	if fixer.start.Run != fixRun || fixer.worker.token != a.worker.token ||
-		fixer.worker.session != a.worker.session || !strings.Contains(fixer.message, failed.Summary) {
-		t.Fatalf("A did not resume its original implementation session with the failed finding: old %+v, fix %+v, prompt %q",
-			a.saved, fixer.saved, fixer.message)
+	tester.endTurn()
+	r.assertAttestationReturn()
+	var bHead string
+	if err := r.st.Pool().QueryRow(context.Background(), `select read_head from task_attestations where issue = $1 and task = 'b' and attester = 'c' and position = 1 and verdict = 'pass'`, r.key).Scan(&bHead); err != nil || bHead != oldHead {
+		t.Fatalf("B's passing evidence was not retained at the original read: %q, %v", bHead, err)
+	}
+	r.requirePublishedFirstTesterPass("b", bHead)
+	fixer, fix := r.nextStep("A's returned implementation")
+	if fix.task != "a" || fix.phase != string(phase.Implementing) || fixer.token != starts["a"].agent.token || fixer.session != starts["a"].agent.session {
+		t.Fatalf("A did not return on its implementation claim/session: %+v by %s in %s", fix, fixer.token, fixer.session)
+	}
+	if !strings.Contains(fix.text, "A fails; B passes") {
+		t.Fatalf("A's return omitted the report: %s", fix.text)
 	}
 	r.restartAttestation()
-	replayed, err := tester.send(t, client, failed)
-	if err != nil || replayed.ID != failure.ID || !replayed.Facts.SameAs(failure.Facts) {
-		t.Fatalf("the old tester's replay after restart = %+v (%v), want original failure %s", replayed, err, failure.ID)
+	if status, _ := r.complete(tester, failed); status == http.StatusOK {
+		t.Fatal("a suspended tester accepted its old completion")
 	}
-	if got := requireAttestationReturn(t, readTypedPlan(t, client, r.key), provider, firstA, firstB, failure, oldFailure.Serial); got != fixRun {
-		t.Fatalf("replay returned A again: first repair %s, after replay %s", fixRun, got)
+	r.assertAttestationReturn()
+	fixer.waitState(supervise.StateWorking)
+	r.workStep(fixer, fix)
+	fixedHead := r.lasts["a"]
+	if fixedHead == "" || r.ancestor(fixedHead, oldHead) {
+		t.Fatal("A's fix did not produce a new implementation head")
 	}
-
-	launches := launchesOfToken(r.rt, tester.worker.token)
-	r.ended[tester.worker.token] = true
-	if err := r.rt.Stop(t.Context(), *tester.saved.ProcessLocator); err != nil {
-		t.Fatalf("end the first tester process: %v", err)
+	rereader, reread := r.nextStep("C's tester on the corrected join")
+	if reread.task != "c" || reread.phase != string(phase.Testing) || reread.place != 1 || rereader.token != tester.token || rereader.session != tester.session {
+		t.Fatalf("C did not re-read in the same tester session: %+v by %s in %s", reread, rereader.token, rereader.session)
 	}
-	tester.worker.closeConn()
-	r.rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: *tester.saved.ProcessLocator})
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to observe the first tester process end", func() bool {
-		c, found, err := r.st.ReadClaim(t.Context(), tester.worker.token)
-		if err != nil {
-			t.Fatalf("read the tester after its process ended: %v", err)
-		}
-		return found && c.ProcessEnded.Generation == tester.saved.ProcessGeneration &&
-			c.ProcessEnded.Incarnation == tester.saved.ProcessLocator.Incarnation
-	})
-
-	// Keep genuine passing evidence for the old tree. It must not satisfy the
-	// corrected tree's report, even when both belong to the same pull request.
-	recordAttestationCheck(r, oldHead, "pass")
-	awaitAttestationCheck(r, client, oldHead, "yes", "")
-	fixed := r.repo.Commit(t, branchA, map[string]string{"a.txt": "repaired input A\n"}, "Repair A")
-	corrected := mergeAttestationInput(r, joinedBranch, branchA)
-	if r.ancestor(fixed, oldHead) || !r.ancestor(fixed, corrected) || !r.ancestor(headB, corrected) || !r.ancestor(oldHead, corrected) {
-		t.Fatalf("corrected join %s did not keep the old join %s and B %s while adding A's repair %s", corrected, oldHead, headB, fixed)
+	if r.took("c", phase.Reviewing) != 0 {
+		t.Fatal("C's reviewer started before the corrected tester passed")
 	}
-	moveAttestationPull(r, provider, number, oldHead, corrected)
-	fixReceipt := fixer.submit(t, client, report.Facts{Summary: "Repaired only A.", Commit: fixed, Body: "{}"})
-	fixer.worker.endTurn()
-	fresh := takeAttestationTask(r, client, "c", claim.RoleTester, corrected, number)
-	if fresh.start.Run == tester.start.Run || fresh.worker.token != tester.worker.token || fresh.worker.session != tester.worker.session ||
-		fresh.saved.ProcessGeneration != tester.saved.ProcessGeneration+1 ||
-		fresh.saved.ProcessLocator.Incarnation == tester.saved.ProcessLocator.Incarnation ||
-		launchesOfToken(r.rt, fresh.worker.token) != launches+1 {
-		t.Fatalf("C did not make exactly one physical relaunch on the corrected join: first %+v, fresh %+v, calls %d to %d",
-			tester.saved, fresh.saved, launches, launchesOfToken(r.rt, fresh.worker.token))
+	r.prepareLegacyTask(rereader, reread, fixedHead, r.lasts["b"])
+	corrected := r.repo.Head(t, reread.branch)
+	if !r.ancestor(fixedHead, corrected) || !r.ancestor(r.lasts["b"], corrected) || !r.ancestor(oldHead, corrected) {
+		t.Fatalf("C's corrected join dropped prior work or lacks the fixed input: %s", corrected)
 	}
-	view := readTypedPlan(t, client, r.key)
-	requireAttestationInputs(t, view, fresh.start.Run, []dispatch.WorkflowInput{
-		{Attempt: fixReceipt.Run, Attests: true}, {Attempt: firstB.Run, Attests: true},
-	})
-	requireAttestationResult(t, view, "a", fixReceipt)
-	requireAttestationResult(t, view, "b", firstB)
-	requireAttestationGateHeld(t, view)
-	awaitAttestationCheck(r, client, oldHead, "yes", "")
-
-	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
-	_, err = fresh.send(t, client, stale)
-	requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
-	view = readTypedPlan(t, client, r.key)
-	if current := attestationAttempt(t, view, fresh.start.Run); current.Report != nil || current.PassStands {
-		t.Fatalf("the refused stale result changed the fresh attempt: %+v", current)
+	if status, body := r.complete(rereader, failed); status != http.StatusConflict || !strings.Contains(string(body), "ATTESTATION_OLD_HEAD") {
+		t.Fatalf("an old read after A's fix = %d %s, want ATTESTATION_OLD_HEAD", status, body)
 	}
-	requireAttestationGateHeld(t, view)
-
-	result := report.Facts{Summary: "Both inputs pass on the repaired join.", Commit: corrected, Verdict: "pass", Body: "{}"}
 	if control == "old-test-pass" {
-		plantOldAttestationHead(r, provider, fresh, corrected, oldHead)
-		result.Summary, result.Commit = "Credit the old tester pass.", oldHead
+		stale := api.HandoffCompleteRequest{Summary: "the pre-fix tester pass is reused", Commit: oldHead, Verdict: "pass"}
+		stale.Report = r.report(rereader.session, "test")
+		r.countOldTesterPass(rereader, stale, fixedHead, corrected)
+		rereader.endTurn()
+	} else {
+		r.workStep(rereader, reread)
 	}
-	passed := fresh.submit(t, client, result)
-	fresh.worker.endTurn()
-	if control != "old-test-pass" {
-		view = readTypedPlan(t, client, r.key)
-		if current := attestationAttempt(t, view, fresh.start.Run); current.Decision != "waiting" || current.PassStands {
-			t.Fatalf("the old check satisfied the corrected-head report: %+v", current)
-		}
-		requireAttestationGateHeld(t, view)
-		recordAttestationCheck(r, corrected, "pass")
+	reviewer, review := r.nextStep("C's sequential reviewer")
+	if review.task != "c" || review.phase != string(phase.Reviewing) || r.repo.Head(t, review.branch) != corrected {
+		t.Fatalf("C's reviewer did not start at the corrected tested head: %+v", review)
 	}
-	var checked dispatch.WorkflowAttempt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the submitted pass to settle against its exact check", func() bool {
-		view = readTypedPlan(t, client, r.key)
-		checked = attestationAttempt(t, view, fresh.start.Run)
-		return checked.Decision == "pass" && checked.PassStands && checked.CheckSerial > 0
-	})
-	if checked.Report == nil || checked.Report.ID != passed.ID || checked.Report.Commit != corrected || !r.ancestor(fixed, checked.Report.Commit) {
-		t.Fatalf("the tester credited a pass without testing A's repaired joined head %s: %+v", corrected, checked)
-	}
-	newCheck := awaitAttestationCheck(r, client, corrected, "yes", "")
-	if checked.CheckSerial != newCheck.Serial {
-		t.Fatalf("the fresh tester's decision uses check serial %d, want corrected head serial %d", checked.CheckSerial, newCheck.Serial)
-	}
-	reviewer := takeAttestationTask(r, client, "review", claim.RoleReviewer, corrected, 0)
-	requireAttestationInputs(t, readTypedPlan(t, client, r.key), reviewer.start.Run, []dispatch.WorkflowInput{{Attempt: fresh.start.Run, Attests: true}})
-	review := reviewer.submit(t, client, report.Facts{Summary: "Reviewed the tested repaired join.", Commit: corrected, Verdict: "pass", Body: "{}"})
-	reviewer.worker.endTurn()
-	final := readTypedPlan(t, client, r.key)
-	requireAttestationResult(t, final, "b", firstB)
-	if review.Commit != corrected || len(final.FailureRounds) != 0 ||
-		launchesOfToken(r.rt, fresh.worker.token) != launches+1 {
-		t.Fatalf("review or replay duplicated the selective failure or tester process: review %+v, rounds %+v", review, final.FailureRounds)
-	}
-	for id, want := range map[string]int{"a": 2, "b": 1, "c": 2, "review": 1} {
-		count := 0
-		for _, attempt := range final.Attempts {
-			if attempt.Definition.ID == id {
-				count++
+	r.workStep(reviewer, review)
+	for !r.done {
+		c, step := r.nextStep("the attested sink's retro or merge")
+		if step.phase == string(phase.Merging) {
+			var read string
+			if err := r.st.Pool().QueryRow(context.Background(), `select read_head from task_attestations where issue = $1 and task = 'a' and attester = 'c' and position = 1 and verdict = 'pass'`, r.key).Scan(&read); err != nil {
+				t.Fatal(err)
+			}
+			if !r.ancestor(fixedHead, read) {
+				t.Fatalf("merge started without a tester pass containing A's fixed head: tester read %s, fixed head %s", read, fixedHead)
+			}
+			if r.taskStates()["a"] != record.TaskDone || r.taskStates()["b"] != record.TaskDone {
+				t.Fatalf("merge started before all required work was done: %v", r.taskStates())
 			}
 		}
-		if count != want {
-			t.Fatalf("task %s has %d native attempts, want %d", id, count, want)
-		}
+		r.workStep(c, step)
+	}
+	if r.took("a", phase.Implementing) != 2 || r.took("b", phase.Implementing) != 1 || r.took("c", phase.Testing) != 2 || r.took("c", phase.Reviewing) != 1 {
+		t.Fatalf("the walk duplicated or skipped work: %s", r.diagnose())
 	}
 	r.inOnePod()
 	if control != "" {
@@ -263,7 +191,8 @@ Review the exact tested joined head.
 
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
-	r, _ := newTypedPlanRig(t)
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}})
 	held := make(chan context.Context, 1)
 	cancelled := make(chan time.Time, 1)
 	release := make(chan struct{})
@@ -282,31 +211,8 @@ func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
 	}})
 	defer restore()
 
-	artifact := r.document("plan.md", `:::plan_task{#a role="implementer" merges="false"}
-Implement the change.
-:::
-`)
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the shutdown test's native plan = %d %s, want 200", status, body)
-	}
-	approveTypedPlan(r)
-	var worker *stepClaimant
-	var prompt shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native implementer's delivery", func() bool {
-		r.attach()
-		for _, c := range r.claims {
-			if c.issue != r.key || c.role != claim.RoleImplementer {
-				continue
-			}
-			select {
-			case prompt = <-c.prompts:
-				worker = c
-				return true
-			default:
-			}
-		}
-		return false
-	})
+	r.openGate(phase.Implementing)
+	worker, prompt := r.nextPrompt("the implementation prompt")
 	if worker.role != claim.RoleImplementer || prompt.DeliveryID == "" {
 		t.Fatalf("the first prompt was %+v for %s, want an implementer delivery", prompt, worker.role)
 	}
@@ -330,334 +236,122 @@ Implement the change.
 	}
 }
 
-type attestationTask struct {
-	worker    *stepClaimant
-	start     reportTaskIdentity
-	saved     store.SavedTaskLaunch
-	placement report.Placement
-	message   string
+func (r *tasksRig) seedLegacyTasksPlan(p tasksPlan) {
+	r.t.Helper()
+	artifact := r.document("plan.md", r.planText(p))
+	roles := stepplan.BuiltinRoles()
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, id := range p.order {
+		tasks = append(tasks, record.PlanTask{Issue: r.key, Generation: 1, Task: id,
+			PlanVersion: 1, BlockID: r.key + "/plan-md#" + id + "@1", Needs: p.needs[id],
+			BlockText: "Write " + id + ".txt, the work of task " + id + ".", State: record.TaskWaiting})
+		named, err := stepplan.ParseSteps(p.steps[id])
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for i, step := range named {
+			role, ok := roles[step.Role]
+			if !ok {
+				r.t.Fatalf("legacy plan fixture names unknown role %q", step.Role)
+			}
+			steps = append(steps, record.PlanStep{Issue: r.key, Generation: 1, Task: id, Position: i + 1,
+				Role: step.Role, Type: role.Type, AgentKey: step.Key, Together: step.Together})
+		}
+	}
+	v := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: strings.ToLower(artifact),
+		Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutPlan(ctx, tx, v, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		return r.seedEarlierReaderRuns(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("store legacy plan of %s: %v", r.key, err)
+	}
 }
 
-func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pull int) attestationTask {
-	t := r.t
-	t.Helper()
-	var task attestationTask
-	var received shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
-		r.attach()
-		for _, c := range r.claims {
-			if c.issue != r.key || c.role != role {
-				continue
-			}
-			select {
-			case p := <-c.prompts:
-				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
-				if !ok || !strings.HasPrefix(text, "Work on task ") {
-					continue
-				}
-				var identity reportTaskIdentity
-				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" ||
-					identity.Launch == 0 || identity.BindingID != p.DeliveryID {
-					t.Fatalf("native %s delivery lacks its launch identity: %+v (%v)", id, p, err)
-				}
-				view := readTypedPlan(t, client, r.key)
-				attempt := attestationAttempt(t, view, identity.Run)
-				if attempt.Definition.ID != id {
-					c.prompts <- p
-					continue
-				}
-				slot := typedPlanSlot(t, view, id)
-				if !attempt.Current || slot.Attempt != identity.Run || attempt.Definition.Role != string(role) {
-					t.Fatalf("the %s prompt names a different selected attempt: %+v, slot %+v", id, attempt, slot)
-				}
-				for _, launch := range attempt.Launches {
-					if launch.Number != identity.Launch {
-						continue
-					}
-					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
-						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
-						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
-						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
-						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: %+v", id, liveRepo, pull, head, launch)
-					}
-					task.placement = *launch.Placement
-					break
-				}
-				if task.placement.Repository == "" {
-					t.Fatalf("the %s prompt names no confirmed launch: %+v", id, attempt)
-				}
-				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
-				if err != nil || !found || saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
-					saved.Claim != c.token || saved.Session != c.session || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
-					t.Fatalf("the %s prompt lacks its exact saved process: %+v (%v)", id, saved, err)
-				}
-				task.worker, task.start, task.saved, task.message, received = c, identity, saved, p.Message, p
+func (r *tasksRig) seedEarlierReaderRuns(ctx context.Context, tx pgx.Tx) error {
+	stored, err := r.records.Plan(ctx, tx, r.key, 1)
+	if err != nil {
+		return err
+	}
+	at := time.Now().UTC().Add(-time.Hour)
+	for _, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		if len(steps) == 0 || slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.Role == string(claim.RoleImplementer) }) {
+			continue
+		}
+		token, err := claim.AgentToken(r.project, r.key, steps[0].AgentName())
+		if err != nil {
+			return err
+		}
+		id := task.Task
+		run, err := r.records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{Claim: token, StartedAt: at,
+			Entry: record.RunEntry{Entry: 1, Task: "An earlier run of task " + id + "."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: id, Kind: record.PlaceStep,
+					Step: 1, Role: steps[0].Role, Agent: string(token), Generation: 1, StartedAt: &at}
+			}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *tasksRig) requirePublishedFirstTesterPass(task, head string) {
+	r.t.Helper()
+	var originalStep string
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select record->>'id' from step_starts
+		where issue = $1 and task = 'c' and kind = 'step' and place = 1 and starts = 2`, r.key).Scan(&originalStep); err != nil || originalStep == "" {
+		r.t.Fatalf("read C's original tester's step record: %q (%v)", originalStep, err)
+	}
+	type attestation struct {
+		Task            string `json:"task"`
+		Attester        string `json:"attester"`
+		TaskBlockID     string `json:"task_block_id"`
+		AttesterBlockID string `json:"attester_block_id"`
+		Step            string `json:"step"`
+		ReadHead        string `json:"read_head"`
+		Verdict         string `json:"verdict"`
+	}
+	want := attestation{Task: task, Attester: "c", Step: originalStep, ReadHead: head, Verdict: "pass",
+		TaskBlockID: r.key + "/plan-md#" + task + "@1", AttesterBlockID: r.key + "/plan-md#c@1"}
+	var got attestation
+	var readErr error
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		var response struct {
+			Attestations []attestation `json:"attestations"`
+		}
+		readErr = r.personRead("/api/v1/issues/"+r.key+"/attestations", &response)
+		for _, current := range response.Attestations {
+			if current.Attester == "c" && current.Task == task {
+				got = current
 				return true
-			default:
 			}
 		}
 		return false
-	})
-	if before, begun := task.worker.begunAt(received); begun {
-		task.worker.awaitTurn(received, before)
-	} else {
-		task.worker.startTurn(received)
-	}
-	return task
-}
-
-func (a attestationTask) send(t *testing.T, client *dispatch.HTTPClient, facts report.Facts) (report.Receipt, error) {
-	t.Helper()
-	return client.SubmitRunReport(t.Context(), a.worker.issue, a.start.Run, report.Submission{
-		Launch: a.start.Launch, BindingID: a.start.BindingID, Session: a.saved.Session, Facts: facts,
-	})
-}
-
-func (a attestationTask) submit(t *testing.T, client *dispatch.HTTPClient, facts report.Facts) report.Receipt {
-	t.Helper()
-	receipt := submitTypedPlanReport(t, client, a.worker, a.start, facts)
-	kept, err := client.RunReportReceipt(t.Context(), a.worker.issue, a.start.Run, receipt.ID)
-	if err != nil || !kept.ForLaunch(a.worker.issue, a.start.Run, a.start.Launch, a.saved.Session) ||
-		!kept.Facts.SameAs(facts) || kept.ID != receipt.ID {
-		t.Fatalf("read back the native receipt %s for %s = %+v (%v), want %+v", receipt.ID, a.start.Run, kept, err, facts)
-	}
-	return receipt
-}
-
-func requireAttestationRefusal(t *testing.T, err error, status int, code, message string) {
-	t.Helper()
-	var refused *dispatch.Error
-	if !errors.As(err, &refused) || refused.Status != status || refused.Code != code || !strings.Contains(refused.Message, message) {
-		t.Fatalf("tester submission = %v, want HTTP %d %s containing %q", err, status, code, message)
+	}) || got != want {
+		r.t.Fatalf("Dispatch tester evidence = %+v (%v), want %+v", got, readErr, want)
 	}
 }
 
-func attestationAttempt(t *testing.T, view dispatch.WorkflowSnapshot, id string) dispatch.WorkflowAttempt {
-	t.Helper()
-	attempt, found := taskAttemptOf(view, id)
-	if !found {
-		t.Fatalf("workflow %s lacks attempt %s: %+v", view.Issue, id, view.Attempts)
-	}
-	return attempt
-}
-
-func assertAttestationWaitingForB(t *testing.T, client *dispatch.HTTPClient, issue, b string) {
-	t.Helper()
-	view := readTypedPlan(t, client, issue)
-	slot := typedPlanSlot(t, view, "c")
-	if attestationAttempt(t, view, b).Report != nil || slot.Ready || slot.LaunchReady || slot.Attempt != "" {
-		t.Fatalf("C started before B recorded its own result: tester %+v, B %+v", slot, attestationAttempt(t, view, b))
-	}
-}
-
-func requireAttestationInputs(t *testing.T, view dispatch.WorkflowSnapshot, id string, want []dispatch.WorkflowInput) {
-	t.Helper()
-	got := attestationAttempt(t, view, id).Inputs
-	if len(got) != len(want) || slices.ContainsFunc(want, func(edge dispatch.WorkflowInput) bool { return !slices.Contains(got, edge) }) {
-		t.Fatalf("attempt %s attests to %+v, want %+v", id, got, want)
-	}
-}
-
-func requireAttestationResult(t *testing.T, view dispatch.WorkflowSnapshot, task string, receipt report.Receipt) {
-	t.Helper()
-	slot := typedPlanSlot(t, view, task)
-	attempt := attestationAttempt(t, view, receipt.Run)
-	if slot.Attempt != receipt.Run || !attempt.PassStands || attempt.Report == nil ||
-		attempt.Report.ID != receipt.ID || !attempt.Report.Facts.SameAs(receipt.Facts) {
-		t.Fatalf("task %s lost its standing native result %s: slot %+v, attempt %+v", task, receipt.ID, slot, attempt)
-	}
-}
-
-func requireAttestationGateHeld(t *testing.T, view dispatch.WorkflowSnapshot) {
-	t.Helper()
-	if review := typedPlanSlot(t, view, "review"); review.Ready || review.LaunchReady || review.Attempt != "" {
-		t.Fatalf("review started before the corrected tester passed: %+v", review)
-	}
-}
-
-func requireAttestationReturn(t *testing.T, view dispatch.WorkflowSnapshot, provider *pgx.Conn, a, b, failure report.Receipt, serial int64) string {
-	t.Helper()
-	repair := typedPlanSlot(t, view, "a").Attempt
-	if repair == "" || repair == a.Run || typedPlanSlot(t, view, "b").Attempt != b.Run {
-		t.Fatalf("the tester's failure did not return only A: A %s (was %s), B %s (was %s)",
-			repair, a.Run, typedPlanSlot(t, view, "b").Attempt, b.Run)
-	}
-	requireAttestationResult(t, view, "b", b)
-	if successor := attestationAttempt(t, view, repair); successor.Previous != a.Run || !slices.Contains(successor.Findings, failure.ID) {
-		t.Fatalf("A's repair lacks its previous attempt or tester's finding %s: %+v", failure.ID, successor)
-	}
-	if checked := attestationAttempt(t, view, failure.Run); checked.Report == nil ||
-		checked.Report.ID != failure.ID || checked.Decision != "fail" || checked.CheckSerial != serial {
-		t.Fatalf("the first tester did not retain the failed report and check serial %d: %+v", serial, checked)
-	}
-	var rounds int
-	var named, members []string
-	err := provider.QueryRow(t.Context(), `select
-		(select count(*) from workflow_task_failure_rounds where issue_key = $1),
-		failed::text[], members::text[] from workflow_task_failure_rounds
-		where issue_key = $1 and finished_at is not null and $2::uuid = any(reports)`,
-		view.Issue, failure.ID).Scan(&rounds, &named, &members)
-	if err != nil || rounds != 1 || !slices.Equal(named, []string{a.Run}) || !slices.Contains(members, failure.Run) {
-		t.Fatalf("the recorded failure round does not name only A and the first tester: rounds %d, failed %v, members %v (%v)",
-			rounds, named, members, err)
-	}
-	requireAttestationGateHeld(t, view)
-	return repair
-}
-
-func mergeAttestationInput(r *tasksRig, target, input string) string {
+func (r *tasksRig) assertAttestationReturn() {
 	r.t.Helper()
-	var merge struct {
-		SHA string `json:"sha"`
+	tasks := r.taskRows()
+	if tasks["a"].state != record.TaskRunning || tasks["b"].state != record.TaskPassed || tasks["c"].state != record.TaskRunning || tasks["c"].wait != record.StepWaitAttestation {
+		r.t.Fatalf("the failure did not return only A and suspend C while retaining B: %v", tasks)
 	}
-	r.hub("join", http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": target, "head": input}, http.StatusCreated, &merge)
-	if head := r.repo.Head(r.t, target); merge.SHA == "" || merge.SHA != head {
-		r.t.Fatalf("the joined branch %s has head %s, merge returned %s", target, head, merge.SHA)
+	var pass, place int
+	if err := r.st.Pool().QueryRow(context.Background(), `select pass, position from plan_tasks where issue = $1 and task = 'a'`, r.key).Scan(&pass, &place); err != nil {
+		r.t.Fatal(err)
 	}
-	return merge.SHA
-}
-
-func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
-	t.Helper()
-	nats := workflowNATS(t)
-	proof := newLiveProofOn(t, nats)
-	r := newTasksPodRig(t, &proof, false)
-	r.repo.Identify(attestationRepositoryID)
-
-	repository := "/repos/" + liveRepo
-	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
-	routes := http.NewServeMux()
-	app.registerRoutes(routes, repository)
-	routes.HandleFunc("GET "+repository+"/contents/"+repositoryRolePath(claim.RolePlanner), func(w http.ResponseWriter, _ *http.Request) {
-		app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-	})
-	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if r.repo.Handler(w, req) {
-			return
-		}
-		if ref, commit := strings.CutPrefix(req.URL.Path, repository+"/commits/"); req.Method == http.MethodGet && commit {
-			out, err := r.git.Try(r.repo.Dir(), "git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
-			if err != nil {
-				http.NotFound(w, req)
-				return
-			}
-			sha := strings.TrimSpace(out)
-			if strings.Contains(req.Header.Get("Accept"), "vnd.github.sha") {
-				_, _ = fmt.Fprint(w, sha)
-				return
-			}
-			app.write(w, http.StatusOK, map[string]string{"sha": sha})
-			return
-		}
-		routes.ServeHTTP(w, req)
-	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
-	r.cfg.DispatchTokenBroker = true
-	r.cfg.DispatchTokenFile = ""
-	client := typedPlanDispatchClient(t, r.cfg)
-	r.boot()
-	r.registerArchitects()
-	return r, client
-}
-
-func attestationPull(r *tasksRig, branch, head, base string) (*pgx.Conn, int) {
-	t := r.t
-	t.Helper()
-	var pull struct {
-		Number int    `json:"number"`
-		ID     int64  `json:"id"`
-		URL    string `json:"html_url"`
-	}
-	title := r.key + " joined inputs"
-	r.hub("join", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"head": branch, "base": "main", "title": title}, http.StatusCreated, &pull)
-	if pull.Number == 0 || pull.ID <= 0 || pull.URL == "" {
-		t.Fatalf("the joined pull has no provider identity: %+v", pull)
-	}
-	db, err := pgx.Connect(t.Context(), r.dispatch.database)
-	if err != nil {
-		t.Fatalf("connect to the scratch provider mirror: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close(testwait.Context(t)) })
-	// The scratch Dispatch has no installed GitHub delivery consumer. Record
-	// the fixture's provider observation, then bind the pull through the plan.
-	_, err = db.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
-		values ($1, $2, $3) on conflict (project, repo) do update set repository_id = excluded.repository_id`,
-		r.cfg.Project, liveRepo, attestationRepositoryID)
-	if err != nil {
-		t.Fatalf("record the provider's repository identity: %v", err)
-	}
-	_, err = db.Exec(t.Context(), `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
-		 attribution_source, attribution_complete, event_at, checked_at,
-		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
-		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(), $1, $3, now(), $9, $10)`,
-		liveRepo, pull.Number, head, branch, base, r.key, title, pull.URL, attestationRepositoryID, pull.ID)
-	if err != nil {
-		t.Fatalf("record the joined pull's exact provider head: %v", err)
-	}
-	return db, pull.Number
-}
-
-func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after string) {
-	t := r.t
-	t.Helper()
-	_, err := db.Exec(t.Context(), `insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, $2, $3, now())`, liveRepo, number, before)
-	if err != nil {
-		t.Fatalf("retain the provider's former joined head: %v", err)
-	}
-	tag, err := db.Exec(t.Context(), `update pull_request_heads
-		set head_sha = $4, event_at = now(), checked_at = now(),
-			verified_repository_head_sha = $4, verified_repository_event_at = now()
-		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $5`,
-		liveRepo, number, r.key, after, before)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("record the provider's move of pull #%d from %s to %s: %d rows (%v)", number, before, after, tag.RowsAffected(), err)
-	}
-}
-
-func recordAttestationCheck(r *tasksRig, head, verdict string) {
-	r.t.Helper()
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
-		"check": attestationCheck, "verdict": verdict, "commit": head,
-		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
-		"negative_control": "Replace input A with its broken implementation while keeping input B.",
-	}, http.StatusCreated, nil)
-}
-
-func awaitAttestationCheck(r *tasksRig, client *dispatch.HTTPClient, head, state, reason string) dispatch.WorkflowCheckSet {
-	r.t.Helper()
-	var observed dispatch.WorkflowCheckSet
-	testwait.WithinPolling(r.t, stepRecordsWait, testwait.Poll, fmt.Sprintf("check %s at %s to report %s", attestationCheck, head, state), func() bool {
-		view := readTypedPlan(r.t, client, r.key)
-		for _, set := range view.Checks {
-			if set.Repository != liveRepo || set.Head != head || !set.Current || set.Serial == 0 {
-				continue
-			}
-			for _, check := range set.Checks {
-				if check.ID == attestationCheck && check.State == state && (reason == "" || check.Reason == reason) && check.Cursor > 0 {
-					observed = set
-					return true
-				}
-			}
-		}
-		return false
-	})
-	return observed
-}
-
-func plantOldAttestationHead(r *tasksRig, db *pgx.Conn, a attestationTask, corrected, old string) {
-	r.t.Helper()
-	// Keep the live pull, inputs, worker and binding. Change only the tested
-	// revision to one that already has a genuine passing check.
-	tag, err := db.Exec(r.t.Context(), `update workflow_run_launches
-		set placement = jsonb_set(placement, '{revision}', to_jsonb($6::text))
-		where issue_key = $1 and run_id = $2::uuid and launch = $3 and binding_id = $4::uuid
-			and placement->>'revision' = $5 and not retired`,
-		r.key, a.start.Run, a.start.Launch, a.start.BindingID, corrected, old)
-	if err != nil || tag.RowsAffected() != 1 {
-		r.t.Fatalf("plant the old tested head in the fresh tester's exact binding: %d rows (%v)", tag.RowsAffected(), err)
+	if pass != 1 || place != 1 {
+		r.t.Fatalf("A returned more than once or to the wrong implementation step: pass %d, place %d", pass, place)
 	}
 }
 
@@ -668,5 +362,155 @@ func (r *tasksRig) restartAttestation() {
 	r.boot()
 	for _, c := range r.claims {
 		c.reconnect()
+	}
+}
+
+func (r *tasksRig) countOldTesterPass(c *stepClaimant, req api.HandoffCompleteRequest, fixed, corrected string) {
+	r.t.Helper()
+	r.githubMu.Lock()
+	r.attestationCompareControl = "/repos/" + liveRepo + "/compare/" + fixed + "..." + req.Commit
+	r.githubMu.Unlock()
+	defer func() {
+		r.githubMu.Lock()
+		r.attestationCompareControl = ""
+		r.githubMu.Unlock()
+	}()
+	if r.ancestor(fixed, req.Commit) || !r.ancestor(fixed, corrected) {
+		r.t.Fatal("the old-pass control has no stale tester head to count")
+	}
+	if status, body := r.complete(c, req); status != http.StatusOK {
+		r.t.Fatalf("the old-pass control failed before the report/decision boundary: %d %s", status, body)
+	}
+}
+
+func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItChooses(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.seedLegacyTasksPlan(tasksPlan{order: []string{"a", "b", "c", "d", "e"},
+		needs: map[string][]string{"c": {"a", "b"}, "d": {"a"}, "e": {"c", "d"}},
+		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester", "d": "implementer reviewer", "e": "tester"}})
+	r.openGate(phase.Implementing)
+	starts := r.takeStarts("a", "b")
+	a, _ := taskStepOf(starts["a"].prompt)
+	b, _ := taskStepOf(starts["b"].prompt)
+	r.workStep(starts["a"].agent, a)
+	dependent, work := r.nextStep("D's early implementation")
+	if work.task != "d" || work.phase != string(phase.Implementing) {
+		t.Fatalf("the early dependent did not start its own work: %+v", work)
+	}
+	session := dependent.session
+	unchanged := r.dependentStepSnapshot("d")
+	r.workStep(starts["b"].agent, b)
+	tester, test := r.nextStep("C's first test")
+	r.prepareLegacyTask(tester, test, r.lasts["a"], r.lasts["b"])
+	old := r.repo.Head(t, test.branch)
+	failed := api.HandoffCompleteRequest{Summary: "A failed. B passed.", Commit: old, Verdict: "fail", FailedTasks: []string{"a"}}
+	failed.Report = r.report(tester.session, "test")
+	if status, body := r.complete(tester, failed); status != http.StatusOK {
+		t.Fatalf("C's failure = %d %s", status, body)
+	}
+	tester.endTurn()
+	r.awaitInputHead(dependent, "failed", old)
+	r.assertDependentUnchanged("d", dependent, session, unchanged)
+	if err := os.WriteFile(filepath.Join(r.local(r.key, work.dir), "d-during-repair.txt"), []byte("D continues its own work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.inPod(work.dir, "add", "--all")
+	r.inPod(work.dir, "commit", "--quiet", "-m", "D continues while A is repaired")
+	r.inPod(work.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+work.branch)
+	continued := r.repo.Head(t, work.branch)
+	fixer, fix := r.nextStep("A's returned implementation")
+	if fix.task != "a" || fixer.token != starts["a"].agent.token || fixer.session != starts["a"].agent.session {
+		t.Fatal("A's fix did not retain its implementation session")
+	}
+	r.workStep(fixer, fix)
+	rereader, reread := r.nextStep("C's corrected test")
+	if reread.task != "c" || rereader.token != tester.token || rereader.session != tester.session {
+		t.Fatal("C's corrected test did not retain its tester session")
+	}
+	r.prepareLegacyTask(rereader, reread, r.lasts["a"], r.lasts["b"])
+	corrected := r.repo.Head(t, reread.branch)
+	r.workStep(rereader, reread)
+	r.awaitInputHead(dependent, "passed", corrected)
+	r.assertDependentUnchanged("d", dependent, session, unchanged)
+	if r.took("e", phase.Testing) != 0 || r.taskStates()["d"] == record.TaskDone {
+		t.Fatal("D or its sink finished before D chose the attested input head")
+	}
+	r.inPod(work.dir, "fetch", "--quiet", "origin")
+	r.inPod(work.dir, "merge", "--quiet", "--no-edit", corrected)
+	r.inPod(work.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+work.branch)
+	r.workStep(dependent, work)
+	if !r.ancestor(continued, r.lasts["d"]) || !r.ancestor(corrected, r.lasts["d"]) {
+		t.Fatal("D's voluntary merge discarded its own work or omitted the attested head")
+	}
+	for !r.done {
+		c, step := r.nextStep("the early dependent's remaining steps")
+		if step.task == "e" && step.phase == string(phase.Testing) {
+			r.prepareLegacyTask(c, step, corrected, r.lasts["d"])
+		}
+		r.workStep(c, step)
+	}
+	if !r.done || r.took("d", phase.Implementing) != 1 {
+		t.Fatal("the fully attested early-dependent walk did not finish without an automatic restart")
+	}
+	for _, verdict := range []string{"failed", "passed"} {
+		seen := map[string]bool{}
+		for _, message := range r.inputHeadMessages(dependent, verdict) {
+			if seen[message.Message] {
+				t.Fatalf("D received the same %s-head notification twice: %s", verdict, message.Message)
+			}
+			seen[message.Message] = true
+		}
+	}
+	r.inOnePod()
+}
+
+type dependentStepSnapshot struct {
+	pass, position, attempt int
+	starts                  int64
+	run                     string
+}
+
+func (r *tasksRig) dependentStepSnapshot(task string) dependentStepSnapshot {
+	r.t.Helper()
+	var snapshot dependentStepSnapshot
+	if err := r.st.Pool().QueryRow(context.Background(), `select pass, position, join_attempt from plan_tasks
+		where issue = $1 and generation = 1 and task = $2`, r.key, task).Scan(&snapshot.pass, &snapshot.position, &snapshot.attempt); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.Pool().QueryRow(context.Background(), `select starts, run from step_starts
+		where issue = $1 and task = $2 and kind = 'step' and place = 1`, r.key, task).Scan(&snapshot.starts, &snapshot.run); err != nil {
+		r.t.Fatal(err)
+	}
+	return snapshot
+}
+
+func (r *tasksRig) assertDependentUnchanged(task string, c *stepClaimant, session string, before dependentStepSnapshot) {
+	r.t.Helper()
+	if after := r.dependentStepSnapshot(task); after != before || r.d.claim(c.token).Session != session ||
+		r.taskStates()[task] != record.TaskRunning {
+		r.t.Fatalf("input news restarted or completed %s: before %+v, after %+v, session %s", task, before, after, r.d.claim(c.token).Session)
+	}
+}
+
+func (r *tasksRig) inputHeadMessages(c *stepClaimant, verdict string) []listenerPublish {
+	r.t.Helper()
+	var messages []listenerPublish
+	for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(c.token)) {
+		if strings.Contains(message.Message, "Task a of "+r.key+" "+verdict+" attestation") {
+			messages = append(messages, message)
+		}
+	}
+	return messages
+}
+
+func (r *tasksRig) awaitInputHead(c *stepClaimant, verdict, head string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "D's "+verdict+" input-head message", func() bool {
+		return len(r.inputHeadMessages(c, verdict)) > 0
+	})
+	messages := r.inputHeadMessages(c, verdict)
+	if len(messages) != 1 || !strings.Contains(messages[0].Message, head) || messages[0].DedupeKey == "" {
+		r.t.Fatalf("D's durable %s notification lost its exact head or retry key: %+v", verdict, messages)
 	}
 }

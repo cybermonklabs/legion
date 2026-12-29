@@ -95,7 +95,6 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 		}
 	}
 
-	restorePositionalStorage(t, store)
 	wayBack := wayBackOf(t, phaseEntryAwaitingVersion, "the release whose resume keeps the wait it answers")
 	for run := 1; run <= 2; run++ {
 		if _, err := store.Pool().Exec(ctx, wayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -134,8 +133,8 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 	if err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	if applied != 2 {
-		t.Fatalf("the roll-forward applied %d migrations, want the entry and retained task history migrations", applied)
+	if applied != 1 {
+		t.Fatalf("the roll-forward applied %d migrations, want this one run a second time", applied)
 	}
 	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
 		if row := phaseRowOf(t, store, issue, claim.RoleArchitect); row.EntryAwaiting == nil || *row.EntryAwaiting != (record.Awaiting{}) {

@@ -14,7 +14,6 @@ export {
   readBuiltStyles,
   sourceTokenNames,
 } from "./classes-in-build-css";
-export { colorRoles, rolesReadIn } from "./color-roles";
 export {
   contrastPairKey,
   contrastRatio,

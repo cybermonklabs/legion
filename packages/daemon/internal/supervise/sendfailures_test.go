@@ -450,22 +450,19 @@ func TestBusyAnswersAreNotCountedTowardTheTasksAnsweredFailureNotice(t *testing.
 	h.conn.FailPrompt(busyRefusal())
 
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
-	for n := range 4 {
-		h.wantState(StateWorking)
+	for range 3 {
 		h.observe(runtime.Alive)
-		h.wantPrompts(n + 1)
-		if n < 3 {
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		}
 	}
-	wantAnsweredFailures(t, h, 0, false)
+	if sent := len(h.prompts()); sent != 4 {
+		t.Fatalf("the agent was sent the task %d times, want four busy answers before the refusals", sent)
+	}
 	if got := answers.notices(); len(got) != 0 {
 		t.Fatalf("told %d times after four busy answers, want none: %q", len(got), got)
 	}
 	h.wantBudgets(Budgets{})
 
 	h.conn.FailPrompt(promptRefusal(agentRefusal))
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.observe(runtime.Alive)
 	h.observe(runtime.Alive)
 	if got := answers.notices(); len(got) != 0 {
 		t.Fatalf("told %d times after four busy answers and two refusals, want none: %q", len(got), got)

@@ -19,8 +19,8 @@ test("Ctrl+Enter and Cmd+Enter on a switch reach the page around it, past Base U
     />
   );
   const control = screen.getByRole("switch", { name: "Live" });
-  fireEvent.keyDown(control, { key: "Enter", ctrlKey: true });
-  fireEvent.keyDown(control, { key: "Enter", metaKey: true });
+  expect(fireEvent.keyDown(control, { key: "Enter", ctrlKey: true })).toBe(true);
+  expect(fireEvent.keyDown(control, { key: "Enter", metaKey: true })).toBe(true);
   fireEvent.keyDown(control, { key: "Enter" });
   expect(keys).toEqual([
     ["Enter", true],

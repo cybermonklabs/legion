@@ -202,7 +202,7 @@ func loadBazelWorkflow(t *testing.T, srcdir, dir string, overlay map[string][]by
 	return pkg
 }
 
-func waitDueControl(t *testing.T, path string, source []byte) []byte {
+func pushControl(t *testing.T, path string, source []byte) []byte {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, source, 0)
@@ -212,7 +212,7 @@ func waitDueControl(t *testing.T, path string, source []byte) []byte {
 	pos := -1
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "waitDue" || fn.Recv == nil || fn.Body == nil {
+		if !ok || fn.Name.Name != "push" || fn.Recv == nil || fn.Body == nil {
 			continue
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
@@ -228,7 +228,7 @@ func waitDueControl(t *testing.T, path string, source []byte) []byte {
 		})
 	}
 	if pos < 0 {
-		t.Fatal("UNKNOWN: no empty Result literal in the actual waitDue handler")
+		t.Fatal("UNKNOWN: no empty Result literal in the actual push handler")
 	}
 	planted := make([]byte, 0, len(source)+len("Unspent: true"))
 	planted = append(planted, source[:pos]...)
@@ -251,15 +251,15 @@ func TestEveryHandlerThatLeavesAFactUnspentRetriesIt(t *testing.T) {
 		t.Fatalf("%d of %d functions that set Unspent break their facts' policy:\n%s", len(faults), producers, strings.Join(faults, "\n"))
 	}
 	t.Logf("functions that set Unspent, each checked against its facts' policy: %d", producers)
-	path := filepath.Join(dir, "wait.go")
+	path := filepath.Join(dir, "pullrequest.go")
 	source, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	planted := waitDueControl(t, path, source)
+	planted := pushControl(t, path, source)
 	faults, _ = unspentPolicyFaults(t, loadWorkflow(t, dir, map[string][]byte{path: planted}), owners)
-	if len(faults) != 1 || !strings.Contains(faults[0], "waitDue (") || !strings.Contains(faults[0], "intake.WaitDue, whose policy is final") {
-		t.Fatalf("the planted actual waitDue handler gave %v, want one fault naming intake.WaitDue", faults)
+	if len(faults) != 1 || !strings.Contains(faults[0], "push (") || !strings.Contains(faults[0], "intake.Push, whose policy is final") {
+		t.Fatalf("the planted actual push handler gave %v, want one fault naming intake.Push", faults)
 	}
 }
 
@@ -270,17 +270,17 @@ func TestUnspentPolicyWalkResolvesAliasedFactTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := workflowSourceDir(t)
-	path := filepath.Join(dir, "wait.go")
+	path := filepath.Join(dir, "pullrequest.go")
 	source, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	source = append(source, []byte(`
-type unspentTestAlias = intake.WaitDue
+type unspentTestAlias = intake.Push
 func (e *Engine) unspentTestAliasProbe(f unspentTestAlias) intake.Result { return intake.Result{Unspent: true} }
 `)...)
 	faults, _ := unspentPolicyFaults(t, loadWorkflow(t, dir, map[string][]byte{path: source}), owners)
-	if len(faults) != 1 || !strings.Contains(faults[0], "unspentTestAliasProbe (") || !strings.Contains(faults[0], "intake.WaitDue, whose policy is final") {
-		t.Fatalf("alias probe faults = %v; want one fault for the probe naming final intake.WaitDue", faults)
+	if len(faults) != 1 || !strings.Contains(faults[0], "intake.Push, whose policy is final") {
+		t.Fatalf("alias probe faults = %v; want the final intake.Push policy", faults)
 	}
 }

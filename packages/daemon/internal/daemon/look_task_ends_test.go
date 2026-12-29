@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -402,6 +400,27 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		assertOldTaskGone(t, "the ready after fresh_session", machine, lookEndsOldTask, conn2.Prompts())
 	})
 
+	t.Run("the live checker after a look ended by its bound", func(t *testing.T) {
+		t.Parallel()
+		r := newLookEndsRig(t, base)
+		opened := base.Add(-time.Hour)
+		token, machine, conn, _ := r.seedChildCheck(opened)
+		r.deliverUnconfirmedLook(machine, token, opened)
+		before := len(conn.Prompts())
+		kept := machine.Claim()
+
+		r.clock.set(opened.Add(workflow.CheckLookBound))
+		r.apply("look-bound", intake.CheckLookEnded{
+			Issue: lookEndsChild, Look: 1, OpenedAt: opened, Cause: "look bound",
+		})
+		r.drain()
+		if got := machine.Claim(); got.State != supervise.StateReady || got.Generation != kept.Generation || got.Session != kept.Session || got.SessionFile != kept.SessionFile {
+			t.Fatalf("tester after the look's bound = %s at generation %d in session %q (%q), want it still %s at generation %d in its saved session %q (%q)",
+				got.State, got.Generation, got.Session, got.SessionFile, supervise.StateReady, kept.Generation, kept.Session, kept.SessionFile)
+		}
+		assertOldTaskGone(t, "the live checker after a look ended by its bound", machine, lookEndsOldTask, conn.Prompts()[before:])
+	})
+
 	t.Run("a failed claim and the next look's retry", func(t *testing.T) {
 		t.Parallel()
 		r := newLookEndsRig(t, base)
@@ -477,6 +496,43 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			t.Fatalf("the check after the root's re-admission = %+v, want it open: the re-admission keeps it and ends only the look's task", got)
 		}
 		assertOldTaskGone(t, "a root's re-admission", machine, lookEndsOldTask, conn.Prompts()[before:])
+	})
+
+	t.Run("a child's request for new work", func(t *testing.T) {
+		t.Parallel()
+		r := newLookEndsRig(t, base)
+		opened := base.Add(-time.Hour)
+		token, machine, conn, check := r.seedChildCheck(opened)
+		r.recordMerge(lookEndsChild, check)
+		r.deliverUnconfirmedLook(machine, token, opened)
+		before := len(conn.Prompts())
+
+		r.apply("child-request", intake.DispatchIssue{
+			Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V",
+		})
+		r.drain()
+		r.checkClosedNotRun(lookEndsChild)
+		assertOldTaskGone(t, "a child's request for new work", machine, lookEndsOldTask, conn.Prompts()[before:])
+	})
+
+	t.Run("a root's request for new work", func(t *testing.T) {
+		t.Parallel()
+		r := newLookEndsRig(t, base)
+		opened := base.Add(-time.Hour)
+		rootCheck := r.seedRootCheck(opened, 42)
+		r.recordMerge(lookEndsRoot, rootCheck)
+		token, machine, conn := r.readyTester(lookEndsRoot, lookEndsRoot, "ses-root-tester")
+		r.deliverUnconfirmedLook(machine, token, opened)
+		before := len(conn.Prompts())
+
+		r.apply("root-request", intake.DispatchIssue{
+			Key: lookEndsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "todo", Title: "root", Rank: "A", HandedOver: true,
+		})
+		r.drain()
+		r.checkClosedNotRun(lookEndsRoot)
+		assertOldTaskGone(t, "a root's request for new work", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
 	t.Run("a check closed by its bound while the issue runs again", func(t *testing.T) {
@@ -564,22 +620,11 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			t.Fatalf("seed merging child PR: %v", err)
 		}
 
-		// The later merge reaches the daemon through its current delivery boundary: the merge recorded on
-		// the pull request and taken by the engine (workflowcore's taken-merge effect, a merge taken as it
-		// lands), which moves the child to done at generation 2 and opens the check of merge-44.
-		if tag, err := r.pool.Exec(r.ctx, `update pull_requests set state = 'merged', merge_sha = $3, merged_at = $4
-			where repo = $1 and number = $2 and issue = $5`, "acme/widgets", 44, "merge-44", r.clock.now(), lookEndsChild); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("record the later merge of acme/widgets#44: %s (%v)", tag, err)
-		}
-		if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the later merge", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := r.records.Issue(ctx, tx, lookEndsChild)
-			if err != nil || stored == nil {
-				return fmt.Errorf("read %s to take its later merge: %v", lookEndsChild, err)
-			}
-			return r.engine.TakeMerge(ctx, tx, *stored, "default", "acme/widgets", 44, false)
-		}); err != nil {
-			t.Fatalf("take the later merge of acme/widgets#44: %v", err)
-		}
+		r.apply("later-merge", intake.PullRequestMerged{
+			Repo: "acme/widgets", Number: 44, MergeSHA: "merge-44",
+		})
+		r.apply("read-after-the-merge", intake.CloseChecksRead{Issue: lookEndsChild, Generation: 2, ReadAt: r.clock.now().Add(time.Second),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: lookEndsChild}}})
 		r.drain()
 		assertOldTaskGone(t, "a check replaced by a later merge", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
@@ -645,45 +690,4 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 				id, reached, p)
 		}
 	})
-}
-
-func TestALastLookWhoseTesterIsInATurnStaysOpenPastTwoHours(t *testing.T) {
-	t.Parallel()
-	base := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	r := newLookEndsRig(t, base)
-	recordOutboxWrites(t, r.pool)
-	opened := base.Add(-48 * time.Hour)
-	token, machine, _, check := r.seedChildCheck(opened)
-	check.LookOpen = false
-	putProductionCheck(t, r.pool, r.records, check)
-
-	r.apply("bound", intake.CheckBound{Issue: lookEndsChild, OpenedAt: opened})
-	r.drain()
-	if p := machine.Claim().Pending; p == nil || p.CheckLook.Look != 2 || !p.CheckLook.OpenedAt.Equal(opened) {
-		t.Fatalf("the tester holds %+v after the bound, want the last look 2's task: the case's own premise", p)
-	}
-	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start the tester's turn: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim().State; got != supervise.StateWorking {
-		t.Fatalf("the tester is %s, want it in its turn: the case's own premise", got)
-	}
-
-	r.clock.set(base.Add(workflow.CheckLookBound + time.Minute))
-	r.drain()
-	if got := readProductionCheck(t, r.pool, r.records, lookEndsChild); !got.Open() || !got.LookOpen || got.Looks != 2 || !got.Last {
-		t.Errorf("the check two hours into its last look = %+v, want it open with last look 2 still open: the tester's turn finishes", got)
-	}
-	if got := machine.Claim().State; got != supervise.StateWorking {
-		t.Errorf("the tester two hours into its turn is %s, want it still working", got)
-	}
-	var closes int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'issue_close' and payload->>'role' = $2`, lookEndsChild, string(claim.RoleTester)).Scan(&closes); err != nil {
-		t.Fatalf("read the issue_close rows written: %v", err)
-	}
-	if closes != 0 {
-		t.Errorf("issue_close rows written for the tester = %d, want none while its last look's turn runs", closes)
-	}
 }

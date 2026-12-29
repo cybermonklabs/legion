@@ -573,9 +573,7 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 				r.must(supervise.StreamTurnEnd{Claim: r.token})
 				r.must(supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true})
 				c = r.stored()
-				// The fixture writes the claim as the next role's queued claim. A new role's first start is a new task,
-				// which lifts the operator's stop (R36), so the claim carries no stop mark.
-				c.Role, c.State, c.StoppedStartRow = claim.RoleImplementer, supervise.StateQueued, 0
+				c.Role, c.State = claim.RoleImplementer, supervise.StateQueued
 				if _, err := r.st.PutClaim(r.ctx, c); err != nil {
 					t.Fatal(err)
 				}

@@ -27,7 +27,6 @@ pane_user=''
 stub=''
 instructions=''
 tmux_bin=''
-pane_rig_sockets=''
 tmux_tmpdir=''
 outer_tmpdir=''
 nats_url=''
@@ -108,9 +107,8 @@ pane_rig_setup() {
   daemon_home=$work/home
   errands_home=$work/errands
   xdg_config_home=$work/xdg/config
-  pane_rig_sockets=$(mktemp -d /tmp/pane-rig.XXXXXX) || fail "no directory under /tmp for the tmux servers' sockets"
-  tmux_tmpdir=$pane_rig_sockets/daemon
-  outer_tmpdir=$pane_rig_sockets/outer
+  tmux_tmpdir=$work/tmux
+  outer_tmpdir=$work/tmux-outer
   instructions=$work/stub/instructions.json
   stub=$work/stub/omp
   pane_rig_hostile_control=$work/stub/hostile-act
@@ -158,7 +156,6 @@ pane_rig_teardown() {
   fi
   [ -z "$daemon_socket" ] || TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" kill-server >/dev/null 2>&1 || true
   [ -z "$outer_socket" ] || TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" kill-server >/dev/null 2>&1 || true
-  [ -z "$pane_rig_sockets" ] || rm -rf -- "$pane_rig_sockets"
   stop_pid "${daemon_keeper_pid:-}"
   stop_pid "${natsd_pid:-}"
   if [ -n "$database" ]; then

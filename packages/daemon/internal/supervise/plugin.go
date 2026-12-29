@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -30,7 +29,8 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if m.claim.State == StateWorking && !controller {
-		return m.holdStaleRelaunch(ctx, trigger)
+		m.holdStaleRelaunch(trigger)
+		return nil
 	}
 	if !controller && m.refreshCredit == nil {
 		c := m.admitRefresh()
@@ -44,44 +44,16 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
-type heldPluginRefresh struct {
-	trigger  string
-	since    time.Time
-	recorded bool
-}
-
-func (m *Machine) holdStaleRelaunch(ctx context.Context, trigger string) error {
+func (m *Machine) holdStaleRelaunch(trigger string) {
 	if m.staleRelaunch == nil {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
 			"daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
-		m.staleRelaunch = &heldPluginRefresh{since: m.deps.Clock.Now().UTC()}
 	}
-	held := m.staleRelaunch
-	held.trigger = trigger
-	if held.recorded || m.deps.RefreshHeld == nil {
-		return nil
-	}
-	writing, cancel := m.bounded(ctx)
-	defer cancel()
-	if err := m.deps.RefreshHeld(writing, m.current(), m.deps.PluginContract, held.since); err != nil {
-		return err
-	}
-	held.recorded = true
-	return nil
+	m.staleRelaunch = &trigger
 }
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
-	if task, err := m.taskProcessHeld(ctx); task || err != nil {
-		if err != nil {
-			return err
-		}
-		if err := m.endTaskProcessForRecovery(ctx, endStalePlugin); err != nil {
-			return err
-		}
-		m.claim.PluginRelaunchFor = m.deps.PluginContract
-		return m.queueEndedTaskProcess(ctx)
-	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return err
 	}

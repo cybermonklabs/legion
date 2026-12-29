@@ -1,6 +1,12 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+)
 
 func TestAWorkspaceDeclinesRecipientSurvivesMigrationAndRollsBack(t *testing.T) {
 	t.Parallel()
@@ -13,7 +19,9 @@ func TestAWorkspaceDeclinesRecipientSurvivesMigrationAndRollsBack(t *testing.T) 
 		values ('legion', 'LEGION-208', now(), now(), 'implementer', 'unpushed_work', 'kept-head', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, version)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	assertDecline := func(want string) {
 		t.Helper()
 		var recipient, head string
@@ -26,17 +34,30 @@ func TestAWorkspaceDeclinesRecipientSurvivesMigrationAndRollsBack(t *testing.T) 
 		}
 	}
 	assertDecline("")
-	const keyed = "legion-legion-legion-208-implementer-2"
-	if _, err := st.Pool().Exec(ctx, `update idle_release_declines set claim = $1 where issue = 'LEGION-208'`, keyed); err != nil {
-		t.Fatal(err)
+	now := time.Now().UTC()
+	decline := IdleReleaseDecline{At: now, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork,
+		Head: "kept-head", Commits: 1, Claim: podToken,
+		Message: &IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`)}}
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, decline); err != nil || told {
+		t.Fatalf("the role's own claim was told again after the upgrade = %t, %v; want no repeat", told, err)
 	}
-	assertDecline(keyed)
+	assertDecline("")
+	const keyed = claim.Token("legion-legion-legion-208-implementer-2")
+	decline.Claim = keyed
+	decline.Message.Payload = []byte(`{"role":"legion-legion-legion-208-implementer-2","body":"push your work"}`)
+	decline.At = now.Add(time.Minute)
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, decline); err != nil || !told {
+		t.Fatalf("the keyed claim was told of the same work = %t, %v; want its own notice", told, err)
+	}
+	assertDecline(string(keyed))
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, "the workspace decline recipient")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `select claim from idle_release_declines`); err == nil {
 		t.Fatal("the decline's recipient column still exists after rollback")
 	}
-	migrateThrough(t, st, version)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	assertDecline("")
 }

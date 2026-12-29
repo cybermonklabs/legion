@@ -1,9 +1,5 @@
 import { type Harness, startHarness } from "../harness-start";
-import {
-  databaseUrlRefusal,
-  holdConnectionsToTheUrl,
-  otherRunRefusal,
-} from "../local-instance-support";
+import { databaseUrlRefusal } from "../local-instance-support";
 
 const stop = new AbortController();
 const stopped = Promise.withResolvers<void>();
@@ -17,10 +13,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 let harness: Harness | undefined;
 let exitCode = 0;
 try {
-  const refusal =
-    otherRunRefusal(process.env) ?? databaseUrlRefusal(process.env.DATABASE_URL ?? "");
+  const refusal = databaseUrlRefusal(process.env.DATABASE_URL ?? "");
   if (refusal !== undefined) throw new Error(refusal);
-  holdConnectionsToTheUrl(process.env);
   harness = await startHarness({
     logDir: process.env.PREVIEW_LOG_DIR || undefined,
     signal: stop.signal,

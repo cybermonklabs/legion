@@ -176,7 +176,7 @@ async function startSharedAppServer(
         } else {
           tradedSession = session
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
-          response = cipherTokenResponse(accessToken, 900, { credential_id: "pod-credential" })
+          response = cipherTokenResponse(accessToken, 900, "pod-credential")
         }
         const body = (await response.clone().json()) as { error_description?: string }
         exchangeResponses.set(session, {

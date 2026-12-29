@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
@@ -198,9 +197,13 @@ export function ShortcutHelp({
               ref={filterRef}
               value={filter}
             />
-            <Button onClick={onClose} variant="ghost">
+            <button
+              className={`min-h-11 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
+              onClick={onClose}
+              type="button"
+            >
               Close
-            </Button>
+            </button>
           </div>
           <div className="overflow-y-auto p-3" ref={list}>
             {shown.length === 0 && writing.length === 0 ? (

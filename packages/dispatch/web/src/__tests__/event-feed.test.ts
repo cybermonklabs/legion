@@ -2364,18 +2364,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     },
     { issue_key: null, notify: false, project: "CORE", seq: 0 }
   ),
-  "issue.eligibility_changed": event("issue.eligibility_changed", {
-    eligible: false,
-    key: "CORE-1",
-    unmet_blockers: ["CORE-2"],
-  }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",
     previous_holders: [],
   }),
-  "issue.stopped": event("issue.stopped", { by: "CORE-0", by_seq: 14, cause: "backlog" }),
   "issue.updated": event("issue.updated", issue()),
   "message.accepted": event("message.accepted", { target: "session:planner" }),
   "message.answered": event("message.answered", { id: "message-2" }),
@@ -2439,12 +2433,6 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     issue: "CORE-1",
     reason: "The run was against the wrong commit.",
   }),
-  "result.superseded": event("result.superseded", {
-    result_id: "result-2",
-    supersedes: "result-1",
-    check_block_id: "k1",
-    commit_sha: "1111111111111111111111111111111111111111",
-  }),
   "issue.pull_request_attribution_changed": event("issue.pull_request_attribution_changed", {
     repo: "acme/widgets",
     number: 42,
@@ -2462,15 +2450,6 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     since: "2026-10-25T00:00:00Z",
     comment_id: 123,
     comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
-  }),
-  "pull_request.finalized": event("pull_request.finalized", {
-    repository: "acme/widgets",
-    number: 42,
-    head: "1111111111111111111111111111111111111111",
-    merge: "2222222222222222222222222222222222222222",
-    state: "merged",
-    base: "main",
-    protected: true,
   }),
   "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(
@@ -2517,28 +2496,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     run: "run-1",
     receipt: "receipt-1",
   }),
-  "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
-  "workflow.task.github_readiness.changed": event("workflow.task.github_readiness.changed", {
-    repository: "example/widgets",
-    number: 7,
-    head: "2222222222222222222222222222222222222222",
-  }),
-  "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
-    wait_id: "first-wait",
-    answer_event_id: 24,
-    disposition: "received",
-  }),
-  "workflow.wait.declared": event("workflow.wait.declared", {
-    wait_id: "first-wait",
-    ask_id: "ask-1",
-    ask_revision: 7,
-  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
-  "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
-  "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
 test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_key !== null))(

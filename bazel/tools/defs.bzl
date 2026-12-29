@@ -38,10 +38,7 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner. go_legion_release uses the same module input variable. The wrapper sets
-GOPROXY=off and points GOMODCACHE at @legion_release_modules//:modcache, the modules that listing
-cmd/legion and cmd/legiond for each release platform reads (bazel/go/module_cache.bzl). These
-listings fetch and unzip nothing. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
+comes from the runner. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
 (bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
 (bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
 library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
@@ -113,12 +110,6 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
-    ),
-    "go_legion_release": struct(
-        path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@legion_release_modules//:modcache"},
-        data = ["//:go_work"],
-        env = {"LEGION_GO_RELEASE_CACHE": "1"},
     ),
     "go_module_graph": struct(
         path = ["//bazel/tools:go"],
@@ -298,7 +289,8 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
         )
 
 def tools_refusal(tools):
-    """Why a target may not name these tools together, or "" if all required tools are present."""
+    """Why a target may not name these tools together, or "" where it may: a tool whose struct
+    lists requires is named only beside each of those tools."""
     for name in tools:
         for needed in getattr(TOOLS.get(name, struct()), "requires", []):
             if needed not in tools:

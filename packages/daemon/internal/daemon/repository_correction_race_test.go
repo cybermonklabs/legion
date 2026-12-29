@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -82,8 +81,22 @@ func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(
 			ctx := context.Background()
 			w, client, _ := changingRig(t, &installations{})
 			seedHandOverRace(t, w)
-			client.outboxDispatch.events = createdAtTodoLog(handOverRaceChild, handOverRaceRoot, 1)
 			client.show(issue(handOverRaceChild, strangerRepo, "todo", true, "", 4))
+			handover, err := w.prepareHandover(ctx, intake.Handover{Issue: handOverRaceChild, Tree: handOverRaceRoot, Generation: 1,
+				ResolvedRepo: strangerRepo, Seq: 4})
+			if err != nil {
+				t.Fatalf("prepare the hand-over: %v", err)
+			}
+			if handover.RepositoryRead == nil {
+				t.Fatalf("the prepared hand-over = %+v, want it carrying GitHub's read of %s", handover, strangerRepo)
+			}
+
+			client.show(issue(handOverRaceChild, answeredRepo, "todo", true, "", 4))
+			w.requestFollowOf(handOverRaceChild)
+			followsSettled(t, w)
+			onRepository(t, w, handOverRaceChild, answeredNamed, "acme/widgets")
+			client.show(issue(handOverRaceChild, tc.now, "todo", true, "", 4))
+
 			handlers := w.handlers
 			if tc.lost {
 				engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, NoteUnread: w.noteUnread,
@@ -91,27 +104,7 @@ func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(
 				handlers = []intake.Handler{engine, admit.New(w.records, engine, 3, "LEGION", quietLogger())}
 			}
 			asked := w.followRequested.Load()
-			prepareThenFollow := func(ctx context.Context, fact intake.Handover) (intake.Handover, error) {
-				handover, err := w.prepareHandover(ctx, fact)
-				if err != nil {
-					t.Fatalf("prepare the hand-over: %v", err)
-				}
-				if handover.RepositoryRead == nil {
-					t.Fatalf("the prepared hand-over = %+v, want it carrying GitHub's read of %s", handover, strangerRepo)
-				}
-
-				client.show(issue(handOverRaceChild, answeredRepo, "todo", true, "", 4))
-				w.requestFollowOf(handOverRaceChild)
-				followsSettled(t, w)
-				onRepository(t, w, handOverRaceChild, answeredNamed, "acme/widgets")
-				client.show(issue(handOverRaceChild, tc.now, "todo", true, "", 4))
-				asked = w.followRequested.Load()
-				return handover, nil
-			}
-			handOvers := &outbox{pool: w.pool, records: w.records, dispatch: client, handlers: handlers, prepareHandover: prepareThenFollow, log: quietLogger()}
-			if err := handOvers.consumeHandover(ctx, record.OutboxRow{ID: 1, Issue: handOverRaceChild},
-				record.HandOverStatusWrite("todo", "in_progress", handOverRaceRoot, 1),
-				dispatch.Issue{Key: handOverRaceChild, ResolvedRepo: strangerRepo, LastSeq: 4}); err != nil {
+			if _, err := intake.ApplyFact(ctx, w.pool, "outbox", "handover:"+handOverRaceChild, handover, handlers...); err != nil {
 				t.Fatalf("apply the hand-over: %v", err)
 			}
 			got := recordedIssue(t, w, handOverRaceChild)

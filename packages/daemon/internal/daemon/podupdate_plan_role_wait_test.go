@@ -263,10 +263,12 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 	}
 }
 
-func TestAKeyedWaitingStartOpensItsRoundOnceItsRoleCanBeRead(t *testing.T) {
+func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
 	keyed := rig.startWaitsClaim(checkerRole, rig.tokens[claim.RoleImplementer], checkerWaits, true)
+	rig.clock.advance(time.Minute)
+	declineWriters[0].write(rig, rig.clock.Now())
 	rig.clock.advance(time.Minute)
 	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	read := rig.s.planRole
@@ -280,16 +282,17 @@ func TestAKeyedWaitingStartOpensItsRoundOnceItsRoleCanBeRead(t *testing.T) {
 	}
 
 	rig.s.planRole = read
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.sweepsSettled(2)
+	rig.noRoundOver("while a decline read after the start's wait began stands", claim.RoleImplementer)
 	row := rig.startRow(checkerRole)
 	if row.ID != keyed {
 		t.Fatalf("the start of the checker queued on the issue is row %d, want the keyed agent's start, row %d", row.ID, keyed)
 	}
-	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
+		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 		t.Fatalf("the try of the keyed agent's start answered %v, want a wait for the pod that tells nobody", err)
 	}
-	rig.wantPodWaitToldNothing("the round opened without a limit holding it")
+	rig.wantPodWaitToldOnce("two sweeps once the plan reads and a try of the start at its fence", checkerRole)
 }
 
 func (r *podUpdateRig) podWaitHeldReasons() []string {

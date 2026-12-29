@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,21 +14,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/fixtureenv"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func noAppOwners(appauth.AppRole) []string { return nil }
@@ -642,76 +638,6 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	}
 	if len(asked) != 3 {
 		t.Fatalf("asked for the repositories of %v, want each launch's issue once", asked)
-	}
-}
-
-func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	const (
-		issue = "S1-2"
-		repo  = "acme/widgets"
-		head  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		base  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-		later = "cccccccccccccccccccccccccccccccccccccccc"
-	)
-	s := specs{
-		stateDir: t.TempDir(), project: "s1", prompts: composer,
-		hostWorkspaces: true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error {
-			return nil
-		},
-	}
-	token, err := claim.NewToken("s1", issue, claim.RoleReviewer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker := supervise.Claim{Token: token, Project: "s1", Issue: issue, Tree: issue, Role: claim.RoleReviewer}
-	for _, tc := range []struct {
-		name, want string
-		confirmed  *string
-		comparison *report.ReviewComparison
-	}{
-		{name: "frozen observed commit", want: base, confirmed: new(base), comparison: &report.ReviewComparison{
-			Repository: repo, RepositoryID: 47, PullRequest: 17, Head: head, Base: base, MergeBase: later, State: "proved",
-		}},
-		{name: "frozen absence", confirmed: new(""), comparison: &report.ReviewComparison{
-			Repository: repo, PullRequest: 17, Head: head, State: "unavailable",
-		}},
-		{name: "exact snapshot observation before confirmation", want: later},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			launch := taskLaunchSpec{
-				Definition:          dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
-				Placement:           report.Placement{Repository: repo, Revision: head, PullRequest: 17},
-				ConfirmedReviewBase: tc.confirmed,
-				ReviewComparison:    tc.comparison,
-				Snapshot: dispatch.WorkflowSnapshot{Issue: issue,
-					PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 17, Head: head, Base: "main", BaseCommit: later}}},
-			}
-			got, err := s.SpawnSpec(withTaskLaunch(t.Context(), launch), worker)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.ReviewHead != head || got.ReviewBase != tc.want || got.Env[workspace.ReviewBaseEnv] != tc.want || got.ReviewBaseRef != "main" {
-				t.Fatalf("review range %s to %s (environment base %q; branch %q), want %s to %s and branch main",
-					got.ReviewBase, got.ReviewHead, got.Env[workspace.ReviewBaseEnv], got.ReviewBaseRef, tc.want, head)
-			}
-			env, found := got.Env["LEGION_REVIEW_COMPARISON"]
-			if tc.comparison == nil {
-				if found {
-					t.Fatalf("an unconfirmed launch has comparison evidence %q", env)
-				}
-				return
-			}
-			var actual report.ReviewComparison
-			if err := json.Unmarshal([]byte(env), &actual); err != nil || actual != *tc.comparison {
-				t.Fatalf("host launch comparison = %+v (%v), want %+v", actual, err, *tc.comparison)
-			}
-		})
 	}
 }
 

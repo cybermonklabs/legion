@@ -10,10 +10,12 @@ import (
 )
 
 func (a *Admission) openPromotedFlowRun(ctx context.Context, tx pgx.Tx, entry record.LineEntry, now time.Time) error {
-	if entry.ReadyTaskWork || entry.Kind == record.LineQueuedRoot || entry.Kind == record.LineFirstPhase {
+	switch entry.Kind {
+	case record.LineQueuedRoot, record.LineFirstPhase:
 		return a.store.OpenFlowRun(ctx, tx, entry.Issue, now, "admission", entry.Holds)
+	default:
+		return nil
 	}
-	return nil
 }
 
 func (a *Admission) FlowPendingVersion() uint64 {

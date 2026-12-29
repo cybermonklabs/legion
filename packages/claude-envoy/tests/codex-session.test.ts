@@ -414,7 +414,6 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
-        title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",

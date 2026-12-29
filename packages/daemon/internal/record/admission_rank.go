@@ -1,7 +1,6 @@
 package record
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,24 +18,18 @@ const (
 	BoardRankAlone RankSetting = "board_rank_alone"
 )
 
-type CommittedOrder struct {
-	Revision int64    `json:"revision"`
-	Keys     []string `json:"keys"`
-}
-
 type RankDecision struct {
-	Project      string          `json:"project"`
-	Setting      RankSetting     `json:"rank_order"`
-	Committed    *CommittedOrder `json:"committed,omitempty"`
-	Bands        []RankBand      `json:"bands"`
-	First        string          `json:"first"`
-	Holders      []RankHolder    `json:"holders"`
-	ReadSet      RankReadSet     `json:"read_set"`
-	Revisions    *RankReadSet    `json:"rank_revisions,omitempty"`
-	HiddenInputs bool            `json:"hidden_inputs"`
-	ReadAt       time.Time       `json:"read_at"`
-	RequestedAt  time.Time       `json:"requested_at"`
-	Waiting      []string        `json:"waiting"`
+	Project      string       `json:"project"`
+	Setting      RankSetting  `json:"rank_order"`
+	Bands        []RankBand   `json:"bands"`
+	First        string       `json:"first"`
+	Holders      []RankHolder `json:"holders"`
+	ReadSet      RankReadSet  `json:"read_set"`
+	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
+	HiddenInputs bool         `json:"hidden_inputs"`
+	ReadAt       time.Time    `json:"read_at"`
+	RequestedAt  time.Time    `json:"requested_at"`
+	Waiting      []string     `json:"waiting"`
 }
 
 func (d RankDecision) CoversHolders(slots []Slot) bool {
@@ -156,11 +149,10 @@ func (s *Postgres) PutRankState(ctx context.Context, tx pgx.Tx, project string, 
 }
 
 type AdmissionRank struct {
-	Setting  RankSetting `json:"setting,omitempty"`
-	Revision int64       `json:"revision,omitempty"`
-	Order    []string    `json:"order"`
-	ReadAt   *time.Time  `json:"readAt"`
-	Unread   *RankUnread `json:"unread"`
+	Setting RankSetting `json:"setting,omitempty"`
+	Order   []string    `json:"order"`
+	ReadAt  *time.Time  `json:"readAt"`
+	Unread  *RankUnread `json:"unread"`
 }
 
 func (r AdmissionRank) MarshalJSON() ([]byte, error) {
@@ -172,57 +164,6 @@ func (r AdmissionRank) MarshalJSON() ([]byte, error) {
 		r.ReadAt = nil
 	}
 	return json.Marshal(wire(r))
-}
-
-func (d *RankDecision) OrderLine(line []LineEntry, waiting []string, slots []Slot) []LineEntry {
-	places := make(map[string]int, len(d.Committed.Keys))
-	for i, key := range d.Committed.Keys {
-		places[key] = i + 1
-	}
-	compare := func(a, b string) int {
-		left, right := places[a], places[b]
-		switch {
-		case left == right:
-			return cmp.Compare(a, b)
-		case left == 0:
-			return 1
-		case right == 0:
-			return -1
-		default:
-			return cmp.Compare(left, right)
-		}
-	}
-	ordered := slices.Clone(line)
-	slices.SortStableFunc(ordered, func(a, b LineEntry) int {
-		left, right := a.Part == PartReturned && !a.ReadyTaskWork, b.Part == PartReturned && !b.ReadyTaskWork
-		switch {
-		case left && right:
-			return 0
-		case left:
-			return -1
-		case right:
-			return 1
-		default:
-			return compare(a.Issue.Key, b.Issue.Key)
-		}
-	})
-	counts := map[LinePart]int{}
-	d.First = ""
-	for i := range ordered {
-		entry := &ordered[i]
-		counts[entry.Part]++
-		entry.Band, entry.Priority, entry.PartPlace = BandAll, NoPriority, counts[entry.Part]
-		if d.First == "" {
-			if _, ok := slices.BinarySearch(waiting, entry.Issue.Key); ok {
-				d.First = entry.Issue.Key
-			}
-		}
-	}
-	d.Holders = make([]RankHolder, len(slots))
-	for i, slot := range slots {
-		d.Holders[i] = RankHolder{Issue: slot.Issue, BelowFirst: d.First != "" && compare(d.First, slot.Issue) < 0}
-	}
-	return ordered
 }
 
 func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ranked int, ok bool) {

@@ -49,6 +49,29 @@ var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
 
+var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
+
+type designGateReminderLeftAdmitted struct{ generation uint64 }
+
+func (designGateReminderLeftAdmitted) Error() string {
+	return "the design-gate reminder's root left admitted"
+}
+
+func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRow, generation uint64) {
+	err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.DropDesignGateReminder(ctx, tx, row, generation)
+	})
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
+		return
+	}
+	if err != nil {
+		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		return
+	}
+	r.log.Info("outbox design-gate reminder finished without publishing: its root left admitted",
+		"row", row.ID, "issue", row.Issue, "generation", generation)
+}
+
 type changesSuperseded struct{ approved int }
 
 func (s changesSuperseded) Error() string {
@@ -149,6 +172,21 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 				return err
 			}
 			tree.goalPlan = plans[row.Issue]
+		}
+		if payload.Kind == record.DesignGateOverdueNotice {
+			if issue.Key != tree.root.Key || issue.TreeRun() != payload.TreeGeneration {
+				return errDesignGateReminderObsolete
+			}
+			if issue.Phase != phase.Admitted {
+				return designGateReminderLeftAdmitted{generation: payload.TreeGeneration}
+			}
+			gates, err := r.records.GatesOf(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if len(gates) != 0 {
+				return errDesignGateReminderObsolete
+			}
 		}
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
@@ -261,40 +299,11 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
-func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) error {
-	if earlier, due, held := earlierNoticeFor(tree, architect, runs); earlier != 0 {
-		if held {
-			estimate := r.catchUps.estimate(earlier)
-			if !estimate.After(r.now()) {
-				estimate = r.now().Add(parkedWakeBound)
-			}
-			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
-				architect, row.ID, earlier))
-		}
-		if soon := r.now().UTC().Add(noticeBehindRecheck); due.Before(soon) {
-			return wait.Routine(wait.Until(soon, fmt.Sprintf("%s's notice row %d waits behind its row %d, which is due now",
-				architect, row.ID, earlier)))
-		}
-		return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-			architect, row.ID, earlier, due.Format(time.RFC3339)))
-	}
-	return nil
-}
-
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
-		notice.Kind == record.RefreshHeldNotice {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
-}
-
-func activeNoticeArchitect(tree map[string]record.Issue, runs func(claim.Token) bool) func(claim.Token) bool {
-	return func(token claim.Token) bool {
-		key, _ := token.IssueKey()
-		ancestor, ok := tree[key]
-		return ok && record.InWorkflow(ancestor) && runs(token)
-	}
 }
 
 func holdsRole(held supervise.ClaimView) bool {

@@ -22,48 +22,25 @@ export function stopPopupKey(event: KeyboardEvent) {
 
 export type RestoreFocus = () => HTMLElement | false | null | undefined;
 
-const PANEL = "[data-anchored-panel]";
-
-function focused() {
-  const active = document.activeElement;
-  return active instanceof HTMLElement ? active : null;
-}
-
-function openPanels() {
-  return [...document.querySelectorAll(PANEL)].filter(
-    (panel) => panel.closest("[data-closed]") === null
-  );
-}
-
-function focusMovedAway(invoker: HTMLElement | null, openBefore: readonly Element[]) {
-  const active = focused();
-  if (active === null || active === document.body || active === invoker) return false;
-  const panel = active.closest(PANEL);
-  return panel === null || openBefore.includes(panel);
-}
-
 export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus) {
   const wasOpen = useRef(false);
   const invoker = useRef<HTMLElement | null>(null);
   const successor = useRef<HTMLElement | null>(null);
-  const openBefore = useRef<Element[]>([]);
   if (open && !wasOpen.current && typeof document !== "undefined") {
-    invoker.current = focused();
+    const active = document.activeElement;
+    invoker.current = active instanceof HTMLElement ? active : null;
     successor.current = invoker.current?.closest<HTMLElement>("[data-dialog-return]") ?? null;
-    openBefore.current = openPanels();
   }
   wasOpen.current = open;
 
   return () => {
-    if (focusMovedAway(invoker.current, openBefore.current)) return false;
     const target = restoreFocusTo?.();
     if (target === false) return false;
     if (target?.isConnected && !target.closest("[hidden]")) return target;
     const next = successor.current;
     if (!invoker.current?.isConnected && next?.isConnected && !next.closest("[hidden]"))
       return next;
-    const active = focused();
-    return active === null || active === document.body || active !== invoker.current;
+    return true;
   };
 }
 

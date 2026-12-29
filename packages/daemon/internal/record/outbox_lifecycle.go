@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type ClaimRelease struct {
@@ -103,6 +105,21 @@ type IssueSuspend struct {
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
+type IssueWorkspaceCheck struct {
+	Tree           string       `json:"tree"`
+	Generation     uint64       `json:"generation"`
+	TreeGeneration uint64       `json:"treeGeneration"`
+	Role           claim.Role   `json:"role"`
+	Claim          claim.Token  `json:"claim,omitempty"`
+	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
+	TurnStart      time.Time    `json:"turnStart,omitzero"`
+	Launcher       bool         `json:"launcher,omitempty"`
+	Close          bool         `json:"close,omitempty"`
+	PodUID         string       `json:"podUid,omitempty"`
+}
+
+func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
+
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`
 	Tree   string `json:"tree,omitempty"`
@@ -120,11 +137,21 @@ type CheckWakeDue struct {
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
-// CheckWakeEventPrefix identifies processed outbox wake events before their rows settle.
-const CheckWakeEventPrefix = "check-wake:"
+type CheckLook struct {
+	Look     int       `json:"look"`
+	OpenedAt time.Time `json:"openedAt,omitzero"`
+}
+
+func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
 
 type CheckBound struct {
 	OpenedAt time.Time `json:"openedAt,omitzero"`
 }
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
+
+type RetroBound struct {
+	Generation uint64 `json:"generation"`
+}
+
+func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }

@@ -2,97 +2,267 @@ package admit
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
-	t.Parallel()
-	const finishedTrees, recordsPerTree = 2000, 5
-	const root, rootRevision = "LEGION-1000", 5
-	type event struct {
-		name, source string
-		fact         intake.Fact
-	}
-	facts := []event{
-		{"running-root", "dispatch", intake.DispatchIssue{Key: root, Seq: rootRevision, Type: "issue.updated",
-			Status: "in_progress", Title: "updated running issue", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}},
-		{"unlabelled-todo", "dispatch", unlabelledTodo("LEGION-9")},
-		{"controller-tick", "controller", intake.ControllerTick{}},
-	}
-	type cost struct{ statements, rows int64 }
-	measure := func(t *testing.T, trees int) func(*testing.T, event) cost {
-		t.Helper()
-		pool := migratedPool(t)
-		seedSlotted(t, pool, root, "A")
-		if trees > 0 {
-			tag, err := pool.Exec(t.Context(), `with finished as (
-				select $1::text || '-' || (20000 + tree_no * $3::int + member_no) as key,
-				       $1::text || '-' || (20000 + tree_no * $3::int) as tree
-				from generate_series(0, $2::int - 1) as trees(tree_no)
-				cross join generate_series(0, $3::int - 1) as members(member_no)
-			)
-			insert into issues (key, tree, parent, project, title, phase, issue_state, generation,
-				status, dispatch_status, rank, last_dispatch_seq, handed_over, repo, default_branch, github_repo)
-			select key, tree, nullif(tree, key), $1, key, 'done', 'done', 1, 'done', 'done', 'B', 1,
-				true, 'acme/widgets', 'main', 'acme/widgets' from finished`, testProject, trees, recordsPerTree)
-			if want := int64(trees * recordsPerTree); err != nil || tag.RowsAffected() != want {
-				t.Fatalf("seed finished issues: inserted %d, want %d, error %v", tag.RowsAffected(), want, err)
+const (
+	runningTrees     = 350
+	finishedTrees    = 2000
+	finishedChildren = 4
+	stillWaiting     = 5
+	waitedOn         = "LEGION-BLOCKER"
+)
+
+func runningChild(i int) string { return fmt.Sprintf("LEGION-%d", 2000+i) }
+
+func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
+	t.Helper()
+	ctx := context.Background()
+	records := record.NewStore()
+	inTx(t, pool, func(tx pgx.Tx) {
+		put := func(issue record.Issue, waits ...string) {
+			issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project, issue.Title = "acme/widgets", "main", "acme/widgets", testProject, issue.Key
+			issue.Generation, issue.Rank, issue.HandedOver = 1, "M", true
+			if err := seedPut(ctx, tx, records, issue); err != nil {
+				t.Fatalf("record %s: %v", issue.Key, err)
+			}
+			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: testProject, Seq: 1,
+				Status: record.Carry(issue.Status), Parent: record.Carry(""), Blockers: record.Carry(waits)}); err != nil {
+				t.Fatalf("mirror %s: %v", issue.Key, err)
 			}
 		}
-		counter := new(statementCounter)
-		counted := testpg.ForProject(countedPool(t, pool, counter))
-		admission, reads := passCounted(t, 2)
-		admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
-			return dispatch.WorkflowSnapshot{Issue: root, Project: testProject, Revision: rootRevision,
-				Status: "in_progress", Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
-		}, func(string) {})
-		handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
-		return func(t *testing.T, tc event) cost {
-			t.Helper()
-			ctx := t.Context()
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: waitedOn, Project: testProject, Seq: 1,
+			Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
+			t.Fatalf("mirror %s: %v", waitedOn, err)
+		}
+		for i := range runningTrees {
+			root := slottedKey(i)
+			put(record.Issue{Key: root, Tree: root, Phase: phase.Implementing, Status: "in_progress"})
+			put(record.Issue{Key: runningChild(i), Tree: root, Parent: record.ParentOf(root), Phase: phase.Implementing, Status: "in_progress"})
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: i, AdmittedAt: fixedNow}); err != nil {
+				t.Fatalf("slot %s: %v", root, err)
+			}
+			seedLifecycleTx(t, tx, root)
+		}
+		for i := range stillWaiting {
+			waiting := fmt.Sprintf("LEGION-%d", 3000+i)
+			put(record.Issue{Key: waiting, Tree: waiting, Phase: phase.Admitted, Status: "todo"}, waitedOn)
+			held := fmt.Sprintf("LEGION-%d", 3100+i)
+			put(record.Issue{Key: held, Tree: slottedKey(i), Parent: record.ParentOf(slottedKey(i)), Phase: phase.Admitted, Status: "todo"}, waitedOn)
+		}
+		if !finished {
+			return
+		}
+		lingering := fixedNow.Add(time.Hour)
+		before := tableWrites(ctx, t, tx)
+		for i := range seededFinished {
+			root := finishedKey(i, 0)
+			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}
+			if i%4 == 0 {
+				done.LingerUntil = &lingering
+			}
+			put(done)
+			for c := 1; c <= finishedChildren; c++ {
+				put(record.Issue{Key: finishedKey(i, c), Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
+			}
+		}
+		after := tableWrites(ctx, t, tx)
+		var wrote []string
+		for table, rows := range after {
+			if rows != before[table] {
+				wrote = append(wrote, table)
+			}
+		}
+		slices.Sort(wrote)
+		if !slices.Equal(wrote, finishedTables) {
+			t.Fatalf("the seed of a finished tree wrote the tables %v, and copyFinished copies %v", wrote, finishedTables)
+		}
+		copyFinished(ctx, t, tx)
+	})
+}
+
+const seededFinished = 6
+
+func finishedKey(i, member int) string {
+	return fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren)+member)
+}
+
+var finishedTables = []string{"dispatch_issues", "issues"}
+
+func tableWrites(ctx context.Context, t *testing.T, tx pgx.Tx) map[string]int64 {
+	t.Helper()
+	rows, err := tx.Query(ctx, `select relname::text, n_tup_ins + n_tup_upd + n_tup_del from pg_stat_xact_user_tables`)
+	if err != nil {
+		t.Fatalf("read the writes of the transaction: %v", err)
+	}
+	defer rows.Close()
+	counts := map[string]int64{}
+	for rows.Next() {
+		var table string
+		var written int64
+		if err := rows.Scan(&table, &written); err != nil {
+			t.Fatalf("read the writes of the transaction: %v", err)
+		}
+		counts[table] = written
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the writes of the transaction: %v", err)
+	}
+	return counts
+}
+
+func copyFinished(ctx context.Context, t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	ownColumns := map[string]string{
+		"key":    "made.key",
+		"tree":   "made.tree",
+		"title":  "made.key",
+		"parent": "case when coalesce(src.parent, '') = '' then src.parent else made.tree end",
+	}
+	size := fmt.Sprint(1 + finishedChildren)
+	made := `(select format('LEGION-%s', 10000 + tree * ` + size + ` + member) as key,
+			format('LEGION-%s', 10000 + tree * ` + size + `) as tree,
+			format('LEGION-%s', 10000 + case when tree % 4 = 0 then 0 else ` + size + ` end + member) as source
+		from unnest($1::int[]) tree, generate_series(0, ` + fmt.Sprint(finishedChildren) + `) member) made`
+	var checked, rest []int32
+	for i := 2; i < finishedTrees; i++ {
+		if i < seededFinished {
+			checked = append(checked, int32(i))
+		} else {
+			rest = append(rest, int32(i))
+		}
+	}
+	for _, table := range finishedTables {
+		rows, err := tx.Query(ctx, `select column_name::text from information_schema.columns
+			where table_schema = current_schema() and table_name = $1 and is_generated = 'NEVER'
+			and identity_generation is distinct from 'ALWAYS' order by ordinal_position`, table)
+		if err != nil {
+			t.Fatalf("read the columns of %s: %v", table, err)
+		}
+		columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(columns) == 0 {
+			t.Fatalf("read the columns of %s = %v, %v", table, columns, err)
+		}
+		values := make([]string, len(columns))
+		for i, column := range columns {
+			values[i] = "src." + column
+			if own, ok := ownColumns[column]; ok {
+				values[i] = own
+			}
+			values[i] += " as " + column
+		}
+		list := strings.Join(columns, ", ")
+		copied := "select " + strings.Join(values, ", ") + " from " + table + " src join " + made + " on made.source = src.key"
+		seeded := "select " + list + " from " + table + " where key in (select key from " + made + ")"
+		copiedRows := "select to_jsonb(c) from (" + copied + ") c"
+		seededRows := "select to_jsonb(s) from (" + seeded + ") s"
+		for _, diff := range []string{copiedRows + " except all " + seededRows, seededRows + " except all " + copiedRows} {
+			var differ int
+			if err := tx.QueryRow(ctx, "select count(*) from ("+diff+") d", checked).Scan(&differ); err != nil {
+				t.Fatalf("compare the copies of %s with the seed: %v", table, err)
+			}
+			if differ != 0 {
+				t.Fatalf("%d rows of %s differ between the seed of the finished trees %v and their copies", differ, table, checked)
+			}
+		}
+		if _, err := tx.Exec(ctx, "insert into "+table+" ("+list+") "+copied, rest); err != nil {
+			t.Fatalf("copy the finished trees into %s: %v", table, err)
+		}
+	}
+}
+
+func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
+	t.Parallel()
+	branch := "legion/" + runningChild(0)
+	facts := []struct {
+		name, source string
+		fact         intake.Fact
+	}{
+		{"a pull request opened", "github", intake.PullRequestOpened{Repo: "acme/widgets", Number: 7, Branch: branch, HeadSHA: "a1", Body: "Dispatch: " + runningChild(0),
+			URL: "https://github.com/acme/widgets/pull/7", UpdatedAt: fixedNow}},
+		{"a push to it", "github", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 7, Branch: branch, HeadSHA: "a2", UpdatedAt: fixedNow.Add(time.Minute)}},
+		{"its checks settled", "github", intake.PullRequestChecks{Repo: "acme/widgets", Number: 7, HeadSHA: "a2", CheckRuns: []intake.CheckRun{{Name: "unit", ID: 70}},
+			Snapshot: "settled-a2", Failing: []string{}, Cancelled: []string{}}},
+		{"a review of it", "github", intake.PullRequestReview{Repo: "acme/widgets", Number: 7, ID: 9, SubmittedAt: fixedNow.Add(2 * time.Minute), State: "commented",
+			CommitID: "a2", HeadSHA: "a2", Author: "someone", Body: "a comment"}},
+		{"an observation of a running root", "dispatch", intake.DispatchIssue{Key: slottedKey(0), Seq: 5, Type: "issue.updated", Status: "in_progress",
+			Title: slottedKey(0), Rank: "M", HandedOver: handed, ResolvedRepo: "acme/widgets"}},
+		{"an issue nobody handed to Legion moved to todo", "dispatch", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "todo",
+			Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}},
+		{"the controller tick", "controller", intake.ControllerTick{}},
+	}
+	type cost struct{ statements, rows int64 }
+	run := func(t *testing.T, finished bool) ([]cost, *pgxpool.Pool) {
+		t.Helper()
+		pool := migratedPool(t)
+		seedRunningProject(t, pool, finished)
+		registerController(t, pool)
+		counter := &statementCounter{}
+		counted := countedPool(t, pool, counter)
+		admission := newAdmission(t, runningTrees+10, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
+		costs := make([]cost, len(facts))
+		for i, tc := range facts {
 			counter.sent.Store(0)
 			counter.rows.Store(0)
-			reads.live = 0
-			result, err := intake.ApplyFact(ctx, counted, tc.source, tc.name, tc.fact, handlers...)
-			if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
-				t.Fatalf("apply %s: %+v, %v", tc.name, result, err)
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
+				t.Fatalf("apply %s: %v", tc.name, err)
 			}
-			if owed, paid, last := admission.OwedPasses(); owed > paid {
-				ctx = admission.ReadTaskAdmission(ctx, []string{root})
-				if err := store.TransactAdmission(ctx, counted, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := admission.Apply(ctx, tx, intake.OwedPass{Since: last.Began})
-					return err
-				}); err != nil {
-					t.Fatalf("pay the admission pass for %s: %v", tc.name, err)
-				}
-			}
-			got := cost{statements: counter.sent.Load(), rows: counter.rows.Load()}
-			if reads.live == 0 || got.statements == 0 || got.rows == 0 {
-				t.Fatalf("%s with %d finished issues: %d live reads, %d SQL statements, %d returned rows",
-					tc.name, trees*recordsPerTree, reads.live, got.statements, got.rows)
-			}
-			return got
+			settleOwedPasses(t, counted, admission)
+			costs[i] = cost{counter.sent.Load(), counter.rows.Load()}
+		}
+		return costs, pool
+	}
+
+	none, _ := run(t, false)
+	many, pool := run(t, true)
+	for i, tc := range facts {
+		if many[i] != none[i] {
+			t.Errorf("%s: %d statements reading %d rows with %d finished records, %d reading %d with none; want as many",
+				tc.name, many[i].statements, many[i].rows, finishedTrees*(1+finishedChildren), none[i].statements, none[i].rows)
 		}
 	}
 
-	withoutHistory, withHistory := measure(t, 0), measure(t, finishedTrees)
-	for _, tc := range facts {
-		t.Run(tc.name, func(t *testing.T) {
-			without, with := withoutHistory(t, tc), withHistory(t, tc)
-			if with.statements != without.statements {
-				t.Errorf("SQL statements with %d finished issues = %d, want %d as with none", finishedTrees*recordsPerTree, with.statements, without.statements)
+	inTx(t, pool, func(tx pgx.Tx) {
+		pr, err := record.NewStore().PullRequestByNumber(context.Background(), tx, "acme/widgets", 7)
+		if err != nil || pr == nil || pr.HeadSHA != "a2" {
+			t.Fatalf("the pull request = %#v, %v; want it recorded at a2", pr, err)
+		}
+	})
+	var kinds []record.NoticeKind
+	var blocked []string
+	for _, got := range effects(t, pool) {
+		if notice, ok := got.payload.(record.ControllerNotice); ok {
+			kinds = append(kinds, notice.Kind)
+			for _, issue := range notice.Blocked {
+				blocked = append(blocked, issue.Issue)
 			}
-			if with.rows != without.rows {
-				t.Errorf("returned rows with %d finished issues = %d, want %d as with none", finishedTrees*recordsPerTree, with.rows, without.rows)
-			}
-		})
+		}
+	}
+	if !slices.Equal(kinds, []record.NoticeKind{record.TodoNotice, record.TickNotice}) {
+		t.Fatalf("controller notices = %v, want the free slot's todo wake, then the tick", kinds)
+	}
+	var want []string
+	for i := range stillWaiting {
+		want = append(want, fmt.Sprintf("LEGION-%d", 3000+i), fmt.Sprintf("LEGION-%d", 3100+i))
+	}
+	slices.Sort(want)
+	if !slices.Equal(blocked, want) {
+		t.Fatalf("the tick names %v blocked, want %v", blocked, want)
 	}
 }

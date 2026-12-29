@@ -44,6 +44,8 @@ type Notice struct {
 	AgentDecision    *AgentDecision   `json:"agent_decision,omitempty"`
 	Blocked          []BlockedIssue   `json:"blocked,omitempty"`
 	Held             []HeldIssue      `json:"held,omitempty"`
+	Silent           []SilentIssue    `json:"silent,omitempty"`
+	StalledMerges    []StalledMerge   `json:"stalledMerges,omitempty"`
 	Slots            *SlotsReading    `json:"slots,omitempty"`
 	Actor            string           `json:"actor,omitempty"`
 	Ref              string           `json:"ref,omitempty"`
@@ -57,33 +59,14 @@ type Notice struct {
 	Count            int              `json:"count,omitempty"`
 	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
-	HeldSince        *time.Time       `json:"heldSince,omitempty"`
-}
-
-type ClosedChildNoticeProof struct {
-	Parent      string `json:"parent"`
-	ParentTask  string `json:"parent_task"`
-	Tree        string `json:"tree"`
-	Generation  uint64 `json:"generation"`
-	CloseEvent  int64  `json:"close_event"`
-	CloseSeq    int64  `json:"close_seq"`
-	ResultEvent int64  `json:"result_event"`
-	ResultSeq   int64  `json:"result_seq"`
-	ResultID    string `json:"result_id"`
-}
-
-// ClosedChildCheckNotice is the outbox representation. Only its Notice is sent.
-type ClosedChildCheckNotice struct {
-	Notice
-	Proof ClosedChildNoticeProof `json:"closed_child"`
 }
 
 func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Claim != "" && n.Kind != RefreshHeldNotice {
-		return fmt.Errorf("a %s notice names a claim; only a held refresh notice does", n.Kind)
+	if n.Claim != "" {
+		return fmt.Errorf("a %s notice names a claim; a notice names none", n.Kind)
 	}
 	return nil
 }
@@ -283,6 +266,21 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 		out.BlockedBy = []string{}
 	}
 	return json.Marshal(out)
+}
+
+type StalledMerge struct {
+	Issue  string `json:"issue"`
+	Task   string `json:"task"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+}
+
+type SilentIssue struct {
+	Issue           string     `json:"issue"`
+	Role            claim.Role `json:"role"`
+	LastStep        time.Time  `json:"lastStep"`
+	Silent          string     `json:"silent"`
+	BackgroundSince time.Time  `json:"backgroundSince,omitzero"`
 }
 
 type CatchUp struct {

@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -32,15 +31,6 @@ type Runtime interface {
 	PodRepository(ctx context.Context, k Known) (string, error)
 	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
 	CleanupTree(ctx context.Context, tree string) error
-}
-
-type TaskProcessFinder interface {
-	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
-}
-
-type MissingCheckout interface {
-	error
-	CheckoutMismatchRevision() string
 }
 
 // SessionAdopter can verify a session before the claim records it and return an action to run after the record is durable.
@@ -124,7 +114,11 @@ type TakenPod struct {
 	Why        string
 	Act        RecordedAct
 	WithPod    bool
+	Work       WorkspaceWork
+	Err        error
 }
+
+func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
 
@@ -539,97 +533,38 @@ func (k Known) Validate() error {
 	return nil
 }
 
-type TaskScopeTracker interface {
-	TrackTaskScope(context.Context, Locator, uint64) error
-}
-
-type TaskScopeEndReader interface {
-	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
-}
-
-type TaskScopeStopper interface {
-	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
-	// Sending a stop signal or losing contact with the process is not proof.
-	StopTaskScope(context.Context, Locator, uint64) error
-}
-
-var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
-
-var ErrTaskPreparation = errors.New("the task process was held before starting")
-
-type TaskPodPlacement interface {
-	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
-}
-
-type TaskGitHubRole struct {
-	App     string
-	Profile string
-}
-
-// OrderProcessStart registers one physical launch. A revoke result of true
-// proves the backend cannot create the process. Otherwise a stop waits for finish.
-type OrderProcessStart func(ctx context.Context, issue string, revoke func(context.Context) (bool, error)) (FinishProcessStart, error)
-
-// FinishProcessStart reports a known outcome with nil. An unanswered launch
-// supplies the operation that must succeed before a stop or replacement.
-type FinishProcessStart func(unresolved func(context.Context) error)
-
-var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
-
 type SpawnSpec struct {
-	TaskRepositoryCredential *TaskGitHubRole
-	TaskPodUID               string
-	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
-	CheckProcessStart        func(context.Context) error          `json:"-"`
-	OrderProcessStart        OrderProcessStart                    `json:"-"`
-	WaitForPodRound          bool
-
-	TaskScope          bool
-	Claim              claim.Token
-	Project            string
-	Tree               string
-	Issue              string
-	KeepIssueVolume    bool
-	Role               claim.Role
-	RoleType           string
-	Generation         uint64
-	BootToken          string
-	Env                map[string]string
-	Secrets            map[string]string
-	Prompt             PromptParts
-	Repository         ghrepo.Repository
-	DefaultBranch      string
-	ResumeSessionFile  string
-	ResumeSessionID    string
-	ResumeSession      string
-	ResumeByAgent      bool
-	Plugins            *PluginInstall
-	InPlaceOfResume    bool
-	Variants           []Variant
-	IssueTrailer       string
-	Backend            Backend
-	ReviewHead         string
-	ReviewBase         string
-	ReviewBaseRef      string
-	ReviewComparison   string
-	ReviewCheckoutOnly bool
-	// ReviewTask is the classification of a native task. A nil value uses the phase role.
-	ReviewTask   *bool
-	Model        string
-	MergedHeads  []string
-	PlanRole     bool
-	PhaseCommits PhaseCommits
+	Claim             claim.Token
+	Project           string
+	Tree              string
+	Issue             string
+	KeepIssueVolume   bool
+	Role              claim.Role
+	Generation        uint64
+	BootToken         string
+	Env               map[string]string
+	Secrets           map[string]string
+	Prompt            PromptParts
+	Repository        ghrepo.Repository
+	DefaultBranch     string
+	ResumeSessionFile string
+	ResumeSessionID   string
+	ResumeSession     string
+	ResumeByAgent     bool
+	Plugins           *PluginInstall
+	InPlaceOfResume   bool
+	Variants          []Variant
+	IssueTrailer      string
+	Backend           Backend
+	ReviewHead        string
+	ReviewBase        string
+	Model             string
+	MergedHeads       []string
+	PlanRole          bool
+	PhaseCommits      PhaseCommits
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
-}
-
-// ReviewsRecordedCommits reports whether the launch needs review worker capabilities.
-func (s SpawnSpec) ReviewsRecordedCommits() bool {
-	if s.ReviewTask != nil {
-		return *s.ReviewTask
-	}
-	return s.PhaseCommits.Known && plan.ReviewWorker(s.Role, s.PhaseCommits.Commits)
 }
 
 type PhaseCommits struct {
@@ -767,11 +702,10 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit     DeathCauseKind = "memory_limit"
-	DeathMemoryRequest   DeathCauseKind = "memory_request"
-	DeathDiskLimit       DeathCauseKind = "disk_limit"
-	DeathDiskRequest     DeathCauseKind = "disk_request"
-	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
+	DeathMemoryLimit   DeathCauseKind = "memory_limit"
+	DeathMemoryRequest DeathCauseKind = "memory_request"
+	DeathDiskLimit     DeathCauseKind = "disk_limit"
+	DeathDiskRequest   DeathCauseKind = "disk_request"
 )
 
 type DeathCause struct {

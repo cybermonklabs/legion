@@ -161,9 +161,8 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 const listenerCredentialLine = "legion daemon's Envoy listener credential"
 
 type listenerCredential struct {
-	bearer        string
-	transport     http.RoundTripper
-	sourceSession string
+	bearer    string
+	transport http.RoundTripper
 }
 
 func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
@@ -174,10 +173,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	if err != nil {
 		return listenerCredential{}, err
 	}
-	credential := listenerCredential{
-		transport:     cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport),
-		sourceSession: dispatch.DaemonSession(cfg.Project),
-	}
+	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		_, err := lookup(ctx, string(claim.ControllerToken(project)))
@@ -194,7 +190,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 		return listenerCredential{}, fmt.Errorf("envoy_token_file is unset, so the daemon presents its broker token to the Envoy listener at envoy_url %s, which does not answer it as the listener: %w; the listener must take broker tokens (ENVOY_AGENT_SECRETS_URL and the settings beside it), and envoy_url must be its ENVOY_PUBLIC_URL, the origin every proof names",
 			cfg.EnvoyURL, err)
 	}
-	log.Info(listenerCredentialLine, "credential", "broker", "session", credential.sourceSession)
+	log.Info(listenerCredentialLine, "credential", "broker", "session", dispatch.DaemonSession(cfg.Project))
 	return credential, nil
 }
 
@@ -219,7 +215,7 @@ func (p plan) roles(envoyURL string, pool *store.Pool, log *slog.Logger) notify.
 
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithTransport(envoyURL, c.transport, c.sourceSession)
+		return notify.NewWithTransport(envoyURL, c.transport)
 	}
 	return notify.New(envoyURL, c.bearer)
 }

@@ -12,10 +12,9 @@ import {
   pane as sidePane,
   visitAgents,
 } from "./agent-workspace";
-import { listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
-import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const PARAGRAPHS = Array.from(
@@ -159,59 +158,6 @@ async function readAcrossAGap(page: Page, view: Locator): Promise<void> {
   expect(Math.abs(await fromMiddle())).toBeLessThan(2);
 }
 
-const LONG_TITLE = "Move the importer to the new parser, and test it on the sample files";
-const HALF_ACTIVITY_BUTTON_PX = 30;
-
-function headerSpace(header: Locator): Promise<{ readonly rows: number; readonly short: number }> {
-  return header.evaluate((row) => {
-    const parts = [...row.children].map((part) => part.getBoundingClientRect());
-    const controls = row.lastElementChild;
-    const [first] = parts;
-    const last = parts.at(-1);
-    if (controls === null || first === undefined || last === undefined) {
-      throw new Error("the header draws nothing");
-    }
-    const gap = (box: Element) => Number.parseFloat(getComputedStyle(box).columnGap);
-    const button = controls.querySelector('[data-testid="agent-activity-toggle"]');
-    const activity = button === null ? 0 : button.getBoundingClientRect().width + gap(controls);
-    const all = parts.reduce((sum, { width }) => sum + width, gap(row) * (parts.length - 1));
-    return {
-      rows: last.top >= first.bottom ? 2 : 1,
-      short: all - activity - row.getBoundingClientRect().width,
-    };
-  });
-}
-
-interface LongTurn {
-  readonly agentId: string;
-  readonly page: Page;
-  readonly thread: Locator;
-  readonly view: Locator;
-}
-
-async function onALongTurn(
-  browser: Browser,
-  read: (turn: LongTurn) => Promise<void>,
-  title?: string
-): Promise<void> {
-  const [agent] = await seedWorkspaceAgents(1);
-  if (agent === undefined) throw new Error("no agent was seeded");
-  if (title !== undefined) {
-    await setLiveSessions([{ ...listedSession(agent.id, agent.name), title }]);
-  }
-  await publishLongTurn(agent.id);
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  try {
-    await page.setViewportSize({ height: 900, width: 1_440 });
-    await page.goto(liveAddress(agent));
-    const view = frontLiveView(page);
-    await read({ agentId: agent.id, page, thread: view.getByTestId("agent-thread"), view });
-  } finally {
-    await context.close();
-  }
-}
-
 // SLOW(>=2s): a live view opened on a long turn, a frame waited on, and the pane closed and opened
 test("the pane opens with the session's first to-do list, closes to a pill and opens again, and the paragraph being read stays in its place", async ({
   browser,
@@ -262,74 +208,6 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
   } finally {
     await context.close();
   }
-});
-
-// SLOW(>=2s): a live view opened on a long turn, scrolled three times, and a frame waited on
-test("the pane that opens with the session's first to-do list, while the reader's middle is in a gap, keeps the paragraph below the gap in its place", async ({
-  browser,
-}) => {
-  await onALongTurn(browser, async ({ agentId, page, thread, view }) => {
-    await readAcrossAGap(page, view);
-    const reading = await middleParagraph(thread);
-
-    await publishPlan(agentId);
-    await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
-    await expectInPlace(thread, reading);
-  });
-});
-
-// SLOW(>=2s): a live view opened on a long turn, scrolled twice, and a frame waited on
-test("the Activity button that comes with the first to-do list takes room the header kept for it, so the thread does not move down", async ({
-  browser,
-}) => {
-  await onALongTurn(
-    browser,
-    async ({ agentId, page, thread, view }) => {
-      const header = view.getByTestId("agent-view-header");
-      await expect(header).toContainText(LONG_TITLE);
-      await expect(header).toContainText("Connection: Live");
-      await expect(header.getByTestId("agent-list-loading")).toHaveCount(0);
-      await page.setViewportSize({
-        height: 900,
-        width: Math.ceil(1_440 + (await headerSpace(header)).short + HALF_ACTIVITY_BUTTON_PX),
-      });
-      await readFromTheMiddle(page, view);
-      const activity = view.getByRole("button", { name: "Activity" });
-      await expect(activity).toHaveCount(0);
-      const reading = await middleParagraph(thread);
-      const top = (await thread.boundingBox())?.y;
-
-      await publishPlan(agentId);
-      await expect(activity).toBeVisible();
-      await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
-      const space = await headerSpace(header);
-      expect(space.short, "the header must fit one row without the button").toBeLessThan(0);
-      expect(space.rows, "the header must need two rows with the button").toBe(2);
-      await expectInPlace(thread, reading);
-      expect((await thread.boundingBox())?.y).toBe(top);
-    },
-    LONG_TITLE
-  );
-});
-
-// SLOW(>=2s): a live view opened on a long turn, scrolled twice, and a frame waited on
-test("the pane that opens behind the search dialog keeps the paragraph being read in its place", async ({
-  browser,
-}) => {
-  await onALongTurn(browser, async ({ agentId, page, thread, view }) => {
-    await readFromTheMiddle(page, view);
-    const reading = await middleParagraph(thread);
-    await page.keyboard.press("Control+k");
-    const search = page.getByRole("dialog", { name: "Search" });
-    await expect(search).toBeVisible();
-
-    await publishPlan(agentId);
-    await expect(view.getByTestId("agent-activity-pane")).toBeVisible();
-    await expect(search).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(search).toHaveCount(0);
-    await expectInPlace(thread, reading);
-  });
 });
 
 // SLOW(>=2s): two live views opened side by side, each on a long turn, and the panes closed
@@ -516,46 +394,6 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
       })
     );
     expect(missed, "each pill takes a press 21 px above and below its middle").toEqual([]);
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): a live view opened on a phone's touch screen and a frame waited on
-test("on a phone a touch on the message box beside an open to-do list leaves the focus in the box for the next letter @webkit", async ({
-  browser,
-}) => {
-  const [agent] = await seedWorkspaceAgents(1);
-  if (agent === undefined) throw new Error("no agent was seeded");
-  await publishLongTurn(agent.id);
-  const context = await asUser(browser, "alice", { hasTouch: true });
-  const page = await context.newPage();
-  try {
-    await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(liveAddress(agent));
-    const view = frontLiveView(page);
-    await expectLongTurn(view);
-    await publishPlan(agent.id);
-    const pill = view
-      .getByTestId("agent-activity-pills")
-      .getByRole("button", { name: /^1\/2 done/ });
-    await expect(pill).toBeVisible();
-    const box = view.getByTestId("agent-composer").locator("textarea");
-    const edges = await box.boundingBox();
-    if (edges === null) throw new Error("the message box is not drawn");
-    await pill.tap();
-    const list = page.getByRole("dialog", { name: "To-do" });
-    await expect(list.getByTestId("agent-todo")).toHaveCount(2);
-    await page.touchscreen.tap(edges.x + edges.width / 2, edges.y + edges.height / 2);
-    await expect(list).toHaveCount(0);
-    await page.evaluate(() => {
-      const frames = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-      return frames.promise;
-    });
-    await expect(box).toBeFocused();
-    await page.keyboard.type("q");
-    await expect(box, "the letter typed after the touch").toHaveValue("q");
   } finally {
     await context.close();
   }

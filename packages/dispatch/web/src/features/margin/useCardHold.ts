@@ -4,7 +4,7 @@ import { putTheBoxAt } from "../doc/readers-place";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { MarginTab } from "./useMarginItems";
 
-export function cardInMargin(container: HTMLElement, id: string): HTMLElement | null {
+function cardInMargin(container: HTMLElement, id: string): HTMLElement | null {
   return container.querySelector<HTMLElement>(`[data-margin-item="${CSS.escape(id)}"]`);
 }
 

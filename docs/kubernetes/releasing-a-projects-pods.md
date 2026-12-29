@@ -78,11 +78,7 @@ The release does five things, in this order:
    If a role reports a running subagent or background job, or has sent no activity report since its last turn, the release asks it and waits as it would for a role in a turn.
    The ask reaches each running claim once, on that claim's own Envoy topic, as an update round's ask does, so it can arrive in the middle of a turn (`supervise.ReleaseTask`), and the pod's line keys each asked entry by its claim token (`token`), telling two agents of one role apart.
    It gives the moment the daemon deletes the pod, and says that work not pushed by then goes with the pod.
-   It asks the role to push deliverable work to its assigned branch when safe and permitted.
-   If the role cannot safely push its own work there and wants to keep it, it saves that work on a new recovery branch.
-   The role records the repository, full branch ref and exact commit on the Dispatch task.
-   The role fetches the ref into `$LEGION_WORKSPACE` if that copy has the same origin as the recovery branch's repository.
-   It asks the role to let its subagents and background jobs finish, have each subagent save its own work the same way, answer `ready_for_update` with the ask's round (`release:<id>`), then end its turn.
+   It asks the role to push to `legion/<KEY>`, to let its subagents and background jobs finish and push what they made, to answer with the `legion` tool's `ready_for_update` naming the ask's round (`release:<id>`), and to end its turn.
    Every role of a pod is given the same text, the reviewer's included, as an update round's ask does.
    Each asked pod waits until each asked role answered and no role of it is in a turn or reports running background work, or until the bound.
 
@@ -171,7 +167,7 @@ It stops if that daemon still holds the project at the end of the wait (`takePro
 So the release stays unended while the restarted daemon waits, and its boot ends the release only once it holds the project.
 The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it kept, with the daemon's spawn: an owner of an open step through the boot's start of each queued owner (`startQueuedOwners`, `packages/daemon/internal/workflow/resume.go`), and every other claim through `startReleaseStopped` (`packages/daemon/internal/workflow/resume_release.go`):
 
-- a phase owner that stands behind the entry its phases row names is sent that entry's work;
+- a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
 
 - a phase owner level with its entry starts with its phase's resume task, unless its session completed that assignment: the release's taking its answer marks the assignment that answer's turn held as interrupted, as an update round's answer does (`ReleaseAnswered`, `packages/daemon/internal/supervise/release_task.go`), so a turn the release's ask ended counts as no completion and the owner is given the task again;
 

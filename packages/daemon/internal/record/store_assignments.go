@@ -20,11 +20,6 @@ type Assignment struct {
 	OwnerPlanSelected bool
 }
 
-// OwnerAlone reports whether the selected assignment gives this issue the owner-alone plan.
-func (a Assignment) OwnerAlone() bool {
-	return a.Unit == "issue" && !a.Carried && a.Plan == "owner-alone"
-}
-
 type DeclaredExperiment struct {
 	Experiment string
 	Unit       string

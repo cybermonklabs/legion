@@ -76,12 +76,8 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 				if want == "" {
 					t.Fatalf("the %s's composition for %q is empty", role, review)
 				}
-				startup := composedText(t, p.prompts, role)
-				if startup != want {
+				if got := composedText(t, p.prompts, role); got != want {
 					t.Errorf("the %s's prompt at boot does not match its composition for %q", role, review)
-				}
-				if role == claim.RoleReviewer && strings.Contains(startup, "/pulls/<n>/reviews") {
-					t.Error("the reviewer’s startup prompt offers a GitHub review before the task supplies its verified pull")
 				}
 			}
 		})

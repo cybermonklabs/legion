@@ -762,11 +762,13 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 }
 
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+	cleanFrom, _ := pr.ReviewForward()
+	return reviewed != "" && (reviewed == pr.HeadSHA || reviewed == cleanFrom) && !CodeOnItsWay(pr)
 }
 
 func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed != pr.HeadSHA && !CodeOnItsWay(pr)
+	cleanFrom, pendingFrom := pr.ReviewForward()
+	return reviewed != "" && reviewed != pr.HeadSHA && reviewed != cleanFrom && reviewed != pendingFrom && !CodeOnItsWay(pr)
 }
 
 func CodeOnItsWay(pr record.PullRequest) bool {

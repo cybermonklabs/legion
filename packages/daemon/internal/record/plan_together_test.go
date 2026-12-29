@@ -16,9 +16,14 @@ import (
 
 func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
 	t.Parallel()
-	st := releaseBefore(t, 20261228153504)
+	st := migratedStore(t)
 	ctx := context.Background()
+	v, tasks, steps := joinedPlan(planIssue, 1)
+	tasks[0].State, tasks[0].Place = TaskWaiting, TaskPlace{}
 	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, steps)
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, true))
 		if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 			values ('LEGION-300', 1, 0, 'default', '', '', now())`); err != nil {
 			t.Fatalf("record the plan of LEGION-300: %v", err)
@@ -36,16 +41,6 @@ func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
 				t.Fatalf("write step %d of LEGION-300 in the columns of the release before: %v", row.at, err)
 			}
 		}
-	})
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	v, tasks, steps := joinedPlan(planIssue, 1)
-	tasks[0].State, tasks[0].Place = TaskWaiting, TaskPlace{}
-	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, true))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, generation := range []uint64{1, 2, 3} {

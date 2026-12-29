@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 type handedOffTask struct {
@@ -62,7 +61,7 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: worker,
 				StepTask: task.id, StepPlace: 1, HandoffCommit: task.id + "-head", CompletedAt: task.completed}))
 			if !task.raised.IsZero() {
-				_, err := tx.Exec(ctx, `update retained_phases set entry_raised_at = $3 where issue = $1 and role = 'implementer'
+				_, err := tx.Exec(ctx, `update phases set entry_raised_at = $3 where issue = $1 and role = 'implementer'
 					and step_task = $2 and step_place = 1`, issue.Key, task.id, task.raised)
 				must(t, err)
 			}
@@ -75,13 +74,13 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 		if at < 0 {
 			t.Fatalf("no embedded migration has the version %d", migrations.PhaseCompletedAtBackfill)
 		}
-		_, err = st.Pool().Exec(ctx, testpg.WithEarlierTaskStorage(t, all[at].SQL))
+		_, err = st.Pool().Exec(ctx, all[at].SQL)
 		must(t, err)
 	}
 	var listed []string
 	completed := map[string]time.Time{}
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := tx.Query(ctx, `select step_task, completed_at from retained_phases where issue = $1 and role = 'implementer'`, issue.Key)
+		rows, err := tx.Query(ctx, `select step_task, completed_at from phases where issue = $1 and role = 'implementer'`, issue.Key)
 		must(t, err)
 		for rows.Next() {
 			var task string

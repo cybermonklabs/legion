@@ -27,7 +27,7 @@ func agentsMatch(a, b agentIdentity) bool {
 
 func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 	a := agentOfStep(step, claim)
-	if !s.RunningAgentsKnown || step.Phase == Merging {
+	if !s.RunningAgentsKnown {
 		return a
 	}
 	if i := slices.IndexFunc(s.RunningAgents, func(o AgentOccupant) bool {
@@ -232,11 +232,10 @@ func agentWaitReady(s State, index int) bool {
 		return false
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
-	step, found := stepAt(s.Tasks[ti], w.Place)
-	if found {
+	if step, found := stepAt(s.Tasks[ti], w.Place); found {
 		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
 	}
-	if !(step.Phase == Merging && takesMergeAtMove(s, s.Tasks[ti])) && agentHoldsStep(s, s.Tasks[ti], step, identity) {
+	if agentRunning(s, w.Task, identity) {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {

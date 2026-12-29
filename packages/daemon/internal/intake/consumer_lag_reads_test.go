@@ -3,7 +3,6 @@ package intake
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 	"time"
 
@@ -16,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const unrelatedLagSubject = "notifications.unrelated.intake.lag"
+const anotherRepositorysSubject = "notifications.github.elsewhere.other.pr.1"
 
 func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 	t.Parallel()
@@ -29,26 +28,24 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	dispatch := dispatchConsumerName(spec.Project)
-	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
-	filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects
-	if len(filters) < 2 || !filtersTake(filters, subject) || filtersTake(filters, unrelatedLagSubject) {
-		t.Fatalf("control: the Dispatch consumer filters %q must take %s, ignore %s, and include several filters", filters, subject, unrelatedLagSubject)
+	github := githubConsumerName(spec.Project)
+	if filters := consumerInfo(t, stream, github).Config.FilterSubjects; len(filters) < 8 {
+		t.Fatalf("control: the GitHub consumer has %d filters, %q, want eight or more: one search for each", len(filters), filters)
 	}
 	reads := watchMessageReads(t, js.Conn())
 
-	stored := storedMessage(t, stream, publish(t, js, subject, capturedIssueUpdatedEnvelope(t)).Sequence)
+	stored := publishStored(t, js, stream, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	for range 20 {
-		publish(t, js, unrelatedLagSubject, []byte(`{}`))
+		publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	}
-	awaitWaiting(t, stream, dispatch, 1)
+	awaitWaiting(t, stream, github, 1)
 	reads.taken(t)
-	if names := lagNames(consumers.Lag(ctx)); !slices.Equal(names, []string{dispatch, WakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
-		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
+	if lags := consumers.Lag(ctx); len(lags) != 4 {
+		t.Fatalf("Lag = %+v, want all four consumers", lags)
 	}
 	undelivered := reads.taken(t)
-	if len(undelivered) != 1 || undelivered[0].NextFor != "" || undelivered[0].Seq != stored.Sequence {
-		t.Errorf("the lag with a message no consumer delivered sent the message reads %+v, want only sequence %d", undelivered, stored.Sequence)
+	if len(undelivered) != 1 || undelivered[0].NextFor != "" || undelivered[0].Seq == 0 {
+		t.Errorf("the lag with a message no consumer delivered sent the message reads %+v, want one, by number alone", undelivered)
 	}
 
 	entered := make(chan struct{}, 1)
@@ -58,13 +55,13 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 		return Result{}, ctx.Err()
 	}))
 	defer stop()
-	waitEntered(t, entered, "the Dispatch issue event")
+	waitEntered(t, entered, "the pull request")
 	const waited = 3 * time.Hour
 	clock.Advance(waited)
 	reads.taken(t)
-	got := lagNamed(t, consumers.Lag(ctx), dispatch)
-	if got.Waiting != 1 || !got.OldestAt.Equal(stored.Time) || got.OldestAge != clock.Now().Sub(stored.Time) || got.Unavailable != "" {
-		t.Errorf("Dispatch consumer with one message in its handler for %s = %+v, want it waiting since %s, %s", waited, got, stored.Time, clock.Now().Sub(stored.Time))
+	got := lagNamed(t, consumers.Lag(ctx), github)
+	if got.Waiting != 1 || !got.OldestAt.Equal(stored) || got.OldestAge != clock.Now().Sub(stored) || got.Unavailable != "" {
+		t.Errorf("GitHub consumer with one message in its handler for %s = %+v, want it waiting since %s, %s", waited, got, stored, clock.Now().Sub(stored))
 	}
 	if held := reads.taken(t); len(held) != 0 {
 		t.Errorf("the lag with the one waiting message in its handler sent the message reads %+v, want none", held)

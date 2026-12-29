@@ -7,7 +7,6 @@ go_library(
         "gh.go",
         "natives.go",
         "omp.go",
-        "omp_worker_settings.go",
         "ompdir.go",
         "testbin.go",
     ],
@@ -16,7 +15,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/lookpath",
-        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
     ],

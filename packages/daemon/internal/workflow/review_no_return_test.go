@@ -67,7 +67,7 @@ func reviewerRejection(t *testing.T, noImplementation bool) (*pgxpool.Pool, *Eng
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	if noImplementation {
-		if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 			t.Fatalf("store the implementer step's type as review: %v", err)
 		}
 	}

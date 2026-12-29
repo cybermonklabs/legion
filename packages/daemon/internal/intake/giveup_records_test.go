@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -100,13 +99,8 @@ type failingRecordTx struct {
 
 func (tx *failingRecordTx) Unwrap() pgx.Tx { return tx.Tx }
 
-// writesIntakeRecord matches a statement that writes intake_failures. A commit refusal is of a
-// transaction that wrote the record: a read of the open give-ups, as a Dispatch issue event takes
-// before it applies, commits nothing a refusal could test.
-var writesIntakeRecord = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from)\s+intake_failures\b`)
-
 func (tx *failingRecordTx) note(sql string) bool {
-	if writesIntakeRecord.MatchString(sql) {
+	if strings.Contains(sql, "intake_failures") {
 		tx.recorded = true
 	}
 	return tx.pool.refuses(sql)

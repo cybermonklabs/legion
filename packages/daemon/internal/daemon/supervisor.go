@@ -696,44 +696,10 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 	}
 }
 
-func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, generation uint64, pid int) error {
-	verifier, ok := s.deps.Runtime.(interface {
-		VerifyTaskScopePeer(context.Context, runtime.Locator, int) error
-	})
-	if !ok {
-		return errors.New("the runtime cannot verify the task scope's Unix peer")
-	}
-	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	launches, err := s.store.TaskProcessLaunches(ctx, token, generation)
-	if err != nil {
-		return err
-	}
-	recorded := false
-	for _, launch := range launches {
-		if launch.ProcessLocator == nil || !isOutsideTaskLaunch(launch) {
-			continue
-		}
-		loc := *launch.ProcessLocator
-		if err := verifier.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
-			return err
-		}
-		if err := s.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
-			Locator: loc, Kind: runtime.Gone, At: s.deps.Clock.Now(),
-		}); err != nil {
-			return err
-		}
-		recorded = true
-	}
-	if !recorded {
-		return store.ErrTaskCustodyChanged
-	}
-	return nil
-}
-
 func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	switch ev := ev.(type) {
 	case stream.Hello:
-		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation, TurnEnds: ev.TurnEnds}
+		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation}
 		if ev.AgentSecrets != nil {
 			hello.AgentSecrets = &supervise.AgentSecretsIdentity{Thumbprint: ev.AgentSecrets.Thumbprint, PodToken: ev.AgentSecrets.PodToken}
 		}
@@ -741,7 +707,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	case stream.TurnStart:
 		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
 	case stream.TurnEnd:
-		return supervise.StreamTurnEnd{Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
+		return supervise.StreamTurnEnd{Claim: ev.Claim}, nil
 	case stream.ToolStep:
 		return supervise.StreamToolStep{Claim: ev.Claim, Tool: ev.Tool, CallID: ev.CallID,
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
@@ -754,8 +720,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Error: ev.Error, Outcome: ev.Outcome,
 			Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence}, nil
 	case stream.Answered:
-		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model),
-			Generation: ev.Generation, ConnSequence: ev.ConnSequence}, nil
+		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:
 		return supervise.StreamClosed{Claim: ev.Claim}, nil
 	}

@@ -29,17 +29,17 @@ type Engine interface {
 		fresh bool) (bool, error)
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
-	TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task, repo string, number int, final bool) error
-	EnterMergedVerification(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
 	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
+	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
@@ -56,10 +56,11 @@ type Engine interface {
 	CommentReviews() bool
 	RepositoryRenames() ghrepo.Renames
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	FactOpen(ctx context.Context) bool
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason, cause string) error
-	StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, restart *record.WaitedStart) error
+	StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, restart *record.WaitedStart, joinWaited bool) error
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64, fresh bool) error
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
