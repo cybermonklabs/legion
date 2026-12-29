@@ -389,6 +389,38 @@ func cutLast(subject string) (before, after string, found bool) {
 	return subject[:i], subject[i+1:], true
 }
 
+// StoredMessageAt reads the message at stream sequence seq, on whatever subject it lies, for a caller
+// that was told of that message. The read names the sequence alone, so the server searches nothing for
+// it. A server that finds none can be one that no longer leads the stream, so a miss asks the leader
+// how far the stream reaches and reads once more: nats.ErrMsgNotFound then says that the server finds
+// no message there, since it left the stream or cannot be read, and ErrStreamWentBack that the stream
+// ends before seq.
+func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	read := func() (StoredMessage, error) {
+		return c.storedMessage(ctx, struct {
+			Seq uint64 `json:"seq"`
+		}{Seq: seq}, leaderReadTry)
+	}
+	stored, err := read()
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		info, infoErr := c.leaderStreamInfo(ctx, "info", struct{}{})
+		switch {
+		case infoErr != nil:
+			return StoredMessage{}, infoErr
+		case info.State.LastSeq < seq:
+			return StoredMessage{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, seq)
+		}
+		stored, err = read()
+	}
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	if stored.Sequence != seq {
+		return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+	}
+	return stored, nil
+}
+
 // FirstSequenceSince is the sequence of the stream's first message, on any subject, stored at or after
 // since. It is one server's answer with no read behind it: nats.ErrMsgNotFound says that this server
 // finds none, and not that the stream holds none.
