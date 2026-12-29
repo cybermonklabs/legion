@@ -1,7 +1,7 @@
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { messageFor } from "@legion/envoy-client/errors"
 import { configuredValue } from "../src/claude-session"
-import { readSessionNoticeSync, removeSessionNotice, sessionNoticeFile } from "../src/session-state"
+import { claimSessionNotice, removeSessionNotice, sessionNoticeFile } from "../src/session-state"
 
 scrubProcessStreams()
 
@@ -12,16 +12,14 @@ interface PromptNoticePayload {
 
 function promptNoticePayload(raw: unknown): PromptNoticePayload {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    throw new Error(`expected a JSON object, received ${JSON.stringify(raw)}`)
+    throw new Error("expected a JSON object")
   }
   const { session_id: sessionId, hook_event_name: hookEventName } = raw as Record<string, unknown>
   if (typeof sessionId !== "string" || sessionId.length === 0) {
-    throw new Error(`session_id must be a non-empty string, received ${JSON.stringify(sessionId)}`)
+    throw new Error("session_id must be a non-empty string")
   }
   if (typeof hookEventName !== "string" || hookEventName.length === 0) {
-    throw new Error(
-      `hook_event_name must be a non-empty string, received ${JSON.stringify(hookEventName)}`,
-    )
+    throw new Error("hook_event_name must be a non-empty string")
   }
   return { sessionId, hookEventName }
 }
@@ -31,24 +29,19 @@ try {
   if (pluginData !== undefined) {
     const { sessionId, hookEventName } = promptNoticePayload(JSON.parse(await Bun.stdin.text()))
     const file = sessionNoticeFile(pluginData, sessionId)
-    const text = readSessionNoticeSync(file)
-    if (text !== undefined) {
+    const claim = claimSessionNotice(file)
+    if (claim !== undefined) {
       await Bun.write(
         Bun.stdout,
         JSON.stringify({
-          systemMessage: text,
+          systemMessage: claim.text,
           hookSpecificOutput: {
             hookEventName,
-            additionalContext: text,
+            additionalContext: claim.text,
           },
         }),
       )
-      // Only remove the file if its content has not changed since the read.
-      // A new outage episode may have written a different notice in the meantime.
-      const current = readSessionNoticeSync(file)
-      if (current === text) {
-        await removeSessionNotice(file)
-      }
+      await removeSessionNotice(claim.claimed)
     }
   }
 } catch (error) {

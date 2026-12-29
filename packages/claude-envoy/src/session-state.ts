@@ -129,6 +129,32 @@ export async function removeSessionNotice(file: string): Promise<void> {
   await rm(file, { force: true })
 }
 
+/**
+ * Atomically claim a pending notice file by renaming it. Returns the claimed
+ * file path and its text when the rename succeeds, or `undefined` when the file
+ * does not exist (another hook already claimed it, or no notice was pending).
+ * The caller outputs the text, then removes the claimed file. A new outage
+ * episode can safely write to the original path while the claimed file exists.
+ */
+export function claimSessionNotice(
+  file: string,
+): { readonly claimed: string; readonly text: string } | undefined {
+  const claimed = `${file}.${process.pid}.${Date.now()}.claimed`
+  try {
+    renameSync(file, claimed)
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  }
+  const text = readSessionNoticeSync(claimed)
+  if (text === undefined) {
+    // The file was empty or unreadable after the claim; clean up and report nothing.
+    rm(claimed, { force: true }).catch(() => {})
+    return undefined
+  }
+  return { claimed, text }
+}
+
 export async function pruneStaleSessionNotices(stateDirectory: string): Promise<void> {
   await pruneStateDirectory(join(stateDirectory, NOTICES_DIRECTORY), writtenLongAgo)
 }
