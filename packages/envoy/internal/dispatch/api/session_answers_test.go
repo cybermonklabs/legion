@@ -21,17 +21,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -192,15 +190,15 @@ func (f *answersFixture) credit(t *testing.T, actor map[string]any) {
 	}
 }
 
-type unclaimedRoles struct{ roles.Windows }
+type unclaimedRoles struct{ roleresolution.Windows }
 
-func (unclaimedRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{}, nil
+func (unclaimedRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{}, nil
 }
 
 // Holder is read only for a claimed role, so here it answers that no record stands.
-func (unclaimedRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{}, natsgo.ErrKeyNotFound
+func (unclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
 func (unclaimedRoles) LastSeen(string) int64 { return 0 }
@@ -1400,18 +1398,18 @@ type refusingOutboxPublisher struct {
 	refusedPast int
 }
 
-func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (p *refusingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	if len(item.Payload) <= p.refusedPast {
 		return p.recordingOutboxPublisher.PublishAsync(item)
 	}
 	refused := make(chan error, 1)
-	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", bus.ErrTooLarge, len(item.Payload), p.refusedPast)
+	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", envoybustest.ErrTooLarge, len(item.Payload), p.refusedPast)
 	return refused
 }
 
-func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.PublishAsync(item)
 }
 

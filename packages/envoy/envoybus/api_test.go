@@ -34,7 +34,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"RoomSubject", "RoomSubjectPrefix", "RoomSubscription", "RoomSubscription.Close", "RoomSubscription.Done",
 		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
-		"ServerRefusal", "UnexplainedProject", "UnexplainedProject.Project", "UnexplainedProject.Revision", "UnexplainedProject.State",
+		"ServerRefusal", "StreamsOperatorMadeEnvVar", "UnexplainedProject", "UnexplainedProject.Project", "UnexplainedProject.Revision", "UnexplainedProject.State",
 		"WithRoleServiceClock",
 	}
 	slices.Sort(want)

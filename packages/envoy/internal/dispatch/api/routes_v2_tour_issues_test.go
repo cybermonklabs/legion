@@ -154,6 +154,10 @@ func issuesTourSteps() []tourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
 			Setup: onIssue(url.Values{"limit": {"2"}, "offset": {"0"}}, nil), Missing: issueMissing,
 		},
@@ -270,6 +274,18 @@ func issuesTourSteps() []tourStep {
 				}
 			},
 			Missing: append([]tourMissing{{Param: "block_id", Value: "b-nope-404", Code: apicode.BlockNotFound}}, issueMissing...),
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				project := tour.projectOf(t, issue)
+				request := outageByItsDaemon(t, tour, project, map[string]any{
+					"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": daemonSessionOf(project),
+				})
+				request.Path = map[string]string{"key": issue.Key}
+				return request
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,

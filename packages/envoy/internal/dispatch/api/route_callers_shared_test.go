@@ -56,26 +56,31 @@ func callerMounts(t *testing.T) []callerMount {
 	lifetime, end := context.WithCancel(context.Background())
 	defer end()
 	mux := &routing.RecordingMux{}
-	served := register(mux, lifetime, Deps{Docs: callerDocumentService{}})
+	served, _ := mountComposed(t, mux, lifetime, Deps{Docs: callerDocumentService{}})
 	deployed := map[string]bool{}
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		deployed[route.Method+" "+route.Pattern] = true
 	}
+	table := readOnlyTable()
+	listed := map[string]bool{}
 	var mounts []callerMount
-	for _, route := range readOnlyTable() {
+	for _, route := range table {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.name()]
+		listed[mount.name()] = true
 		mounts = append(mounts, mount)
 	}
+	var beside []string
 	for _, mounted := range mux.Mounts {
-		if deployed[mounted.Pattern] {
+		if listed[mounted.Pattern] {
 			continue
 		}
 		method, path, _ := strings.Cut(mounted.Pattern, " ")
 		mounts = append(mounts, callerMount{method: method, pattern: path, socket: true})
+		beside = append(beside, mounted.Pattern)
 	}
-	if sockets := len(mounts) - len(readOnlyTable()); sockets != 2 {
-		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", sockets, mux.Mounts)
+	if len(beside) != 2 {
+		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", len(beside), beside)
 	}
 	return mounts
 }

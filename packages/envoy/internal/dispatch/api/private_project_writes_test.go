@@ -41,23 +41,25 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		requireTaken(t, "the comment of the token that names the private project", comment(namingToken, private)(), http.StatusCreated)
 	})
 
-	t.Run("createIssue: an issue filed into the private project", func(t *testing.T) {
-		create := func(token, project, title string) func() *httptest.ResponseRecorder {
-			return func() *httptest.ResponseRecorder {
-				return rig.send(t, token, http.MethodPost, "/api/v1/issues", map[string]any{
-					"project": project, "title": title, "spec": "# Spec", "force": true,
-				})
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("createIssue: an issue filed into the private project at "+path, func(t *testing.T) {
+			create := func(token, project, title string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return rig.send(t, token, http.MethodPost, path, map[string]any{
+						"project": project, "title": title, "spec": "# Spec", "force": true,
+					})
+				}
 			}
-		}
-		for _, title := range []string{"Filed into another project", ""} {
-			rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", privateTestProject, missingProject,
-				create(scopedToken, privateTestProject, title), create(scopedToken, missingProject, title))
-		}
-		created := create(namingToken, privateTestProject, "Filed into another project")()
-		if issue := createdIssue(t, "the create of the token that names the private project", created); issue.Project != privateTestProject {
-			t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, privateTestProject)
-		}
-	})
+			for _, title := range []string{"Filed into another project", ""} {
+				rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", privateTestProject, missingProject,
+					create(scopedToken, privateTestProject, title), create(scopedToken, missingProject, title))
+			}
+			created := create(namingToken, privateTestProject, "Filed into another project")()
+			if issue := createdIssue(t, "the create of the token that names the private project", created); issue.Project != privateTestProject {
+				t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, privateTestProject)
+			}
+		})
+	}
 
 	t.Run("readIssueCreate: an import of a reference that the private project holds", func(t *testing.T) {
 		importInto := func(token, project string) func() *httptest.ResponseRecorder {
