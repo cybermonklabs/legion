@@ -1,5 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import { entrySection, type ProxyEntry, parseEntry, renderEntry } from "./entry.ts";
+import {
+  entrySection,
+  graphRecordFormat,
+  type ProxyEntry,
+  parseEntry,
+  renderEntry,
+} from "./entry.ts";
 import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
@@ -26,7 +32,10 @@ export interface LedgerBackend {
 }
 
 export interface Ledger {
-  append(entry: ProxyEntry, options?: { ifLatest?: string | null }): Promise<ProxyEntry>;
+  append(
+    entry: ProxyEntry,
+    options?: { ifLatest?: string | null; ifRunning?: boolean }
+  ): Promise<ProxyEntry>;
   readDays(from?: string, to?: string): Promise<ProxyEntry[]>;
   openEntries(now?: Date | string): Promise<ProxyEntry[]>;
 }
@@ -44,11 +53,16 @@ function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string
   const sections = new Set(
     markdownLines(text).flatMap(({ text: line, top }) => {
       const name = top && /^## ([a-z][a-z0-9_]*)\s*$/.exec(line)?.[1];
-      return name && name !== "graph_items" ? [name] : [];
+      return name ? [name] : [];
     })
   );
   return [...sections].flatMap((section) => {
-    const result = readMarkedEntries(text, section, parseEntry);
+    const result = readMarkedEntries(
+      text,
+      section,
+      parseEntry,
+      (raw) => section !== "graph_items" || graphRecordFormat(raw) !== "legacy"
+    );
     if (result.bad.length) throw new Error(`Ledger ${day} ${section}: ${result.bad[0]?.why}`);
     return result.entries;
   });
@@ -60,6 +74,12 @@ function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
 
 function ordered(entries: ProxyEntry[]): ProxyEntry[] {
   return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+}
+
+export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
+  return (
+    entries.findLast((entry) => entry.type === "start" || entry.type === "stop")?.type === "stop"
+  );
 }
 
 export function createLedger(backend: LedgerBackend): Ledger {
@@ -82,6 +102,9 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
       for (let attempt = 0; attempt < 5; attempt++) {
         const snapshot = await backend.read(day);
+        if (options?.ifRunning && stopIsCurrent(await readDays())) {
+          throw new LedgerConflictError("The proxy stopped before recording the judgement");
+        }
         const records = entriesOf(backend, snapshot, day);
         const existing = records.find((record) => record.id === entry.id);
         if (existing) {

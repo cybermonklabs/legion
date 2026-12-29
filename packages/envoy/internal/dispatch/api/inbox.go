@@ -73,6 +73,10 @@ type inboxAskKey struct {
 	Approval     *inboxApprovalKey `json:"approval,omitempty"`
 }
 
+type inboxEmpty struct {
+	Status string `json:"status" enum:"none_waiting"`
+}
+
 type inboxApprovalKey struct {
 	ArtifactID string                     `json:"artifact_id"`
 	Version    int                        `json:"version"`
@@ -137,7 +141,7 @@ type inboxFilters struct {
 	askProjectScope
 	assigneeMode, assigneeLogin string
 	kind, waitingOn             string
-	keys                        bool
+	keys, confirmEmpty          bool
 }
 
 func (filters inboxFilters) narrowed() bool {
@@ -156,6 +160,13 @@ func (s *server) inboxFilters(r *http.Request, query url.Values, caller model.Ac
 	case "":
 	default:
 		return filters, errorf(apicode.InvalidQuery, "view must be keys")
+	}
+	switch query.Get("confirm_empty") {
+	case "true":
+		filters.confirmEmpty = true
+	case "", "false":
+	default:
+		return filters, errorf(apicode.InvalidQuery, "confirm_empty must be true or false")
 	}
 	switch filters.waitingOn {
 	case "", "human", "agent":
@@ -279,7 +290,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, asks)
+		writeInboxResult(w, asks, filters.confirmEmpty)
 		return
 	}
 	trees := wantsDisplayTrees(r)
@@ -305,6 +316,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	accesslog.NoteInboxGated(ctx, gated)
 	accesslog.NoteInboxQuoted(ctx, 0)
+	writeInboxResult(w, asks, filters.confirmEmpty)
+}
+
+func writeInboxResult[T any](w http.ResponseWriter, asks []T, confirmEmpty bool) {
+	if confirmEmpty && len(asks) == 0 {
+		WriteJSON(w, http.StatusOK, inboxEmpty{Status: "none_waiting"})
+		return
+	}
 	WriteJSON(w, http.StatusOK, asks)
 }
 

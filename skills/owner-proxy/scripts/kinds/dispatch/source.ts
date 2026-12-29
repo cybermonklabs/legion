@@ -79,8 +79,11 @@ async function readInbox(
   if (scope.projects?.length === 0) return { ok: true, count: 0, items: [] };
   const query = queryOf(scope, kind, true);
   if (keysOnly) query.set("view", "keys");
+  query.set("confirm_empty", "true");
   try {
     const rows = await read(scope.config, `/api/v1/inbox?${query}`);
+    if (object(rows)?.status === "none_waiting")
+      return { ok: true, count: 0, items: [], emptyConfirmed: true };
     if (!Array.isArray(rows)) throw new Error("Dispatch Inbox did not return a list");
     const items = rows
       .filter((row) => !isGraphAsk(row, kind))

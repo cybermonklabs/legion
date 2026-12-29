@@ -21,10 +21,13 @@ const item = {
   mode: "shadow" as const,
   state: "in_progress",
 };
+const firstVerdict = { verdict: "hold", hold_reason: "setting", evidence: [] };
 const basis = {
-  verdict_before: { verdict: "hold", hold_reason: "setting", evidence: [] },
+  verdict_before: firstVerdict,
   verdict_before_at: common.at,
-  verdict_before_hash: "a".repeat(64),
+  verdict_before_hash: new Bun.CryptoHasher("sha256")
+    .update(JSON.stringify(firstVerdict))
+    .digest("hex"),
 };
 
 for (const [type, details] of Object.entries({
@@ -124,6 +127,25 @@ test("rejects non-JSON data, invalid dates and verdict receipts missing their ha
   expect(() => parseEntry({ ...raw, at: "2026-02-30T00:01:00.000Z" })).toThrow(/at/);
   expect(() => parseEntry({ ...raw, verdict_before_hash: "missing" })).toThrow(/hash/);
   expect(() => parseEntry({ ...raw, data: { score: Number.NaN } })).toThrow(/JSON/);
+});
+
+test("manual cover cutoffs require valid provenance and a single scope", () => {
+  const cutoff = {
+    ...common,
+    type: "cover_cutoff",
+    kind: "deployments",
+    actor: "manual_cover",
+  };
+  expect(() => parseEntry({ ...cutoff, kind: "graph_items" })).toThrow(/kind/);
+  expect(() => parseEntry({ ...cutoff, actor: "proxy-writer" })).toThrow(/actor/);
+  expect(() => parseEntry({ ...cutoff, at: "2026-12-11T00:01:00+00:00" })).toThrow(/UTC/);
+  expect(() => parseEntry({ ...cutoff, project: "REC-1" })).toThrow(/project/);
+  expect(() => parseEntry({ ...cutoff, retained_projects: ["REC-1"] })).toThrow(
+    /retained_projects/
+  );
+  expect(() => parseEntry({ ...cutoff, project: "REC", retained_projects: ["OTHER"] })).toThrow(
+    /retained_projects/
+  );
 });
 
 test("a registered type validates its own fields without dropping the common identity", () => {

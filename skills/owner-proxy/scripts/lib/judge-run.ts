@@ -117,7 +117,7 @@ async function runJudge(session: string) {
             evidence: verdict.evidence,
             initial_reads: initialReads,
           }),
-          { ifLatest: latest.id }
+          { ifLatest: latest.id, ifRunning: true }
         );
       },
       readArgument: async () => {
@@ -153,7 +153,7 @@ async function runJudge(session: string) {
     }
     const { verdict, ...prior } = result;
     const sampleDraw = Math.random();
-    await appendVerdict(
+    latest = await appendVerdict(
       ledger,
       newEntry({
         ...fields,
@@ -172,6 +172,7 @@ async function runJudge(session: string) {
       }),
       latestRecords
     );
+    if (stopIsCurrent(await ledger.readDays())) await cancel();
   } catch (error) {
     if (model) finished = await model.close();
     if (stopIsCurrent(await ledger.readDays())) {

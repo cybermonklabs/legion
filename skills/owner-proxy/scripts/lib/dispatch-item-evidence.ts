@@ -1,4 +1,4 @@
-import { dispatchItemRoot } from "./dispatch-ask-target.ts";
+import { dispatchItemRoot } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
 
@@ -25,6 +25,7 @@ export async function readDispatchEvidence(
   owner: string,
   read: Read,
   evidence: JudgeFacts["evidence"],
+  ask: Record<string, unknown>,
   comments?: unknown[]
 ): Promise<void> {
   const root = dispatchItemRoot(work);
@@ -37,12 +38,13 @@ export async function readDispatchEvidence(
   );
   evidence.push({ link: root.link, text: JSON.stringify(fields) });
   const documents = [...work.documents];
-  if (work.artifact && documents.length === 0) {
+  if (!work.issue && work.artifact && documents.length === 0) {
     if (field(parent, "id") !== work.artifact || field(parent, "project") !== work.project) {
       throw new Error("Dispatch returned a different project document");
     }
     const versions = field(parent, "versions");
-    const version = Array.isArray(versions)
+    const anchor = field(field(ask, "anchor"), "version");
+    const latest = Array.isArray(versions)
       ? Math.max(
           0,
           ...versions
@@ -50,6 +52,7 @@ export async function readDispatchEvidence(
             .filter((n): n is number => typeof n === "number")
         )
       : 0;
+    const version = typeof anchor === "number" ? anchor : latest;
     if (!Number.isSafeInteger(version) || version < 1)
       throw new Error("The project document has no readable version");
     documents.push({ artifact_id: work.artifact, name: stringField(parent, "name"), version });

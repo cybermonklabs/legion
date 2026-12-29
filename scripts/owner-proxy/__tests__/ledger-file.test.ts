@@ -54,6 +54,32 @@ function tempPath(): string {
   return join(mkdtempSync(join(tmpdir(), "owner-proxy-ledger-")), "record.md");
 }
 
+test("a reopened ledger keeps the manual cover's owner and project cutoffs", async () => {
+  const path = tempPath();
+  const ledger = openLedger(path);
+  const owner = newEntry({
+    type: "cover_cutoff",
+    kind: "approvals",
+    actor: "manual_cover",
+    session: "cover-session",
+    at: `${day}T23:59:01Z`,
+    retained_projects: ["REC"],
+  });
+  const project = newEntry({
+    type: "cover_cutoff",
+    kind: "questions",
+    actor: "manual_cover",
+    session: "cover-session",
+    at: `${next}T00:00:01Z`,
+    project: "REC",
+  });
+  await ledger.append(owner);
+  await ledger.append(project);
+  const reopened = openLedger(path);
+  expect(await reopened.readDays()).toEqual([owner, project]);
+  expect(await reopened.openEntries()).toEqual([]);
+});
+
 test("file keeps the arrived day after midnight and returns the latest open state per item revision", async () => {
   const path = tempPath();
   const ledger = openLedger(path);
@@ -101,6 +127,27 @@ test("file rejects a stale snapshot before inserting and the public writer rerea
   await ledger.append(found);
   expect(readFileSync(path, "utf8")).toContain("A concurrently written note.\n");
   expect(await ledger.readDays()).toEqual([found]);
+});
+
+test("a stop written between a judgement's snapshot and insert wins the stale-token retry", async () => {
+  const path = tempPath();
+  const backend = fileBackend(path);
+  const insert = backend.insert;
+  const otherWriter = openLedger(path);
+  await otherWriter.append(found);
+  const stop = newEntry({ ...wake, type: "stop", at: `${next}T00:01:30.000Z` });
+  let attempts = 0;
+  backend.insert = async (...args) => {
+    if (++attempts === 1) await otherWriter.append(stop);
+    return insert(...args);
+  };
+  const ledger = createLedger(backend);
+  const judgement = newEntry({ ...retry, type: "judging" });
+  await expect(ledger.append(judgement, { ifLatest: found.id, ifRunning: true })).rejects.toThrow(
+    "The proxy stopped before recording the judgement"
+  );
+  expect(attempts).toBe(1);
+  expect(await ledger.readDays()).toEqual([found, stop]);
 });
 
 test("file append reports ambiguous when a written entry cannot be read back", async () => {

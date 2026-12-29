@@ -1,9 +1,14 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { KINDS, PROJECT_KEY } from "./config.ts";
 import { markedEntry } from "./entry-format.ts";
 import { asObject } from "./json.ts";
 
 type Revision = string | number | null | Record<string, unknown>;
+
+export function hashVerdict(verdict: object): string {
+  return createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
+}
 
 export interface ProxyEntry extends Record<string, unknown> {
   type: string;
@@ -53,6 +58,7 @@ const proxyTypes = [
   "shadow_report",
   "handled",
   "event_wait",
+  "cover_cutoff",
 ];
 const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -103,6 +109,25 @@ export function parseEntry(value: unknown): ProxyEntry {
   if (raw.project !== undefined) text(raw.project, "project");
   if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
   if (raw.state !== undefined) text(raw.state, "state");
+  if (type === "cover_cutoff") {
+    if (!KINDS.some((candidate) => candidate === kind))
+      throw new Error("entry.kind needs a manual cover kind");
+    if (actor !== "manual_cover") throw new Error("entry.actor needs manual_cover");
+    if (raw.item !== undefined) throw new Error("cover_cutoff must have no entry.item");
+    if (typeof raw.project === "string" && !PROJECT_KEY.test(raw.project))
+      throw new Error("entry.project needs a Dispatch project key");
+    const retained = raw.retained_projects;
+    if (
+      retained !== undefined &&
+      (raw.project !== undefined ||
+        !Array.isArray(retained) ||
+        !retained.every((key) => typeof key === "string" && PROJECT_KEY.test(key)))
+    ) {
+      throw new Error(
+        "entry.retained_projects needs a list of Dispatch project keys at owner scope"
+      );
+    }
+  }
   if (itemType || raw.item !== undefined) {
     const item = text(raw.item, "item");
     if (!/^dispatch:\/\/|^https:\/\/github\.com\//i.test(item))
@@ -118,11 +143,11 @@ export function parseEntry(value: unknown): ProxyEntry {
     if (raw.mode !== "shadow" && raw.mode !== "decide")
       throw new Error("Item entry.mode needs shadow or decide");
   }
-  if (
-    (type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) &&
-    (typeof raw.verdict_before_hash !== "string" || !/^[a-f0-9]{64}$/.test(raw.verdict_before_hash))
-  ) {
-    throw new Error("entry.verdict_before_hash needs a SHA-256 hash");
+  if (type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) {
+    const verdict = asObject(raw.verdict_before);
+    if (!verdict || raw.verdict_before_hash !== hashVerdict(verdict)) {
+      throw new Error("entry.verdict_before_hash must match the first verdict");
+    }
   }
   if (type === "verdict" && !["act", "hold", "cannot_judge"].includes(String(raw.verdict))) {
     throw new Error("entry.verdict needs act, hold or cannot_judge");
@@ -144,6 +169,11 @@ export function newEntry(fields: Record<string, unknown>): ProxyEntry {
     value >>= 5n;
   }
   return parseEntry({ id, at: now.toISOString(), ...supplied });
+}
+
+export function graphRecordFormat(value: unknown): "legacy" | "typed" | undefined {
+  const raw = asObject(value);
+  if (raw?.kind === "graph_items") return raw.type === undefined ? "legacy" : "typed";
 }
 
 export function entrySection(entry: ProxyEntry): string {

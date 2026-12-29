@@ -7,7 +7,8 @@ import type {
   SourceResult,
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
-import type { ProxyFailure } from "./failure-report.ts";
+import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
+import { sendWakeReport } from "./wake-reports.ts";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
 
@@ -29,6 +30,7 @@ export interface WakeScope {
   full(): Promise<SourceResult>;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
   readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  allowsWork?(item: string, project: string): Promise<boolean>;
   cap?: number;
   verdictDueMs?: number;
 }
@@ -48,7 +50,8 @@ export interface WakeRuntime {
   beforeWork?(state: WakeState): Promise<void>;
   overdueWork?(state: WakeState): Promise<ReadonlySet<string>>;
   reportActiveGrants?(state: WakeState): Promise<void>;
-  report(failure: ProxyFailure): Promise<void>;
+  session?: string;
+  report(failure: ProxyFailure, previous?: ReportProgress): Promise<ReportAttempt>;
   alwaysAsk: readonly string[];
   judgeRunning?(session: string): boolean;
   reconcile?: boolean;
@@ -152,10 +155,13 @@ export class WakeState {
       )
     )
       return;
-    const notice = { ...failure, at: failure.at ?? this.at };
+    const notice = {
+      ...failure,
+      at: failure.at ?? this.at,
+      session: failure.session ?? this.runtime.session,
+    };
     if (notice.key && this.reports.some((report) => report.key === notice.key)) return;
-    await this.runtime.report(notice);
-    this.reports.push(notice);
+    await sendWakeReport(this, notice);
   }
 
   async discover(
@@ -170,6 +176,7 @@ export class WakeState {
     const existing = this.latest.get(key);
     const alreadyFound =
       existing?.revision !== undefined &&
+      (!scope.allowsWork || existing.project === item.project) &&
       stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
     if (alreadyFound && existing.type !== "found") return;
     const reason = existing ? "changed" : "new";

@@ -130,6 +130,7 @@ export async function engineWake(config: ProxyConfig, others: WakeScope[] = []) 
     },
     report: async ({ type }) => {
       reports.push(type);
+      return { ownerDelivered: true, pending: [], errors: [] };
     },
     alwaysAsk: [],
   });

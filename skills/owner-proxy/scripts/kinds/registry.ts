@@ -15,6 +15,16 @@ export interface SourceScope {
   excludeProjects?: readonly string[];
 }
 
+export function sourceScopeForMode(
+  config: ProxyConfig,
+  mode: (project?: string) => Mode
+): SourceScope {
+  const projects = Object.keys(config.projects);
+  return mode() === "off"
+    ? { config, projects: projects.filter((project) => mode(project) !== "off") }
+    : { config, excludeProjects: projects.filter((project) => mode(project) === "off") };
+}
+
 export interface SourceItem {
   item: string;
   project: string;
@@ -25,7 +35,7 @@ export interface SourceItem {
 }
 
 export type SourceResult =
-  | { ok: true; count: number; items: SourceItem[]; [key: string]: unknown }
+  | { ok: true; count: number; items: SourceItem[]; emptyConfirmed?: true; [key: string]: unknown }
   | { ok: false; error: string; [key: string]: unknown };
 
 export interface EventIndexRow {
@@ -62,6 +72,7 @@ export interface Source {
   readFull(scope: SourceScope): Promise<SourceResult>;
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
   readGitHubEvent?(scope: SourceScope, delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  scopeWork?(scope: SourceScope): (item: string, project: string) => Promise<boolean>;
 }
 
 export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "teach" | "review";

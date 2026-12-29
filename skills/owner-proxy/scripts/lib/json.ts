@@ -25,3 +25,17 @@ export function stringsField(value: unknown, key: string): string[] {
 export function isStrings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((v) => typeof v === "string");
 }
+
+export function parseModelReply(text: string): unknown {
+  const reply = text.trim();
+  try {
+    return JSON.parse(reply);
+  } catch (error) {
+    const blocks = [...reply.matchAll(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gim)];
+    const block = blocks[0];
+    if (blocks.length !== 1 || !block) throw error;
+    const outside = [reply.slice(0, block.index), reply.slice(block.index + block[0].length)];
+    if (outside.some((part) => /^[ \t]*```/m.test(part) || /^\s*[[{]/.test(part))) throw error;
+    return JSON.parse(block[1] ?? "");
+  }
+}

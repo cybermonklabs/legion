@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { type DispatchRead, readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
-import { dispatchItemRoot } from "./dispatch-ask-target.ts";
+import { dispatchItemRoot } from "./dispatch-ask.ts";
 import { writeDispatchPackets } from "./dispatch-packets.ts";
 import { dispatchFacts, readDispatchItem } from "./judge-packet.ts";
 import { readWork } from "./judge-work.ts";

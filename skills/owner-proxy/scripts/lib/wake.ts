@@ -13,11 +13,12 @@ import {
   registeredSources,
   registerSource,
   type Source,
-  type SourceScope,
+  sourceScopeForMode,
 } from "../kinds/registry.ts";
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
-import { report } from "./failure-report.ts";
+import { sendFailure } from "./failure-delivery.ts";
+import { deliverFailure, reportParent } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
@@ -37,14 +38,8 @@ function scopeSource(
   const mode: WakeScope["mode"] = kind
     ? (project) => effectiveMode(config, records(), kind, project)
     : () => (source.kind === "graph_items" ? config.graph.mode : "off");
-  const projects = Object.keys(config.projects);
-  const ownerMode = mode();
-  const liveProjects = projects.filter((project) => mode(project) !== "off");
-  if (ownerMode === "off" && liveProjects.length === 0) return undefined;
-  const scope: SourceScope =
-    ownerMode === "off"
-      ? { config, projects: liveProjects }
-      : { config, excludeProjects: projects.filter((project) => mode(project) === "off") };
+  const scope = sourceScopeForMode(config, mode);
+  if (scope.projects?.length === 0) return undefined;
   const fromEvent = source.fromEvents;
   const readGitHubEvent = source.readGitHubEvent;
   const due = registration?.verdictDueMs;
@@ -57,6 +52,7 @@ function scopeSource(
     full: () => source.readFull(scope),
     fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
     readGitHubEvent: readGitHubEvent ? (delivery) => readGitHubEvent(scope, delivery) : undefined,
+    allowsWork: source.scopeWork?.(scope),
   };
 }
 
@@ -162,7 +158,11 @@ export async function wakeCommand(args: string[], configPath?: string) {
         newEntry({ ...persisted, session, actor: fields.actor ?? `agent:${session}` })
       );
     },
-    report: (failure) => report(config, { ...failure, session }),
+    session,
+    async report(failure, previous) {
+      const parent = await reportParent(config, ledger);
+      return deliverFailure(config, failure, parent, sendFailure, previous);
+    },
     dispatch: dispatchActive
       ? {
           pageSize: EVENT_PAGE_SIZE,

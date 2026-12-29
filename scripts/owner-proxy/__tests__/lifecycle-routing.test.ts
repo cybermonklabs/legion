@@ -128,6 +128,92 @@ test("start requests each live secret and permission once across kinds and repos
   expect(requested.every((command) => !command.includes("--"))).toBe(true);
 });
 
+test.each([
+  [
+    "an off alias excludes the repository",
+    "shadow",
+    [
+      ["ONE", "off"],
+      ["TWO", "shadow"],
+    ],
+    [],
+  ],
+  ["the only configured alias wins", "decide", [["ONE", "shadow"]], ["RELEASE_READER"]],
+  [
+    "several configured aliases use the owner mode",
+    "decide",
+    [
+      ["ONE", "shadow"],
+      ["TWO", "shadow"],
+    ],
+    ["RELEASE_READER", "RELEASE_WRITER"],
+  ],
+  [
+    "ambiguous aliases have no owner fallback when owner mode is off",
+    "off",
+    [
+      ["ONE", "shadow"],
+      ["TWO", "shadow"],
+    ],
+    [],
+  ],
+] as const)(
+  "deployment grants match the repository source when %s",
+  async (_, owner, aliases, expected) => {
+    const config: ProxyConfig = {
+      ...baseConfig,
+      kinds: { approvals: "off", questions: "off", code_owner_reviews: "off", deployments: owner },
+      projects: Object.fromEntries(
+        aliases.map(([project, deployments]) => [project, { kinds: { deployments } }])
+      ),
+    };
+    const seen: string[] = [];
+    await requestGrants(
+      config,
+      (kind, project) => config.projects[project ?? ""]?.kinds?.[kind] ?? config.kinds[kind],
+      async (command) => {
+        seen.push(command[2] ?? "");
+        return {
+          code: 75,
+          stdout: '{"state":"pending","request_id":"test-grant"}',
+          stderr: "",
+          timedOut: false,
+        };
+      },
+      { ONE: "release-org/service", TWO: "Release-Org/Service" }
+    );
+    expect(seen).toEqual([...expected]);
+  }
+);
+
+test("an excluded review repository requests neither GitHub nor linked Dispatch evidence", async () => {
+  const config: ProxyConfig = {
+    ...baseConfig,
+    kinds: { approvals: "off", questions: "off", code_owner_reviews: "off", deployments: "off" },
+    github: { orgs: ["release-org"], teams: [], deploy_repositories: [] },
+    projects: {
+      ONE: { kinds: { code_owner_reviews: "shadow" } },
+      TWO: { kinds: { code_owner_reviews: "off" } },
+    },
+  };
+  const seen: string[] = [];
+  await requestGrants(
+    config,
+    (kind, project) => config.projects[project ?? ""]?.kinds?.[kind] ?? config.kinds[kind],
+    async (command) => {
+      seen.push(command[2] ?? "");
+      return {
+        code: 75,
+        stdout: '{"state":"pending","request_id":"test-grant"}',
+        stderr: "",
+        timedOut: false,
+      };
+    },
+    { ONE: "release-org/service", TWO: "release-org/service" }
+  );
+  expect(seen).toEqual([]);
+});
+
 test("an explicit report issue receives the comment and the saved parent receives the message", async () => {
   const deliveries: ReportDelivery[] = [];
   await deliverFailure(
@@ -189,4 +275,27 @@ test("returns the owner's Inbox ask receipt even when sending to a session also 
     delivery.channel === "ask" ? askId : "different-receipt"
   );
   expect(delivered).toMatchObject({ ownerDelivered: true, askId });
+});
+
+test("an interrupted session delivery retries only the session and keeps the native ask receipt", async () => {
+  const askId = "843b4aec-2804-42a5-9459-c60603000003";
+  const completed: ReportDelivery["channel"][] = [];
+  const first = await deliverFailure(baseConfig, failure, parent, async ({ channel }) => {
+    if (channel === "session") throw new Error("session unavailable");
+    completed.push(channel);
+    return channel === "ask" ? askId : undefined;
+  });
+  expect(first).toMatchObject({ ownerDelivered: true, askId, pending: ["session"] });
+  const second = await deliverFailure(
+    baseConfig,
+    failure,
+    parent,
+    async ({ channel }) => {
+      completed.push(channel);
+      return undefined;
+    },
+    first
+  );
+  expect(second).toMatchObject({ ownerDelivered: true, askId, pending: [], errors: [] });
+  expect(completed).toEqual(["ask", "role", "session"]);
 });

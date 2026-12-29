@@ -98,7 +98,13 @@ test("prepares a project-document question from the scoped row and its document 
           },
         };
       case `/api/v1/artifacts/${artifact}`:
-        return { id: artifact, project: "EXAMPLE", name: "notes.md", versions: [{ number: 2 }] };
+        return {
+          id: artifact,
+          project: "EXAMPLE",
+          issue_key: null,
+          name: "notes.md",
+          versions: [{ number: 2 }],
+        };
       case `/api/v1/artifacts/${artifact}/versions/2`:
         return { number: 2, markdown: "A fixture markdown fact." };
       case `/api/v1/artifacts/${artifact}/comments`:

@@ -69,7 +69,12 @@ async function accept(
   if (!Array.isArray(items) || result.count !== items.length) {
     return unavailable(state, scope, path, "Source count does not match its keys", previous);
   }
-  if (items.length === 0 && typeof lastGood?.count === "number" && lastGood.count > 0) {
+  if (
+    items.length === 0 &&
+    result.emptyConfirmed !== true &&
+    typeof lastGood?.count === "number" &&
+    lastGood.count > 0
+  ) {
     return unavailable(
       state,
       scope,

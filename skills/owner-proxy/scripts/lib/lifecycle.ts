@@ -15,6 +15,7 @@ import { runStartHooks, runStopHooks } from "./lifecycle-hooks.ts";
 import { readLedgerLocation, writeLedgerLocation } from "./lifecycle-location.ts";
 import { type LifecycleFields, lifecycleState, stopLifecycle } from "./lifecycle-state.ts";
 import { statusOf } from "./lifecycle-status.ts";
+import { pendingReports } from "./wake-reports.ts";
 
 export { registerStartHook, registerStopHook } from "./lifecycle-hooks.ts";
 export { lifecycleState, stopAction, stopWork } from "./lifecycle-state.ts";
@@ -127,7 +128,21 @@ export async function stopForConfigError(configPath: string | undefined, error: 
   const ledger = openLedger(ref);
   const records = await ledger.readDays();
   const state = lifecycleState(records);
-  if (state.stop && !state.active) return { stopped: true, reason: state.stop.reason };
+  if (state.stop && !state.active) {
+    const key = `config_error:${state.stop.id}`;
+    const retry = [...pendingReports(records)].find(({ failure }) => failure.key === key);
+    if (retry) {
+      await reportUsingLedger(
+        savedReportRoute(ref, state.start),
+        retry.failure,
+        state.start?.session,
+        ledger,
+        retry.previous,
+        retry.retryOf
+      );
+    }
+    return { stopped: true, reason: state.stop.reason };
+  }
   const pending = await stopLifecycle(stopLedger(ledger), reason);
   const stop = lifecycleState(await ledger.readDays()).stop;
   if (!stop) throw new Error("The config failure stop could not be read back");

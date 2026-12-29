@@ -112,6 +112,22 @@ func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 	}
 	read("bob", filter+"&project=LIVE&view=keys", otherPerson)
 	read("alice", filter+"&project=OFF&view=keys", otherProject)
+
+	read("alice", filter+"&project=LIVE&view=keys&confirm_empty=true", question)
+	requireTaken(t, "answer the last scoped question", dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer",
+		map[string]any{"selected": []string{"Yes"}}, "alice"), http.StatusOK)
+	for _, view := range []string{"", "&view=keys"} {
+		path := "/api/v1/inbox" + filter + "&project=LIVE" + view
+		read("alice", filter+"&project=LIVE"+view)
+		response := dispatchRequest(t, handler, http.MethodGet, path+"&confirm_empty=true", nil, "alice")
+		requireTaken(t, "confirm the scoped Inbox is empty", response, http.StatusOK)
+		var receipt struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &receipt); err != nil || receipt.Status != "none_waiting" {
+			t.Errorf("expected explicit empty receipt from %s, got %s", path, response.Body.String())
+		}
+	}
 	for _, query := range []string{"kind=thread", "waiting_on=unknown", "view=unknown"} {
 		requireTaken(t, "reject "+query, dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox?"+query, nil, "alice"), http.StatusBadRequest)
 	}

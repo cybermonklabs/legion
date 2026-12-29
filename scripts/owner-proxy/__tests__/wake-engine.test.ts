@@ -45,6 +45,8 @@ function fixture(
     alwaysAsk?: string[];
     judgeRunning?(session: string): boolean;
     source?: Partial<WakeScope>;
+    otherSources?: WakeScope[];
+    sendReport?: WakeRuntime["report"];
     githubDelivery?: WakeRuntime["githubDelivery"];
     overdueWork?: WakeRuntime["overdueWork"];
   } = {}
@@ -73,7 +75,7 @@ function fixture(
     runWake({
       now: new Date(options.now ?? at),
       records: [...records],
-      sources: options.active === false ? [] : [scope],
+      sources: options.active === false ? [] : [scope, ...(options.otherSources ?? [])],
       dispatch: {
         pageSize: options.pageSize,
         head: async () => {
@@ -95,8 +97,15 @@ function fixture(
         records.push(entry);
         return entry;
       },
-      report: async ({ type }) => {
-        notices.push(type);
+      report: async (report, previous) => {
+        notices.push(report.type);
+        return (
+          (await options.sendReport?.(report, previous)) ?? {
+            ownerDelivered: true,
+            errors: [],
+            pending: [],
+          }
+        );
       },
       alwaysAsk: options.alwaysAsk ?? [],
       judgeRunning: options.judgeRunning,
@@ -180,6 +189,76 @@ describe("one owner-proxy wake", () => {
     const result = await run.execute();
     expect(result.reports.map(({ type, item, message }) => ({ type, item, message }))).toEqual([
       { type: "cannot_judge", item: first.item, message: "The document is unreadable" },
+    ]);
+  });
+
+  test.each([true, false])(
+    "applies current repository scope to saved GitHub work (%s)",
+    async (allowed) => {
+      const entry = {
+        type: "found",
+        kind: "code_owner_reviews",
+        id: "old-review",
+        at,
+        item: "https://github.com/example/service/pull/1",
+        project: "github:example/service",
+        arrived: waited,
+        revision: 1,
+      };
+      const checked: string[][] = [];
+      const run = fixture({
+        records: [...fakeRecords, entry],
+        source: {
+          kind: "code_owner_reviews",
+          readGitHubEvent: async () => null,
+          allowsWork: async (item, project) => {
+            checked.push([item, project]);
+            return allowed;
+          },
+        },
+        githubDelivery: {
+          repository: "example/service",
+          number: 1,
+          at,
+          action: "review_requested",
+        },
+      });
+      const result = await run.execute();
+      expect(result.work.map(({ entry_id }) => entry_id)).toEqual(allowed ? [entry.id] : []);
+      expect(checked).toEqual([[entry.item, entry.project]]);
+      expect(run.records.some(({ type }) => type === "slot_free")).toBe(allowed);
+    }
+  );
+
+  test("a GitHub item discovered under a new binding gets fresh work", async () => {
+    const item = {
+      item: "https://github.com/example/service/pull/1",
+      project: "SAMPLE",
+      arrived: waited,
+      revision: 1,
+    };
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        {
+          ...item,
+          project: "github:example/service",
+          type: "retry",
+          kind: "code_owner_reviews",
+          id: "old-review",
+          at,
+          judge_session: "old-judge",
+        },
+      ],
+      source: {
+        kind: "code_owner_reviews",
+        readGitHubEvent: async () => item,
+        allowsWork: async (_, project) => project === item.project,
+      },
+      githubDelivery: { repository: "example/service", number: 1, at, action: "review_requested" },
+    });
+    expect((await run.execute()).work).toMatchObject([
+      { item: item.item, project: "SAMPLE", reason: "changed", judge_session: undefined },
     ]);
   });
 
@@ -300,6 +379,67 @@ describe("one owner-proxy wake", () => {
     expect(outcome.sources.questions?.ok).toBe(false);
     expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
     expect(run.notices).toContain("source_unreadable");
+  });
+
+  test("a source that confirms no waiting items recovers across consecutive wakes", async () => {
+    const none: SourceResult = { ok: true, count: 0, items: [], emptyConfirmed: true };
+    const events: EventIndexRow[] = [
+      { id: 11, type: "ask.opened", kind: "question", project: "SAMPLE" },
+    ];
+    const details: SourceEvent[] = [{ id: 11, at: waited, item: first, state: "waiting" }];
+    const run = fixture({
+      events,
+      details,
+      pageSize: 10,
+      waiting: [
+        { ok: true, count: 1, items: [first] },
+        { ok: true, count: 0, items: [] },
+        none,
+        none,
+      ],
+    });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: true, count: 1 });
+    events.push({ id: 12, type: "ask.answered", kind: "question", project: "SAMPLE" });
+    details.push({ id: 12, at, item: first, state: "closed" });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: false });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: true, count: 0 });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: true, count: 0 });
+    expect(run.notices).toEqual(["source_unreadable"]);
+  });
+
+  test("a failed delivery survives the wake and is retried once after another source is read", async () => {
+    const observed: string[] = [];
+    const approved = { ...second, item: "dispatch://SAMPLE-7/ask/approval" };
+    const run = fixture({
+      waiting: [{ ok: false, error: "Questions returned 503" }],
+      otherSources: [
+        {
+          kind: "approvals",
+          mode: () => "shadow",
+          waiting: async () => ({ ok: true, count: 1, items: [approved] }),
+          full: async () => ({ ok: true, count: 1, items: [approved] }),
+        },
+      ],
+      async sendReport({ message }) {
+        observed.push(message);
+        if (observed.length === 1) throw new Error("Envoy could not deliver");
+        return { ownerDelivered: true, errors: [], pending: [] };
+      },
+    });
+
+    const firstWake = await run.execute();
+    expect(firstWake.wake).toBeString();
+    expect(firstWake.work.map(({ item }) => item)).toEqual([approved.item]);
+    expect(run.records).toContainEqual(
+      expect.objectContaining({
+        type: "report",
+        state: "delivery_failed",
+        delivery_errors: [expect.stringContaining("Envoy could not deliver")],
+      })
+    );
+    await run.execute();
+    await run.execute();
+    expect(observed).toEqual([expect.stringContaining("Questions returned 503"), observed[0]]);
   });
 
   test("runs the full reconcile on startup and reports an item hidden from both faster paths", async () => {

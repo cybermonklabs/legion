@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { dispatchItemRoot } from "./dispatch-ask-target.ts";
+import { dispatchItemRoot } from "./dispatch-ask.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
 
 interface WithheldEntry {

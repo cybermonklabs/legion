@@ -185,6 +185,7 @@ type inboxQuery struct {
 	WaitingOn             string   `query:"waiting_on" enum:"human,agent"`
 	ExcludeQuestionPrefix string   `query:"exclude_question_prefix"`
 	View                  string   `query:"view" enum:"keys"`
+	ConfirmEmpty          bool     `query:"confirm_empty"`
 }
 
 type myAnswersQuery struct {

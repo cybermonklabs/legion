@@ -1,0 +1,66 @@
+import {
+  type ProxyFailure,
+  type ReportProgress,
+  type ReportTarget,
+  reportFields,
+  reportTargets,
+} from "./failure-report.ts";
+import type { WakeEntry, WakeState } from "./wake-state.ts";
+
+export async function sendWakeReport(
+  state: WakeState,
+  failure: ProxyFailure,
+  previous?: ReportProgress,
+  retryOf?: string
+): Promise<void> {
+  const attempt = await state.runtime.report(failure, previous).catch((error: unknown) => ({
+    ownerDelivered: previous?.ownerDelivered ?? false,
+    askId: previous?.askId,
+    pending: previous?.pending ?? reportTargets,
+    errors: [error instanceof Error ? error.message : String(error)],
+  }));
+  await state.append(reportFields(failure, attempt, retryOf));
+  state.reports.push(failure);
+}
+
+function reportTarget(value: unknown): value is ReportTarget {
+  return reportTargets.some((target) => target === value);
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+export function* pendingReports(records: readonly WakeEntry[]) {
+  const latest = new Map<string, WakeEntry>();
+  for (const entry of records) {
+    if (entry.type === "report" && Array.isArray(entry.delivery_pending)) {
+      latest.set(text(entry.report_retry_of) ?? entry.id, entry);
+    }
+  }
+  for (const [retryOf, entry] of latest) {
+    const type = text(entry.failure_type);
+    const message = text(entry.message);
+    const pending = (entry.delivery_pending as unknown[]).filter(reportTarget);
+    if (!type || message === undefined || !pending.length) continue;
+    yield {
+      retryOf,
+      failure: {
+        type,
+        message,
+        at: text(entry.failure_at) ?? entry.at,
+        kind: text(entry.failure_kind),
+        item: text(entry.failure_item),
+        key: text(entry.attempted_key),
+        session: text(entry.failure_session),
+      },
+      previous: { ownerDelivered: entry.state === "reported", askId: text(entry.ask_id), pending },
+    };
+  }
+}
+
+export async function retryWakeReports(state: WakeState): Promise<void> {
+  for (const { failure, previous, retryOf } of pendingReports(state.records)) {
+    await sendWakeReport(state, failure, previous, retryOf);
+  }
+}
