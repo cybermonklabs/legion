@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this

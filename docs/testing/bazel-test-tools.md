@@ -42,7 +42,7 @@ Its `npm` and `npx` run from the same distribution.
 A tool whose `linux_tool` in `bazel/tools/BUILD.bazel` sets `arm64 = False` is declared only for Linux x86_64 (for example, `omp`).
 A test that names it is incompatible with arm64 and carries the `x86_64` tag.
 `pyyaml` is one repository for both CPU types, since PyYAML is pure Python: the wrapper sets `PYTHONPATH` to the directory that holds its pinned `yaml` package, so the runner's `python3` imports that and no host copy.
-A test whose code runs `import yaml`, itself or through a script or module it runs, names `pyyaml` (in `tools` of `tool_harness_test`, `bun_test` or a Go test macro).
+A test whose code runs `import yaml`, itself or through a script or module it runs, names `pyyaml` in `tools`.
 A script that sets `PYTHONPATH` keeps the caller's paths after its own: `PYTHONPATH=bazel/go${PYTHONPATH:+:$PYTHONPATH}`.
 A program that sets a child's environment, such as `env -i` or a Go `cmd.Env`, also passes `PYTHONPATH` so the child can find the declared PyYAML.
 These tools are not repositories of `bazel/ci_tools.bzl`:
@@ -82,6 +82,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The build reads only the proxy extracted by the sandboxed action.
   That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
   The execution image supplies the dynamic loader and shared libraries.
+
+  Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
+  Bazel 8.9 assigns those names in declaration order.
+  Moving the comparison proxy ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
@@ -196,13 +200,12 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` from runfiles and puts the declared tools' directories first on `PATH`.
 `with_tools_test` drops each tool-provided variable from the target's `env_inherit` so the caller's value cannot replace the declared runfile.
 Tool declaration alone does not install or start a service.
-With `--config=ci`, cacheable tests start with a fixed system path.
-`bazel/sh/test-path.sh` prevents managed tool names from resolving to the runner's copies; targets declare those tools to put their runfiles first.
-An `external` test can inherit the caller's path because Bazel does not reuse its result.
+With `--config=ci`, tests start with a fixed system `PATH` by default.
+`bazel/sh/test-path.sh` shadows the names it lists when they resolve on the system path.
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 
-The Go macros, shell `harness_test` and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
+The Go macros, `harness_test` and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
 That opt-out never lifts `external` from a target tagged `requires-network`.
 An opt-out requires declared inputs and target-owned services where the test uses services.
 The job's server URLs and the directory of its Postgres's test connection budget (`bazel/go/services.bzl#JOB_URLS`) reach an `external` target without its own services: `go_test`, `go_test_part`, `harness_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`.
