@@ -1,9 +1,11 @@
 kind: Added
 body: |-
-  Add the shared session-list prefix, fan-out checkpoint forms, copy headers and bodies, gap
-  entries and stream-loss values in `listenerwire/native`, generated from `packages/contracts`.
-  Places keep log and mailbox positions with independent log timestamps.
-  Session slices use the topology package's FNV-1a assignment.
+  Add fan-out's stored forms to `listenerwire/native`, generated from `packages/contracts`: the copy
+  header and its body by kind, gap entries, rows, places, behind marks, owner, sign and loss values,
+  with shared vectors that both languages read. Mailbox and log identities take up to 97 bytes
+  (`ValidStoreIdentity`); a row can take a gap's number; each list it names keeps its writer ids,
+  stored time and identities. `SessionListPrefix` and `SessionListMaxBytes` replace
+  `bus.ListTopicPrefix`. Session slices use the topology package's FNV-1a assignment.
 time: 2026-12-29T08:30:00Z
 custom:
   Issue: INFRA-8633

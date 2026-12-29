@@ -5,57 +5,48 @@ package native
 
 import (
 	"fmt"
+	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
-// The names and bounds of a stored copy's headers and body.
+// The bounds of a stored copy's text, its mention keys and body, and of a copy's and a gap
+// entry's header block and a gap entry's body, each derived in src/envoy-native-copy.ts.
 const (
-	CopyBodyMaxBytes                = 1024674
-	CopyHeaderChange                = "Envoy-Change"
-	CopyHeaderKind                  = "Envoy-Kind"
-	CopyHeaderListSeq               = "Envoy-List-Seq"
-	CopyHeaderLogID                 = "Envoy-Log-Id"
-	CopyHeaderLogSeq                = "Envoy-Log-Seq"
-	CopyHeaderLogTime               = "Envoy-Log-Time"
-	CopyHeaderMailboxBefore         = "Envoy-Mailbox-Before"
-	CopyHeaderMailboxID             = "Envoy-Mailbox-Id"
-	CopyHeaderBlockMaxBytes         = 673
-	CopyHeaderMessageID             = "Envoy-Message-Id"
-	CopyMentionKeysMaxBytes         = 16384
-	CopyMessageIDMaxBytes           = 256
-	CopyTextMaxBytes                = 1000000
-	FanoutGapHeaderMaxBytes         = 157
-	FanoutGapMaxBytes               = 106
-	CopyKindMessage                 = "message"
-	CopyKindTooLarge                = "too_large"
-	CopyKindProjectRemoved          = "project_removed"
-	CopyKindGap                     = "gap"
-	CopyPublisherAgent              = "agent"
-	CopyPublisherDispatch           = "dispatch"
-	CopyPublisherGithub             = "github"
-	CopyPublisherEnvoy              = "envoy"
-	CopyPublisherLegionDaemon       = "legion-daemon"
-	FanoutGapStoodStill             = "stood_still"
-	FanoutGapLogLost                = "log_lost"
-	FanoutGapBucketLost             = "bucket_lost"
-	FanoutGapListMissing            = "list_missing"
-	FanoutGapBeforeFirstCopy        = "before_first_copy"
-	FanoutGapListChainBroken        = "list_chain_broken"
-	FanoutGapChainNotReadable       = "chain_not_readable"
-	FanoutGapSubagentMailBeforeList = "subagent_mail_before_list"
-	FanoutGapMessageIDTooLong       = "message_id_too_long"
-	FanoutGapListLost               = "list_lost"
+	CopyTextMaxBytes        = 1000000
+	CopyMentionKeysMaxBytes = 16384
+	CopyBodyMaxBytes        = 1024674
+	CopyHeaderBlockMaxBytes = 547
+	FanoutGapHeaderMaxBytes = 274
+	FanoutGapMaxBytes       = 106
 )
 
-var copyKinds = []string{"message", "too_large", "project_removed", "gap"}
-var copyPublishers = []string{"agent", "dispatch", "github", "envoy", "legion-daemon"}
-var fanoutGapReasons = []string{"stood_still", "log_lost", "bucket_lost", "list_missing", "before_first_copy", "list_chain_broken", "chain_not_readable", "subagent_mail_before_list", "message_id_too_long", "list_lost"}
+// The headers of a stored copy. Generated from COPY_HEADER_FIELDS.
+const (
+	CopyHeaderMailboxID     = "Envoy-Mailbox-Id"
+	CopyHeaderMailboxBefore = "Envoy-Mailbox-Before"
+	CopyHeaderLogSeq        = "Envoy-Log-Seq"
+	CopyHeaderLogID         = "Envoy-Log-Id"
+	CopyHeaderListSeq       = "Envoy-List-Seq"
+	CopyHeaderMessageID     = "Envoy-Message-Id"
+	CopyHeaderKind          = "Envoy-Kind"
+	CopyHeaderLogTime       = "Envoy-Log-Time"
+	CopyHeaderChange        = "Envoy-Change"
+)
 
-// CopyHeader names a stored mailbox copy or a gap entry.
+// The kinds of a stored copy (Envoy-Kind). Generated from COPY_KINDS.
+const (
+	CopyKindMessage        = "message"
+	CopyKindTooLarge       = "too_large"
+	CopyKindProjectRemoved = "project_removed"
+	CopyKindGap            = "gap"
+)
+
+// copyKinds is every kind, in COPY_KINDS's order.
+var copyKinds = []string{CopyKindMessage, CopyKindTooLarge, CopyKindProjectRemoved, CopyKindGap}
+
+// CopyHeader names a stored mailbox copy or a gap entry. A gap entry carries MailboxID, Before, MessageID, Kind alone, and the others are zero.
 type CopyHeader struct {
 	MailboxID string
 	Before    uint64
@@ -68,71 +59,45 @@ type CopyHeader struct {
 	Change    uint64
 }
 
-// ValidCopyMessageID reports whether an event id fits a copy's header.
-func ValidCopyMessageID(value string) bool {
-	if value == "" || len(value) > CopyMessageIDMaxBytes {
-		return false
-	}
-	for i := range len(value) {
-		if value[i] < '!' || value[i] > '~' {
-			return false
-		}
-	}
-	return true
-}
-
 // Lines returns the headers of this copy, without transport headers.
 func (h CopyHeader) Lines() map[string][]string {
-	if h.Kind == CopyKindGap {
-		return map[string][]string{CopyHeaderMailboxID: {h.MailboxID}, CopyHeaderMailboxBefore: {strconv.FormatUint(h.Before, 10)}, CopyHeaderKind: {h.Kind}}
-	}
-	return map[string][]string{
+	lines := map[string][]string{
 		CopyHeaderMailboxID:     {h.MailboxID},
 		CopyHeaderMailboxBefore: {strconv.FormatUint(h.Before, 10)},
-		CopyHeaderLogSeq:        {strconv.FormatUint(h.LogSeq, 10)},
-		CopyHeaderLogID:         {h.LogID},
-		CopyHeaderListSeq:       {strconv.FormatUint(h.ListSeq, 10)},
 		CopyHeaderMessageID:     {h.MessageID},
 		CopyHeaderKind:          {h.Kind},
-		CopyHeaderLogTime:       {strconv.FormatInt(h.LogTime, 10)},
-		CopyHeaderChange:        {strconv.FormatUint(h.Change, 10)},
 	}
+	if h.Kind != CopyKindGap {
+		lines[CopyHeaderLogSeq] = []string{strconv.FormatUint(h.LogSeq, 10)}
+		lines[CopyHeaderLogID] = []string{h.LogID}
+		lines[CopyHeaderListSeq] = []string{strconv.FormatUint(h.ListSeq, 10)}
+		lines[CopyHeaderLogTime] = []string{strconv.FormatInt(h.LogTime, 10)}
+		lines[CopyHeaderChange] = []string{strconv.FormatUint(h.Change, 10)}
+	}
+	return lines
 }
 
-// ParseCopyHeader refuses missing, doubled and malformed copy headers.
+// ParseCopyHeader refuses missing, doubled and malformed copy headers, and a gap entry's header
+// that carries a field it does not hold.
 func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 	var h CopyHeader
-	values := make(map[string][]string, len(lines))
-	for name, items := range lines {
-		lower := strings.ToLower(name)
-		if lower == "nats-msg-id" || lower == "nats-ttl" {
-			return h, fmt.Errorf("native: copy header forbids %s", name)
-		}
-		if prior, ok := values[lower]; ok {
-			values[lower] = append(prior, items...)
-			if len(items) == 0 {
-				return h, fmt.Errorf("native: doubled %s", name)
-			}
-		} else {
-			values[lower] = items
-		}
+	values, err := copyHeaderValues(lines)
+	if err != nil {
+		return h, err
 	}
 	gap := slices.Equal(values[strings.ToLower(CopyHeaderKind)], []string{CopyKindGap})
-	var err error
 	{
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderMailboxID)
+		text, err := copyHeaderValue(values, CopyHeaderMailboxID)
 		if err != nil {
 			return h, err
 		}
-		if !ValidStreamID(text) {
+		if !ValidStoreIdentity(text) {
 			return h, fmt.Errorf("native: invalid %s", CopyHeaderMailboxID)
 		}
 		h.MailboxID = text
 	}
 	{
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderMailboxBefore)
+		text, err := copyHeaderValue(values, CopyHeaderMailboxBefore)
 		if err != nil {
 			return h, err
 		}
@@ -147,8 +112,7 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderLogSeq)
 		}
 	} else {
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderLogSeq)
+		text, err := copyHeaderValue(values, CopyHeaderLogSeq)
 		if err != nil {
 			return h, err
 		}
@@ -163,12 +127,11 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderLogID)
 		}
 	} else {
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderLogID)
+		text, err := copyHeaderValue(values, CopyHeaderLogID)
 		if err != nil {
 			return h, err
 		}
-		if !ValidStreamID(text) {
+		if !ValidStoreIdentity(text) {
 			return h, fmt.Errorf("native: invalid %s", CopyHeaderLogID)
 		}
 		h.LogID = text
@@ -178,8 +141,7 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderListSeq)
 		}
 	} else {
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderListSeq)
+		text, err := copyHeaderValue(values, CopyHeaderListSeq)
 		if err != nil {
 			return h, err
 		}
@@ -189,24 +151,18 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 		}
 		h.ListSeq = n
 	}
-	if gap {
-		if _, ok := values[strings.ToLower(CopyHeaderMessageID)]; ok {
-			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderMessageID)
-		}
-	} else {
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderMessageID)
+	{
+		text, err := copyHeaderValue(values, CopyHeaderMessageID)
 		if err != nil {
 			return h, err
 		}
-		if !ValidCopyMessageID(text) {
+		if !isDigestHex(text) {
 			return h, fmt.Errorf("native: invalid %s", CopyHeaderMessageID)
 		}
 		h.MessageID = text
 	}
 	{
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderKind)
+		text, err := copyHeaderValue(values, CopyHeaderKind)
 		if err != nil {
 			return h, err
 		}
@@ -220,13 +176,12 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderLogTime)
 		}
 	} else {
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderLogTime)
+		text, err := copyHeaderValue(values, CopyHeaderLogTime)
 		if err != nil {
 			return h, err
 		}
 		n, ok := ParseSequence(text)
-		if !ok || n > 9223372036854775807 {
+		if !ok || n > math.MaxInt64 {
 			return h, fmt.Errorf("native: invalid %s", CopyHeaderLogTime)
 		}
 		h.LogTime = int64(n)
@@ -236,8 +191,7 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderChange)
 		}
 	} else {
-		text := ""
-		text, err = copyHeaderValue(values, CopyHeaderChange)
+		text, err := copyHeaderValue(values, CopyHeaderChange)
 		if err != nil {
 			return h, err
 		}
@@ -250,118 +204,163 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 	return h, nil
 }
 
-func copyHeaderValue(values map[string][]string, name string) (string, error) {
-	items, ok := values[strings.ToLower(name)]
-	if !ok || len(items) != 1 {
-		return "", fmt.Errorf("native: copy header needs one %s", name)
-	}
-	return items[0], nil
-}
+const (
+	CopyPublisherAgent        = "agent"
+	CopyPublisherDispatch     = "dispatch"
+	CopyPublisherGithub       = "github"
+	CopyPublisherEnvoy        = "envoy"
+	CopyPublisherLegionDaemon = "legion-daemon"
+)
 
-// CopyBody holds the fields not carried in the copy header.
+// copyPublisherWords is every word, in CopyBody's publisher's order.
+var copyPublisherWords = []string{CopyPublisherAgent, CopyPublisherDispatch, CopyPublisherGithub, CopyPublisherEnvoy, CopyPublisherLegionDaemon}
+
+const (
+	FanoutGapStoodStill             = "stood_still"
+	FanoutGapLogLost                = "log_lost"
+	FanoutGapBucketLost             = "bucket_lost"
+	FanoutGapListMissing            = "list_missing"
+	FanoutGapBeforeFirstCopy        = "before_first_copy"
+	FanoutGapListChainBroken        = "list_chain_broken"
+	FanoutGapChainNotReadable       = "chain_not_readable"
+	FanoutGapSubagentMailBeforeList = "subagent_mail_before_list"
+)
+
+// fanoutGapWords is every word, in FanoutGap's reason's order.
+var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapLogLost, FanoutGapBucketLost, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList}
+
+// CopyBody is the body of a stored copy: the fields of a page's copy that no header carries. A
+// project_removed word's body holds FirstAt and OriginProject alone (DecodeCopyBody).
 type CopyBody struct {
-	FirstAt           uint64
+	// When the message was first published, in milliseconds since 1970.
+	FirstAt uint64
+	// The message's publication digest.
 	PublicationDigest string
-	Publisher         string
+	// Who wrote the message, as fan-out took it from the subject.
+	Publisher string
+	// The envelope's keys of its mentions, by session.
 	MentionDedupeKeys map[string]string
-	OriginSubject     string
-	OriginProject     string
-	Body              string
+	// The subject on which the log stored the message.
+	OriginSubject string
+	// The message's project, empty for one of none; the project lost, for project_removed.
+	OriginProject string
+	// The exact stored text of the message's envelope, or fan-out's word for too_large.
+	Body string
 }
 
-// DecodeCopyBody reads a full copy body or the short project-removed body.
-func DecodeCopyBody(raw []byte) (CopyBody, error) {
-	r := readRecord("copy body", raw, CopyBodyMaxBytes)
-	full := r.has("publication_digest") || r.has("publisher") || r.has("mention_dedupe_keys") || r.has("origin_subject") || r.has("body")
-	var v CopyBody
-	if full {
-		r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "body"})
-	} else {
+func readCopyBody(r *recordReader, removal bool) *CopyBody {
+	if removal {
 		r.keys([]string{"first_at", "origin_project"})
+	} else {
+		r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "body"})
 	}
+	v := new(CopyBody)
 	v.FirstAt = r.integer("first_at", JSONSequenceMax)
+	if !removal {
+		v.PublicationDigest = r.matching("publication_digest", isDigestHex, "a digest")
+	}
+	if !removal {
+		v.Publisher = r.matching("publisher", func(s string) bool { return slices.Contains(copyPublisherWords, s) }, "a word of copyPublisherWords")
+	}
+	if !removal {
+		v.MentionDedupeKeys = r.mentions("mention_dedupe_keys", 16384)
+	}
+	if !removal {
+		v.OriginSubject = r.matching("origin_subject", validOriginSubject, "a subject")
+	}
 	v.OriginProject = r.matching("origin_project", validOriginProject, "a project key or empty")
-	if !full {
-		return v, r.failed()
+	if removal && v.OriginProject == "" {
+		r.fail("%s names no project", "origin_project")
 	}
-	v.PublicationDigest = r.matching("publication_digest", isDigestHex, "a digest")
-	v.Publisher = r.matching("publisher", func(s string) bool { return slices.Contains(copyPublishers, s) }, "a publisher")
-	v.OriginSubject = r.matching("origin_subject", validOriginSubject, "a subject")
-	r.decode("body", &v.Body, "stored envelope text")
-	if len(appendJSONString(nil, v.Body)) > CopyTextMaxBytes {
-		r.fail("body exceeds its encoded byte limit")
+	if !removal {
+		v.Body = r.envelope("body", 1000000)
 	}
-	r.decode("mention_dedupe_keys", &v.MentionDedupeKeys, "an object")
-	mentions := newMarkObject()
-	for sid, key := range v.MentionDedupeKeys {
-		if !ValidNativeSessionID(sid) {
-			r.fail("mention_dedupe_keys has an invalid session")
-		}
-		mentions.text(sid, key)
-	}
-	if len(mentions.bytes()) > CopyMentionKeysMaxBytes {
-		r.fail("mention_dedupe_keys exceeds its encoded byte limit")
-	}
-	return v, r.failed()
+	return v
 }
 
-// Encode writes the body without parsing or rewriting its envelope text.
-func (v CopyBody) Encode() ([]byte, error) {
-	o := newMarkObject().number("first_at", v.FirstAt)
-	full := v.PublicationDigest != "" || v.Publisher != "" || v.MentionDedupeKeys != nil || v.OriginSubject != "" || v.Body != ""
-	if full {
-		o.text("publication_digest", v.PublicationDigest).text("publisher", v.Publisher)
-		keys := make([]string, 0, len(v.MentionDedupeKeys))
-		for sid := range v.MentionDedupeKeys {
-			keys = append(keys, sid)
-		}
-		sort.Strings(keys)
-		mentions := newMarkObject()
-		for _, sid := range keys {
-			mentions.text(sid, v.MentionDedupeKeys[sid])
-		}
-		o.raw("mention_dedupe_keys", mentions.bytes())
+func writeCopyBody(v *CopyBody, removal bool) []byte {
+	o := newMarkObject()
+	o.number("first_at", v.FirstAt)
+	if !removal {
+		o.text("publication_digest", v.PublicationDigest)
+	}
+	if !removal {
+		o.text("publisher", v.Publisher)
+	}
+	if !removal {
+		o.raw("mention_dedupe_keys", writeMentions(v.MentionDedupeKeys))
+	}
+	if !removal {
 		o.text("origin_subject", v.OriginSubject)
 	}
 	o.text("origin_project", v.OriginProject)
-	if full {
+	if !removal {
 		o.text("body", v.Body)
 	}
-	raw := o.bytes()
-	if !utf8.Valid(raw) {
-		return nil, fmt.Errorf("native: copy body is not UTF-8")
-	}
-	return checked(raw, DecodeCopyBody)
+	return o.bytes()
 }
 
-// FanoutGap records mail that may be missing without naming a source copy.
+func checkCopyBody(v *CopyBody, removal bool) error {
+	if removal && v.PublicationDigest != "" {
+		return fmt.Errorf("native: CopyBody: %s does not stand in a project_removed body", "publication_digest")
+	}
+	if removal && v.Publisher != "" {
+		return fmt.Errorf("native: CopyBody: %s does not stand in a project_removed body", "publisher")
+	}
+	if removal && v.MentionDedupeKeys != nil {
+		return fmt.Errorf("native: CopyBody: %s does not stand in a project_removed body", "mention_dedupe_keys")
+	}
+	if removal && v.OriginSubject != "" {
+		return fmt.Errorf("native: CopyBody: %s does not stand in a project_removed body", "origin_subject")
+	}
+	if removal && v.Body != "" {
+		return fmt.Errorf("native: CopyBody: %s does not stand in a project_removed body", "body")
+	}
+	return nil
+}
+
+// FanoutGap is the body of a gap entry: mail may be missing, and no source copy is named.
 type FanoutGap struct {
-	Reason         string
-	LastLostLogSeq *uint64
-	Since          uint64
+	// Why mail may be missing.
+	Reason string
+	// The last log number lost, where fan-out knows it.
+	LastLostLogSeq uint64
+	// Since when mail may be missing, in milliseconds since 1970.
+	Since uint64
 }
 
-// DecodeFanoutGap reads a mailbox gap entry.
-func DecodeFanoutGap(raw []byte) (FanoutGap, error) {
-	r := readRecord("fanout gap", raw, FanoutGapMaxBytes)
+func readFanoutGap(r *recordReader) *FanoutGap {
 	r.keys([]string{"reason", "since"}, "last_lost_log_seq")
-	v := FanoutGap{Reason: r.matching("reason", func(s string) bool { return slices.Contains(fanoutGapReasons, s) }, "a gap reason"), Since: r.integer("since", JSONSequenceMax)}
+	v := new(FanoutGap)
+	v.Reason = r.matching("reason", func(s string) bool { return slices.Contains(fanoutGapWords, s) }, "a word of fanoutGapWords")
 	if r.has("last_lost_log_seq") {
-		n := fanoutDecimal(r, "last_lost_log_seq", false)
-		if n == 0 {
-			r.fail("last_lost_log_seq must be positive")
+		v.LastLostLogSeq = r.uintText("last_lost_log_seq")
+		if v.LastLostLogSeq == 0 {
+			r.fail("%s is 0", "last_lost_log_seq")
 		}
-		v.LastLostLogSeq = &n
 	}
-	return v, r.failed()
+	v.Since = r.integer("since", JSONSequenceMax)
+	return v
 }
 
-// Encode encodes a mailbox gap entry.
-func (v FanoutGap) Encode() ([]byte, error) {
-	o := newMarkObject().text("reason", v.Reason)
-	if v.LastLostLogSeq != nil {
-		o.text("last_lost_log_seq", strconv.FormatUint(*v.LastLostLogSeq, 10))
+func writeFanoutGap(v *FanoutGap) []byte {
+	o := newMarkObject()
+	o.text("reason", v.Reason)
+	if v.LastLostLogSeq != 0 {
+		o.text("last_lost_log_seq", strconv.FormatUint(v.LastLostLogSeq, 10))
 	}
 	o.number("since", v.Since)
-	return checked(o.bytes(), DecodeFanoutGap)
+	return o.bytes()
+}
+
+// DecodeFanoutGap reads a stored FanoutGap and refuses what its form does not hold.
+func DecodeFanoutGap(raw []byte) (FanoutGap, error) {
+	r := readRecord("FanoutGap", raw, FanoutGapMaxBytes)
+	v := readFanoutGap(r)
+	return *v, r.failed()
+}
+
+// Encode writes v in the one text that DecodeFanoutGap reads back to it, and refuses what it refuses.
+func (v FanoutGap) Encode() ([]byte, error) {
+	return checked(writeFanoutGap(&v), DecodeFanoutGap)
 }

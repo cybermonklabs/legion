@@ -1,0 +1,427 @@
+import { utf8Bytes } from "./dispatch-text-rules";
+import { SEQUENCE_MAX } from "./envoy-native-digest";
+import {
+  INT64_MAX,
+  isOriginProject,
+  isOriginSubject,
+  isStoreIdentity,
+  JSON_SEQUENCE_MAX,
+  PROJECT_KEY_MAX_BYTES,
+  parseSequence,
+  STORE_IDENTITY_MAX_BYTES,
+  STREAM_ID_MAX_BYTES,
+} from "./envoy-native-frames";
+import { RecordReader } from "./envoy-native-record-reader";
+import { isNativeSessionId } from "./envoy-native-subjects";
+import {
+  DIGEST_HEX_LENGTH,
+  isDigestHex,
+  isRandomId,
+  isWellFormedText,
+  type NativeJsonSource,
+  RANDOM_ID_HEX_LENGTH,
+  readNativeJson,
+} from "./envoy-native-text";
+import { SUBJECT_MAX_BYTES } from "./subject";
+
+/**
+ * How a field of a stored form is written. `uint` and `time` are decimal texts of a uint64 and of
+ * nanoseconds since 1970 up to the int64 bound, `ms` a JSON number of milliseconds up to 2^53 − 1,
+ * `store` a mailbox or log identity, `stream` a stream's own identity, `id` 32 and `digest` 64
+ * lowercase hexadecimal characters, `prior_id` an id or empty, `text` printable text of at most
+ * `max` bytes, `list` one JSON object of at most `max` bytes kept as its text, `word` one of
+ * `words`, `true` a flag that stands only as true, `uints` at most `max` uint64 decimal texts,
+ * `mentions` session ids to texts of at most `max` bytes as encoded, `subject` and `project` a
+ * message's origin, and `envelope` a text of at most `max` bytes as an encoded JSON string. Any
+ * other kind names a form of the same table.
+ */
+export type FieldKind =
+  | "uint"
+  | "time"
+  | "ms"
+  | "store"
+  | "stream"
+  | "id"
+  | "prior_id"
+  | "digest"
+  | "text"
+  | "list"
+  | "word"
+  | "true"
+  | "uints"
+  | "mentions"
+  | "subject"
+  | "project"
+  | "envelope";
+
+/** One field of a stored form, which the Go generator reads too. */
+export interface FormField {
+  readonly name: string;
+  readonly go: string;
+  readonly kind: string;
+  readonly doc: string;
+  /** May be absent. */
+  readonly optional?: true;
+  /** A uint that is never 0: an optional one is absent instead. */
+  readonly positive?: true;
+  /** Stands exactly while this earlier uint field is above 0 and the flag `unless` is absent. */
+  readonly when?: string;
+  readonly unless?: string;
+  /** With `when`: may stand while its condition fails too. */
+  readonly kept?: true;
+  /** A uint that is 0 while this earlier field is the empty text. */
+  readonly zeroUnless?: string;
+  readonly words?: readonly string[];
+  /** The prefix of the Go constants of `words`. */
+  readonly wordPrefix?: string;
+  readonly max?: number;
+  /** A list of exactly this many values of the form that `kind` names. */
+  readonly exactly?: number;
+  /** Stands in the copy body of a message or too_large word alone, never in project_removed's. */
+  readonly messageOnly?: true;
+}
+
+export type Forms = Readonly<Record<string, readonly FormField[]>>;
+
+type Scalar<K> = K extends "uint" | "time"
+  ? bigint
+  : K extends "ms"
+    ? number
+    : K extends "true"
+      ? true
+      : K extends "uints"
+        ? readonly bigint[]
+        : K extends "mentions"
+          ? Readonly<Record<string, string>>
+          : string;
+type FieldValue<T, F> = F extends { readonly words: readonly (infer W)[] }
+  ? W
+  : F extends { readonly kind: infer K extends keyof T; readonly exactly: number }
+    ? readonly FormValue<T, K>[]
+    : F extends { readonly kind: infer K extends keyof T }
+      ? FormValue<T, K>
+      : F extends { readonly kind: infer K }
+        ? Scalar<K>
+        : never;
+type MayBeAbsent<F> = F extends
+  | { readonly optional: true }
+  | { readonly when: string }
+  | { readonly messageOnly: true }
+  ? true
+  : false;
+type FieldOf<T, N extends keyof T> = T[N] extends readonly (infer F)[] ? F : never;
+type NameOf<F> = F extends { readonly name: infer S extends string } ? S : never;
+
+/** The value of form `N` of table `T`, as its decoder gives it and its encoder takes it. */
+export type FormValue<T, N extends keyof T> = {
+  readonly [F in FieldOf<T, N> as MayBeAbsent<F> extends true ? never : NameOf<F>]: FieldValue<
+    T,
+    F
+  >;
+} & {
+  readonly [F in FieldOf<T, N> as MayBeAbsent<F> extends true ? NameOf<F> : never]?: FieldValue<
+    T,
+    F
+  >;
+};
+
+interface Context {
+  readonly sources: WeakMap<object, NativeJsonSource>;
+  readonly removal: boolean;
+}
+
+/** The most bytes of a uint64 and of an int64 time as decimal text. */
+export const UINT_TEXT_MAX_BYTES = SEQUENCE_MAX.toString().length;
+export const TIME_TEXT_MAX_BYTES = INT64_MAX.toString().length;
+
+function wordsOf(field: FormField): readonly string[] {
+  if (field.words === undefined) throw new Error(`${field.name} names no words`);
+  return field.words;
+}
+
+function maxOf(field: FormField): number {
+  if (field.max === undefined) throw new Error(`${field.name} names no bound`);
+  return field.max;
+}
+
+function uintText(text: string, max: bigint): boolean {
+  const n = parseSequence(text);
+  return n !== undefined && n <= max;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mentionsText(mentions: Readonly<Record<string, string>>): string {
+  const sessions = Object.keys(mentions).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${sessions.map((s) => `${JSON.stringify(s)}:${JSON.stringify(mentions[s])}`).join(",")}}`;
+}
+
+function holds(field: FormField, out: Record<string, unknown>): boolean {
+  if (field.when === undefined) return true;
+  const gate = out[field.when];
+  return (
+    typeof gate === "bigint" && gate > 0n && (field.unless === undefined || !(field.unless in out))
+  );
+}
+
+function readValue(
+  forms: Forms,
+  field: FormField,
+  reader: RecordReader,
+  context: Context
+): unknown {
+  const { name } = field;
+  switch (field.kind) {
+    case "uint":
+      return BigInt(reader.matching(name, (t) => uintText(t, SEQUENCE_MAX), "uint64 decimal text"));
+    case "time":
+      return BigInt(reader.matching(name, (t) => uintText(t, INT64_MAX), "an int64 decimal time"));
+    case "ms":
+      return reader.integer(name);
+    case "store":
+      return reader.matching(name, isStoreIdentity, "a store identity");
+    case "stream":
+      return reader.streamIdentity(name);
+    case "id":
+      return reader.matching(name, isRandomId, "a random id");
+    case "prior_id":
+      return reader.matching(name, (t) => t === "" || isRandomId(t), "a random id or empty");
+    case "digest":
+      return reader.matching(name, isDigestHex, "a digest");
+    case "text":
+      return reader.text(name, maxOf(field), true);
+    case "list": {
+      const value = reader.value(name);
+      const text = isObject(value) ? context.sources.get(value)?.text : undefined;
+      if (text === undefined) reader.fail(`${name} is not a JSON object`);
+      if (utf8Bytes(text) > maxOf(field)) reader.fail(`${name} exceeds ${maxOf(field)} bytes`);
+      return text;
+    }
+    case "word":
+      return reader.oneOf(name, wordsOf(field));
+    case "true":
+      if (reader.value(name) !== true) reader.fail(`${name} must be true when present`);
+      return true;
+    case "uints": {
+      const items = reader.array(name);
+      if (
+        items.length > maxOf(field) ||
+        items.some((item) => typeof item !== "string" || !uintText(item, SEQUENCE_MAX))
+      )
+        reader.fail(`${name} is not at most ${maxOf(field)} uint64 decimal texts`);
+      return items.map((item) => BigInt(item as string));
+    }
+    case "mentions": {
+      const value = reader.value(name);
+      if (!isObject(value)) reader.fail(`${name} is not an object`);
+      const out: Record<string, string> = Object.create(null);
+      for (const [session, text] of Object.entries(value)) {
+        if (!isNativeSessionId(session) || typeof text !== "string" || !isWellFormedText(text))
+          reader.fail(`${name} has an invalid session or key`);
+        out[session] = text;
+      }
+      if (utf8Bytes(mentionsText(out)) > maxOf(field))
+        reader.fail(`${name} exceeds its encoded byte limit`);
+      return out;
+    }
+    case "subject":
+      return reader.matching(name, isOriginSubject, "a subject");
+    case "project": {
+      const project = reader.matching(name, isOriginProject, "a project key or empty");
+      if (context.removal && project === "") reader.fail(`${name} names no project`);
+      return project;
+    }
+    case "envelope": {
+      const text = reader.string(name);
+      if (!isWellFormedText(text)) reader.fail(`${name} has no UTF-8 encoding`);
+      if (utf8Bytes(JSON.stringify(text)) > maxOf(field))
+        reader.fail(`${name} exceeds its encoded byte limit`);
+      return text;
+    }
+    default: {
+      if (field.exactly === undefined)
+        return readForm(forms, field.kind, reader.object(name), context);
+      const items = reader.array(name);
+      if (items.length !== field.exactly) reader.fail(`${name} is not ${field.exactly} values`);
+      return items.map((item, i) =>
+        readForm(forms, field.kind, RecordReader.of(`${reader.what} ${name} ${i}`, item), context)
+      );
+    }
+  }
+}
+
+function readForm(
+  forms: Forms,
+  name: string,
+  reader: RecordReader,
+  context: Context
+): Record<string, unknown> {
+  const fields = (forms[name] ?? []).filter((field) => !(context.removal && field.messageOnly));
+  const always = fields.filter((field) => !field.optional && field.when === undefined);
+  reader.keys(
+    always.map((field) => field.name),
+    fields.filter((field) => !always.includes(field)).map((field) => field.name)
+  );
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (!holds(field, out)) {
+      if (reader.has(field.name) && !field.kept) reader.fail(`${field.name} is not held here`);
+    } else if (field.when !== undefined && !field.optional) {
+      reader.required([field.name]);
+    }
+    if (!reader.has(field.name)) continue;
+    const value = readValue(forms, field, reader, context);
+    if (field.positive && value === 0n) reader.fail(`${field.name} is 0`);
+    if (field.zeroUnless !== undefined && out[field.zeroUnless] === "" && value !== 0n)
+      reader.fail(`${field.name} is not 0 while ${field.zeroUnless} is empty`);
+    out[field.name] = value;
+  }
+  return out;
+}
+
+function writeValue(forms: Forms, field: FormField, value: unknown): string {
+  switch (field.kind) {
+    case "uint":
+    case "time":
+      if (typeof value !== "bigint") throw new TypeError(`${field.name} is not a bigint`);
+      return JSON.stringify(value.toString());
+    case "list":
+      if (
+        typeof value !== "string" ||
+        !value.startsWith("{") ||
+        !value.endsWith("}") ||
+        !isObject(readNativeJson(value))
+      )
+        throw new TypeError(`${field.name} is not one JSON object`);
+      return value;
+    case "uints":
+      if (!Array.isArray(value) || value.some((item) => typeof item !== "bigint"))
+        throw new TypeError(`${field.name} is not a list of bigints`);
+      return `[${value.map((item: bigint) => JSON.stringify(item.toString())).join(",")}]`;
+    case "mentions":
+      if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
+      return mentionsText(value as Record<string, string>);
+    case "true":
+    case "ms":
+    case "store":
+    case "stream":
+    case "id":
+    case "prior_id":
+    case "digest":
+    case "text":
+    case "word":
+    case "subject":
+    case "project":
+    case "envelope":
+      return JSON.stringify(value);
+    default:
+      if (field.exactly === undefined) return writeForm(forms, field.kind, value);
+      if (!Array.isArray(value)) throw new TypeError(`${field.name} is not a list`);
+      return `[${value.map((item) => writeForm(forms, field.kind, item)).join(",")}]`;
+  }
+}
+
+function writeForm(forms: Forms, name: string, value: unknown): string {
+  if (!isObject(value)) throw new TypeError(`${name} is not an object`);
+  const members: string[] = [];
+  for (const field of forms[name] ?? []) {
+    const item = value[field.name];
+    if (item !== undefined)
+      members.push(`${JSON.stringify(field.name)}:${writeValue(forms, field, item)}`);
+  }
+  return `{${members.join(",")}}`;
+}
+
+const quoted = (bytes: number) => bytes + 2;
+
+function valueMaxBytes(forms: Forms, field: FormField): number {
+  switch (field.kind) {
+    case "uint":
+      return quoted(UINT_TEXT_MAX_BYTES);
+    case "time":
+      return quoted(TIME_TEXT_MAX_BYTES);
+    case "ms":
+      return String(JSON_SEQUENCE_MAX).length;
+    case "store":
+      return quoted(STORE_IDENTITY_MAX_BYTES);
+    case "stream":
+      return quoted(STREAM_ID_MAX_BYTES);
+    case "id":
+    case "prior_id":
+      return quoted(RANDOM_ID_HEX_LENGTH);
+    case "digest":
+      return quoted(DIGEST_HEX_LENGTH);
+    case "text":
+      return quoted(2 * maxOf(field));
+    case "list":
+    case "mentions":
+    case "envelope":
+      return maxOf(field);
+    case "word":
+      return quoted(Math.max(...wordsOf(field).map((word) => word.length)));
+    case "true":
+      return "true".length;
+    case "uints":
+      return 2 + maxOf(field) * quoted(UINT_TEXT_MAX_BYTES) + Math.max(0, maxOf(field) - 1);
+    case "subject":
+      return quoted(2 * SUBJECT_MAX_BYTES);
+    case "project":
+      return quoted(PROJECT_KEY_MAX_BYTES);
+    default: {
+      const one = formMaxBytes(forms, field.kind);
+      return field.exactly === undefined ? one : 2 + field.exactly * one + field.exactly - 1;
+    }
+  }
+}
+
+/** The most bytes an encoding of form `name` holds, every field at its bound. A flag that `unless`
+ *  names stands apart from the fields that it excludes, so the larger of the two counts. */
+export function formMaxBytes(forms: Forms, name: string): number {
+  const fields = forms[name] ?? [];
+  const flags = new Set(
+    fields.flatMap((field) => (field.unless === undefined ? [] : [field.unless]))
+  );
+  if (flags.size > 1) throw new Error(`${name} has more than one excluding flag`);
+  const [flag] = flags;
+  const without = (drop: (field: FormField) => boolean) => {
+    const members = fields
+      .filter((field) => !drop(field))
+      .map((field) => quoted(field.name.length) + 1 + valueMaxBytes(forms, field));
+    return 2 + members.reduce((sum, bytes) => sum + bytes, 0) + members.length - 1;
+  };
+  return flag === undefined
+    ? without(() => false)
+    : Math.max(
+        without((field) => field.name === flag),
+        without((field) => field.unless === flag)
+      );
+}
+
+export function decodeForm<T>(
+  forms: Forms,
+  name: string,
+  body: string | Uint8Array,
+  maxBytes: number,
+  removal = false
+): T {
+  const sources = new WeakMap<object, NativeJsonSource>();
+  return readForm(forms, name, RecordReader.parse(name, body, maxBytes, sources), {
+    sources,
+    removal,
+  }) as T;
+}
+
+/** Encodes value in the one text that decodeForm reads back to it, and refuses what it refuses. */
+export function encodeForm(
+  forms: Forms,
+  name: string,
+  value: unknown,
+  maxBytes: number,
+  removal = false
+): string {
+  const text = writeForm(forms, name, value);
+  decodeForm(forms, name, text, maxBytes, removal);
+  return text;
+}
