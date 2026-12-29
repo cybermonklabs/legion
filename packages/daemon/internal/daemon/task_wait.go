@@ -224,8 +224,11 @@ func (w *workflowRuntime) taskWaitProcess(ctx context.Context, due report.TaskWa
 	if !found || len(attempt.Launches) == 0 {
 		return false, nil
 	}
+	// The exact binding was authorized in deliverTaskWait. Same-issue
+	// workflow reads omit it from the public launch snapshot.
 	confirmed := attempt.Launches[len(attempt.Launches)-1]
-	if confirmed.Number != launch.Launch || confirmed.BindingID != launch.BindingID || confirmed.Placement == nil {
+	if confirmed.Number != launch.Launch || confirmed.Retired || confirmed.Session != launch.Session || confirmed.Placement == nil ||
+		confirmed.BindingID != "" && confirmed.BindingID != launch.BindingID {
 		return false, nil
 	}
 	spec, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, c.Issue, *confirmed.Placement)
