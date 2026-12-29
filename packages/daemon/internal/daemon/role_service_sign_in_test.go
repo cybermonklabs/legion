@@ -54,8 +54,6 @@ func newSignInRig(t *testing.T) *signInRig {
 	return newSignInRigFor(t, signInProject, nil)
 }
 
-// newSignInRigFor is the rig of a daemon of project. With a broker, the listener takes the broker's tokens beside the
-// shared one.
 func newSignInRigFor(t *testing.T, project string, broker *ciphertest.Rig) *signInRig {
 	t.Helper()
 	hub := testnatscallout.Start(t, strings.Join([]string{

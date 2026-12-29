@@ -656,8 +656,6 @@ func (c *publishedCatchUp) sent() {
 	}
 }
 
-// toldAndSentAgain is a catch-up that its architect's session got, whose decisions the daemon forgot for it, and whose
-// row goes out again, since the daemon stopped before it finished the row.
 func (c *publishedCatchUp) toldAndSentAgain() {
 	c.t.Helper()
 	c.service.Answers(rolestandin.Delivers("ses_infra_architect", 0))

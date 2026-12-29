@@ -791,8 +791,8 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 				}
 				r.service.Answers(rolestandin.Delivers(r.target, 0))
 				r.run(t, 5*time.Minute)
-				if reached := r.service.KeysThatReached(r.target); len(reached) != 1 || r.waits(t) {
-					t.Fatalf("%s got the message %d times once the service answered, and it waits: %t; want it once", r.target, len(reached), r.waits(t))
+				if reached := r.service.KeysThatReached(r.target); !slices.Equal(reached, []string{first}) || r.waits(t) {
+					t.Fatalf("%s got the message under %v once the service answered, and it waits: %t; want it once under %s", r.target, reached, r.waits(t), first)
 				}
 			})
 		}

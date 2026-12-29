@@ -74,14 +74,6 @@ func TestAClearAtALowerEpochLeavesTheClaimAsItWas(t *testing.T) {
 	want("after the same clear again", "", 6)
 }
 
-func blockedBy(t *testing.T, st *Store, what string, waiter, holder int32) {
-	t.Helper()
-	if overtakes(t, st, what, waiter, holder, nil) {
-		t.Fatalf("%s: it did not wait", what)
-	}
-}
-
-// overtakes waits until the waiter is blocked by the holder, and reports whether it ended instead, as one that waits for nothing does.
 func overtakes(t *testing.T, st *Store, what string, waiter, holder int32, ended chan error) (past bool) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
@@ -145,7 +137,9 @@ func TestAnEpochIsRaisedPastAClearOnlyOnceTheClearIsCommitted(t *testing.T) {
 		_, err := st.putClaim(ctx, tx, c)
 		return err
 	})
-	blockedBy(t, st, "the clear to wait for the claim's row, after its comparison", clear, blocker)
+	if overtakes(t, st, "the clear to wait for the claim's row, after its comparison", clear, blocker, cleared) {
+		t.Fatalf("the clear ended with %v while another transaction held the claim's row", <-cleared)
+	}
 	newer, raised := begun(t, st, "the raise to epoch 7", func(ctx context.Context, tx pgx.Tx) error {
 		return RaiseRoleEpoch(ctx, tx, string(held.Token), 7)
 	})
