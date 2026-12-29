@@ -197,25 +197,31 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 
 // joinedEvidenceRun binds and reports one task of a joined delivery. A pull request of 0 binds
 // the task to the repository alone.
-type joinedEvidenceRun func(task, agent, session, commit, verdict string, pull int)
+type joinedEvidenceRun func(task, agent, session, commit, verdict string, pull int) string
 
 func newJoinedEvidenceRun(t *testing.T, rig taskWorkflowRig, repo, team string) joinedEvidenceRun {
-	return func(task, agent, session, commit, verdict string, pull int) {
+	return func(task, agent, session, commit, verdict string, pull int) string {
 		t.Helper()
 		attempt := rig.take(t, task, team)
 		worker := rig.worker(t, session)
 		binding := uuid.NewString()
-		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
-			"team_run": team, "session": session, "agent_key": agent, "binding_id": binding,
-			"repository": repo, "revision": commit, "pull_request": pull,
-			"readiness_revision": rig.launchRevision(t, attempt),
-		}), http.StatusOK)
+		confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "confirm "+task+" for durable reporting",
+			rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, report.Binding{
+				TeamRun: team, Session: worker.Token, AgentKey: agent, BindingID: binding,
+				Repository: repo, Revision: commit, PullRequest: pull, ReadinessRevision: rig.launchRevision(t, attempt),
+			}), http.StatusOK))
+		if place := confirmation.Placement; confirmation.ReportWriteRoute != report.DurableWriteRoute ||
+			place == nil || place.Repository != repo || place.Revision != commit || place.PullRequest != pull {
+			t.Fatalf("confirm %s: got route %q and placement %+v, want durable reporting in %s at %s with pull number %d",
+				task, confirmation.ReportWriteRoute, place, repo, commit, pull)
+		}
 		body := "{}"
 		if task == "joined" {
 			body = ""
 		}
 		wantStatus(t, "report "+task, rig.submit(t, attempt, binding, worker,
 			report.Facts{Summary: "Finished " + task, Commit: commit, Verdict: verdict, Body: body}), http.StatusOK)
+		return attempt
 	}
 }
 
@@ -259,9 +265,12 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	run("b", "author-b", "session-b", b, "", 0)
 	run("joined", "author-j", "session-j", head, "pass", pull)
 	run("joined-reviewed", "reviewer-j", "session-review-j", head, "pass", pull)
-	run("a-own", "owner", "session-a-again", head, "pass", pull)
+	own := run("a-own", "owner", "session-a-again", head, "pass", 0)
 	snapshot := decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read the joined workflow",
 		rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	if got := taskAttemptIn(t, snapshot, own); !got.PassStands || got.Report == nil || got.Report.Commit != head {
+		t.Fatalf("the author's attempt = %+v, want a standing pass at %s", got, head)
+	}
 	keyA, keyB, keyJoined := taskSlotIn(t, snapshot, "a").Key, taskSlotIn(t, snapshot, "b").Key, taskSlotIn(t, snapshot, "joined").Key
 	gate := NewGateReader(deps, h.Evaluator.Worker)
 	before, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
@@ -275,7 +284,7 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	if got := evidenceOfKind(evidenceFailingView(t, before, head), workflowstore.MissingIndependentPass); !slices.Equal(got, wantPasses) {
 		t.Fatalf("with A's pass from its own author alone the gate names the missing passes %+v; want %+v", got, wantPasses)
 	}
-	run("by-joiner", "author-j", "session-j-review", head, "pass", pull)
+	run("by-joiner", "author-j", "session-j-review", head, "pass", 0)
 	after, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
 	if err != nil {
 		t.Fatalf("the gate's answer after the joiner's check: %v", err)
