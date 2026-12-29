@@ -1193,3 +1193,117 @@ func TestCase_G3(t *testing.T) {
 		})
 	})
 }
+
+func TestCase_R19_BothAnswersFromInsideTheCall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		for _, text := range readingTexts(1, 17) {
+			r.svc.store(reviewer, text)
+		}
+		both := false
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			switch {
+			case both:
+				return &nativeclient.Handled
+			case g.Text == "0016":
+				both = true
+				all := r.host.of(reviewer)
+				r.host.answer(all[0], nativeclient.Handled)
+				for _, other := range slices.Backward(all[1:]) {
+					r.host.answer(other, nativeclient.NotNow)
+				}
+			}
+			return nil
+		}
+		r.start(t)
+		after(3 * time.Second)
+		wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+		after(5 * time.Second)
+		wantTexts(t, r, reviewer, append(readingTexts(1, 16), readingTexts(2, 17)...)...)
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_H2_TheConnectionChanges(t *testing.T) {
+	t.Parallel()
+	for _, down := range []time.Duration{0, 3 * time.Second} {
+		t.Run(fmt.Sprintf("it is away for %s", down), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				over := time.Now().Add(4 * time.Minute)
+				r.host.answers = func(*given) *nativeclient.Answer {
+					if time.Now().Before(over) {
+						return &nativeclient.NotNow
+					}
+					return &nativeclient.Handled
+				}
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				for time.Now().Before(over) {
+					after(50 * time.Second)
+					readingAway(r, down)
+				}
+				after(2 * time.Minute)
+				first, lines := r.host.nth(reviewer, 1).At, logOf(t, r, reviewer)
+				if len(lines) != 2 || lines[1].WaitsFor != "" || lines[1].Time.Before(over) {
+					t.Fatalf("the library logged %+v, want one line and one once the role moves", lines)
+				}
+				if l := lines[0]; !strings.Contains(l.WaitsFor, "host") || !l.Since.Equal(first) || l.Time.Sub(first) != 2*time.Minute {
+					t.Errorf("the line is %+v, want one after two minutes that names the host since %s", l, first)
+				}
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func readingAway(r *rig, down time.Duration) {
+	if down == 0 {
+		r.svc.lose(nil)
+		return
+	}
+	r.svc.lose(errors.New("the server is not there"))
+	after(down)
+	r.svc.with(func() { r.svc.refuse = nil })
+}
+
+func TestAMessageThatIsGoneIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name string
+		gone func(*rig)
+	}{
+		{"another holder has handled it", func(r *rig) {
+			r.svc.take(reviewer)
+			after(10 * time.Second)
+			r.svc.with(func() { r.svc.mail[reviewer], r.svc.leases[reviewer].free = nil, true })
+			_ = r.Claim(reviewer, false)
+		}},
+		{"it has expired while the connection was away", func(r *rig) {
+			r.svc.lose(errors.New("the server is not there"))
+			after(3 * time.Second)
+			r.svc.with(func() { r.svc.mail[reviewer], r.svc.refuse = nil, nil })
+		}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.NotNow }
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(time.Minute)
+				run.gone(r)
+				after(10 * time.Minute)
+				if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
+					t.Fatalf("the session does not hold the role: %+v", l)
+				}
+				for _, l := range logOf(t, r, reviewer) {
+					if strings.Contains(l.WaitsFor, "host") {
+						t.Errorf("the library waits for the host with a message that is gone: %+v", l)
+					}
+				}
+			})
+		})
+	}
+}

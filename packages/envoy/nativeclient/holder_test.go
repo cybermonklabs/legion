@@ -223,3 +223,20 @@ func TestTheLookAfterALossWaitsForAClaimByForceAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestAPageThatTheRowDoesNotTakeEndsNoTime(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.row.flow()
+	h.row.asked["one"] = time.Now()
+	h.row.anew = true
+	h.row.readFromStart()
+	if h.row.oldest().IsZero() {
+		t.Error("the time of a message is forgotten by a page that the row did not take")
+	}
+	h.row.anew = false
+	h.row.readFromStart()
+	if !h.row.oldest().IsZero() {
+		t.Error("the time of a message that is gone stays")
+	}
+}

@@ -474,6 +474,7 @@ func (h *holder) stopReading() {
 
 func (h *holder) drop() {
 	h.suspend()
+	h.row.giveUp()
 	h.held, h.leaseless = false, false
 	delete(h.silent, native.RoleCallVerbCatchup)
 	h.dropEnds()
@@ -677,6 +678,9 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 		}}})
 	}
 	h.row.add(gap, copies, anew)
+	if after == 0 {
+		h.row.readFromStart()
+	}
 }
 
 func (h *holder) tell(w Word) {
@@ -732,6 +736,7 @@ func (h *holder) released(mode string) {
 		h.letGo()
 	case h.held:
 		h.row.stop()
+		h.row.giveUp()
 		h.ignorePage()
 		if h.reading != nil {
 			h.reading.over = true

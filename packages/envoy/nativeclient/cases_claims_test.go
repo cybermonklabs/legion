@@ -3506,3 +3506,40 @@ func TestAHostThatAsksForAHeldRoleHearsHeldOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestNoLossIsToldBeforeAReadNamesTheHolder(t *testing.T) {
+	t.Parallel()
+	for _, byForce := range []bool{false, true} {
+		for _, arrived := range []bool{false, true} {
+			t.Run(fmt.Sprintf("by force %t, the claim arrives %t", byForce, arrived), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const reads = 4 * time.Second
+					r := newRig(t)
+					r.svc.take(reviewer)
+					r.start(t)
+					after(time.Second)
+					lost := true
+					r.svc.with(func() {
+						r.svc.treat = func(q request, _ int) *treatment {
+							switch {
+							case q.Verb == native.RoleCallVerbClaim && lost:
+								return &treatment{loseRequest: !arrived, loseAnswer: arrived}
+							case q.Verb == native.RoleCallVerbRead:
+								return &treatment{delay: reads}
+							}
+							return nil
+						}
+					})
+					_ = r.Claim(reviewer, byForce)
+					after(2 * time.Second)
+					r.Release(reviewer)
+					r.svc.with(func() { lost = false })
+					after(reads - 100*time.Millisecond)
+					if words := r.host.heard(reviewer); len(words) != 0 {
+						t.Errorf("the host hears %q, and nothing has said who holds the role", words)
+					}
+				})
+			})
+		}
+	}
+}

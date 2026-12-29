@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -317,10 +318,18 @@ func (s *Session) tick(ctx context.Context) {
 	}
 }
 
+type goodbye struct {
+	refused bool
+	open    <-chan struct{}
+}
+
 func (s *Session) farewell(ctx context.Context, d time.Duration) {
+	var tries sync.WaitGroup
+	defer tries.Wait()
 	bound, cancel := s.clock.WithTimeout(ctx, d)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
+	answers := make(chan goodbye)
 	for {
 		s.sending.Lock()
 		s.mu.Lock()
@@ -332,46 +341,61 @@ func (s *Session) farewell(ctx context.Context, d time.Duration) {
 		if !shown {
 			return
 		}
-		try, stop := s.clock.WithTimeout(bound, min(time.Second, d/2))
-		var heard, refused bool
 		if l != nil {
-			heard, refused = l.farewell(try)
+			l.sayGoodbye(bound, &tries, answers)
 		}
-		s.mu.Lock()
-		open := s.openAtEnd
-		s.mu.Unlock()
-		switch {
-		case refused:
-		case !heard:
-			<-try.Done()
-		case open != nil:
-			select {
-			case <-open:
-			case <-bound.Done():
-			}
-		}
-		stop()
-		if refused || heard && open == nil || bound.Err() != nil {
+		next := s.clock.NewTimer(min(time.Second, d/2))
+		over := hearsGoodbye(bound, answers, next.C())
+		next.Stop()
+		if over {
 			return
 		}
 	}
 }
 
-func (l *link) farewell(ctx context.Context) (heard, refused bool) {
+func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan time.Time) (over bool) {
+	var written <-chan struct{}
+	for {
+		select {
+		case a := <-answers:
+			if a.refused || a.open == nil {
+				return true
+			}
+			again, written = nil, a.open
+		case <-again:
+			return false
+		case <-written:
+			return false
+		case <-bound.Done():
+			return true
+		}
+	}
+}
+
+func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) {
 	id, body, err := l.s.heartbeat(true)
 	if err != nil {
-		return false, false
+		return
 	}
 	pending, err := l.heartbeat(id, body, true)
 	if err != nil {
-		return false, false
+		return
 	}
-	answer, again := beaten(ctx, pending, id)
-	if again {
-		return false, false
-	}
-	if r := answer.Refusal; r != nil {
-		l.s.log.Warn("the read service refuses the session's goodbye, so the session can look alive for 300 seconds", "reason", r.Code)
-	}
-	return answer.Presence == native.HeartbeatPresenceEnded, answer.Refusal != nil
+	l.s.mu.Lock()
+	said := goodbye{open: l.s.openAtEnd}
+	l.s.mu.Unlock()
+	tries.Go(func() {
+		answer, again := beaten(ctx, pending, id)
+		if again || answer.Refusal == nil && answer.Presence != native.HeartbeatPresenceEnded {
+			return
+		}
+		if r := answer.Refusal; r != nil {
+			said.refused = true
+			l.s.log.Warn("the read service refuses the session's goodbye, so the session can look alive for 300 seconds", "reason", r.Code)
+		}
+		select {
+		case answers <- said:
+		case <-ctx.Done():
+		}
+	})
 }

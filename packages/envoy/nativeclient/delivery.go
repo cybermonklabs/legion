@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -30,7 +31,6 @@ type entry struct {
 	state entryState
 	given uint64
 	never bool
-	since time.Time
 }
 
 type answered struct {
@@ -47,6 +47,8 @@ type row struct {
 
 	mu         sync.Mutex
 	entries    []*entry
+	asked      map[string]time.Time
+	mine       bool
 	words      []Word
 	hushed     int
 	answers    []answered
@@ -60,7 +62,7 @@ type row struct {
 }
 
 func newRow(host Host, c clock.Clock, changed func(), refused func(time.Time)) *row {
-	return &row{host: host, clock: c, changed: changed, refused: refused, kick: make(chan struct{}, 1)}
+	return &row{host: host, clock: c, changed: changed, refused: refused, kick: make(chan struct{}, 1), asked: map[string]time.Time{}}
 }
 
 func (r *row) wake() {
@@ -138,8 +140,8 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 	e := r.entries[at]
 	e.state = open
 	e.given++
-	if e.since.IsZero() {
-		e.since = r.clock.Now()
+	if _, before := r.asked[e.id]; !before {
+		r.asked[e.id] = r.clock.Now()
 	}
 	e.item.PutOffs = r.putOffs
 	r.changed()
@@ -164,6 +166,7 @@ func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 	switch {
 	case a != NotNow:
 		r.entries = slices.Delete(r.entries, at, at+1)
+		delete(r.asked, e.id)
 		r.answers = append(r.answers, answered{e, a})
 	default:
 		r.putOffs++
@@ -175,6 +178,9 @@ func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 			break
 		}
 		r.entries = slices.Delete(r.entries, at, at+1)
+		if !r.mine {
+			delete(r.asked, e.id)
+		}
 		if r.flows {
 			r.keepOpenLocked()
 			r.run++
@@ -229,10 +235,31 @@ func (r *row) stop() {
 	r.keepOpenLocked()
 }
 
+func (r *row) giveUp() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mine = false
+	r.forgetLocked()
+}
+
+func (r *row) readFromStart() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.anew {
+		r.forgetLocked()
+	}
+}
+
+func (r *row) forgetLocked() {
+	maps.DeleteFunc(r.asked, func(id string, _ time.Time) bool {
+		return !slices.ContainsFunc(r.entries, func(e *entry) bool { return e.id == id })
+	})
+}
+
 func (r *row) flow() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.flows = true
+	r.flows, r.mine = true, true
 	r.wake()
 }
 
@@ -308,9 +335,9 @@ func (r *row) opened() (n int) {
 func (r *row) oldest() (since time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, e := range r.entries {
-		if !e.since.IsZero() && (since.IsZero() || e.since.Before(since)) {
-			since = e.since
+	for _, at := range r.asked {
+		if since.IsZero() || at.Before(since) {
+			since = at
 		}
 	}
 	return since

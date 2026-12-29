@@ -1493,3 +1493,98 @@ func TestCase_E3_NoMessageStartsAfterTheRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestCase_E1_TheServiceIsSlowerThanTheTries(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("it refuses the end %t", refused), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const takes = 300 * time.Millisecond
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch {
+					case q.Verb != native.HeartbeatVerb || q.beat.End == "":
+						return nil
+					case refused:
+						return &treatment{delay: takes, answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+							RequestID: q.beat.RequestID, Refusal: &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest},
+						}))}
+					}
+					return &treatment{delay: takes}
+				}
+				r.start(t)
+				after(2 * time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				begun := time.Now()
+				r.End(ctx)
+				pushWithin(t, "the end takes", time.Since(begun), takes, takes+3*lag)
+			})
+		})
+	}
+}
+
+func TestCase_E3_TwoReleasesWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for _, takes := range []time.Duration{time.Second, 4 * time.Second} {
+		t.Run(fmt.Sprintf("the receipts take %s", takes), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				how := treatment{loseRequest: true}
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbReceipt {
+						return &how
+					}
+					return nil
+				}
+				r.svc.store(reviewer, "one")
+				r.svc.store(reviewer, "two")
+				r.start(t)
+				r.svc.await(native.RoleCallVerbReceipt, reviewer, 2, 10*time.Millisecond)
+				r.svc.lose(errors.New("the server is not there"))
+				synctest.Wait()
+				r.svc.with(func() { how = treatment{delay: takes} })
+				after(time.Second)
+				r.Release(reviewer)
+				after(time.Second)
+				_ = r.Claim(reviewer, false)
+				after(time.Second)
+				r.Release(reviewer)
+				after(15 * time.Second)
+				r.svc.with(func() { r.svc.refuse = nil })
+				after(5 * time.Minute)
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("%d handled messages are left for the next holder", n)
+				}
+				if l := r.svc.leaseOf(reviewer); !l.free {
+					t.Errorf("the session still holds the role: %+v", l)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_E3_TheLookHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	for _, waited := range []time.Duration{0, 4 * time.Second, time.Minute} {
+		t.Run(fmt.Sprintf("the release comes after %s", waited), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbRead {
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+				r.start(t)
+				r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+				after(waited)
+				r.Release(reviewer)
+				after(5*time.Second + 3*lag)
+				if l := r.svc.leaseOf(reviewer); !l.free {
+					t.Errorf("no release has gone out: %+v", l)
+				}
+			})
+		})
+	}
+}
