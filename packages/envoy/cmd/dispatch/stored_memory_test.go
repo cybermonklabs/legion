@@ -227,7 +227,7 @@ func storedMemoryParts() []shapePart {
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForListItems, []string{"list items"}},
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHeadings, []string{"headings"}},
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForTablesAndAutolinks, []string{"a two-column table", "a four-column table", "autolinks"}},
+		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForTablesAndAutolinks, []string{"a two-column table", "a four-column table", "autolinks", "headings"}},
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans, []string{"hard breaks of two spaces", "hard breaks of a backslash", "images", "HTML spans"}},
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences, []string{")_", "a_b*", "footnote references"}},
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEscapedShapes, []string{`\~a`, `)\_`, `\)\_`, `\[a`, "&#95;a"}},

@@ -670,7 +670,7 @@ func selectionOf(selector memorySelector) (func(string) bool, error) {
 func writeLimitParts() []shapePart {
 	return []shapePart{
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings, []string{"a thousand headings"}},
-		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores, []string{"42 KB of )_"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores, []string{"42 KB of )_", "a thousand headings"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows, []string{"a thousand table rows"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse, []string{"900 KB of prose"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems, []string{"three thousand list items"}},
@@ -1090,7 +1090,7 @@ func fullMarginParts() map[fullMarginPart]shapePart {
 		fullMarginEmptyListItems:     {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
 		fullMarginParenUnderscores:   {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores, []string{")_"}},
 		fullMarginTwoColumnTables:    {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables, []string{"a two-column table"}},
-		fullMarginHTMLSpans:          {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans"}},
+		fullMarginHTMLSpans:          {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans", "images"}},
 		fullMarginHardBreaks:         {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks, []string{"hard breaks of two spaces"}},
 		fullMarginImages:             {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages, []string{"images"}},
 		fullMarginOther:              {TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
