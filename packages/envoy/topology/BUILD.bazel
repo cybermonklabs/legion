@@ -15,6 +15,7 @@ go_library(
         "intake.go",
         "message_ids.go",
         "request_info.go",
+        "retired.go",
         "rows_infra-3663.go",
         "rows_infra-4015.go",
         "rows_infra-557.go",

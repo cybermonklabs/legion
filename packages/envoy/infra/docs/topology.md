@@ -28,7 +28,10 @@ identity and refuses the first byte limit. Its count is owed by INFRA-7053, so i
 floor.
 Apply the intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+delete an undeclared stream. One such stream is on the table's retired list (`topology.Retired`):
+`ENVOY_CI_REVISIONS`, with its durable `dispatch-ci-revisions`, which no build reads or writes. A hub
+can still hold it, so the file store keeps room for it until a held run deletes it and a change of
+the table takes the name off the list.
 The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
 repair answers `ENVOY_NOTIFICATIONS`; see
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
@@ -101,9 +104,10 @@ envoy-infra topology list --json
 
 `list --json` prints one JSON object without connecting, at the table's own inputs:
 `version`, the table's version; `fileStore`, the bytes each hub member's JetStream file store
-needs for the byte limits of the stores that have one, with a tenth more for Raft logs and
-snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose byte limit is
-owed add nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
+needs for the byte limits of the stores that have one and of the retired streams, with a tenth more
+for Raft logs and snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose byte limit is
+owed add nothing); `retired`, each stream of the retired list with its `name`, its last `maxBytes`
+and `replicas` and its `consumers`; and `stores`, which holds no retired stream, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
 `replicas`, `consumers`, `subjects` and `maxMsgsPerSubject`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
 use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 `subjects` are the subjects the store captures: a stream's declared subjects, a bucket's

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The topology table keeps a list of retired streams (`topology.Retired`), today `ENVOY_CI_REVISIONS`
+  with its durable `dispatch-ci-revisions`, which no build reads or writes and a hub can still hold.
+  `envoy-infra topology list --json` prints them in a field of its own, `retired`, each with its
+  `name`, its last `maxBytes` and `replicas` and its `consumers`. They are not in `stores`, and
+  `apply` and `check` leave them alone. `fileStore` and `gcp:ClusteredNatsHub`'s store need count
+  their last byte limit, 50,776,244,224 B on each of three servers.
+time: 2026-12-29T01:20:00Z
+custom:
+  Issue: INFRA-7052

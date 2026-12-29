@@ -102,9 +102,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       key records. Unset, apply writes no record.
   list prints the declared table, at its own inputs, as one JSON object without connecting: the
     table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
-    the stores that have one, with a tenth more for Raft; a store without a byte limit adds
-    nothing), and each store's name, kind, owner, byte and message limits, age, copies and
-    durables.
+    the stores that have one and of the retired streams, with a tenth more for Raft; a store
+    without a byte limit adds nothing), each store's name, kind, owner, byte and message limits,
+    age, copies and durables, and, in retired, the name, last byte limit, copies and durables of
+    each stream the table no longer declares and a hub can still hold.
   --servers is the hub's NATS URLs, comma-separated. A command connects to one of them, and when
     that connection drops, it exits 1. Only apply connects again, and only after a request its
     grant refuses, within --admit-wait.

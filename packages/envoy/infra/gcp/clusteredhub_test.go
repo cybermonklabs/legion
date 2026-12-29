@@ -234,8 +234,8 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 const infra546StreamMaxBytes = 44023414784
 
 // tableStoreGiB is the file store the topology table needs, in whole GiB, where ENVOY_NOTIFICATIONS
-// counts at its declared limit: ⌈2,291.42 GiB⌉ (TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit).
-const tableStoreGiB = 2292
+// counts at its declared limit: ⌈2,343.44 GiB⌉ (TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit).
+const tableStoreGiB = 2344
 
 // sizedCPU is the natsCpu at which Autopilot runs the memory a hub with streamMaxBytes needs, at
 // most 6.5 GiB for each CPU (TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID).
@@ -251,13 +251,13 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		disk, store    int
 		memory         string
 	}{
-		{"S = 20.3 GiB", 18839288366, nil, 2547, tableStoreGiB, "100Gi"},
-		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 2547, tableStoreGiB, "104Gi"},
-		{"an explicit store at the need", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, 2547, tableStoreGiB, "104Gi"},
-		{"an explicit store above the need sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(2295) }, 2550, 2295, "104Gi"},
+		{"S = 20.3 GiB", 18839288366, nil, 2605, tableStoreGiB, "100Gi"},
+		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 2605, tableStoreGiB, "104Gi"},
+		{"an explicit store at the need", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, 2605, tableStoreGiB, "104Gi"},
+		{"an explicit store above the need sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(2347) }, 2608, 2347, "104Gi"},
 		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 1) }, tableStoreGiB + 1, tableStoreGiB, "104Gi"},
-		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("106800Mi") }, 2547, tableStoreGiB, "106800Mi"},
-		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("106019Mi") }, 2547, tableStoreGiB, "106019Mi"},
+		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("106800Mi") }, 2605, tableStoreGiB, "106800Mi"},
+		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("106019Mi") }, 2605, tableStoreGiB, "106019Mi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -311,20 +311,21 @@ func TestClusteredNatsHubKeepsItsGoMemLimitWithoutStreamMaxBytes(t *testing.T) {
 }
 
 // Each server's file store holds every byte limit the topology table declares, the CI state
-// bucket's 16,231 MiB among them, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own;
-// a tenth of that sum for the Raft log; and the held raise's headroom: 3 raising holds × (their
+// bucket's 22,723 MiB among them, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own;
+// the last limit of the one retired stream, ENVOY_CI_REVISIONS, which a hub can still hold; a tenth of that sum for the Raft log; and the held raise's headroom: 3 raising holds × (their
 // W + P_src_max), each at R7's lower bound of 173,520 heads × (87,207 B + the 4,608-byte source
 // header) while the table holds no context bucket, plus the barriers of the other 144 holds in 72
 // hours on ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES. Each owed term is named, so a row or an input
 // that lands fails this test until it is updated. An explicit maxFileStoreGb below the need is
 // refused, and one at it is not. The breaks it catches: the buckets' fixed 1 GiB in place of the
-// table's limits, the headroom of one hold or of none, P_src_max without the source header, and an
+// table's limits, the retired stream left out, the headroom of one hold or of none, P_src_max without the source header, and an
 // account storage limit without 3 × (the largest W + P_src_max).
 func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 	t.Parallel()
 	const (
 		notifications = 109_947_387_904
 		declared      = 1_992_216_787_456
+		retired       = 50_776_244_224
 		fanout        = 157_049_421_824
 		mailboxes     = 1_048_576
 		control       = 618_659_840
@@ -370,19 +371,19 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(120_000_000_000), 120_000_000_000},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			limits := big.NewRat(declared-notifications+row.counted+placeholders, 1)
+			limits := big.NewRat(declared-notifications+row.counted+placeholders+retired, 1)
 			want := new(big.Rat).Mul(limits, big.NewRat(11, 10))
 			want.Add(want, big.NewRat(headroom, 1))
 			need, gotOwed, err := gcp.ClusteredHubStoreNeed(row.streamMaxBytes)
 			require.NoError(t, err)
-			require.Equal(t, want.FloatString(1), need.FloatString(1), "the need: 1.1 × the limits + 3 × (W + P_src_max) + the other holds' W")
+			require.Equal(t, want.FloatString(1), need.FloatString(1), "the need: 1.1 × the limits, the retired stream's among them, + 3 × (W + P_src_max) + the other holds' W")
 			require.Equal(t, owed(row.counted), gotOwed)
 		})
 	}
 
 	need, _, err := gcp.ClusteredHubStoreNeed(nil)
 	require.NoError(t, err)
-	require.Equal(t, "2291.42", new(big.Rat).Quo(need, big.NewRat(1<<30, 1)).FloatString(2))
+	require.Equal(t, "2343.44", new(big.Rat).Quo(need, big.NewRat(1<<30, 1)).FloatString(2))
 	for _, store := range []int{tableStoreGiB - 1, tableStoreGiB} {
 		args := clusteredArgs()
 		args.MaxFileStoreGb, args.DiskSizeGb = pulumi.IntRef(store), pulumi.IntRef(tableStoreGiB+1)
@@ -391,7 +392,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 			var input *core.InputError
 			require.ErrorAs(t, err, &input, "maxFileStoreGb %d, a GiB below the need", store)
 			require.Equal(t, "maxFileStoreGb", input.Input)
-			require.ErrorContains(t, err, fmt.Sprintf("maxFileStoreGb %d is below the 2291.5 GiB the topology table needs", store))
+			require.ErrorContains(t, err, fmt.Sprintf("maxFileStoreGb %d is below the 2343.5 GiB the topology table needs", store))
 			continue
 		}
 		require.NoError(t, err, "maxFileStoreGb %d, at the need", store)

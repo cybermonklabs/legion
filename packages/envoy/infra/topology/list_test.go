@@ -21,6 +21,12 @@ type listing struct {
 	Version   string        `json:"version"`
 	FileStore int64         `json:"fileStore"`
 	Stores    []listedStore `json:"stores"`
+	Retired   []struct {
+		Name      string   `json:"name"`
+		MaxBytes  int64    `json:"maxBytes"`
+		Replicas  int      `json:"replicas"`
+		Consumers []string `json:"consumers"`
+	} `json:"retired"`
 }
 
 type listedStore struct {
@@ -63,7 +69,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NotContains(t, keys, "inputsDigest")
 	require.NotContains(t, keys, "sessionMaxAge")
 	declared := topology.Declared()
-	require.Equal(t, reconcile.FileStore(declared), listed.FileStore)
+	require.Equal(t, reconcile.FileStore(declared, topology.Retired()), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
@@ -71,9 +77,6 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		require.NotNil(t, listed.Stores[i].MaxMsgsPerSubject, "%s lists no maxMsgsPerSubject", store.Name())
 		require.NotNil(t, listed.Stores[i].Subjects, "%s lists no subjects", store.Name())
 		require.Equal(t, store.Config().Subjects, *listed.Stores[i].Subjects, "%s's subjects", store.Name())
-		if listed.Stores[i].Name == "ENVOY_CI_REVISIONS" {
-			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
-		}
 	}
 	privateProjects := listed.store(t, "KV_envoy_private_projects")
 	require.Equal(t, "bucket", privateProjects.Kind)
@@ -123,6 +126,26 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	control := listed.store(t, topology.ControlStream)
 	require.Equal(t, "48h0m0s", control.MaxAge)
 	require.LessOrEqual(t, control.MaxBytes, int64(0), "an unresolved row lists no byte limit")
+}
+
+// `list --json` names each retired stream in `retired` alone, with its last byte limit, copies and
+// durables, and counts it in `fileStore`. A reader renders a fill alert and checks a store for each
+// entry of `stores`, so the breaks it catches are a retired stream among them and one left out of
+// `retired` or of `fileStore`.
+func TestTopologyListNamesTheRetiredStreamsApart(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(t.Context(), []string{"list", "--json"}, &stdout, &stderr), stderr.String())
+	var listed listing
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
+	require.Len(t, listed.Retired, 1)
+	retired := listed.Retired[0]
+	require.Equal(t, "ENVOY_CI_REVISIONS", retired.Name)
+	require.Equal(t, int64(50_776_244_224), retired.MaxBytes)
+	require.Equal(t, 3, retired.Replicas)
+	require.Equal(t, []string{"dispatch-ci-revisions"}, retired.Consumers)
+	require.False(t, slices.ContainsFunc(listed.Stores, func(store listedStore) bool { return store.Name == retired.Name }), "%s is among the stores", retired.Name)
+	require.InDelta(t, 55_853_868_647, listed.FileStore-reconcile.FileStore(topology.Declared(), nil), 1, "each side rounds its own tenth up to a byte")
 }
 
 func TestTopologyListIncludesIntake(t *testing.T) {
@@ -240,7 +263,7 @@ func TestTopologyListPrintsTheCIEventsRowAtHalfItsInputsLimit(t *testing.T) {
 			row.Stream.MaxBytes = 0
 		}
 	}
-	require.InDelta(t, 328_465_593_139, listed.FileStore-reconcile.FileStore(without), 1, "each side rounds its own tenth up to a byte")
+	require.InDelta(t, 328_465_593_139, listed.FileStore-reconcile.FileStore(without, topology.Retired()), 1, "each side rounds its own tenth up to a byte")
 }
 
 func TestTopologyListRequiresJSON(t *testing.T) {
@@ -256,7 +279,7 @@ func TestTheFileStoreIsTheByteLimitsWithTheirRaftRoom(t *testing.T) {
 	rows := topology.Declared()
 	rows = rows[slices.IndexFunc(rows, func(row topology.Store) bool { return row.Name() == topology.MeasureStream }):][:1]
 	rows[0].Stream.MaxBytes = 1<<20 + 3
-	require.Equal(t, int64(1_153_437), reconcile.FileStore(rows))
+	require.Equal(t, int64(1_153_437), reconcile.FileStore(rows, nil))
 }
 
 type brokenWriter struct{}

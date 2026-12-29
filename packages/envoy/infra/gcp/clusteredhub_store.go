@@ -39,9 +39,9 @@ var clusteredHubPSrcMax = func() *big.Rat {
 }()
 
 // clusteredHubTable is what the sizing reads from the topology table once: every declared byte
-// limit but ENVOY_NOTIFICATIONS', which depends on streamMaxBytes, the barriers of the holds other
-// than the raising ones, the owed terms of each, and what the declared stores take of a server's
-// memory.
+// limit but ENVOY_NOTIFICATIONS', which depends on streamMaxBytes, and the last limit of each
+// retired stream, the barriers of the holds other than the raising ones, the owed terms of each, and
+// what the declared stores take of a server's memory.
 type clusteredHubTable struct {
 	others, otherHolds *big.Rat
 	notifications      int64
@@ -89,6 +89,9 @@ var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 			return clusteredHubTable{}, err
 		}
 		table.otherHolds.Add(table.otherHolds, barriers)
+	}
+	for _, stream := range topology.Retired() {
+		table.others.Add(table.others, big.NewRat(stream.MaxBytes, 1))
 	}
 	var err error
 	if table.memory, err = readClusteredHubTableMemory(topology.Declared()); err != nil {
@@ -163,8 +166,9 @@ func owedLimit(name string, counted int64, owners []string) string {
 
 // clusteredHubStoreNeed is the file store each server needs for the topology table: every declared
 // byte limit, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own, since a stream the
-// listener made at streamMaxBytes keeps it until the held update applies the row; a tenth of their
-// sum for the Raft log; and the held raise's headroom, n_r × (the largest W + P_src_max) plus the W
+// listener made at streamMaxBytes keeps it until the held update applies the row; the last limit of
+// each retired stream (topology.Retired), which a hub can still hold; a tenth of their sum for the
+// Raft log; and the held raise's headroom, n_r × (the largest W + P_src_max) plus the W
 // of every other hold in 72 hours. Each owed term counts at the least the spec or the table states
 // and is named in owed, so the need is a lower bound while owed is not empty.
 func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, err error) {

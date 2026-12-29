@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   `gcp:ClusteredNatsHub` sizes its file store from the topology table in place of the KV buckets'
   fixed 1 GiB: every declared byte limit, `ENVOY_NOTIFICATIONS`' at the larger of `streamMaxBytes`
-  and its own, a tenth of that sum for the Raft log, and the held raise's headroom, 3 × (a raising
+  and its own, the last limit of each retired stream, a tenth of that sum for the Raft log, and the held raise's headroom, 3 × (a raising
   hold's W + P_src_max) plus the hold barriers of the other 144 holds in 72 hours. A term the
   table still owes counts at the least the spec or the table states, P_src_max and that W at
   15,931,738,800 B while the table holds no context bucket, so the need is a lower bound. An
