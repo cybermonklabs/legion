@@ -264,7 +264,13 @@ const QUERY_WRITTEN: Readonly<Partial<Record<string, string>>> = {
 };
 
 describe("a request", () => {
-  test("a guarded GET checks the selected owner's identity before opening the event", async () => {
+  test.each([
+    ["/api/v2/events/42?assignee=me&kind=ask", { id: 42, type: "ask.answered" }],
+    [
+      "/api/v2/asks/843b4aec-2804-42a5-9459-c60603000003/my-answers?limit=2",
+      { answers: [{ event_id: 42, answer: "fixture answer" }] },
+    ],
+  ])("a guarded GET checks the selected owner's identity before reading %s", async (path, payload) => {
     const requests: string[] = [];
     const server = Bun.serve({
       port: 0,
@@ -279,21 +285,26 @@ describe("a request", () => {
             event_head: "42",
           });
         }
-        return Response.json({ id: 42, type: "ask.answered" });
+        return Response.json(payload);
       },
     });
     servers.push(server);
     const broker = stubBroker(300);
     const env = sessionEnvironment(broker.url, server.url.origin, tempDir());
-    const path = "/api/v2/events/42?assignee=me&kind=ask";
-    const mismatch = await dispatch(["api", "--expect-owner", "different@example.com", "--path", path], env);
+    const mismatch = await dispatch(
+      ["api", "--expect-owner", "different@example.com", "--path", path],
+      env
+    );
     expect(mismatch.code).toBe(1);
     expect(mismatch.stdout).toContain("Dispatch owner identity mismatch");
     expect(requests.splice(0)).toEqual(["GET /auth/whoami"]);
 
-    const match = await dispatch(["api", "--expect-owner", "owner@example.com", "--path", path], env);
+    const match = await dispatch(
+      ["api", "--expect-owner", "owner@example.com", "--path", path],
+      env
+    );
     expect(match.code, match.stderr).toBe(0);
-    expect(JSON.parse(match.stdout)).toEqual({ id: 42, type: "ask.answered" });
+    expect(JSON.parse(match.stdout)).toEqual(payload);
     expect(requests).toEqual(["GET /auth/whoami", `GET ${path}`]);
     requests.length = 0;
 
@@ -304,6 +315,12 @@ describe("a request", () => {
     expect(head.code, head.stderr).toBe(0);
     expect(JSON.parse(head.stdout)).toMatchObject({ event_head: "42" });
     expect(requests).toEqual(["GET /auth/whoami"]);
+
+    requests.length = 0;
+    const write = await dispatch(["api", "--method", "POST", "--path", path], env);
+    expect(write.code).toBe(2);
+    expect(write.stdout).toContain("requires a GET");
+    expect(requests).toEqual([]);
   });
 
   test("--path /api/v1/whoami trades a token, sends one GET with a new DPoP proof, prints the answer and exits 0", async () => {

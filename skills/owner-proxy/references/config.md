@@ -26,8 +26,8 @@ kinds:
 | `projects.<PROJECT>` | Optional overrides for `kinds`, `instructions` and `principles`. Missing fields inherit from the owner. A GitHub item uses the project whose Dispatch `default_repo` matches its repository. |
 | `github.orgs`, `github.teams` | Organizations and `organization/team` slugs that identify the review scope. Both default to an empty list. |
 | `github.deploy_repositories` | Repository names in `organization/repository` form. To name a custom preview artifact, use an entry with `repository` and `preview_artifact`. The list defaults to empty, and the artifact name defaults to `preview`. |
-| `credentials.dispatch` | Broker secret name for Dispatch. |
-| `credentials.github` | One broker secret name or a map from GitHub organization to secret name. |
+| `credentials.dispatch` | A broker secret name for both permissions, or a mapping with `read` and `write` secret names. |
+| `credentials.github` | One broker secret name for all configured organizations, or a map from each organization to a secret name or `read` and `write` mapping. |
 | `credentials.grant_ttl` | Requested grant lifetime, `7d` by default. |
 | `always_ask` | List of Dispatch project or issue keys, document slugs, `owner/repo`, `owner/repo#number`, `kind:<kind>`, or prose categories such as `a change to a permission boundary`. Any matching entry holds the item. Defaults to `[]`. |
 | `sample` | Fraction of eligible items sent to the owner for an independent answer, from zero to one. Defaults to `0.10`. |

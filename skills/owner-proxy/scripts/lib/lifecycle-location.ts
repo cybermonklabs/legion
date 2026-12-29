@@ -4,7 +4,9 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 function locationPath(configPath?: string): string {
-  const config = configPath ?? join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "legion", "owner-proxy.yaml");
+  const config =
+    configPath ??
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "legion", "owner-proxy.yaml");
   return `${resolve(config)}.ledger-location`;
 }
 

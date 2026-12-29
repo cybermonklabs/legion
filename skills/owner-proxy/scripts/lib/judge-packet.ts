@@ -5,7 +5,8 @@ import { readDispatchEvidence } from "./dispatch-item-evidence.ts";
 import { asObject, field, stringField } from "./json.ts";
 
 const TIMEOUT_MS = 45_000;
-const FRAME = /(?:^|\n|(?<=\.)\s)(?:\*\*)?(?:recommendation|recommended option|my recommendation|my preference|rationale|why i recommend)\b/i;
+const FRAME =
+  /(?:^|\n|(?<=\.)\s)(?:\*\*)?(?:recommendation|recommended option|my recommendation|my preference|rationale|why i recommend)\b/i;
 
 export type Revision = string | number | null | Record<string, unknown>;
 
@@ -30,7 +31,6 @@ export interface JudgeFacts {
   multiple?: boolean;
 }
 
-
 export async function dispatchGet(path: string, cut?: string): Promise<unknown> {
   const suffix = cut ? `${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}` : "";
   const response = await captureCommand(["dispatch", "api", "--path", `${path}${suffix}`], {
@@ -40,10 +40,14 @@ export async function dispatchGet(path: string, cut?: string): Promise<unknown> 
   return JSON.parse(response.stdout);
 }
 
-async function readAsk(target: Pick<DispatchItem, "issue" | "artifact" | "id">, read = dispatchGet): Promise<Record<string, unknown>> {
+async function readAsk(
+  target: Pick<DispatchItem, "issue" | "artifact" | "id">,
+  read = dispatchGet
+): Promise<Record<string, unknown>> {
   const envelope = await read(`/api/v1/asks/${target.id}`);
   const ask = asObject(field(envelope, "ask"));
-  const matchesOwner = target.issue ? ask?.issue_key === target.issue
+  const matchesOwner = target.issue
+    ? ask?.issue_key === target.issue
     : ask?.issue_key == null && ask?.artifact_id === target.artifact;
   if (!ask || ask.id !== target.id || !matchesOwner) {
     throw new Error("Dispatch returned an ask other than the requested item");
@@ -60,29 +64,41 @@ function listedDocuments(approval: unknown): DispatchItem["documents"] {
     const artifact_id = stringField(document, "artifact_id");
     const name = stringField(document, "name");
     const version = field(document, "version");
-    if (!/^[0-9a-f-]{36}$/.test(artifact_id) || !name || typeof version !== "number" ||
-        !Number.isInteger(version) || version < 1) {
+    if (
+      !/^[0-9a-f-]{36}$/.test(artifact_id) ||
+      !name ||
+      typeof version !== "number" ||
+      !Number.isInteger(version) ||
+      version < 1
+    ) {
       throw new Error("The approval request has an unreadable document binding");
     }
     return { artifact_id, name, version };
   });
 }
 
-export async function readDispatchItem(ref: string, read = dispatchGet): Promise<{ item: DispatchItem; ask: Record<string, unknown> }> {
+export async function readDispatchItem(
+  ref: string,
+  read = dispatchGet
+): Promise<{ item: DispatchItem; ask: Record<string, unknown> }> {
   const target = dispatchAskTarget(ref);
   const ask = await readAsk(target, read);
   const arrived = stringField(ask, "created_at");
   if (Number.isNaN(Date.parse(arrived))) throw new Error("The arrival time is unreadable");
   const edited = typeof ask.edited_at === "string" ? ask.edited_at : null;
-  const evidence_at = ask.state === "answered" ? edited ?? arrived : undefined;
+  const evidence_at = ask.state === "answered" ? (edited ?? arrived) : undefined;
   const shared = { ...target, item: ref, arrived, evidence_at };
   if (ask.kind === "question") {
     return { item: { ...shared, kind: "questions", revision: edited, documents: [] }, ask };
   }
-  if (ask.kind !== "approval") throw new Error("Dispatch did not return a question or approval request");
+  if (ask.kind !== "approval")
+    throw new Error("Dispatch did not return a question or approval request");
   const documents = listedDocuments(ask.approval);
-  const revision = { documents: documents.map(({ artifact_id, version }) => ({ artifact_id, version }))
-    .sort((left, right) => left.artifact_id.localeCompare(right.artifact_id)) };
+  const revision = {
+    documents: documents
+      .map(({ artifact_id, version }) => ({ artifact_id, version }))
+      .sort((left, right) => left.artifact_id.localeCompare(right.artifact_id)),
+  };
   return { item: { ...shared, kind: "approvals", revision, documents }, ask };
 }
 
@@ -98,34 +114,56 @@ function statement(question: string): { subject: string; argument: string } {
 }
 
 function readOptions(ask: Record<string, unknown>): { label: string; description: string }[] {
-  return Array.isArray(ask.options) ? ask.options.map((option) => ({
-    label: stringField(option, "label"),
-    description: stringField(option, "description"),
-  })) : [];
+  return Array.isArray(ask.options)
+    ? ask.options.map((option) => ({
+        label: stringField(option, "label"),
+        description: stringField(option, "description"),
+      }))
+    : [];
 }
 
-
-export async function dispatchFacts(work: DispatchItem, owner: string, input?: {
-  read?: typeof dispatchGet; ask?: Record<string, unknown>; comments?: unknown[];
-}): Promise<JudgeFacts> {
+export async function dispatchFacts(
+  work: DispatchItem,
+  owner: string,
+  input?: {
+    read?: typeof dispatchGet;
+    ask?: Record<string, unknown>;
+    comments?: unknown[];
+  }
+): Promise<JudgeFacts> {
   const read = input?.read ?? dispatchGet;
-  const ask = input?.ask ?? await readAsk(work, read);
-  const subject = work.kind === "approvals"
-    ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
-    : statement(stringField(ask, "question")).subject;
+  const ask = input?.ask ?? (await readAsk(work, read));
+  const subject =
+    work.kind === "approvals"
+      ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
+      : statement(stringField(ask, "question")).subject;
   const evidence: JudgeFacts["evidence"] = [];
   try {
     await readDispatchEvidence(work, owner, read, evidence, input?.comments);
-    return { subject, evidence, options: readOptions(ask).map((option) => option.label), multiple: ask.multiple === true };
+    return {
+      subject,
+      evidence,
+      options: readOptions(ask).map((option) => option.label),
+      multiple: ask.multiple === true,
+    };
   } catch (error) {
-    return { subject, evidence, cannotRead: error instanceof Error ? error.message : String(error) };
+    return {
+      subject,
+      evidence,
+      cannotRead: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
 export async function dispatchArgument(work: DispatchItem): Promise<string> {
   const ask = await readAsk(work);
   if (work.kind === "approvals") return stringField(ask, "question");
-  return [statement(stringField(ask, "question")).argument,
-    ...readOptions(ask).filter(({ description }) => description).map(({ label, description }) => `${label}: ${description}`)]
-    .filter(Boolean).join("\n\n");
+  return [
+    statement(stringField(ask, "question")).argument,
+    ...readOptions(ask)
+      .filter(({ description }) => description)
+      .map(({ label, description }) => `${label}: ${description}`),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

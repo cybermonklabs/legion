@@ -67,7 +67,14 @@ function report(measured: ProxyEntry, fields: Partial<ProxyEntry> = {}) {
 }
 
 function hold(type: "mode_hold" | "mode_hold_cleared", at: string, project?: string) {
-  return newEntry({ type, kind: "approvals", at, project, session: "review-session", actor: "review-agent" });
+  return newEntry({
+    type,
+    kind: "approvals",
+    at,
+    project,
+    session: "review-session",
+    actor: "review-agent",
+  });
 }
 
 const projects = `projects:
@@ -77,7 +84,8 @@ const projects = `projects:
     kinds: { approvals: off }
 `;
 
-const liveGraph = base.replace("  deployments: off\n", "  deployments: off\n  graph_items: shadow\n") +
+const liveGraph =
+  base.replace("  deployments: off\n", "  deployments: off\n  graph_items: shadow\n") +
   `graph:
   person: Example Owner
   server: https://graph.example.org
@@ -95,20 +103,38 @@ test("reads the file and its modification time with per-kind timing defaults", (
     owner: { email: "owner@example.org", github: "example-owner" },
     model: "provider/model",
     ledger: "dispatch://RECORDS",
-    kinds: { approvals: "decide", questions: "shadow", code_owner_reviews: "off", deployments: "off" },
+    kinds: {
+      approvals: "decide",
+      questions: "shadow",
+      code_owner_reviews: "off",
+      deployments: "off",
+    },
     github: { orgs: [], teams: [], deploy_repositories: [] },
     always_ask: [],
     credentials: { grant_ttl: 604_800_000 },
-    sample: 0.10,
-    shadow_minimum_answers: { approvals: 20, questions: 20, code_owner_reviews: 10, deployments: 10 },
+    sample: 0.1,
+    shadow_minimum_answers: {
+      approvals: 20,
+      questions: 20,
+      code_owner_reviews: 10,
+      deployments: 10,
+    },
     review_at: "03:00Z",
-    due: { approval: 14_400_000, answer: 14_400_000, code_owner_review: 21_600_000, deployment: 7_200_000 },
+    due: {
+      approval: 14_400_000,
+      answer: 14_400_000,
+      code_owner_review: 21_600_000,
+      deployment: 7_200_000,
+    },
     projects: {},
   });
 });
 
 test("normalizes owner and project YAML settings without losing instructions or principles", () => {
-  expect(config(base + `report_to: dispatch://REPORTS-1
+  expect(
+    config(
+      base +
+        `report_to: dispatch://REPORTS-1
 report_project: REPORTS
 instructions: |-
   Preserve the recorded option.
@@ -138,7 +164,9 @@ projects:
   TEXT:
     instructions: ""
     principles: { text: Keep the service available. }
-`)).toMatchObject({
+`
+    )
+  ).toMatchObject({
     report_to: "dispatch://REPORTS-1",
     report_project: "REPORTS",
     instructions: "Preserve the recorded option.\nLink the evidence.",
@@ -146,9 +174,16 @@ projects:
     github: {
       orgs: ["example"],
       teams: ["example/reviewers"],
-      deploy_repositories: ["example/service", { repository: "example/worker", preview_artifact: "worker-preview" }],
+      deploy_repositories: [
+        "example/service",
+        { repository: "example/worker", preview_artifact: "worker-preview" },
+      ],
     },
-    credentials: { dispatch: "OWNER_READ", github: { example: "EXAMPLE_OWNER" }, grant_ttl: 172_800_000 },
+    credentials: {
+      dispatch: "OWNER_READ",
+      github: { example: "EXAMPLE_OWNER" },
+      grant_ttl: 172_800_000,
+    },
     always_ask: ["kind:questions", "a change to a permission boundary"],
     sample: 0,
     shadow_minimum_answers: { questions: 25, deployments: 10 },
@@ -169,7 +204,9 @@ projects:
 test.each(["approvals", "questions", "code_owner_reviews", "deployments"])(
   "rejects missing kinds.%s without defaulting its mode",
   (kind) => {
-    expect(() => config(base.replace(new RegExp(`^  ${kind}:.*\\n`, "m"), ""))).toThrow(`kinds.${kind}`);
+    expect(() => config(base.replace(new RegExp(`^  ${kind}:.*\\n`, "m"), ""))).toThrow(
+      `kinds.${kind}`
+    );
   }
 );
 
@@ -214,7 +251,9 @@ test("the graph reader uses the project ledger only when records is absent", () 
     metricsProject: "example-metrics",
   });
   expect(config(liveGraph + "records: dispatch://GRAPH\n").graph.recordsProject).toBe("GRAPH");
-  expect(() => config(liveGraph.replace("dispatch://RECORDS", "/var/owner/records.md"))).toThrow(/records/);
+  expect(() => config(liveGraph.replace("dispatch://RECORDS", "/var/owner/records.md"))).toThrow(
+    /records/
+  );
 });
 
 test.each(["/var/owner/records.md", "dispatch://RECORDS-2/artifact/history-md"])(
@@ -243,20 +282,25 @@ test("requires a met round and the report answered before the same file was edit
   expect(effectiveMode(loaded, [receipt, measured], "approvals")).toBe("decide");
   expect(effectiveMode(loaded, [measured], "approvals")).toBe("shadow");
   expect(effectiveMode(loaded, [receipt], "approvals")).toBe("shadow");
-  expect(effectiveMode(loaded, [measured, report(measured, { answered_at: editedAt })], "approvals")).toBe("shadow");
+  expect(
+    effectiveMode(loaded, [measured, report(measured, { answered_at: editedAt })], "approvals")
+  ).toBe("shadow");
 });
 
-test.each([
-  { state: "unmet" },
-  { state: "unmeasured" },
-  { owner_answers: 19 },
-])("a newer invalid round %j supersedes the earlier met round", (fields) => {
-  const earlier = round();
-  const later = round({ at: "2026-06-01T12:00:00.000Z", ...fields });
-  const result = effectiveModeResult(config(), [later, report(later), earlier, report(earlier)], "approvals");
-  expect(result.mode).toBe("shadow");
-  expect(result.reason).toBeTruthy();
-});
+test.each([{ state: "unmet" }, { state: "unmeasured" }, { owner_answers: 19 }])(
+  "a newer invalid round %j supersedes the earlier met round",
+  (fields) => {
+    const earlier = round();
+    const later = round({ at: "2026-06-01T12:00:00.000Z", ...fields });
+    const result = effectiveModeResult(
+      config(),
+      [later, report(later), earlier, report(earlier)],
+      "approvals"
+    );
+    expect(result.mode).toBe("shadow");
+    expect(result.reason).toBeTruthy();
+  }
+);
 
 test("rejects a report about another round, project or kind", () => {
   const measured = round();
@@ -277,8 +321,12 @@ test("a project prefers its own round even when the owner round is met", () => {
   const loaded = config(base + projects);
   const ownerRecords = [owner, report(owner)];
   expect(effectiveMode(loaded, ownerRecords, "approvals", "LOCAL")).toBe("decide");
-  expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "LOCAL")).toBe("shadow");
-  expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "OTHER")).toBe("decide");
+  expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "LOCAL")).toBe(
+    "shadow"
+  );
+  expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "OTHER")).toBe(
+    "decide"
+  );
   expect(effectiveMode(loaded, ownerRecords, "approvals", "CLOSED")).toBe("off");
 });
 

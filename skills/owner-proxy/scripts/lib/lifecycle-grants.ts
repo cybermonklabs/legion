@@ -23,14 +23,15 @@ export async function requestGrants(
   config: ProxyConfig,
   mode: (kind: Kind, project?: string) => Mode,
   run: (command: string[]) => Promise<CommandResult>,
-  projectRepos: Readonly<Record<string, string>>,
+  projectRepos: Readonly<Record<string, string>>
 ): Promise<GrantRequest[]> {
   const requests = new Map<string, Set<Permission>>();
   const projects = [undefined, ...Object.keys(config.projects)];
   function add(source: "dispatch" | "github", modes: Mode[], organization?: string) {
-    const configuredOrg = organization && typeof config.credentials.github === "object"
-      ? Object.keys(config.credentials.github).find((org) => org.toLowerCase() === organization)
-      : organization;
+    const configuredOrg =
+      organization && typeof config.credentials.github === "object"
+        ? Object.keys(config.credentials.github).find((org) => org.toLowerCase() === organization)
+        : organization;
     for (const [permission, needed] of [
       ["read", modes.some((value) => value !== "off")],
       ["write", modes.includes("decide")],
@@ -42,14 +43,21 @@ export async function requestGrants(
       requests.set(name, permissions);
     }
   }
-  add("dispatch", projects.flatMap((project) => [mode("approvals", project), mode("questions", project)]));
+  add(
+    "dispatch",
+    projects.flatMap((project) => [mode("approvals", project), mode("questions", project)])
+  );
 
   const github = config.credentials.github;
   if (github !== undefined) {
-    const repos = Object.entries(projectRepos).map(([project, repo]) => [project, repo.toLowerCase()] as const);
+    const repos = Object.entries(projectRepos).map(
+      ([project, repo]) => [project, repo.toLowerCase()] as const
+    );
     const reviewOrgs = new Set(config.github.orgs.map((org) => org.toLowerCase()));
     for (const org of reviewOrgs) {
-      const scopes = repos.filter(([, repo]) => repo.startsWith(`${org}/`)).map(([project]) => project);
+      const scopes = repos
+        .filter(([, repo]) => repo.startsWith(`${org}/`))
+        .map(([project]) => project);
       const modes = [undefined, ...scopes].map((project) => mode("code_owner_reviews", project));
       add("github", modes, org);
       if (modes.some((value) => value !== "off")) add("dispatch", ["shadow"]);
@@ -58,15 +66,25 @@ export async function requestGrants(
       const repository = (typeof value === "string" ? value : value.repository).toLowerCase();
       const org = repository.split("/", 1)[0] ?? "";
       const scopes = repos.filter(([, repo]) => repo === repository).map(([project]) => project);
-      add("github", (scopes.length ? scopes : [undefined]).map((project) => mode("deployments", project)), org);
+      add(
+        "github",
+        (scopes.length ? scopes : [undefined]).map((project) => mode("deployments", project)),
+        org
+      );
     }
   }
 
   const grants: GrantRequest[] = [];
   for (const [secret, permissions] of requests) {
     const command = [
-      "agent-secrets", "request", secret, "--json", "--ttl", `${config.credentials.grant_ttl / 1000}s`,
-      "--reason", `Owner proxy needs ${[...permissions].join(" and ")} access for its enabled kinds.`,
+      "agent-secrets",
+      "request",
+      secret,
+      "--json",
+      "--ttl",
+      `${config.credentials.grant_ttl / 1000}s`,
+      "--reason",
+      `Owner proxy needs ${[...permissions].join(" and ")} access for its enabled kinds.`,
     ];
     const result = await run(command);
     let receipt: BrokerReceipt | undefined;
@@ -89,7 +107,10 @@ export async function requestGrants(
       if (recorded) grant.request_id = requestId;
       if (typeof receipt?.grant_id === "string") grant.grant_id = receipt.grant_id;
       if (typeof receipt?.detail === "string") grant.detail = receipt.detail;
-      if (!recorded) grant.detail = result.timedOut ? "Broker request timed out" : `Broker returned no request receipt (exit ${result.code})`;
+      if (!recorded)
+        grant.detail = result.timedOut
+          ? "Broker request timed out"
+          : `Broker returned no request receipt (exit ${result.code})`;
       grants.push(grant);
     }
   }

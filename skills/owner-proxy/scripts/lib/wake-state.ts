@@ -1,6 +1,13 @@
+import type {
+  EventIndexRow,
+  GitHubReviewDelivery,
+  JsonValue,
+  SourceEvent,
+  SourceItem,
+  SourceResult,
+} from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure } from "./failure-report.ts";
-import type { EventIndexRow, GitHubReviewDelivery, JsonValue, SourceEvent, SourceItem, SourceResult } from "../kinds/registry.ts";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
 
@@ -50,8 +57,10 @@ export interface WakeRuntime {
 export function stableRevision(value: JsonValue): string {
   if (Array.isArray(value)) return `[${value.map(stableRevision).join(",")}]`;
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, field]) => `${JSON.stringify(key)}:${stableRevision(field)}`).join(",")}}`;
+  return `{${Object.entries(value)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, field]) => `${JSON.stringify(key)}:${stableRevision(field)}`)
+    .join(",")}}`;
 }
 
 export function itemKey(kind: string, item: string): string {
@@ -62,16 +71,34 @@ export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry |
   return records.findLast((entry) => entry.type === type);
 }
 
-export function sourceSnapshot(entry: WakeEntry | undefined, kind: string): Record<string, unknown> | undefined {
+export function sourceSnapshot(
+  entry: WakeEntry | undefined,
+  kind: string
+): Record<string, unknown> | undefined {
   const sources = entry?.sources;
   if (!sources || typeof sources !== "object") return undefined;
   const value = (sources as Record<string, unknown>)[kind];
-  return value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined;
+  return value !== null && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 const ITEM_STATES = new Set([
-  "found", "judging", "retry", "verdict", "owner_wait", "intent", "sending", "sent",
-  "confirmed", "unknown", "cancelled", "stale_caught", "next_due", "followed", "owner_answer",
+  "found",
+  "judging",
+  "retry",
+  "verdict",
+  "owner_wait",
+  "intent",
+  "sending",
+  "sent",
+  "confirmed",
+  "unknown",
+  "cancelled",
+  "stale_caught",
+  "next_due",
+  "followed",
+  "owner_answer",
 ]);
 
 export class WakeState {
@@ -98,7 +125,8 @@ export class WakeState {
   }
 
   private index(entry: WakeEntry): void {
-    if (entry.type === "handled" && typeof entry.event_id === "number") this.handledEvents.add(entry.event_id);
+    if (entry.type === "handled" && typeof entry.event_id === "number")
+      this.handledEvents.add(entry.event_id);
     if (typeof entry.item !== "string") return;
     const key = itemKey(entry.kind, entry.item);
     if (entry.type === "found") this.found.set(key, entry);
@@ -115,23 +143,39 @@ export class WakeState {
   }
 
   async report(failure: Omit<ProxyFailure, "at"> & { at?: string }): Promise<void> {
-    if (failure.key && this.records.some((entry) => entry.type === "report" && (entry.key === failure.key || entry.failure_key === failure.key))) return;
+    if (
+      failure.key &&
+      this.records.some(
+        (entry) =>
+          entry.type === "report" &&
+          (entry.key === failure.key || entry.failure_key === failure.key)
+      )
+    )
+      return;
     const notice = { ...failure, at: failure.at ?? this.at };
     if (notice.key && this.reports.some((report) => report.key === notice.key)) return;
     await this.runtime.report(notice);
     this.reports.push(notice);
   }
 
-  async discover(scope: WakeScope, item: SourceItem, foundBy: Discovery, eventId?: number): Promise<void> {
+  async discover(
+    scope: WakeScope,
+    item: SourceItem,
+    foundBy: Discovery,
+    eventId?: number
+  ): Promise<void> {
     const mode = scope.mode(item.project);
     if (mode === "off") return;
     const key = itemKey(scope.kind, item.item);
     const existing = this.latest.get(key);
-    const alreadyFound = existing?.revision !== undefined && stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
+    const alreadyFound =
+      existing?.revision !== undefined &&
+      stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
     if (alreadyFound && existing.type !== "found") return;
     const reason = existing ? "changed" : "new";
     const arrived = item.arrived;
-    if (!Number.isFinite(Date.parse(arrived))) throw new Error(`Invalid arrival time for ${item.item}`);
+    if (!Number.isFinite(Date.parse(arrived)))
+      throw new Error(`Invalid arrival time for ${item.item}`);
     const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
     if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
@@ -142,7 +186,11 @@ export class WakeState {
         message: `The ${foundBy} read found ${item.item} without a delivered event.`,
       });
     }
-    if (!alreadyFound && foundBy === "reconcile" && this.runtime.now.getTime() - Date.parse(arrived) >= (scope.verdictDueMs ?? 60 * 60_000)) {
+    if (
+      !alreadyFound &&
+      foundBy === "reconcile" &&
+      this.runtime.now.getTime() - Date.parse(arrived) >= (scope.verdictDueMs ?? 60 * 60_000)
+    ) {
       await this.report({
         type: "late_discovery",
         key: `late_discovery:${noticeKey}`,
@@ -168,34 +216,6 @@ export class WakeState {
     };
     if (!alreadyFound || (fields.owner_wait && existing.owner_wait !== true)) {
       await this.append({ ...fields, type: "found", state: "waiting" });
-    }
-  }
-
-  async applyOwnerHolds(remainsWithOwner: (kind: string, item: string) => boolean): Promise<void> {
-    for (const entry of this.latest.values()) {
-      if (entry.type !== "found" || typeof entry.item !== "string" || typeof entry.project !== "string") continue;
-      if (remainsWithOwner(entry.kind, entry.item)) continue;
-      const scope = this.runtime.sources.find(({ kind }) => kind === entry.kind);
-      const mode = scope?.mode(entry.project);
-      if (!mode || mode === "off") continue;
-      const { id: _id, at: _at, ...fields } = entry;
-      if (entry.owner_wait === true) {
-        await this.append({ ...fields, mode, type: "owner_wait", state: "owner_wait" });
-        continue;
-      }
-      const keys = new Set([entry.item, entry.project, `kind:${entry.kind}`, ...(Array.isArray(entry.keys) ? entry.keys : [])]);
-      const ownerKey = this.runtime.alwaysAsk.find((candidate) => keys.has(candidate));
-      if (ownerKey) {
-        await this.append({
-          ...fields,
-          mode,
-          type: "verdict",
-          state: "verdict",
-          verdict: "hold",
-          hold_reason: `The owner keeps ${ownerKey} in always_ask.`,
-          evidence: [{ ref: entry.item, reason: "Matched the owner's exact key" }],
-        });
-      }
     }
   }
 }

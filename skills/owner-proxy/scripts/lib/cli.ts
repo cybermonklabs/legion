@@ -14,7 +14,11 @@ export async function runCommand(argv: string[]): Promise<void> {
     let configPath: string | undefined;
     if (configIndex !== -1) {
       configPath = args[configIndex + 1];
-      if (!configPath || configPath.startsWith("--") || args.lastIndexOf("--config") !== configIndex) {
+      if (
+        !configPath ||
+        configPath.startsWith("--") ||
+        args.lastIndexOf("--config") !== configIndex
+      ) {
         throw new Error("Specify --config once with a file path");
       }
       args.splice(configIndex, 2);

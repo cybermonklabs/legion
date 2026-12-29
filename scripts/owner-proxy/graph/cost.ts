@@ -1,5 +1,13 @@
-import { type CommandResult, Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
-import { asObject, field, listField, stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
+import {
+  type CommandResult,
+  Unreadable,
+} from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import {
+  asObject,
+  field,
+  listField,
+  stringField,
+} from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { DAY_MS } from "./day.ts";
 import type {
   OutcomeEvent,

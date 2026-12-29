@@ -108,8 +108,13 @@ async function readEvent(
   const ask = object(detail?.payload);
   const project = text(detail?.project);
   if (
-    !detail || !ask || detail.id !== event.id || detail.type !== event.type || !project ||
-    (event.project && project !== event.project) || !inScope(scope, project)
+    !detail ||
+    !ask ||
+    detail.id !== event.id ||
+    detail.type !== event.type ||
+    !project ||
+    (event.project && project !== event.project) ||
+    !inScope(scope, project)
   ) {
     throw new Error(`Dispatch returned invalid detail for event ${event.id}`);
   }
@@ -126,12 +131,15 @@ async function readEvent(
     default:
       throw new Error(`Dispatch returned an invalid ask state for event ${event.id}`);
   }
-  const item = askItem({
-    ...ask,
-    project,
-    issue_key: ask.issue_key ?? detail.issue_key,
-    artifact_id: ask.artifact_id ?? detail.artifact_id,
-  }, kind);
+  const item = askItem(
+    {
+      ...ask,
+      project,
+      issue_key: ask.issue_key ?? detail.issue_key,
+      artifact_id: ask.artifact_id ?? detail.artifact_id,
+    },
+    kind
+  );
   const result: SourceEvent = {
     id: event.id,
     at: timestamp(detail.created_at, "event time"),
@@ -141,17 +149,34 @@ async function readEvent(
   const actor = object(detail.actor);
   const answer = object(ask.answer);
   const author = text(answer?.user)?.toLowerCase();
-  if (detail.type === "ask.answered" && state === "closed" && ask.state === "answered" && ask.restored !== true &&
-      actor?.kind === "user" && author && author === text(actor.id)?.toLowerCase() && answer) {
+  if (
+    detail.type === "ask.answered" &&
+    state === "closed" &&
+    ask.state === "answered" &&
+    ask.restored !== true &&
+    actor?.kind === "user" &&
+    author &&
+    author === text(actor.id)?.toLowerCase() &&
+    answer
+  ) {
     const at = timestamp(answer.at, "answer time");
-    const selected = Array.isArray(answer.selected) && answer.selected.length === 1 ? answer.selected[0] : undefined;
-    const outcome = kind === "question" ? "answered"
-      : selected === "Approve" ? "approved"
-      : selected === "Request changes" ? "changes_requested"
-      : undefined;
+    const selected =
+      Array.isArray(answer.selected) && answer.selected.length === 1
+        ? answer.selected[0]
+        : undefined;
+    const outcome =
+      kind === "question"
+        ? "answered"
+        : selected === "Approve"
+          ? "approved"
+          : selected === "Request changes"
+            ? "changes_requested"
+            : undefined;
     if (outcome) result.answer = { at, receipt: `/api/v2/events/${id}`, outcome };
-    if (outcome && author === scope.config.owner.email.toLowerCase() && !actor.act && !answer.act) result.ownerAnswer = answer;
-    if (result.ownerAnswer && object(ask.previous_answer)) result.previousAnswer = ask.previous_answer;
+    if (outcome && author === scope.config.owner.email.toLowerCase() && !actor.act && !answer.act)
+      result.ownerAnswer = answer;
+    if (result.ownerAnswer && object(ask.previous_answer))
+      result.previousAnswer = ask.previous_answer;
   }
   return result;
 }

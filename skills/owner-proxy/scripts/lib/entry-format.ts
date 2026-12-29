@@ -14,7 +14,8 @@ export function markdownLines(source: string): MarkdownLine[] {
     if (marker) {
       const marks = marker[2] as string;
       if (!fence) fence = marks;
-      else if (marker[3]?.trim() === "" && marks[0] === fence[0] && marks.length >= fence.length) fence = undefined;
+      else if (marker[3]?.trim() === "" && marks[0] === fence[0] && marks.length >= fence.length)
+        fence = undefined;
     }
     return line;
   });
@@ -29,7 +30,13 @@ export function codeSpan(text: string): string {
   return `${marks}${pad}${flat}${pad}${marks}`;
 }
 
-export function markedEntry(section: string, summary: string, tag: string, entry: unknown, note?: string): string {
+export function markedEntry(
+  section: string,
+  summary: string,
+  tag: string,
+  entry: unknown,
+  note?: string
+): string {
   const paragraph = note ? `${note}\n\n` : "";
   return `**${section}** ${codeSpan(summary)} · ${tag}\n\n${paragraph}\`\`\`json\n${JSON.stringify(entry)}\n\`\`\`\n`;
 }
@@ -39,14 +46,19 @@ export interface MarkedEntries<T> {
   bad: { line: number; raw: unknown; why: string }[];
 }
 
-export function readMarkedEntries<T>(markdown: string, section: string, parse: (raw: unknown) => T): MarkedEntries<T> {
+export function readMarkedEntries<T>(
+  markdown: string,
+  section: string,
+  parse: (raw: unknown) => T
+): MarkedEntries<T> {
   const entries: T[] = [];
   const bad: MarkedEntries<T>["bad"] = [];
   const lines = markdownLines(markdown);
   let active = false;
   let mark = 0;
   const missing = () => {
-    if (mark) bad.push({ line: mark, raw: null, why: `no json block follows the **${section}** line` });
+    if (mark)
+      bad.push({ line: mark, raw: null, why: `no json block follows the **${section}** line` });
     mark = 0;
   };
   for (let index = 0; index < lines.length; index++) {
@@ -65,20 +77,32 @@ export function readMarkedEntries<T>(markdown: string, section: string, parse: (
         missing();
         continue;
       }
-      const close = lines.findIndex((candidate, next) => next > index &&
-        candidate.text.trim().length >= fence.length &&
-        candidate.text.trim() === fence[0]?.repeat(candidate.text.trim().length));
+      const close = lines.findIndex(
+        (candidate, next) =>
+          next > index &&
+          candidate.text.trim().length >= fence.length &&
+          candidate.text.trim() === fence[0]?.repeat(candidate.text.trim().length)
+      );
       if (close === -1) {
         missing();
         break;
       }
       let raw: unknown = null;
       try {
-        raw = JSON.parse(lines.slice(index + 1, close).map((part) => part.text).join("\n"));
+        raw = JSON.parse(
+          lines
+            .slice(index + 1, close)
+            .map((part) => part.text)
+            .join("\n")
+        );
         entries.push(parse(raw));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        bad.push({ line: index + 1, raw, why: error instanceof SyntaxError ? `the block is not JSON: ${message}` : message });
+        bad.push({
+          line: index + 1,
+          raw,
+          why: error instanceof SyntaxError ? `the block is not JSON: ${message}` : message,
+        });
       }
       mark = 0;
       index = close;
@@ -88,17 +112,22 @@ export function readMarkedEntries<T>(markdown: string, section: string, parse: (
   return { entries, bad };
 }
 
-export function datedSection(markdown: string, day: string): { start: number; end: number } | undefined {
+export function datedSection(
+  markdown: string,
+  day: string
+): { start: number; end: number } | undefined {
   const headings = markdownLines(markdown).filter((line) => line.top && line.text.startsWith("# "));
   const index = headings.findIndex((line) => line.text.trimEnd() === `# ${day}`);
   const heading = headings[index];
-  return heading ? { start: heading.offset, end: headings[index + 1]?.offset ?? markdown.length } : undefined;
+  return heading
+    ? { start: heading.offset, end: headings[index + 1]?.offset ?? markdown.length }
+    : undefined;
 }
 
 export function sectionOffset(markdown: string, section: string): number | undefined {
   const headings = markdownLines(markdown).filter((line) => line.top && /^#{1,2} /.test(line.text));
   const index = headings.findIndex((line) => line.text.trimEnd() === `## ${section}`);
-  return index < 0 ? undefined : headings[index + 1]?.offset ?? markdown.length;
+  return index < 0 ? undefined : (headings[index + 1]?.offset ?? markdown.length);
 }
 
 export function datedDays(markdown: string): string[] {
@@ -108,7 +137,12 @@ export function datedDays(markdown: string): string[] {
   });
 }
 
-export function insertInDay(markdown: string, day: string, section: string, rendered: string): string {
+export function insertInDay(
+  markdown: string,
+  day: string,
+  section: string,
+  rendered: string
+): string {
   const date = datedSection(markdown, day);
   const add = (at: number, text: string) => {
     const prefix = markdown.slice(0, at);

@@ -1,5 +1,5 @@
 import { captureCommand } from "../../lib/commands.ts";
-import { type ProxyConfig, credentialFor } from "../../lib/config.ts";
+import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
 
 export type DispatchRead = (config: ProxyConfig, path: string) => Promise<unknown>;
 
@@ -42,7 +42,9 @@ export const readAsDispatchOwner: DispatchRead = async (config, path) => {
     ) {
       return undefined;
     }
-    throw new Error(`Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`);
+    throw new Error(
+      `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
+    );
   }
   try {
     return JSON.parse(result.stdout) as unknown;
