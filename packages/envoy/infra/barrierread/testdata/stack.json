@@ -23,6 +23,7 @@
       "metadata": {
         "name": "example-nats",
         "namespace": "example-hub",
+        "uid": "example-uid",
         "generation": 2
       },
       "spec": {

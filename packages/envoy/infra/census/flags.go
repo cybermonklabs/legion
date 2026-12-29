@@ -31,15 +31,16 @@ func (f *RequestFlags) Define(fs *flag.FlagSet) []string {
 	return names
 }
 
-// Request is the request that the parsed flags give, with no hub and no hold, or why they give none.
-func (f *RequestFlags) Request() (Request, *Reason) {
+// Request is the request that the parsed flags give, with no hub and no hold. Where they give none, the
+// reason has a fixed text and the error is its cause, which can name a path.
+func (f *RequestFlags) Request() (Request, *Reason, error) {
 	kubeconfig, err := os.ReadFile(f.kubeconfig)
 	if err != nil {
-		return Request{}, &Reason{Code: ReasonReadFailed, Message: "the explicit kubeconfig file could not be read"}
+		return Request{}, &Reason{Code: ReasonReadFailed, Message: "the explicit kubeconfig file could not be read"}, err
 	}
 	credential, err := GoogleReader(f.credentials, f.serviceAccount, f.audience)
 	if err != nil {
-		return Request{}, &Reason{Code: ReasonInvalidInput, Message: "the explicit Google census reader configuration is invalid"}
+		return Request{}, &Reason{Code: ReasonInvalidInput, Message: "the explicit Google census reader configuration is invalid"}, err
 	}
-	return Request{Kubeconfig: string(kubeconfig), CensusNamespace: f.namespace, BrokerURL: f.brokerURL, Credential: credential}, nil
+	return Request{Kubeconfig: string(kubeconfig), CensusNamespace: f.namespace, BrokerURL: f.brokerURL, Credential: credential}, nil, nil
 }

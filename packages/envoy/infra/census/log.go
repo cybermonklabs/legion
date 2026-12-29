@@ -17,6 +17,8 @@ type machineRecord struct {
 	Unknown       []string        `json:"unknown"`
 }
 
+var errHubUnnamed = errors.New("census pod log names no one hub: it needs exactly one line reading start=<time> hub=<namespace>/<statefulset>")
+
 func parseLog(log string) (Reading, map[string]Health, error) {
 	fail := func() (Reading, map[string]Health, error) {
 		return Reading{}, nil, errors.New("census log has incomplete or invalid machine evidence")
@@ -75,8 +77,11 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 			files = []byte(strings.TrimPrefix(line, filesPrefix))
 		}
 	}
-	if machine == nil || len(hubs) != 1 || hubs[0].Namespace == "" || hubs[0].StatefulSet == "" {
+	if machine == nil {
 		return fail()
+	}
+	if len(hubs) != 1 || hubs[0].Namespace == "" || hubs[0].StatefulSet == "" {
+		return Reading{}, nil, errHubUnnamed
 	}
 	var record machineRecord
 	if err := strictjson.Decode(machine, &record, []string{"schemaVersion", "startedAt", "finishedAt", "servers", "unknown"}); err != nil {

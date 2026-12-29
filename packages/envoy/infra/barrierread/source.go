@@ -3,7 +3,9 @@ package barrierread
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,17 +29,26 @@ type kubeSource struct {
 	client kubernetes.Interface
 }
 
+// withoutAddress is err without the address of its request, which can hold a credential.
+func withoutAddress(err error) error {
+	var request *url.Error
+	if errors.As(err, &request) {
+		return request.Err
+	}
+	return err
+}
+
 func orNotFound(err error) error {
 	if apierrors.IsNotFound(err) {
 		return ErrNotFound
 	}
-	return err
+	return withoutAddress(err)
 }
 
 func (s kubeSource) AuthConf(ctx context.Context, namespace, configMap string) ([]byte, error) {
 	held, err := s.client.CoreV1().ConfigMaps(namespace).Get(ctx, configMap, metav1.GetOptions{})
 	if err != nil {
-		return nil, err
+		return nil, withoutAddress(err)
 	}
 	text, ok := held.Data["auth.conf"]
 	if !ok {
@@ -51,7 +62,7 @@ func (s kubeSource) StatefulSet(ctx context.Context, namespace, name string) (St
 	if err != nil {
 		return StatefulSet{}, orNotFound(err)
 	}
-	sts := StatefulSet{Generation: held.Generation, ObservedGeneration: held.Status.ObservedGeneration, Replicas: 1, UpdateRevision: held.Status.UpdateRevision}
+	sts := StatefulSet{UID: string(held.UID), Generation: held.Generation, ObservedGeneration: held.Status.ObservedGeneration, Replicas: 1, UpdateRevision: held.Status.UpdateRevision}
 	if held.Spec.Replicas != nil {
 		sts.Replicas = int(*held.Spec.Replicas)
 	}
@@ -64,7 +75,7 @@ func (s kubeSource) StatefulSet(ctx context.Context, namespace, name string) (St
 func (s kubeSource) ControllerRevision(ctx context.Context, namespace, name string) (ControllerRevision, error) {
 	held, err := s.client.AppsV1().ControllerRevisions(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return ControllerRevision{}, err
+		return ControllerRevision{}, withoutAddress(err)
 	}
 	var patch struct {
 		Spec struct {

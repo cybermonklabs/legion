@@ -24,13 +24,14 @@ There is no ambient kubeconfig, `--context` or `--kubectl` selection.
 The external-account credentials mint a Google ID token as the explicitly named census reader service account, solely for the broker's hold read.
 They do not replace the Kubernetes identity.
 The reader must be listed in `BROKER_NATS_HOLD_READERS` and its audience must match `BROKER_GOOGLE_OIDC_AUDIENCE`.
+The broker must be the one that serves this hub: its answer on the hold names no hub, so neither command notices another stack's broker.
 
 | Flag | Meaning |
 | --- | --- |
 | `--namespace` | The hub's namespace, also the census request's hub namespace. |
 | `--statefulset` | The hub's StatefulSet, `<name>`. A stack without one is refused; a VM hub runs neither a layout step nor a barrier capture. |
 | `--configmap` | The hub's ConfigMap holding `auth.conf`, `<name>-config`. |
-| `--kubeconfig` | A kubeconfig file; both reads use its current context. |
+| `--kubeconfig` | A kubeconfig file; both reads use its current context. A file whose server address carries user information is refused: its `users` entry holds the credentials. |
 | `--census-namespace` | The namespace of CronJob `nats-census`. A stack without the census refuses. |
 | `--broker-url` | The broker API URL, HTTPS except for loopback HTTP. |
 | `--credentials-file` | The external-account credentials file for minting the broker reader's token. |
@@ -62,7 +63,7 @@ No registry or Docker access is needed.
    An unrecorded name refuses; no caller supplies a level number.
    A server without a level in its file counts as level 0.
    Missing servers, missing answers, no servers and a census without `census-files-v1` refuse.
-   So does a reading of another hub than the one that `--namespace` and `--statefulset` name.
+   So does a reading of another hub than the one that `--namespace` and `--statefulset` name, and a reading from before the last change of that StatefulSet.
 
 3. Except under the caller's own `held` hold, no old client remains that a login service below the needed level may have signed in.
    Open clients count regardless of when they signed in.
@@ -105,7 +106,7 @@ Every declared server must answer in either phase.
 A recovery, restored store or held stand-up runs the check in `held`, after its servers run again and just before capture.
 
 The census reads the StatefulSet before and after its Job.
-A change of its declared servers refuses.
+Any change of the StatefulSet meanwhile refuses.
 Only a hold changes the range using `replicas` and `ordinals.start`, and a server leaves the count only once its pod is gone and the controller reports the new count.
 The one-minute guard on a server's start or configuration load stays one minute, in addition to the census's own elapsed time.
 A hold needs a patched server build, in `prepare` too; an ordinary census does not.

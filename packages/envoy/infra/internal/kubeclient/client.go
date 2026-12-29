@@ -18,7 +18,7 @@ func Config(kubeconfig string) (*rest.Config, error) {
 		return nil, errors.New("the kubeconfig's server is no usable address")
 	}
 	if server.User != nil {
-		return nil, errors.New("the kubeconfig's server address carries user information, which a failed request would print: give the user's credentials in its users entry")
+		return nil, errors.New("the kubeconfig's server address carries user information: give the user's credentials in its users entry")
 	}
 	return config, nil
 }

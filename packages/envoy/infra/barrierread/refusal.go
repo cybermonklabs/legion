@@ -22,6 +22,7 @@ const (
 	RuleNoLevelRecord    Rule = "no-level-record"
 	RuleNoServer         Rule = "no-server"
 	RuleOtherHub         Rule = "other-hub"
+	RuleHubChanged       Rule = "hub-changed"
 	RuleServerSilent     Rule = "server-silent"
 	RuleServerUndeclared Rule = "server-undeclared"
 	RuleNoLoginLevels    Rule = "no-login-levels"

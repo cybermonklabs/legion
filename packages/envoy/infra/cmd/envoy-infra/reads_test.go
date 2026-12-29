@@ -49,7 +49,7 @@ func (f *fakeStack) AuthConf(ctx context.Context, ns, name string) ([]byte, erro
 }
 func (f *fakeStack) StatefulSet(_ context.Context, ns, name string) (barrierread.StatefulSet, error) {
 	f.reads = append(f.reads, "statefulset "+ns+"/"+name)
-	return barrierread.StatefulSet{Generation: 1, ObservedGeneration: 1, Replicas: 1, FirstOrdinal: 2, UpdateRevision: "hub-update"}, nil
+	return barrierread.StatefulSet{UID: "hub-uid", Generation: 1, ObservedGeneration: 1, Replicas: 1, FirstOrdinal: 2, UpdateRevision: "hub-update"}, nil
 }
 func (f *fakeStack) ControllerRevision(_ context.Context, _, _ string) (barrierread.ControllerRevision, error) {
 	d, err := core.DenyRenderDigestOf(f.authConf)
@@ -93,7 +93,21 @@ func readArgs(t *testing.T, name string, fixture *censusfixturetest.Fixture) []s
 }
 
 func readingForCommand() census.Reading {
-	return census.Reading{Hub: census.Hub{Namespace: "hub", StatefulSet: "hub"}, Servers: []census.ServerReading{{Name: "hub-2", VarzAfter: &census.Varz{Now: "2026-12-23T12:00:00Z"}, Login: &census.LoginReading{Level: 1}}}}
+	return census.Reading{Hub: census.Hub{Namespace: "hub", StatefulSet: "hub", UID: "hub-uid", Generation: 1}, Servers: []census.ServerReading{{Name: "hub-2", VarzAfter: &census.Varz{Now: "2026-12-23T12:00:00Z"}, Login: &census.LoginReading{Level: 1}}}}
+}
+
+func TestTheReadsNameAMissingKubeconfigFile(t *testing.T) {
+	fixture, err := censusfixturetest.New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(fixture.Close)
+	missing := filepath.Join(t.TempDir(), "missing-kubeconfig")
+	for _, name := range []string{"barrier-read", "step-read"} {
+		args := append(readArgs(t, name, fixture), "--kubeconfig", missing)
+		var stderr bytes.Buffer
+		require.Equal(t, 1, run(t.Context(), args, &bytes.Buffer{}, &stderr, noStore(t), noHub(t), noStack(t)))
+		require.Contains(t, stderr.String(), missing, name)
+		require.Contains(t, stderr.String(), "no such file", name)
+	}
 }
 
 func TestTheBarrierReadCommandRunsTheRead(t *testing.T) { testReadCommand(t, "barrier-read") }

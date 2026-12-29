@@ -60,7 +60,7 @@ func Open(kubeconfig string) (Stack, error) {
 }
 
 // stackReadTimeout bounds the reads after the census. The census takes no limit from here: it has its
-// own, census.ReadTimeout, and names what it waited for when that ends it.
+// own, and names what it waited for when that ends it.
 const stackReadTimeout = 5 * time.Minute
 
 type names []string
@@ -123,9 +123,9 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 		fmt.Fprintf(stderr, "envoy-infra %s: refused: %v\n", name, err)
 		return 1
 	}
-	request, reason := inputs.Request()
+	request, reason, cause := inputs.Request()
 	if reason != nil {
-		return refused(errors.New(reason.Message))
+		return refused(fmt.Errorf("%s: %w", reason.Message, cause))
 	}
 	request.HubNamespace, request.StatefulSetName, request.HoldID = in.Namespace, in.HubStatefulSet, holdID
 	stack, err := open(request.Kubeconfig)

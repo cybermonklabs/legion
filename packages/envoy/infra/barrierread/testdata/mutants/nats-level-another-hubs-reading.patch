@@ -7,8 +7,8 @@
  		return &Refusal{Rule: RuleNoServer, Object: in.HubStatefulSet,
  			message: fmt.Sprintf("the census reading holds no server of the hub %s, so nothing shows its login level", in.HubStatefulSet)}
  	}
--	if asked := (census.Hub{Namespace: in.Namespace, StatefulSet: in.HubStatefulSet}); reading.Hub != asked {
-+	if asked := (census.Hub{Namespace: in.Namespace, StatefulSet: in.HubStatefulSet}); reading.Hub != asked && false {
+-	if asked := in.Namespace + "/" + in.HubStatefulSet; reading.Hub.String() != asked {
++	if asked := in.Namespace + "/" + in.HubStatefulSet; reading.Hub.String() != asked && false {
  		return &Refusal{Rule: RuleOtherHub, Object: reading.Hub.String(),
  			message: fmt.Sprintf("the census reading is of the hub %q, and this read judges %s", reading.Hub, asked)}
  	}

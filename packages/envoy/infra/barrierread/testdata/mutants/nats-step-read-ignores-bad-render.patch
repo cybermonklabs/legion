@@ -5,7 +5,7 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/unparsable
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -363,16 +363,15 @@
+@@ -364,16 +364,15 @@
  
  func checkExpectedRender(path string) ([]byte, error) {
  	if path == "" {

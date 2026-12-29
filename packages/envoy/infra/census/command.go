@@ -83,7 +83,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if refusal := ProvenanceRefusal(provenance, true); refusal != nil {
 		return invalid(refusal.Message, false)
 	}
-	request, reason := inputs.Request()
+	request, reason, _ := inputs.Request()
 	if reason != nil {
 		if reason.Code == ReasonInvalidInput {
 			return invalid(reason.Message, false)

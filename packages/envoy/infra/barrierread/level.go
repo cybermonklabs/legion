@@ -132,9 +132,13 @@ func checkServers(in Inputs, sts StatefulSet, reading census.Reading, needed int
 		return &Refusal{Rule: RuleNoServer, Object: in.HubStatefulSet,
 			message: fmt.Sprintf("the census reading holds no server of the hub %s, so nothing shows its login level", in.HubStatefulSet)}
 	}
-	if asked := (census.Hub{Namespace: in.Namespace, StatefulSet: in.HubStatefulSet}); reading.Hub != asked {
+	if asked := in.Namespace + "/" + in.HubStatefulSet; reading.Hub.String() != asked {
 		return &Refusal{Rule: RuleOtherHub, Object: reading.Hub.String(),
 			message: fmt.Sprintf("the census reading is of the hub %q, and this read judges %s", reading.Hub, asked)}
+	}
+	if reading.Hub.UID != sts.UID || reading.Hub.Generation != sts.Generation {
+		return &Refusal{Rule: RuleHubChanged, Object: in.HubStatefulSet,
+			message: fmt.Sprintf("the StatefulSet %s changed after the census read it, so its servers can be at another login level now: run the check again", in.HubStatefulSet)}
 	}
 	declared := census.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas)
 	silent := slices.Clone(declared)
@@ -158,7 +162,7 @@ func checkServers(in Inputs, sts StatefulSet, reading census.Reading, needed int
 		servers []string
 		what    string
 	}{
-		{RuleServerUndeclared, undeclared, fmt.Sprintf("are none that the StatefulSet %s declares, so the reading is of another hub or of another time", in.HubStatefulSet)},
+		{RuleServerUndeclared, undeclared, fmt.Sprintf("are none that the StatefulSet %s declares now, so the reading is of another time", in.HubStatefulSet)},
 		{RuleServerSilent, silent, "gave the census no answer, and each server that the StatefulSet declares must give one"},
 		{RuleNoLoginLevels, unread, "stand in a census reading without login levels: the hub's census does not print the line census-files-v1"},
 		{RuleServerBelowLevel, below, fmt.Sprintf("take sign-in answers from login services below login level %d, which the denies and rules of this read need: raise the hub's loginLevel", needed)},

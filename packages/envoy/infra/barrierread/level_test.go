@@ -3,6 +3,7 @@ package barrierread
 import (
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,6 +36,8 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 				{"a hub of that name in another namespace", func(r *census.Reading) { r.Hub.Namespace = "other" }, RuleOtherHub},
 				{"another hub in that namespace", func(r *census.Reading) { r.Hub.StatefulSet = "other" }, RuleOtherHub},
 				{"a reading that names no hub", func(r *census.Reading) { r.Hub = census.Hub{} }, RuleOtherHub},
+				{"the StatefulSet changed after the census", func(r *census.Reading) { r.Hub.Generation-- }, RuleHubChanged},
+				{"the StatefulSet made anew after the census", func(r *census.Reading) { r.Hub.UID = "former" }, RuleHubChanged},
 			} {
 				t.Run(name+"/"+phase+"/"+row.name, func(t *testing.T) {
 					s := releaseStack(t)
@@ -51,7 +54,7 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 					var refusal *Refusal
 					require.ErrorAs(t, err, &refusal)
 					require.Equal(t, row.want, refusal.Rule)
-					if row.want == RuleNoServer || row.want == RuleOtherHub {
+					if slices.Contains([]Rule{RuleNoServer, RuleOtherHub, RuleHubChanged}, row.want) {
 						require.Empty(t, refusal.Servers)
 					} else {
 						require.Equal(t, []string{"example-nats-1"}, refusal.Servers)

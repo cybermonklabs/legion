@@ -91,6 +91,7 @@ type Source interface {
 // controller has observed, the servers it declares, Replicas of them from FirstOrdinal on, and the
 // revision its pods roll onto.
 type StatefulSet struct {
+	UID                string
 	Generation         int64
 	ObservedGeneration int64
 	FirstOrdinal       int

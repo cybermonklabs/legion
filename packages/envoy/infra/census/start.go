@@ -65,6 +65,7 @@ type safety struct {
 
 type hubServers struct {
 	first, count int32
+	uid          string
 	generation   int64
 }
 
@@ -218,7 +219,7 @@ func readHubServers(ctx context.Context, req Request, deps dependencies) (hubSer
 	if err != nil {
 		return hubServers{}, nil, operationError(ctx, "cannot read declared hub StatefulSet")
 	}
-	servers := hubServers{count: 1, generation: statefulSet.Generation}
+	servers := hubServers{count: 1, uid: string(statefulSet.UID), generation: statefulSet.Generation}
 	if statefulSet.Spec.Replicas != nil {
 		servers.count = *statefulSet.Spec.Replicas
 	}
@@ -283,13 +284,18 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	}
 	reading, health, err := parseLog(string(raw))
 	if err != nil {
-		result := Refused(ReasonCensusOutput, "census pod log lacks complete machine evidence")
+		message := "census pod log lacks complete machine evidence"
+		if errors.Is(err, errHubUnnamed) {
+			message = err.Error()
+		}
+		result := Refused(ReasonCensusOutput, message)
 		result.Health = health
 		return result, nil
 	}
-	if asked := (Hub{Namespace: req.HubNamespace, StatefulSet: req.StatefulSetName}); reading.Hub != asked {
+	if asked := req.HubNamespace + "/" + req.StatefulSetName; reading.Hub.String() != asked {
 		return Refused(ReasonCensusOutput, fmt.Sprintf("the census read the hub %s, and not %s: another hub's census runs in the census namespace", reading.Hub, asked)), nil
 	}
+	reading.Hub.UID, reading.Hub.Generation = after.hub.uid, after.hub.generation
 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
 	reason = judgeInventory(req.StatefulSetName, after.hub, reading)
 	if reason == nil {

@@ -4,12 +4,12 @@
 # must fail: TestStartJudgesEveryDeclaredServer/a_census_of_another_hub_in_that_namespace
 --- a/packages/envoy/infra/census/start.go
 +++ b/packages/envoy/infra/census/start.go
-@@ -287,7 +287,7 @@
+@@ -292,7 +292,7 @@
  		result.Health = health
  		return result, nil
  	}
--	if asked := (Hub{Namespace: req.HubNamespace, StatefulSet: req.StatefulSetName}); reading.Hub != asked {
-+	if asked := (Hub{Namespace: req.HubNamespace, StatefulSet: req.StatefulSetName}); reading.Hub != asked && false {
+-	if asked := req.HubNamespace + "/" + req.StatefulSetName; reading.Hub.String() != asked {
++	if asked := req.HubNamespace + "/" + req.StatefulSetName; reading.Hub.String() != asked && false {
  		return Refused(ReasonCensusOutput, fmt.Sprintf("the census read the hub %s, and not %s: another hub's census runs in the census namespace", reading.Hub, asked)), nil
  	}
- 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
+ 	reading.Hub.UID, reading.Hub.Generation = after.hub.uid, after.hub.generation

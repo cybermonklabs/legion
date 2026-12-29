@@ -101,7 +101,7 @@ func decodeReading(raw []byte) (Reading, error) {
 		return reading, err
 	}
 	if hub, present := object["hub"]; present {
-		if _, err := strictjson.Fields(hub, []string{"namespace", "statefulSet"}); err != nil {
+		if _, err := strictjson.Fields(hub, []string{"namespace", "statefulSet", "uid", "generation"}); err != nil {
 			return reading, err
 		}
 	}

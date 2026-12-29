@@ -5,14 +5,11 @@ import (
 	"time"
 )
 
-// ReadTimeout is the bound of one census, from its first claim attempt through its final cleanup.
-const ReadTimeout = 15 * time.Minute
-
 const (
 	jobName          = "nats-census-read"
 	cronJobName      = "nats-census"
 	holdAnnotation   = "envoy-infra.sjawhar.dev/census-hold-id"
-	readBound        = ReadTimeout
+	readBound        = 15 * time.Minute
 	terminalGrace    = 2 * time.Minute
 	pollInterval     = time.Second
 	maxEnvelopeBytes = 450 * 1024
@@ -67,10 +64,13 @@ func reasonCode(code ReasonCode) bool {
 
 type Provenance struct{ RunID, Attempt, Commit string }
 
-// Hub is the hub that a census read, by its namespace and the name of its StatefulSet.
+// Hub is the hub that a census read: the namespace and the name of its StatefulSet, and which object of
+// that name it was, at which generation.
 type Hub struct {
 	Namespace   string `json:"namespace"`
 	StatefulSet string `json:"statefulSet"`
+	UID         string `json:"uid"`
+	Generation  int64  `json:"generation"`
 }
 
 func (h Hub) String() string { return h.Namespace + "/" + h.StatefulSet }

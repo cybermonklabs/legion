@@ -170,6 +170,7 @@ func TestTheBarrierReadRefusesAPodWithoutTheDenyRender(t *testing.T) {
 	t.Run("lagging-generation", func(t *testing.T) {
 		s := releaseStack(t)
 		set(s.object("statefulset", hubStatefulSet), 3.0, "metadata", "generation")
+		s.census.Hub.Generation = 3
 		result, err := s.read()
 		requireRefused(t, result, err, Refusal{Rule: RuleStatefulSetNotCurrent, Object: hubStatefulSet})
 	})

@@ -99,12 +99,12 @@ envoy-infra census read \
 The command clones the live `nats-census` CronJob into the fixed Job `nats-census-read`.
 It waits for conflicting runs and deletes only a Job whose observed UID still matches.
 Before it deletes any Job it reads the hold row, so a read without a hold's id removes nothing while a hold stands.
-A kubeconfig whose server address carries user information is refused, since a failed request would print it.
+A kubeconfig whose server address carries user information is refused.
 Before and after its run it reads the broker's verified hold row and the hub's StatefulSet, and it reads no ConfigMap and no pod of the hub.
 Every server that the StatefulSet declares must answer, under the caller's own hold too.
 A server that `replicas` or `ordinals.start` leaves out counts as stopped only once the StatefulSet's status is settled: `observedGeneration` is the object's generation, and `status.replicas` is the declared count.
 Until then, or where the StatefulSet changes during the run, the read gives `server_missing`.
-The first line of the census log names the hub that its Job read.
+The census log, once unpacked, names the hub that its Job read in one line, `reading start=<time> hub=<namespace>/<statefulset>`.
 A log that names another hub than `--hub-namespace` and `--statefulset`, no hub or two gives `census_output`.
 Every census hold read sends `X-Envoy-Hold-Snapshot: 1` on `GET /v1/nats-hold` and requires the broker's matching `X-Envoy-Hold-Snapshot: 1` acknowledgment on `200` or `404 no_row`.
 The broker must support verified snapshots before census reads can succeed: during a mixed fleet, a read reaching an older broker gives `hold_unreadable`, and a broker-only upgrade does not repair an older census client that never requests or checks the marker.
