@@ -67,10 +67,12 @@ struct Looks {
     number: u64,
     /// The moment before all of them: what is decided with them counts from there, so that a later change shows next time.
     at: Moment,
-    /// What `lstat` gave, and what `stat` gave, each with the time right before it looked.
-    there: [Map<PathBuf, Look>; 2],
-    /// Where each link leads.
-    links: Map<PathBuf, Option<PathBuf>>,
+    /// What `lstat` gave, and what `stat` gave, each with the time right before it looked. The key is the bytes of the path:
+    /// a path hashes and compares itself by its parts, which is far more work, and byte equality is the stricter of the two,
+    /// so a key that is not found can only cost a look and never give a wrong answer.
+    there: [Map<Vec<u8>, Look>; 2],
+    /// Where each link leads, by the bytes of the path.
+    links: Map<Vec<u8>, Option<PathBuf>>,
     /// The answers.
     answers: Map<Question, Option<Answer>>,
 }
@@ -371,7 +373,7 @@ impl World {
         let fresh = self.fresh.get();
         let mut is_kept = false;
         if let Some(looks) = &*self.looks.borrow()
-            && let Some((kept, at)) = looks.there[usize::from(follow)].get(path)
+            && let Some((kept, at)) = looks.there[usize::from(follow)].get(bytes(path))
         {
             if fresh.is_none_or(|fresh| *at >= fresh) {
                 return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
@@ -387,7 +389,7 @@ impl World {
         // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path.
         if !is_kept && let Some(looks) = &mut *self.looks.borrow_mut() {
             let kept = found.as_ref().map(Clone::clone).map_err(io::Error::kind);
-            looks.there[usize::from(follow)].insert(path.to_owned(), (kept, at));
+            looks.there[usize::from(follow)].insert(bytes(path).to_vec(), (kept, at));
         }
         found.map(|there| (there, at))
     }
@@ -396,7 +398,7 @@ impl World {
     fn read_link(&self, path: &Path) -> Option<PathBuf> {
         let is_fresh = self.fresh.get().is_some();
         if let Some(looks) = &*self.looks.borrow()
-            && let Some(kept) = looks.links.get(path)
+            && let Some(kept) = looks.links.get(bytes(path))
         {
             if !is_fresh {
                 return kept.clone();
@@ -405,7 +407,7 @@ impl World {
         }
         let found = fs::read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
-            looks.links.insert(path.to_owned(), found.clone());
+            looks.links.insert(bytes(path).to_vec(), found.clone());
         }
         found
     }
@@ -706,9 +708,14 @@ impl World {
     }
 }
 
+/// The bytes of a path, which is what a map of looks is keyed by.
+fn bytes(path: &Path) -> &[u8] {
+    path.as_os_str().as_bytes()
+}
+
 /// A number for a path, to count which were looked at.
 fn number_of(path: &Path, follow: bool) -> u64 {
-    BuildHasherDefault::<Mix>::default().hash_one((path, follow))
+    BuildHasherDefault::<Mix>::default().hash_one((bytes(path), follow))
 }
 
 /// The digest of these bytes, as the engine writes it.
