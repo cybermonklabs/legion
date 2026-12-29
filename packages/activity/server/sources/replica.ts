@@ -4,6 +4,7 @@ import {
   type Coverage,
   eventReplicaStatusSources,
   replicaStatusUnavailable,
+  sessionReplicaProofTables,
 } from "../../shared/contract";
 import type { StoreReader } from "./store";
 
@@ -24,14 +25,6 @@ const activityTables = [
   "events.session_intervals_epochs",
   "events.session_state_sets",
 ];
-const sessionTranscriptTables = [
-  "transcripts.loads",
-  "transcripts.resets",
-  "transcripts.messages",
-  "transcripts.tool_calls",
-];
-const sessionInvalidationStatus = ["events.session_invalidations"];
-
 const proofTables = {
   activity: {
     required: activityTables,
@@ -49,15 +42,7 @@ const proofTables = {
       "events.project_visibility_ranked",
     ],
   },
-  skillReads: { required: sessionTranscriptTables, extra: sessionInvalidationStatus },
-  skillOffers: {
-    required: sessionTranscriptTables,
-    extra: [...sessionInvalidationStatus, "transcripts.system_prompts"],
-  },
-  timelineTranscript: {
-    required: ["transcripts.load_starts", ...sessionTranscriptTables],
-    extra: sessionInvalidationStatus,
-  },
+  ...sessionReplicaProofTables,
 };
 type ReplicaProof = keyof typeof proofTables;
 

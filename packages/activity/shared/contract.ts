@@ -24,6 +24,8 @@ export const workNotMeasuredSource = "work not measured yet";
 /** The coverage line for the new members that a capped refresh holds back for a later one. */
 export const sessionsBeingAddedSource = "sessions being added";
 
+const sessionInvalidationTable = "events.session_invalidations";
+
 export const eventReplicaStatusSources: readonly string[] = [
   "events.dispatch_events",
   "events.github_deliveries",
@@ -34,11 +36,31 @@ export const eventReplicaStatusSources: readonly string[] = [
   "events.issue_timeline_rows",
   "events.project_visibility",
   "events.project_visibility_ranked",
-  "events.session_invalidations",
+  sessionInvalidationTable,
   "events.tool_call_days",
 ];
 
 export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
+
+const sessionTranscriptTables = [
+  "transcripts.loads",
+  "transcripts.resets",
+  "transcripts.messages",
+  "transcripts.tool_calls",
+];
+const sessionInvalidationStatus = [sessionInvalidationTable];
+
+export const sessionReplicaProofTables = {
+  skillReads: { required: sessionTranscriptTables, extra: sessionInvalidationStatus },
+  skillOffers: {
+    required: sessionTranscriptTables,
+    extra: [...sessionInvalidationStatus, "transcripts.system_prompts"],
+  },
+  timelineTranscript: {
+    required: ["transcripts.load_starts", ...sessionTranscriptTables],
+    extra: sessionInvalidationStatus,
+  },
+};
 
 /** Receipt sources for approximate, held or unknown session rows at the cut. */
 export const sessionCutCoverageSources: readonly string[] = [
@@ -112,6 +134,19 @@ export type Receipt = z.infer<typeof receiptSchema>;
 export type Coverage = z.infer<typeof coverageSchema>;
 export type ApiError = z.infer<typeof errorSchema>;
 export type Page<T> = { rows: T[]; next: string | null };
+
+export function replicaStatusCoverageFor(
+  coverage: readonly Coverage[],
+  proof: keyof typeof sessionReplicaProofTables
+) {
+  const { required, extra } = sessionReplicaProofTables[proof];
+  return coverage.filter(
+    ({ source, state, detail }) =>
+      state === "unknown" &&
+      detail === replicaStatusUnavailable &&
+      (required.includes(source) || extra.includes(source))
+  );
+}
 
 export class SelectionError extends Error {
   constructor(

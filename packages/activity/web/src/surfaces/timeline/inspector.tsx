@@ -6,7 +6,12 @@ import {
   useInfiniteQuery,
 } from "@tanstack/react-query";
 import { type Ref, useState } from "react";
-import type { Receipt, Selection, Window } from "../../../../shared/contract";
+import {
+  type Receipt,
+  replicaStatusCoverageFor,
+  type Selection,
+  type Window,
+} from "../../../../shared/contract";
 import {
   type ExperimentRow,
   type IssueRow,
@@ -18,7 +23,7 @@ import {
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions, useActivityPages } from "../../pages";
-import { LoadError } from "../../receipt";
+import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
 import { changeEffectHref, mergedPullChange } from "../change-effect/link";
 import { markerTone } from "./plot";
@@ -247,7 +252,11 @@ function TranscriptPanel({
   reload: () => void;
 }) {
   const stale = isStaleGeneration(query.error);
-  const entries = query.data?.pages.flatMap((page) => page.entries.rows) ?? [];
+  const pages = query.data?.pages ?? [];
+  const entries = pages.flatMap((page) => page.entries.rows);
+  const replicaCoverage = pages.flatMap((page) =>
+    replicaStatusCoverageFor(page.receipt.coverage, "timelineTranscript")
+  );
   return (
     <>
       {query.isPending && <p role="status">Loading transcript…</p>}
@@ -262,7 +271,12 @@ function TranscriptPanel({
           }
         />
       )}
-      {!query.isPending && !query.error && entries.length === 0 && (
+      {replicaCoverage.length > 0 && (
+        <p className="ins-note">
+          <ReplicaStatusNotice coverage={replicaCoverage} />
+        </p>
+      )}
+      {!query.isPending && !query.error && entries.length === 0 && replicaCoverage.length === 0 && (
         <EmptyState
           label="No transcript entries"
           message="No transcript entries were recorded in this window."

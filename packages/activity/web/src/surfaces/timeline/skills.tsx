@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import {
   type Receipt,
-  replicaStatusUnavailable,
+  replicaStatusCoverageFor,
   type Selection,
 } from "../../../../shared/contract";
 import {
@@ -214,9 +214,7 @@ function SkillEvidence({
   const [{ reads, earlierReads, offered, callsObserved, appended, workerRole, cutCoverage }] =
     query.data.sessions;
   const historyChecked = earlierReads !== null;
-  const replicaCoverage = query.data.receipt.coverage.filter(
-    ({ state, detail }) => state === "unknown" && detail === replicaStatusUnavailable
-  );
+  const replicaCoverage = replicaStatusCoverageFor(query.data.receipt.coverage, "skillOffers");
   const priorReads = earlierReads ?? [];
   const unread = unmatchedSkillOffers(
     offered ?? [],

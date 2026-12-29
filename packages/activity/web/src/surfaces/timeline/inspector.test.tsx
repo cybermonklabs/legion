@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
-import type { IssueRow, RoleRow, SessionRow } from "../../../../shared/timeline";
+import type { IssueRow, RoleRow, SessionRow, Transcript } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 import type { Target } from "./inspector";
 
@@ -24,6 +24,24 @@ const receipt: Receipt = {
   coverage: [{ source: "read model", host: null, through: null, state: "unknown", detail: null }],
   refreshError: null,
 };
+const replicaNotice = "Replica status unavailable. Results may be incomplete.";
+
+function receiptWithReplicaNotices(...sources: string[]): Receipt {
+  return {
+    ...receipt,
+    coverage: [
+      ...receipt.coverage,
+      ...sources.map((source) => ({
+        source,
+        host: null,
+        through: null,
+        state: "unknown" as const,
+        detail: replicaNotice,
+      })),
+    ],
+  };
+}
+
 const issue: IssueRow = {
   key: "DEMO-5",
   title: "Fix the parser",
@@ -59,12 +77,21 @@ const session: SessionRow = {
   activityThrough: null,
 };
 
-function renderInspector(target: Target, ask: (selection: Selection, question?: string) => void) {
+function renderInspector(
+  target: Target,
+  ask: (selection: Selection, question?: string) => void,
+  pages: Transcript[] = [{ receipt, entries: { rows: [], next: null } }]
+) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   if (target.kind === "session")
     client.setQueryData(transcriptPages(target, selection, receipt).queryKey, {
-      pages: [{ receipt, entries: { rows: [], next: null } }],
-      pageParams: [undefined],
+      pages,
+      pageParams: pages.map((_, index) => {
+        const previous = pages[index - 1];
+        return previous?.entries.next
+          ? { cursor: previous.entries.next, generation: previous.receipt.generation }
+          : null;
+      }),
     });
   render(
     <QueryClientProvider client={client}>
@@ -171,12 +198,89 @@ test("Ask about this session opens the experiment selection with a host-qualifie
   ]);
 });
 
+function renderTranscript(pages: Transcript[]) {
+  const page = renderInspector(
+    { kind: "session", role, session, group: { kind: "issue", key: issue.key, row: issue } },
+    () => undefined,
+    pages
+  );
+  fireEvent.click(page.getByRole("tab", { name: "Transcript" }));
+  return within(page.getByRole("tabpanel", { name: "Transcript" }));
+}
+
+test("a complete empty transcript says no entries were recorded", () => {
+  const panel = renderTranscript([{ receipt, entries: { rows: [], next: null } }]);
+
+  expect(panel.getByText("No transcript entries were recorded in this window.")).toBeDefined();
+  expect(panel.queryByText(replicaNotice, { exact: false })).toBeNull();
+});
+
+test("an empty transcript stays empty with replica notices for unrelated sources", () => {
+  const panel = renderTranscript([
+    {
+      receipt: receiptWithReplicaNotices("events.ci_jobs", "transcripts.system_prompts"),
+      entries: { rows: [], next: null },
+    },
+  ]);
+
+  expect(panel.getByText("No transcript entries were recorded in this window.")).toBeDefined();
+  expect(panel.queryByText(replicaNotice, { exact: false })).toBeNull();
+});
+
+test("an empty transcript with unverified replica status names the source", () => {
+  const panel = renderTranscript([
+    {
+      receipt: receiptWithReplicaNotices("transcripts.messages"),
+      entries: { rows: [], next: null },
+    },
+  ]);
+
+  expect(panel.getByText(`transcripts.messages. ${replicaNotice}`)).toBeDefined();
+  expect(panel.queryByText(/No transcript entries/)).toBeNull();
+});
+
+test("a transcript with entries shows replica notices from every loaded page once per source", () => {
+  const panel = renderTranscript([
+    {
+      receipt: receiptWithReplicaNotices("transcripts.messages"),
+      entries: {
+        rows: [{ id: "message-1", at: session.startedAt, kind: "user", text: "Read the guide." }],
+        next: "next-page",
+      },
+    },
+    {
+      receipt: receiptWithReplicaNotices("transcripts.messages", "events.session_invalidations"),
+      entries: {
+        rows: [
+          {
+            id: "message-2",
+            at: "2025-01-01T02:01:00.000Z",
+            kind: "assistant",
+            text: "The guide is open.",
+          },
+        ],
+        next: null,
+      },
+    },
+  ]);
+
+  expect(panel.getByText("Read the guide.")).toBeDefined();
+  expect(panel.getByText("The guide is open.")).toBeDefined();
+  const notices = panel.getAllByText(replicaNotice, { exact: false });
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.textContent?.match(/transcripts\.messages/g)).toHaveLength(1);
+  expect(notices[0]?.textContent?.match(/events\.session_invalidations/g)).toHaveLength(1);
+});
+
 const skillStatusCases = [
-  [null, "Not observed · offered with no recorded read through the end of this window"],
-  ["transcripts.resets", "Unknown · replica status unavailable"],
+  [null, false],
+  ["transcripts.resets", true],
+  ["events.session_invalidations", true],
+  ["transcripts.system_prompts", true],
+  ["events.ci_jobs", false],
 ] as const;
 
-test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (source, status) => {
+test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (source, related) => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const { host, sessionId } = session;
   const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
@@ -190,21 +294,7 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
     reason: null,
   };
   const data: SessionSkills = {
-    receipt: source
-      ? {
-          ...receipt,
-          coverage: [
-            ...receipt.coverage,
-            {
-              source,
-              host: null,
-              through: null,
-              state: "unknown",
-              detail: "Replica status unavailable. Results may be incomplete.",
-            },
-          ],
-        }
-      : receipt,
+    receipt: source ? receiptWithReplicaNotices(source) : receipt,
     sessions: [
       {
         sessionId,
@@ -271,15 +361,18 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
   const inventory = page.getByText("Captured offer inventory (3)").parentElement;
   expect(inventory?.querySelector("li")?.textContent).toBe("explicitly-offered-guide");
   expect(inventory?.textContent).not.toContain("comparison-guide");
+  const status = related
+    ? "Unknown · replica status unavailable"
+    : "Not observed · offered with no recorded read through the end of this window";
   const unmatched = page.getByText(`${status} (1)`).parentElement;
   expect(Array.from(unmatched?.querySelectorAll("li") ?? [], (item) => item.textContent)).toEqual([
     "explicitly-offered-guide",
   ]);
-  if (source) {
-    expect(
-      page.getByText("transcripts.resets. Replica status unavailable. Results may be incomplete.")
-    ).toBeDefined();
+  if (related) {
+    expect(page.getByText(`${source}. ${replicaNotice}`)).toBeDefined();
     expect(page.queryByText(/^Not observed/)).toBeNull();
+  } else {
+    expect(page.queryByText(replicaNotice, { exact: false })).toBeNull();
   }
   const prior = page.getByText("Reads before this window (2)").parentElement;
   expect(prior?.textContent).toContain("earlier-guide");
