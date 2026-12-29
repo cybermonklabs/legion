@@ -77,6 +77,7 @@ type workflowRuntime struct {
 	projectID                                               string
 	dispatchProject                                         string
 	agentRuns                                               *taskwayRuns
+	agentProgramRole                                        func(claim.Role) bool
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs

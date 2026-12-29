@@ -142,6 +142,24 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
 	return taskWorkFree, nil
 }
 
+// bindTaskText saves the launch's task text in Dispatch. The agent of a run that gets its task with
+// a command reads it there, so a launch without a saved text starts nothing. The text is written
+// after the first confirmation, because it is written out of what that confirmation answered.
+func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.TaskWorkflowClient,
+	launch store.SavedTaskLaunch, binding report.Binding, text string,
+) (report.Confirmation, error) {
+	binding.TaskText = &report.TaskText{Text: text}
+	bound, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
+	if err != nil {
+		return report.Confirmation{}, err
+	}
+	if bound.TaskText == nil || bound.TaskText.BoundAt == nil {
+		return report.Confirmation{}, fmt.Errorf("Dispatch saved no task text for %s attempt %s launch %d, and its agent reads its task there",
+			launch.Issue, launch.Attempt, launch.Launch)
+	}
+	return bound, nil
+}
+
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
@@ -632,9 +650,24 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
-	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, taskTextOptions{CommentReviews: sup.deps.CommentReviews})
+	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
+	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
 	if err != nil {
 		return err
+	}
+	if byCommand {
+		bound, err := w.bindTaskText(ctx, client, launch, binding, text)
+		if taskCustodyRefusal(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if bound.Placement == nil || *bound.Placement != *confirmed.Placement {
+			return store.ErrTaskCustodyChanged
+		}
+		confirmed = bound
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}

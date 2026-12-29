@@ -21,8 +21,8 @@ type savedEnd struct {
 }
 
 type endRecorder struct {
-	mu    sync.Mutex
-	runs  map[claim.Token]store.TaskwayRun
+	mu        sync.Mutex
+	runs      map[claim.Token]store.TaskwayRun
 	saved     []savedEnd
 	err       error
 	again     bool

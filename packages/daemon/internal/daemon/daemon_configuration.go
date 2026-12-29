@@ -146,6 +146,7 @@ type plan struct {
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	agentProgramRole        func(claim.Role) bool
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
@@ -327,6 +328,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	if len(cfg.ACPRoles) > 0 {
 		p.agentRuns = newTaskwayRuns()
+		p.agentProgramRole = func(role claim.Role) bool {
+			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
+		}
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		p.paneActs = ownActs{}

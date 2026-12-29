@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
@@ -107,5 +108,40 @@ func TestABootedDaemonAnswersMayIStartWithItsChecks(t *testing.T) {
 	answer := runs.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-boot", Generation: 1, Session: "ses-boot"})
 	if answer.Reason == startTaskUnwired {
 		t.Fatalf("the booted daemon answers %+v, want its checks: nobody gave the runs what they decide with", answer)
+	}
+}
+
+func TestARunOrderedWithAnAgentProgramTakesNoDelivery(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := newTaskwayRuns()
+	registry := taskway.NewRegistry()
+	registry.Ordered(token, taskway.Run{Generation: 8, PodUID: "pod-8"})
+	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
+		&endRecorder{runs: map[claim.Token]store.TaskwayRun{}}, time.Now, quietLogger())
+	other, err := claim.NewToken("s1", "S1-3", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		runtime    *workflowRuntime
+		token      claim.Token
+		generation uint64
+		want       bool
+	}{
+		{"the run the daemon ordered this way", &workflowRuntime{agentRuns: runs}, token, 8, true},
+		{"another generation of the same claim", &workflowRuntime{agentRuns: runs}, token, 9, false},
+		{"a claim that runs the old way", &workflowRuntime{agentRuns: runs}, other, 8, false},
+		{"a deployment without the setting", &workflowRuntime{}, token, 8, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.runtime.agentRunOrdered(tc.token, tc.generation); got != tc.want {
+				t.Fatalf("agentRunOrdered(%s, %d) = %t, want %t", tc.token, tc.generation, got, tc.want)
+			}
+		})
 	}
 }

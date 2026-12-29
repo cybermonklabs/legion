@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -363,7 +364,7 @@ func (t *taskwayRuns) AgentConversationUnknown(token claim.Token, podUID string,
 		return
 	}
 	go func() {
-		ctx, done := context.WithTimeout(context.WithoutCancel(context.Background()), startTaskBudget)
+		ctx, done := context.WithTimeout(context.Background(), startTaskBudget)
 		defer done()
 		if err := forgetter.ForgetTaskwayConversation(ctx, token, generation); err != nil && log != nil {
 			log.Error("taskway: could not drop the conversation of a run whose program did not know it",
@@ -438,10 +439,14 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
-	w.agentRuns = p.agentRuns
+	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
 	_, registry, _ := p.agentRuns.held()
-	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.outbox.reportSender,
+	var send func(context.Context, notify.Message) error
+	if w.outbox != nil {
+		send = w.outbox.reportSender
+	}
+	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, send,
 		w.dispatchProject, time.Now, w.log)
 	p.agentRuns.tellAgain(notices.shorten)
 	go notices.run(ctx)
