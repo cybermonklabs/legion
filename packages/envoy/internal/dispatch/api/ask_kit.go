@@ -123,14 +123,18 @@ func (k askKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	return caller, nil
 }
 
-func (k askKit) Person(r *http.Request) (model.Actor, error) { return personOf(r) }
+func (k askKit) Person(r *http.Request) (model.Actor, error) { return k.personOf(r) }
 
 func (k askKit) Writer(r *http.Request, supplied *model.Actor) (model.Actor, error) {
 	caller, human, ok := admittedCallerOf(r)
 	if !ok {
 		return model.Actor{}, errNoAdmittedCaller
 	}
-	return recordedActor(r, caller, human, supplied)
+	return k.recordedActor(r, caller, human, supplied)
+}
+
+func (k askKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
+	return k.mayNameSession(ctx, person, session)
 }
 
 func (k askKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {

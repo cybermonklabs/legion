@@ -1117,8 +1117,14 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.OnConnected(s.settleNotices.connected)
 		invalidate := func(string) { s.socketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
-		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		// A tie any process writes may make a session another person's, so the sessions this
+		// process remembers tying are tied again on their next proof (sessionRecords).
+		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
+			s.socketAccess.Invalidate()
+			s.sessionRecords.forget()
+		})
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
+		deps.Notices.OnConnected(s.sessionRecords.forget)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -2103,10 +2109,10 @@ func serviceCaller(issuer, subject string) string {
 	return issuer + "/" + subject
 }
 
-func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+func (s *server) recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	if !present {
 		var err error
-		if caller, err = bearerSessionActor(r, caller, supplied); err != nil {
+		if caller, err = s.bearerSessionActor(r, caller, supplied); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -2157,8 +2163,10 @@ func actScopes(credential *model.Credential) []string {
 // rather than silently recording the write as a session the caller merely asked for. The refusal
 // names no session ID: it points the caller at whoami, which names the session the credential
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
-// service-account token — keeps the rule above exactly.
-func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+// service-account token — keeps the rule above exactly, but for the person rule a credential that
+// names a person is held to: it may not name a session that acts for another person
+// (refuseSessionOfAnotherPerson).
+func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2211,6 +2219,9 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
+	if err := s.refuseSessionOfAnotherPerson(r.Context(), authenticated.Owner, supplied.ID); err != nil {
+		return model.Actor{}, err
+	}
 	apiform.WarnLoneCR(r.Context(), "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
@@ -2220,6 +2231,46 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		Owner:   authenticated.Owner,
 		Service: authenticated.Service,
 	}, nil
+}
+
+// refuseSessionOfAnotherPerson is the person rule for a session a request names rather than
+// proves: a session acts for the person whose broker-issued token proved it last
+// (access.SessionOfAnotherPerson), so a credential that names a person - a personal token, which
+// names its owner, or a broker-issued token naming a session other than its own - may name a
+// session a broker token proved last for that same person, from any of that person's machines, or
+// one no broker token proved, and is refused a session one proved last for another person, 403
+// ACTOR_SESSION_MISMATCH. person is the person the credential names, nil where it names none: the
+// deployment's shared token and a service-account token name no person, so this rule cannot judge
+// them and leaves them as they were. The refusal names neither the session nor its person; it
+// points at whoami, which names the person the caller's own credential acts for.
+func (s *server) refuseSessionOfAnotherPerson(ctx context.Context, person *string, session string) error {
+	if person == nil || s.deps.Store == nil {
+		return nil
+	}
+	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
+	if login == "" || named == "" {
+		return nil
+	}
+	another, err := access.SessionOfAnotherPerson(ctx, s.deps.Store.Pool, named, login)
+	if err != nil {
+		return err
+	}
+	if another {
+		return errorf(apicode.ActorSessionMismatch,
+			"the session this request names acts for another person, whose credential proved it; GET /api/v1/whoami names the person this request's credential acts for")
+	}
+	return nil
+}
+
+// mayNameSession holds a session that a person names, in a body's actor or in the path of a follow
+// or a subscription, to the person rule (refuseSessionOfAnotherPerson). person is the person
+// actingPerson answered, by canonical login. A browser's cookie names no session to act as and is
+// not judged here.
+func (s *server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
+	if person.Act == nil {
+		return nil
+	}
+	return s.refuseSessionOfAnotherPerson(ctx, &person.ID, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -2262,7 +2313,7 @@ func (s *server) requireActor(w http.ResponseWriter, r *http.Request, supplied *
 	if !ok {
 		return model.Actor{}, false
 	}
-	actor, err := recordedActor(r, caller, human, supplied)
+	actor, err := s.recordedActor(r, caller, human, supplied)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -2625,14 +2676,14 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	person, err := personOf(r)
+	person, err := s.personOf(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 	}
 	return person, err == nil
 }
 
-func personOf(r *http.Request) (model.Actor, error) {
+func (s *server) personOf(r *http.Request) (model.Actor, error) {
 	actor, _, ok := admittedCallerOf(r)
 	if !ok {
 		return model.Actor{}, errNoAdmittedCaller
@@ -2641,10 +2692,10 @@ func personOf(r *http.Request) (model.Actor, error) {
 		return model.Actor{}, missingScopeError(model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 	}
-	return actingPersonOf(r, actor)
+	return s.actingPersonOf(r, actor)
 }
 
-func actingPersonOf(r *http.Request, actor model.Actor) (model.Actor, error) {
+func (s *server) actingPersonOf(r *http.Request, actor model.Actor) (model.Actor, error) {
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
@@ -2654,6 +2705,14 @@ func actingPersonOf(r *http.Request, actor model.Actor) (model.Actor, error) {
 			if session != "" && named != session {
 				return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+			}
+			if session == "" {
+				// A personal token's `?session=` is its person's word: it may name no session of
+				// another person (refuseSessionOfAnotherPerson).
+				person, _ := apiform.PersonLogin(actor)
+				if err := s.refuseSessionOfAnotherPerson(r.Context(), &person, named); err != nil {
+					return model.Actor{}, err
+				}
 			}
 			session = named
 		}
@@ -2708,12 +2767,12 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	return s.requireActor(w, r, supplied)
 }
 
-func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, refusal := apiform.ActingSession(r.Context(), actor, supplied)
-	if refusal != nil {
-		writeError(w, r, refusal.Code, refusal.Message)
+func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
+	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 	}
-	return acting, refusal == nil
+	return acting, err == nil
 }
 
 func (s *server) callerHoldsScope(r *http.Request, scope string) bool {

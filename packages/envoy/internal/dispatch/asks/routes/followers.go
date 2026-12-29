@@ -158,7 +158,15 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 		return itself, true
 	}
 	if caller.Credential.Holds(model.ScopePerson) {
-		return h.personWithAgent(w, r, supplied)
+		person, ok := h.person(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		if err := h.Kit.MayNameSession(r.Context(), person, session); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return model.Actor{}, false
+		}
+		return h.actingSession(w, r, person, supplied)
 	}
 	if err == nil {
 		err = errFollowerOfAnotherSession
