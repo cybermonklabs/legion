@@ -25,6 +25,7 @@ import {
   userHeaders,
 } from "./api";
 import { documentEditor } from "./editor";
+import { gotoIssue, openDetails } from "./issue-page";
 import { commentField, pickReference } from "./ref-picker";
 import {
   expandedComment,
@@ -275,6 +276,20 @@ test("a session whose mention is still on its way reads as its words, and become
     await expect(anyLinkTo(unknown), "any link to the unknown session after a reload").toHaveCount(
       0
     );
+
+    await gotoIssue(page, `/issues/${host.key}?issue_page=new`);
+    await openDetails(page);
+    const deliveryLine = (session: string) =>
+      page.getByTestId("issue-history").locator(`[data-event-seq] [data-agent-name="${session}"]`);
+    await expect(
+      deliveryLine(stopped).getByRole("link"),
+      "the stopped session on its delivery's line in the history"
+    ).toHaveCount(1);
+    await expect(deliveryLine(unknown)).toBeVisible();
+    await expect(
+      deliveryLine(unknown).getByRole("link"),
+      "the unknown session on its delivery's line in the history"
+    ).toHaveCount(0);
   } finally {
     await alice.close();
   }

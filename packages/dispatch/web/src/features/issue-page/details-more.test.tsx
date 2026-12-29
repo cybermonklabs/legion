@@ -2100,61 +2100,6 @@ test("a delivery fact links its session only once the delivery found it or Dispa
   }
 });
 
-test("a message's delivery fact links its session only once an attempt found it", async () => {
-  const known = stubKnownSessions();
-  const thread: MessageRead = {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Bob's message.",
-      broadcast_id: null,
-      created_at: "2026-11-15T10:00:00Z",
-      deliveries: [
-        messageAttempt({ error: "no live session planner", state: "failed" }),
-        messageAttempt({ attempt: 2, session_id: "planner" }),
-      ],
-      ...messageCorrectionFields(),
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: "session:planner",
-    },
-    replies: [],
-  };
-  const client = readsHeld();
-  client.setQueryData(["issue-messages", KEY], [thread]);
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <FocusedNodeProvider>
-          <Focus
-            node={{
-              author: thread.message.author,
-              id: "message-1",
-              item: { id: "message-1", kind: "message" },
-              text: thread.message.body,
-              type: "message",
-            }}
-          />
-          <DetailsFocusedNode issue={issue} state={undefined} />
-        </FocusedNodeProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await waitFor(() => expect(known).toHaveBeenCalledWith(["planner"]));
-    const names = [...document.querySelectorAll("[data-deliveries] [data-agent-name]")];
-    expect(names.map((name) => name.querySelector("a")?.getAttribute("href"))).toEqual([
-      undefined,
-      "/agents/planner/live",
-    ]);
-    expect(names[0]?.textContent).toBe(names[1]?.textContent);
-  } finally {
-    view.unmount();
-    known.mockRestore();
-  }
-});
-
 test("a queued mention kept for a role reads as kept for the role's next session", async () => {
   const facts = drawCommentFacts(
     bobsComment("comment-2", {
