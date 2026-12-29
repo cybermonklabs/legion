@@ -164,6 +164,7 @@ go_test(
         "install_test.go",
         "issue_suspend_test.go",
         "issueworkdisk_test.go",
+        "keeper_start_test.go",
         "kept_launch_test.go",
         "kept_lost_container_test.go",
         "kept_overlays_paths_test.go",

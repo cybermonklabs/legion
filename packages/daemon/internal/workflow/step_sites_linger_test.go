@@ -107,6 +107,7 @@ func TestAReenteredChildEndsItsOldRun(t *testing.T) {
 	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 	child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
 	child.Status = "todo"
+	child.TodoMoveSeq = child.LastDispatchSeq
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.ReenterChild(ctx, tx, child, RecordedFact(child))
