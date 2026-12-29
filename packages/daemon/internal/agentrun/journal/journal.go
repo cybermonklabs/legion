@@ -208,11 +208,23 @@ const (
 )
 
 // Message is what the journal knows of a message. For a started message, Turn is the turn of the
-// proof. For another one, it is the last turn that was started for the message, if there was one.
+// proof. For another one, it is the last turn that was started for the message, if there was one, and
+// Window is where the conversation can show the prompt of that turn.
 type Message struct {
-	State MessageState
-	Turn  string
-	Proof launcherwire.Proof
+	State  MessageState
+	Turn   string
+	Proof  launcherwire.Proof
+	Window Window
+}
+
+// Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
+// turn before it, and before Until, the start of the turn after it. Since is zero for the first turn of
+// the conversation. When the journal has dropped the end of the turn before, Since is the start of the
+// turn itself. Until is zero while no later turn has started, and the prompt can still come.
+type Window struct {
+	Conversation string    `json:"conversation"`
+	Since        time.Time `json:"since,omitzero"`
+	Until        time.Time `json:"until,omitzero"`
 }
 
 // Journal is the journal of one agent. Its methods are safe for goroutines, and each one checks and
@@ -351,9 +363,10 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 
 // BeginTurn records a new open turn before the launcher starts it, with an ID that no other turn
 // has. message is the ID of the Envoy message that the turn is for, or empty. From then on the
-// message is owed, until Shown or Read gives its proof. Each message that a stop held back is owed
-// again too. BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is
-// open. While one is open, it refuses each other turn with ErrTurnOpen.
+// message is owed, until Shown or Read gives its proof, and Message gives the window of its prompt. The
+// start closes the window of each other message, and each message that a stop held back is owed again.
+// BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
+// is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 	var begun Turn
 	err := j.change(func(s *state, now time.Time) error {
@@ -369,11 +382,14 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		s.Open = &begun
 		for id, m := range s.Messages {
 			m.Stopped = false
+			if m.Window.Conversation != "" && m.Window.Until.IsZero() {
+				m.Window.Until = now
+			}
 			s.Messages[id] = m
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -583,31 +599,13 @@ func (j *Journal) Unconfirmed() []End {
 	return slices.DeleteFunc(copied(j.state.Ends), func(end End) bool { return end.Confirmed })
 }
 
-// Ends gives the ends that the journal still keeps, oldest first, also those of earlier conversations
-// and those that the daemon has confirmed. The journal drops confirmed ends, as NewRun and Confirm
-// say. So a turn without an end here can have ended all the same.
-func (j *Journal) Ends() []End {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return copied(j.state.Ends)
-}
-
 // LastEnd gives the end of the newest turn of the present conversation, or false when that
 // conversation has no end or the journal has dropped the newest one.
 func (j *Journal) LastEnd() (End, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	conversation := j.state.Conversation.ID
-	for _, end := range slices.Backward(j.state.Ends) {
-		if end.Conversation != conversation {
-			continue
-		}
-		if end.Number != j.state.Ended[conversation] {
-			break
-		}
-		return copied([]End{end})[0], true
-	}
-	return End{}, false
+	end, known := j.state.lastEnd()
+	return copied([]End{end})[0], known
 }
 
 // EndsAfter gives the ends of the present conversation after the end of turn, oldest first. known is
@@ -643,9 +641,9 @@ func (j *Journal) Message(id string) Message {
 	case m.Proof != "":
 		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
 	case m.Stopped:
-		return Message{State: MessageStopped, Turn: m.Turn}
+		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window}
 	default:
-		return Message{State: MessageOwed, Turn: m.Turn}
+		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window}
 	}
 }
 

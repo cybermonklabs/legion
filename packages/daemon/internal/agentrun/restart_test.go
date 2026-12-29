@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -236,16 +237,209 @@ func TestMessageOfATurnThatTheJournalForgotIsNotLost(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if slices.ContainsFunc(kept.Ends(), func(end journal.End) bool { return end.Turn == open }) {
+				if err := kept.Confirm(open); !errors.Is(err, journal.ErrUnknownTurn) {
 					t.Fatal("the journal still has the end of the turn, so this test shows nothing")
 				}
 				r.launch()
 				sent := len(r.prompts())
-				r.turn("m1", "Do it.").next()
+				answer := r.turn("m1", "Do it.").next()
 				prompts := r.prompts()[sent:]
-				if want := map[bool]string{false: "Do it.", true: "`m1`"}[wrote]; len(prompts) != 1 || !strings.Contains(prompts[0], want) {
-					t.Fatalf("the message m1 is lost: after the journal dropped the end of its turn, its prompts are %q, want one with %q", prompts, want)
+				if started, ok := answer.(launcherwire.TurnStarted); wrote && (!ok || started.Turn != open || len(prompts) != 0) {
+					t.Fatalf("the conversation shows the prompt of the turn %s for m1, and m1 got the answer %+v and the prompts %q, want that this turn started", open, answer, prompts)
 				}
+				if !wrote && (len(prompts) != 1 || prompts[0] != "Do it.") {
+					t.Fatalf("the message m1 is lost: after the journal dropped the end of its turn, its prompts are %q, want one with its text", prompts)
+				}
+			})
+		})
+	}
+}
+
+func diedInTheTurnOfM1(t *testing.T, finish <-chan struct{}) (r *rig, turn string) {
+	t.Helper()
+	r = newRig(t)
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Show()
+		if turn.Text() != "Earlier work." {
+			turn.Until(finish)
+		}
+		return agentruntest.Outcome{}
+	}
+	r.launch()
+	r.turn("m0", "Earlier work.").next()
+	pass(time.Second)
+	if err := r.end(); err != nil {
+		t.Fatal(err)
+	}
+	return r, diedWithAnOpenTurn(t, r, "m1")
+}
+
+func wantOnce(t *testing.T, r *rig, text string) {
+	t.Helper()
+	shown := r.agent.Shown(r.opened)
+	if times := len(slices.DeleteFunc(slices.Clone(shown), func(other string) bool { return other != text })); times != 1 {
+		t.Fatalf("the conversation holds %q %d times, want once: %q", text, times, shown)
+	}
+}
+
+func TestPromptOfADeadLauncherIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	for name, leaves := range map[string]func(*testing.T, *rig, string){
+		"and the next launcher died too": func(t *testing.T, r *rig, _ string) {
+			wrotePrompt(t, r, "Do it.")
+			r.launch()
+			r.crash()
+		},
+		"and the prompt came after the recorded end": func(t *testing.T, r *rig, turn string) {
+			kept, err := journal.Open(r.settings.Journal, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = kept.EndTurn(turn, journal.Ending{Reason: launcherwire.EndReasonInterrupted}, nil)
+			if err := errors.Join(err, kept.Close()); err != nil {
+				t.Fatal(err)
+			}
+			wrotePrompt(t, r, "Do it.")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				finish := make(chan struct{})
+				r, turn := diedInTheTurnOfM1(t, finish)
+				leaves(t, r, turn)
+				r.launch()
+				sent := len(r.prompts())
+				if other := r.running(); other == "" || other == turn {
+					t.Fatalf("the turn %q runs, want another one than %q, so this test shows nothing", other, turn)
+				}
+				answer := r.turn("m1", "Do it.").next()
+				if started, ok := answer.(launcherwire.TurnStarted); !ok || started.Turn != turn {
+					t.Fatalf("the conversation shows the prompt of the turn %s for m1, and m1 got the answer %+v: after busy, the plugin writes the text a second time", turn, answer)
+				}
+				close(finish)
+				pass(time.Minute)
+				if prompts := r.prompts()[sent:]; len(prompts) != 0 {
+					t.Fatalf("m1 had its turn, and after it the program got the prompts %q", prompts)
+				}
+				wantOnce(t, r, "Do it.")
+			})
+		})
+	}
+}
+
+func TestMessageThatNeverCameToTheProgramGoesIntoTheRunningTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		finish := make(chan struct{})
+		r, _ := diedInTheTurnOfM1(t, finish)
+		r.launch()
+		sent := len(r.prompts())
+		answer := r.turn("m1", "Do it.").within(time.Second)
+		if busy, ok := answer.(launcherwire.TurnBusy); !ok || r.running() == "" || busy.Turn != r.running() {
+			t.Fatalf("nobody wrote m1 into the conversation, the turn %q runs, and m1 got the answer %+v, want busy, so that the agent reads it in that turn", r.running(), answer)
+		}
+		r.agent.Put(r.opened, "Do it.")
+		close(finish)
+		pass(time.Second)
+		if answer, started := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted); !started {
+			t.Fatalf("m1 got the answer %+v after the turn, want that it started", answer)
+		}
+		pass(time.Minute)
+		if prompts := r.prompts()[sent:]; len(prompts) != 1 || !strings.Contains(prompts[0], "`m1`") || strings.Contains(prompts[0], "Do it.") {
+			t.Fatalf("the plugin wrote m1 into the conversation, and the program got the prompts %q for it, want one that points to it and does not write it again", prompts)
+		}
+	})
+}
+
+func TestMessageIsLookedForAgainWhenTheNextTurnStarts(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		finish := make(chan struct{})
+		r, turn := diedInTheTurnOfM1(t, finish)
+		var back func()
+		r.daemon.onChange = func(agentrun.State) {
+			if back == nil {
+				back = r.journalAway()
+			}
+		}
+		r.worksFirst(finish)
+		r.launch()
+		pass(time.Second)
+		if back == nil || r.running() != "" {
+			t.Fatalf("the journal is away: %t, and the turn %q runs, so this test shows nothing", back != nil, r.running())
+		}
+		sent := len(r.prompts())
+		message := r.turn("m1", "Do it.")
+		message.silent()
+		wrotePrompt(t, r, "Do it.")
+		message.silent()
+		if other := r.running(); other != "" {
+			t.Fatalf("the turn %s has started, so this test shows nothing about the time before it", other)
+		}
+		back()
+		answer := message.within(launcherwire.RepeatAfter)
+		if started, ok := answer.(launcherwire.TurnStarted); !ok || started.Turn != turn {
+			t.Fatalf("the prompt of the turn %s for m1 came into the conversation before the next turn started, and m1 got the answer %+v: after busy, the plugin writes the text a second time", turn, answer)
+		}
+		close(finish)
+		pass(time.Minute)
+		if prompts := r.prompts()[sent:]; len(prompts) != 1 || !strings.Contains(prompts[0], "was interrupted") {
+			t.Fatalf("m1 had its turn, and the program got the prompts %q, want only the one that goes on with the interrupted work", prompts)
+		}
+		wantOnce(t, r, "Do it.")
+	})
+}
+
+type unreadable struct {
+	agentrun.Program
+	fails *atomic.Bool
+}
+
+func (p unreadable) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+	if p.fails.Load() {
+		return false, errors.New("input/output error")
+	}
+	return p.Program.Shows(conversation, sought)
+}
+
+func TestMessageWaitsWhileTheConversationCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, during := range map[string]bool{"during another turn": true, "between two turns": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				finish := make(chan struct{})
+				r, turn := diedInTheTurnOfM1(t, finish)
+				wrotePrompt(t, r, "Do it.")
+				var fails atomic.Bool
+				r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &fails} }
+				r.launch()
+				if !during {
+					close(finish)
+					pass(time.Second)
+				}
+				sent := len(r.prompts())
+				if running := r.running() != ""; running != during {
+					t.Fatalf("another turn runs: %t, want %t", running, during)
+				}
+				fails.Store(true)
+				if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
+					t.Fatalf("nobody can say whether the conversation shows m1, and it got the answer %+v", answer)
+				}
+				fails.Store(false)
+				answer := r.turn("m1", "Do it.").next()
+				if started, ok := answer.(launcherwire.TurnStarted); !ok || started.Turn != turn {
+					t.Fatalf("the conversation shows the prompt of the turn %s for m1, and m1 got the answer %+v", turn, answer)
+				}
+				if during {
+					close(finish)
+				}
+				pass(time.Minute)
+				if prompts := r.prompts()[sent:]; len(prompts) != 0 {
+					t.Fatalf("m1 had its turn, and after it the program got the prompts %q", prompts)
+				}
+				wantOnce(t, r, "Do it.")
 			})
 		})
 	}

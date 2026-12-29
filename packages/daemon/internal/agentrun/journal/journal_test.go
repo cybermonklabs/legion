@@ -83,12 +83,17 @@ func (r *rig) fail(turn string, nextTry time.Time) End {
 
 func (r *rig) wantMessage(when, message string, want Message) {
 	r.t.Helper()
-	if got := r.Message(message); got != want {
+	stateOf := func(j *Journal) Message {
+		got := j.Message(message)
+		got.Window = Window{}
+		return got
+	}
+	if got := stateOf(r.Journal); got != want {
 		r.t.Errorf("%s: %s is %+v, want %+v", when, message, got, want)
 	}
 	reopened, err := Open(copyOf(r.t, r.dir), func() time.Time { return r.at })
 	r.must(err)
-	if got := reopened.Message(message); got != want {
+	if got := stateOf(reopened); got != want {
 		r.t.Errorf("%s, opened again: %s is %+v, want %+v", when, message, got, want)
 	}
 	r.must(reopened.Close())
@@ -753,35 +758,51 @@ func TestAThousandConfirmedEndsAreKept(t *testing.T) {
 	}
 }
 
-func TestEndsAreAllThatTheJournalKeeps(t *testing.T) {
+func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	if got := r.Ends(); len(got) != 0 {
-		t.Errorf("Ends of an empty journal = %+v, want none", got)
+	at := func(minutes time.Duration) time.Time { return start.Add(minutes * time.Minute) }
+	want := func(when, message string, want Window) {
+		t.Helper()
+		r.reopen()
+		if got := r.Message(message).Window; got != want {
+			t.Errorf("%s: the window of %s is %+v, want %+v", when, message, got, want)
+		}
 	}
-	r.must(r.NewRun("run-1"))
-	first := r.begin("")
-	r.end(first, launcherwire.EndReasonCompleted, "report-1")
-	second := r.end(r.begin(""), launcherwire.EndReasonFailed).Turn
-	third := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
-	r.must(r.Confirm(first))
-	r.must(r.Confirm(third))
-	r.reopen()
-	ends := r.Ends()
-	if got := turnsOf(ends); !slices.Equal(got, []string{first, second, third}) {
-		t.Fatalf("Ends = %q, want the confirmed ends too, oldest first: %q", got, []string{first, second, third})
-	}
-	if !ends[0].Confirmed || ends[1].Confirmed || !slices.Equal(ends[0].Saved, []string{"report-1"}) {
-		t.Errorf("Ends = %+v, want each end as it was saved", ends)
-	}
-	ends[0].Saved[0] = "changed"
-	if got := r.Ends()[0].Saved[0]; got != "report-1" {
-		t.Errorf("a caller changed the journal's end: it has the key %q", got)
-	}
+	first := r.begin("message-1")
+	r.busy("message-2")
+	r.at = at(1)
+	r.end(first, launcherwire.EndReasonInterrupted)
 	r.must(r.NewRun("run-2"))
-	if got := turnsOf(r.Ends()); !slices.Equal(got, []string{second, third}) {
-		t.Errorf("after a new run: Ends = %q, want %q without the dropped end", got, []string{second, third})
+	want("before a later turn", "message-1", Window{Conversation: "conversation-1"})
+	r.at = at(2)
+	own, err := r.BeginTurn(KindProgram, "")
+	r.must(err)
+	closed := Window{Conversation: "conversation-1", Until: at(2)}
+	want("in a turn of the program", "message-1", closed)
+	want("without a turn of its own", "message-2", Window{})
+	r.busy("message-1")
+	r.at = at(3)
+	r.end(own.ID, launcherwire.EndReasonCompleted)
+	r.at = at(4)
+	second := r.begin("message-2")
+	want("after busy and a third turn", "message-1", closed)
+	want("in its own turn", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
+	r.must(r.Stop(second))
+	want("after a stop", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
+	r.must(r.Shown(second, "message-2"))
+	want("with its proof", "message-2", Window{})
+	r.end(second, launcherwire.EndReasonStopped)
+	r.must(r.Confirm(second))
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-3"))
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if last, known := r.LastEnd(); known {
+		t.Fatalf("the journal still has the end %+v, so the next check shows nothing", last)
 	}
+	r.at = at(5)
+	r.begin("message-3")
+	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5)})
 }
 
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {

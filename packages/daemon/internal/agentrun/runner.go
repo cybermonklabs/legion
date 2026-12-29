@@ -50,6 +50,10 @@ const (
 // and Run returns that error after the end of ctx too. The next run ends the turn whose start is in the
 // journal as interrupted, and knows nothing of the others.
 //
+// Before Run, the caller has ended every process of the program from an earlier run. One that still
+// lives can write its prompt into the conversation after the runner has looked for it, and then the
+// message of that prompt is there twice.
+//
 // The socket listens before the program starts, and answers not-open until the conversation is open.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func() (net.Listener, error) {
@@ -114,8 +118,6 @@ type runner struct {
 	lost     chan error
 	prompts  sync.WaitGroup
 	watchers sync.WaitGroup
-
-	earlier []journal.End
 
 	reading sync.Mutex
 	sending sync.Mutex
@@ -203,7 +205,6 @@ func (r *runner) recover(ctx context.Context) error {
 		}
 		r.catchUp(ctx)
 	}
-	r.earlier = r.journal.Ends()
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
 		r.owed = debt.End.Turn

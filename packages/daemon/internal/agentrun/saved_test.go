@@ -567,7 +567,7 @@ func TestKeyStaysWithATurnThatTheJournalForgot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.ContainsFunc(kept.Ends(), func(end journal.End) bool { return end.Turn == first }) {
+		if err := kept.Confirm(first); !errors.Is(err, journal.ErrUnknownTurn) {
 			t.Fatal("the journal still has the end of the first turn, so this test shows nothing")
 		}
 		r.turn("m3", "The third.").next()
