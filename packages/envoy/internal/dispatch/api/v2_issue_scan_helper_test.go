@@ -386,6 +386,11 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 			return issueScanChain
 		}
 		return issueScanUnclassified
+	case "page_targets":
+		if indexName == "issues_pkey" {
+			return issueScanPageItem
+		}
+		return issueScanUnclassified
 	case "priority_descent", "advances_spread", "advances_above":
 		return issueScanUnclassified
 	}
@@ -395,9 +400,6 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 			return issueScanPageItem
 		}
 		if (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")) && indexName == "issues_pkey" {
-			return issueScanPageItem
-		}
-		if (node.Alias == "blocker" || strings.HasPrefix(node.Alias, "blocker_")) && indexName == "issues_pkey" {
 			return issueScanPageItem
 		}
 	}

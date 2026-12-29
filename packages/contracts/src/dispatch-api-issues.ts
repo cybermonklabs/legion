@@ -59,8 +59,6 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   parent: z.string().nullable(),
   blocked_by: z.array(z.string()),
   needs: z.array(z.string()).optional(),
-  eligible: z.boolean().optional(),
-  unmet_blockers: z.array(z.string()).optional(),
   advances: z
     .array(z.strictObject({ id: z.string(), inherited: z.boolean() }).readonly())
     .nullable()
@@ -155,7 +153,13 @@ export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenIssueEventPayloadSchema",
   () =>
     z
-      .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
+      .strictObject({
+        ...issueFields,
+        ...referenceChangesFields,
+        ...issueEventChangesFields,
+        eligible: z.boolean().optional(),
+        unmet_blockers: z.array(z.string()).optional(),
+      })
       .readonly()
 );
 
