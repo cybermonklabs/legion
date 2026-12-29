@@ -82,16 +82,23 @@
 -- runs those outbox rows, and a role pushes only while it runs, so both steps end before the
 -- daemons stop.
 --
+-- With every daemon stopped, before the runbook's step 5 runs the ways back, read that drain count
+-- again: a daemon of this release can queue such a row between the read above and its stop, and no
+-- way back below removes it. Where it prints more than 0, start this release's daemon again, let
+-- the outbox run dry, stop every daemon, and read it again. Each restart in that loop can queue rows
+-- again, so no way back runs before the loop ends.
+--
 -- With every daemon stopped, before the runbook's step 5 runs the ways back: the release before
 -- does not decode the notice kinds workspace-kept and workspace-taken, which a later release added
 -- with no migration of their own, so delete the unsent ones before the ways back, the copies queued
 -- for the controller among them:
 --   delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('workspace-kept', 'workspace-taken')
 -- Read the rows of pod_replacements and tell each architect, as the header of
--- 20261125023100_pod_replacements.up.sql says. On a rollback to the release that keeps no saved
--- workspace but whose launcher makes no read (contract 217), take the two steps for the launcher's
--- check rows and the workspace-kept notices, and run no way back of these migrations (this one,
--- 20261125023041, 20261125023100 and 20261129151407).
+-- 20261125023100_pod_replacements.up.sql says. On a rollback to a release that holds this migration
+-- but not 20261125023041 (the release that keeps no saved workspace, #4869, but whose launcher makes
+-- no read; #5285 adds that read with 20261125023041 and 20261125023100), take the two steps for the
+-- launcher's check rows and the workspace-kept notices, and run no way back of these migrations
+-- (this one, 20261125023041, 20261125023100 and 20261129151407).
 --
 -- At the runbook's step 5, the ways back of these four migrations run in the grouped transaction
 -- below. This header is the one place where that transaction and its full-crossing and
@@ -127,7 +134,12 @@
 -- If the target holds 20261125023041 but not 20261125023100, run only the selected pause-hold and
 -- pod-replacements blocks, together. Leave the told-pod and workspace-recreation blocks out. Their
 -- tables, columns and version rows stay as they are.
--- The contract 217 rollback described above also runs none of this group.
+-- The rollback described above, to a target that holds this migration but not 20261125023041, also
+-- runs none of this group. Key that exception to the migrations the target holds, read from the
+-- target itself, not to a contract number: the contract 217 merge, #4273 at 8aec7bfa3f87, holds none
+-- of these four migrations, so a rollback to it crosses all four and runs the whole group. The
+-- merge that adds this one is #4869 at 5d64e1b7ee. The inner comment of 20261125023100's way back
+-- names contract 217 for the same target shape, and is read the same way.
 --
 -- A rollback past 20261207034849_workspace_no_reader first takes the audit-table export steps in
 -- the header of 20261207034849_workspace_no_reader.up.sql. Its way back is in the last paragraph of
