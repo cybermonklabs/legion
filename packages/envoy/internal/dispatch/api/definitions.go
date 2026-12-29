@@ -61,7 +61,6 @@ var (
 	definitionMissingRefusal = apicode.Refusal{Condition: apicode.DefinitionMissing, Code: apicode.DefinitionNotFound}
 	definedAskRefusal        = apicode.Refusal{Condition: apicode.DefinedAskMissing, Code: apicode.NotFound}
 	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
-	errDefinitionRecipient   = errors.New("the receiving registration's access withholds this definition")
 )
 
 type defineInput struct {
@@ -187,15 +186,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
-	var targets []string
-	if writer != "" {
-		targets = []string{"session:" + writer}
-	}
-	ctx, err = s.prepareRecipientCheck(ctx, targets)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
@@ -217,10 +207,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		returning created_at`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs,
 		writer, question, started).Scan(&created); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := s.refuseStoredRecipients(ctx, tx, "definitions", id, targets, "receive this definition's side question"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -398,14 +384,6 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
 		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", claim.writer, "error", err)
-		if errors.Is(err, errDefinitionRecipient) {
-			retry, cancel := context.WithTimeout(s.postContext(), dispatchenvoy.CallWindow)
-			defer cancel()
-			_, releaseErr := s.deps.System.Pool.Exec(retry, `
-				update definitions set question_owed = true, side_question_claimed_at = null
-				where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
-			return errors.Join(err, releaseErr)
-		}
 	}
 	if err := s.settleSideQuestion(claim, err == nil); err != nil {
 		return fmt.Errorf("settle definition %s's side question: %w", id, err)
@@ -425,11 +403,9 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	target := "session:" + frame.writer
 	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
 	encoded, err := json.Marshal(struct {
-		DefinitionID string      `json:"definition_id"`
-		Event        model.Event `json:"event"`
-		Delivery     any         `json:"delivery"`
+		Event    model.Event `json:"event"`
+		Delivery any         `json:"delivery"`
 	}{
-		DefinitionID: frame.id,
 		Event: model.Event{
 			Type: "message.created", Actor: reviewerActor,
 			Payload: messageReplyThread{}.payload(message, model.ReferenceChanges{}),
@@ -440,13 +416,6 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return fmt.Errorf("encode the frame: %w", err)
 	}
 	carried, _ := model.EventBody(frame.body)
-	reads, err := s.receivingSessionReads(ctx, frame.writer, "definitions", frame.id)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
-	}
-	if !reads {
-		return errDefinitionRecipient
-	}
 	_, err = s.deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
 		ExpectsReply: frame.expects,

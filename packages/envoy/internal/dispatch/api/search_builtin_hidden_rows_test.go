@@ -141,7 +141,7 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 		t.Errorf("once a readable row is deleted the reader reads %+v, want the answer of a database that never held it: %+v", got, want)
 	}
 	accessWrite(t, w.database, "make "+hiddenRowsProject+" private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, hiddenRowsProject, model.ProjectPrivate, model.Actor{Kind: "user", ID: brokerTestPerson}, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, hiddenRowsProject, model.ProjectPrivate, model.Actor{Kind: "user", ID: brokerTestPerson})
 		return err
 	})
 	if got, want := w.reads(t, hiddenRowsTarget), newHiddenRowsWorld(t, hiddenRowsDeleted, hiddenRowsDeparted).reads(t, hiddenRowsTarget); !got.equal(want) || len(got.rows) != hiddenRowsReadable-2 {
@@ -162,7 +162,7 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 			if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "CUTPRV", brokerTestPerson, by); err != nil {
 				return err
 			}
-			_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "CUTPRV", model.ProjectPrivate, by, noWaitRestriction)
+			_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "CUTPRV", model.ProjectPrivate, by)
 			return err
 		})
 		for n := range pastReadable {

@@ -20,12 +20,3 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 			offset 0)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
-
-// RestrictedSQL is the boolean SQL condition answering whether a project is not public or a person limited.
-const RestrictedSQL = `exists (select 1 from public.projects where visibility is distinct from 'public') or ` + limitedPersonSQL
-
-// PrivacyRequiredSQL is the boolean SQL condition answering whether the database requires
-// recipient checks, including a project's latest closing preparation.
-const PrivacyRequiredSQL = `public.dispatch_privacy_active() or ` + limitedPersonSQL
-
-const limitedPersonSQL = `exists (select 1 from public.people where member_kind is distinct from 'full')`

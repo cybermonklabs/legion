@@ -3,14 +3,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -45,7 +41,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
-		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder), unresolved (the role claim or the holder's session could not be read), unclaimed-controller (no live session holds the project's controller role) or ineligible-controller (the controller role's live holder may not read the project)",
+		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker = broker
@@ -76,39 +72,8 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	})
 }
 
-// recipientAccessRequired is access.RecipientAccessRequired without its read while this process's own check stands that
-// nothing is restricted.
-func (startup *startupState) recipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error) {
-	if startup.privacyAnswer != nil && startup.privacyAnswer.HeldOpen() {
-		return false, nil
-	}
-	return access.RecipientAccessRequired(ctx, q)
-}
-
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
-	deps := outbox.Deps{
-		Store:                   database,
-		RecipientAccessRequired: startup.recipientAccessRequired,
-		RecipientMayReadStored:  access.RecipientMayReadStored,
-	}
-	deps.RecipientCredential = func(ctx context.Context, sessionID string) (model.Actor, error) {
-		unknown := model.Actor{Kind: "session", ID: sessionID}
-		if startup.appCtx == nil || startup.appCtx.APIDeps().Envoy == nil {
-			return unknown, errors.New("the receiving-registration client is unavailable")
-		}
-		registration, err := startup.appCtx.APIDeps().Envoy.SessionAccess(ctx, sessionID)
-		if errors.Is(err, dispatchenvoy.ErrNotFound) {
-			return unknown, nil
-		}
-		if err != nil {
-			return unknown, err
-		}
-		credential := registration.Credential
-		if credential == nil {
-			return unknown, nil
-		}
-		return access.RecipientActor(sessionID, credential.Person, credential.Projects, credential.Broker, credential.HeldTo), nil
-	}
+	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders

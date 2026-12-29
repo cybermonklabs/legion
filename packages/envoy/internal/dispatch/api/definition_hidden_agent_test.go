@@ -3,8 +3,6 @@ package api
 import (
 	"net/http"
 	"testing"
-
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // TestADefinitionNamesAndAsksNoHiddenAgent: an agent of another project wrote the question whose words are defined. Once
@@ -21,7 +19,6 @@ func TestADefinitionNamesAndAsksNoHiddenAgent(t *testing.T) {
 	seedExec(t, rig.database, "place the question's writer", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, 'HID', true, 'carol')
 		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = true`, askWriter)
 	endSessionFill(t, rig.database)
-	rig.listener.register(listenerwire.SessionCredential{Person: "carol", Projects: []string{"HID"}, Broker: true})
 	earlier, question := rig.sentSideQuestion(askID)
 
 	seedExec(t, rig.database, "make the writer's project private", `update projects set visibility = 'private' where key = 'HID'`)

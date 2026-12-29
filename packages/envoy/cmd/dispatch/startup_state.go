@@ -66,12 +66,11 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsClient         *bus.Client
-	privacyAnswer      *privacyanswer.Guard
-	presence           *streamPresence
-	agentStream        agentstream.Source
-	agentPublisher     api.AgentPublisher
-	stopListenerAccess func()
+	natsClient     *bus.Client
+	presence       *streamPresence
+	agentStream    agentstream.Source
+	agentPublisher api.AgentPublisher
+	privacyAnswer  *privacyanswer.Guard
 
 	database, requests        *store.Store
 	mergeWindow               []string

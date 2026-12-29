@@ -296,7 +296,6 @@ func RowSecuritySurfaceActive(surface string) bool {
 
 func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
-	withoutLiveRowSecurity(classes)
 	for name, table := range classes {
 		surface := RowSecurityClasses[name].Surface
 		if surface != "" && surface != "content" {
