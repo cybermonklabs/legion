@@ -1078,10 +1078,13 @@ test("on a touch screen the history's Reply and Hide fields are the shared butto
           }
         }
         const panel = element.closest('[data-testid="issue-history"]');
-        for (const other of panel?.querySelectorAll("a, button") ?? []) {
+        if (panel === null) throw new Error("the control stands in no history panel");
+        let scanned = 0;
+        for (const other of panel.querySelectorAll("a, button")) {
           if (other === element || other.contains(element) || element.contains(other)) continue;
           const box = other.getBoundingClientRect();
           if (box.width === 0 || box.height === 0) continue;
+          scanned += 1;
           const near = pressed(other);
           const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
           const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
@@ -1089,11 +1092,15 @@ test("on a touch screen the history's Reply and Hide fields are the shared butto
             over.push(`${words(other)} by ${Math.round(down)} px`);
           }
         }
-        return { high: Math.round(own.height), misses, over };
+        return { high: Math.round(own.height), misses, over, scanned };
       }, PRESS_SQUARE);
       expect(read.high, `${name} holds no press area ${PRESS_SQUARE} px high`).toBe(PRESS_SQUARE);
       expect(read.misses, `${name} answers no press over the whole of its square`).toEqual([]);
       expect(read.over, `${name}'s press square covers a control beside it`).toEqual([]);
+      expect(
+        read.scanned,
+        `the history drew no control beside ${name} to read the square against`
+      ).toBeGreaterThan(0);
     }
   } finally {
     await alice.close();

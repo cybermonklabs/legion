@@ -39,12 +39,13 @@ export function NodeFacts({
 }
 
 function Fact({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): ReactNode {
+  const firstLine = fact.draw === "command" ? "xl:any-pointer-coarse:self-baseline" : "";
   return (
     <>
-      <dt className={`min-w-0 break-words ${pageQuietText}`} {...pageChrome}>
+      <dt className={`min-w-0 break-words ${pageQuietText} ${firstLine}`} {...pageChrome}>
         {nodeFactLabel(fact.name)}
       </dt>
-      <dd className="m-0 min-w-0">
+      <dd className={`m-0 min-w-0 ${firstLine}`}>
         <FactValue fact={fact} tabStops={tabStops} />
       </dd>
     </>
@@ -78,7 +79,7 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
 function Command({ command, tabStops }: { command: string; tabStops: boolean }): ReactNode {
   const { copy, status } = useCopyFeedback();
   return (
-    <span className={`flex min-w-0 items-start gap-1 ${pressLine}`}>
+    <span className="flex min-w-0 items-start gap-1 xl:any-pointer-coarse:items-baseline">
       <code
         className={`min-w-0 flex-1 rounded px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
         data-node-command=""
@@ -87,15 +88,17 @@ function Command({ command, tabStops }: { command: string; tabStops: boolean }):
         {command}
       </code>
       <PaletteScope name="page">
-        <Button
-          aria-label={CONTROL_LABELS.copy_command}
-          onClick={() => copy(command)}
-          tabIndex={tabStops ? undefined : -1}
-          variant="link"
-          {...pageChrome}
-        >
-          {CONTROL_LABELS.copy}
-        </Button>
+        <span className={pressLine}>
+          <Button
+            aria-label={CONTROL_LABELS.copy_command}
+            onClick={() => copy(command)}
+            tabIndex={tabStops ? undefined : -1}
+            variant="link"
+            {...pageChrome}
+          >
+            {CONTROL_LABELS.copy}
+          </Button>
+        </span>
       </PaletteScope>
       {status === "idle" ? null : (
         <span
