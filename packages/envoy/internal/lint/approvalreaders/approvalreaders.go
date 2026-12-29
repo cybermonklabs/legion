@@ -125,6 +125,7 @@ var Anchors = []Anchor{
 	{"G25", "envoy/loadtest/copy_rules.go", "\"artifact_reviews\": {"},
 	{"G25", "envoy/loadtest/copy_multiply.go", "{\"artifact_reviews\"},"},
 	{"G25", "envoy/loadtest/mix_targets.go", "mixApprovedAtNewest"},
+	{"G25", "envoy/loadtest/seedfinish_image_trees.go", "func imageTreeEligibleSQL("},
 	{"G26", "envoy/loadtest/failover_match.go", "func readFailoverBase("},
 	{"G26", "envoy/loadtest/failover_rules.go", "var failoverRowsOfDocuments ="},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},

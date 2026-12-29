@@ -378,6 +378,7 @@ go_library(
         "seed_polls_write.go",
         "seedfinish.go",
         "seedfinish_image.go",
+        "seedfinish_image_trees.go",
         "sender_transport.go",
         "server_latency.go",
         "server_network.go",
@@ -2773,6 +2774,7 @@ go_test(
 )
 
 # gazelle:exclude seedfinish_image_fixture_test.go
+# gazelle:exclude seedfinish_image_trees_test.go
 # gazelle:exclude copy_fill_fixture_test.go
 # keep
 go_test(
@@ -2782,6 +2784,7 @@ go_test(
         "copy_fill_fixture_test.go",
         "seedfinish_image_fixture_test.go",
         "seedfinish_image_test.go",
+        "seedfinish_image_trees_test.go",
         "testmain_test.go",
     ],
     data = glob(["testdata/fillcompat/*/database.sql.gz"]),

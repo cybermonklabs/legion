@@ -318,6 +318,10 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy.
+With an image-migrated copy, `seed-finish` first waits for the last-started server's display-tree fill cursor to finish.
+It then refuses missing trees among that fill's eligible texts, using its recorded cutoff, the preceding 30 days and the native source kinds.
+Document versions are outside that fill; their first display reads store their trees.
+The check logs the native parser version, cutoff and eligible text counts by kind.
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.
 `replay-mix --probe` is refused while either is public; `replay-mix` without it, and `prepare`'s freeze, are refused while the copy holds a private project or a limited member.
