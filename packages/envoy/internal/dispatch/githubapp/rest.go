@@ -3,6 +3,7 @@ package githubapp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -65,7 +66,9 @@ func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.compl
 func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
-// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
+// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF. A
+// refusal whose status and headers name a rate limit is that *RateLimitError instead, its body
+// read or not.
 type ResponseReadError struct {
 	Status int
 	err    error
@@ -282,7 +285,15 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	answer := &restAnswer{body: data, status: status, header: response.Header, complete: err == nil}
 	answer.Reset(data)
 	response.Body = answer
-	if err != nil {
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		var kind githubrate.LimitKind
+		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
+		answer.primary = kind == githubrate.PrimaryLimit
+		if answer.limited != nil {
+			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
+		}
+	}
+	if err != nil && answer.limited == nil {
 		call.readErr = err
 		if status/100 != 2 {
 			call.readErr = &ResponseReadError{Status: status, err: err}
@@ -290,11 +301,6 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		return
 	}
 	call.answer = answer
-	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		var kind githubrate.LimitKind
-		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
-		answer.primary = kind == githubrate.PrimaryLimit
-	}
 }
 
 type restBody struct {
@@ -550,6 +556,9 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, call.refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
+		if answer.limited != nil && answer.limited.Incomplete {
+			return nil, 0, nil, answer.limited
+		}
 		if answer.limited != nil && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
