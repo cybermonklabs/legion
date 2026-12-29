@@ -590,6 +590,16 @@ describe("answers that end a hold", () => {
     expect(rig.answer("release", DONE).since()).toEqual(["read"]);
   });
 
+  test("A1: a refused role that a read names goes at once, though the host has a call open", () => {
+    const rig = new Rig()
+      .holds(1)
+      .on({ kind: "who", ask: 1 })
+      .answer("read", { result: "no_lease" });
+    rig.answer("claim", { result: "refused", reason: "not_allowed" });
+    rig.on({ kind: "let-go", mode: "release" }).since();
+    expect(rig.answer("read", mine(8n)).since()).toEqual(["release 8"]);
+  });
+
   test("a claim that waits for a named pause does not go once a page said not_allowed", () => {
     const rig = new Rig().holds().on({ kind: "rights" }).answer("claim", NO_ANSWER);
     rig.since();
@@ -980,6 +990,36 @@ describe("the end of the program", () => {
     expect(rig.role.mail.row.length).toBe(15);
     rig.answer("receipt", DONE).on({ kind: "beat" }).wait(MINUTE);
     expect(rig.since()).toEqual(["receipt 7 m1"]);
+  });
+
+  test("E1: an owed receipt still gets its claim where the leases are lost, and nothing is read", () => {
+    const rig = new Rig().holds(1).on({ kind: "end" }).word("m1", "handled");
+    rig.answer("receipt", { result: "claim_again" });
+    expect(rig.since()).toEqual(["receipt 7 m1", "claim soft"]);
+    rig.answer("claim", { ...HELD, holder_epoch: 8n });
+    expect(rig.since()).toEqual(["receipt 8 m1"]);
+    expect(rig.answer("receipt", DONE).on({ kind: "beat" }).wait(MINUTE).since()).toEqual([]);
+  });
+
+  const owingALostRole = () => {
+    const rig = new Rig()
+      .holds(1)
+      .word("m1", "handled")
+      .answer("receipt", { result: "superseded" });
+    rig.answer("read", { result: "no_lease" }).since();
+    return rig;
+  };
+
+  for (const kind of ["want", "take"] as const) {
+    test(`E1: a ${kind} after it claims nothing, also where a receipt is owed`, () => {
+      const rig = owingALostRole().on({ kind: "end" }).on({ kind }).wait(MINUTE);
+      expect(rig.since()).toEqual([]);
+    });
+  }
+
+  test("E1: a role that the host was still to take is not taken by force after it", () => {
+    const rig = owingALostRole().on({ kind: "down" }).on({ kind: "take" }).on({ kind: "end" });
+    expect(rig.on({ kind: "up" }).wait(MINUTE).since()).toEqual([]);
   });
 });
 

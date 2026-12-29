@@ -314,7 +314,8 @@ function run(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
     const keeps = library.kept(world.lease, world.now);
     if (keeps !== undefined) {
       const wait = world.wait?.call === undefined ? undefined : world.wait;
-      world = changed({ ...world, wait, over: undefined }, keeps);
+      const over = world.lease.standing === "lost" ? world.over : undefined;
+      world = changed({ ...world, wait, over }, keeps);
     }
     const { open } = world.lease;
     if (open !== undefined && world.wait !== undefined && !isDue(world.wait, world.now)) {

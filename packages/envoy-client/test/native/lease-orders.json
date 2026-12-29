@@ -496,6 +496,21 @@
         "receipt of an ended epoch",
         "time"
       ]
+    },
+    {
+      "name": "an epoch that has ended is not held again by a slow answer, though the host wants the role again after its release",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "request arrives",
+        "other takes",
+        "release",
+        "receipt of an ended epoch",
+        "want",
+        "answer arrives"
+      ]
     }
   ]
 }

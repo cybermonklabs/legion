@@ -84,9 +84,10 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - It says in `settled` whether the host has answered its open calls and the service the receipts for them.
   Only the release of a role that the host lets go waits for that, also under an epoch that a late claim brings it meanwhile.
-  A role that the rights refuse, and an epoch that no hold covers, go at once.
+  A role that the rights refuse goes at once.
 
 - It acts on `mail`: at `hold` it reads the mailbox from the start under the epoch of the lease, and at `lose` it gives the host nothing more.
+  At `drop` it also forgets the receipts that are owed, since another session has the role.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
   So no lost answer, new connection or change of rights can drop it.
@@ -103,6 +104,7 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - After a `superseded` the `read` goes at once, also beside a soft claim that has no answer yet.
   That claim can be the one that won the role anew, and its answer can be lost: after 5 seconds the host would hear `lost`, and the role would be given back.
+  Where the host has let the role go, the `read` waits up to 5 seconds for the call that is open.
   A `read` that names this session is the definite answer that ends those 5 seconds, so a claim that has no answer after it is repeated as any other.
 
 - A claim names the session before until the role is held for the first time, whatever the host has said or heard since, and never after that.
