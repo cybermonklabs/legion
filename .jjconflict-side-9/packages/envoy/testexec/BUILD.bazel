@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testexec",
+    srcs = [
+        "startmark.go",
+        "testexec.go",
+        "unguarded.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testexec",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/programfile"],
+)

@@ -1,0 +1,14 @@
+# nats-session-path-successor-passes-over-an-unknown-word: a replaced session of the same person whose stored word the release does not know is passed over like an unknown session.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestASuccessorReadsNoPathOfAnotherPersonsSession
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -232,7 +232,7 @@
+ 		return "", fmt.Errorf("sessionpath: read the replaced sessions: %w", err)
+ 	}
+ 	for _, name := range names {
+-		if path, counting := paths[name]; counting {
++		if path, counting := paths[name]; counting && path.Known() {
+ 			if !path.Known() {
+ 				return "", ErrUnknownPath
+ 			}

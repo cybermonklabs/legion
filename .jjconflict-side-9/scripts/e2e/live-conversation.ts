@@ -1,0 +1,676 @@
+import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
+import type { HistoryProbeResponse } from "./lib/live-conversation-browser";
+import type { Report } from "./lib/live-conversation-check";
+import { OLD_HOST_FRAME_SHAPE } from "./lib/live-conversation-codex";
+import {
+  type NativeAttachmentInventoryEntry,
+  nativeAttachmentScenarios,
+  nativeResourceScenario,
+} from "./lib/live-conversation-native";
+import {
+  type NativeMentionAdmission,
+  nativeClaudePin,
+} from "./lib/live-conversation-native-inputs";
+import { nativeMentionScenario } from "./lib/live-conversation-native-mentions";
+import {
+  type NativePiProviderProof,
+  nativePiAppendixScenario,
+} from "./lib/live-conversation-native-pi";
+import { type Rig, waitFor } from "./lib/live-conversation-runtime";
+
+const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
+const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
+const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
+const copiedRowsMainRevision = "47db61791228a58a99b917bcb3a630bedf5d3ede";
+const orderBaseRevision = "b34dd355564e06eb7cf59bc4b79bf778af1ff645";
+
+async function drive(): Promise<number> {
+  const { values } = parseArgs({
+    options: {
+      baseline: { type: "boolean" },
+      chromium: { type: "string" },
+      "claude-commands": { type: "boolean" },
+      "claude-stop": { type: "boolean" },
+      "codex-history": { type: "boolean" },
+      "codex-old-plugin": { type: "boolean" },
+      "codex-reference": { type: "string" },
+      "copied-rows": { type: "boolean" },
+      help: { short: "h", type: "boolean" },
+      "history-page": { type: "boolean" },
+      "main-reference": { type: "string" },
+      "native-attachments": { type: "string" },
+      "native-codex": { type: "string" },
+      "older-dispatch": { type: "boolean" },
+      "plugins-from": { type: "string" },
+      "send-order": { type: "boolean" },
+      "send-order-case": { type: "string" },
+      "sender-origin": { type: "boolean" },
+      "web-dist": { type: "string" },
+    },
+  });
+  if (values.help) {
+    console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
+                                       [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page --copied-rows
+                                        | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
+                                        | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
+                                       [--older-dispatch] [--main-reference FILE]
+Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
+--claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
+--claude-commands: only a Send in a command-output shape and a model pick, each from Dispatch.
+--history-page: only the step that opens an Oh My Pi session, a Claude Code pane and a Claude
+Code terminal after event rows older than the replay window, then presses the live view's "Load
+earlier turns".
+--copied-rows: only the step that has the pinned Oh My Pi copy a session's rows onto a new branch,
+by dropping a stored empty length stop at the next prompt, with the live view open, and checks
+each row once, in the new branch's order, live, after a reload and in "Load earlier turns".
+Each of the four runs without the regular cases, alone or with the others on one stack.
+The Claude Code steps' --baseline defaults to ${claudeMainRevision}, --history-page's to
+${historyMainRevision}, --copied-rows' to ${copiedRowsMainRevision}; a baseline of --history-page
+or --copied-rows with another of these steps names --plugins-from.
+--sender-origin (c-sender-origin), --send-order (c-send-order) and --codex-history
+(c-codex-history) run on a stack with a Codex session, alone or together, without the other
+steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-history's to the
+merge base, git merge-base origin/main HEAD with main fetched from origin first; a baseline of
+--codex-history with --sender-origin names --plugins-from.
+--send-order's --baseline names --plugins-from and --web-dist, the head and its patched web.
+--sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
+Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
+LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
+--codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host built from that merge base
+(--plugins-from may name it), with the web app --web-dist names, and fails on a host built from
+another revision. With --older-dispatch it records the rows the merge base's own Dispatch and web
+draw; with --codex-reference FILE, that run's report, it requires each of those rows. Each run
+that derives the merge base prints it and records it in its report (mergeBase).
+--older-dispatch: explicitly names a web that predates event rows (c-old-clients step 2 or
+the original-main omission control). Expect its legacy person style while retaining every
+sender, word, identity and order check. Omit it for the head web, even with old plugins.
+Without --baseline (step 2), a head plugin's event must be drawn once, under its frame's id, from
+its exact frame, its first line the source heading; that web renders markdown, so its words are
+not compared with the frame's, and it keeps its own place for a Send. Dispatch's log must hold
+no error, no warning about an agent, a frame or a stream, and no 4xx or 5xx answer.
+--main-reference FILE: with --baseline on the head's web (c-old-clients step 1), FILE is the
+report of the --baseline --older-dispatch run of the same plugins. Each case must be drawn as
+that run drew it: once, in its style and words, and none lost or added, but for a row not the
+person's that this web draws as an event row, and a Send at its journal place.
+The exposure guard still judges a legacy person's row of an event frame as that event.
+--send-order-case 1|3: with --send-order --baseline, the one case that baseline must fail. Case 1's
+control is the head with each accepted Send kept at its press place until a reload; case 3's is the
+head with the restored Send placed at its stored time. The guide's patch makes each, on its own
+web.
+Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
+omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
+    return 0;
+  }
+  const profile = values["native-attachments"];
+  if (
+    profile !== undefined &&
+    profile !== "plan" &&
+    profile !== "normal" &&
+    profile !== "mentions"
+  ) {
+    throw new Error("--native-attachments needs plan, normal or mentions");
+  }
+  const focused = (
+    ["claude-stop", "claude-commands", "history-page", "copied-rows"] as const
+  ).filter((name) => values[name]);
+  const codexSteps = (["sender-origin", "send-order", "codex-history"] as const).filter(
+    (name) => values[name]
+  );
+  const oldPlugin = values["codex-old-plugin"] === true;
+  const codexStack = oldPlugin || codexSteps.length > 0;
+  if (focused.length > 0 && profile !== undefined) {
+    throw new Error(
+      "--claude-stop, --claude-commands, --history-page and --copied-rows run without --native-attachments"
+    );
+  }
+  if (codexStack && (focused.length > 0 || profile !== undefined)) {
+    throw new Error(
+      "--sender-origin, --send-order, --codex-history and --codex-old-plugin run without the other steps"
+    );
+  }
+  if (oldPlugin && codexSteps.length > 0) throw new Error("--codex-old-plugin runs alone");
+  if (oldPlugin) {
+    if (values.baseline) {
+      throw new Error(
+        `--codex-old-plugin has no --baseline: its control is the head run against a Dispatch or web that refuses a frame in the shape the merge base's Codex host writes and the head's does not (${OLD_HOST_FRAME_SHAPE})`
+      );
+    }
+    if ((values["codex-reference"] === undefined) === (values["older-dispatch"] !== true)) {
+      throw new Error(
+        "--codex-old-plugin takes --codex-reference FILE, the report of the merge base's own run, or --older-dispatch, which is that run"
+      );
+    }
+    if (values["web-dist"] === undefined) {
+      throw new Error(
+        "--codex-old-plugin draws on the web app --web-dist names: the head's, or the merge base's with --older-dispatch"
+      );
+    }
+  } else if (values["codex-reference"] !== undefined) {
+    throw new Error("--codex-reference goes with --codex-old-plugin");
+  }
+  const sendOrderCase = values["send-order-case"];
+  if (sendOrderCase !== undefined && sendOrderCase !== "1" && sendOrderCase !== "3") {
+    throw new Error("--send-order-case needs 1 or 3");
+  }
+  if (
+    (sendOrderCase !== undefined) !==
+    (values.baseline === true && values["send-order"] === true)
+  ) {
+    throw new Error(
+      "--send-order --baseline names its one control case with --send-order-case 1 (the head's press-place patch) or 3 (the head's stored-time patch), and only that baseline takes it"
+    );
+  }
+  if (
+    sendOrderCase !== undefined &&
+    (values["plugins-from"] === undefined || values["web-dist"] === undefined)
+  ) {
+    throw new Error(
+      "--send-order --baseline runs the head's plugins on the web of the head with the case's patch: name --plugins-from and --web-dist"
+    );
+  }
+  if (
+    values["main-reference"] !== undefined &&
+    (!values.baseline ||
+      values["older-dispatch"] ||
+      focused.length > 0 ||
+      profile !== undefined ||
+      codexStack)
+  ) {
+    throw new Error(
+      "--main-reference goes with --baseline alone, the regular cases on the head's web"
+    );
+  }
+  if (
+    values.baseline &&
+    (((focused.includes("history-page") || focused.includes("copied-rows")) &&
+      focused.length > 1) ||
+      (codexSteps.includes("codex-history") && codexSteps.length > 1)) &&
+    values["plugins-from"] === undefined
+  ) {
+    throw new Error(
+      `Run --history-page's baseline (${historyMainRevision}) and --copied-rows' (${copiedRowsMainRevision}) apart from each other and from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (the merge base) apart from --sender-origin's (${orderBaseRevision}), or name --plugins-from`
+    );
+  }
+  const omp = process.env.SESSION_DELIVERY_OMP ?? "";
+  if ((profile === "normal" || focused.includes("copied-rows")) && !isAbsolute(omp)) {
+    throw new Error("Set SESSION_DELIVERY_OMP to the absolute path of the Oh My Pi in .omp-pin");
+  }
+  const scratch = process.env.TMPDIR;
+  if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
+  const label =
+    oldPlugin && values["older-dispatch"] ? "reference" : values.baseline ? "baseline" : "head";
+  const steps = oldPlugin ? ["codex-old-plugin"] : [...focused, ...codexSteps];
+  const evidenceName =
+    profile !== undefined
+      ? `${label}-native-${profile}`
+      : steps.length > 0
+        ? `${label}-${steps.join("-")}`
+        : label;
+  const temp = await realpath(scratch);
+  const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
+  if (web !== undefined && !web.startsWith(`${temp}/`))
+    throw new Error("Keep --web-dist under TMPDIR");
+  let reference: { path: string; report: Record<string, unknown> } | undefined;
+  if (values["codex-reference"] !== undefined) {
+    const path = await realpath(values["codex-reference"]);
+    const report: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (
+      typeof report !== "object" ||
+      report === null ||
+      Reflect.get(report, "label") !== "reference" ||
+      Reflect.get(report, "verdict") !== "reference recorded"
+    ) {
+      throw new Error(`${path} is no recorded reference of --codex-old-plugin`);
+    }
+    reference = { path, report: report as Record<string, unknown> };
+  }
+  const [
+    { withBrowser },
+    { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
+    { codexHistoryScenario, codexOldPluginScenario, driverMergeBase },
+    { senderOriginScenario },
+    { sendOrderScenario },
+    { copiedRowsScenario },
+    { dispatchLogRefusals, historyProbeExcused, MainReference },
+  ] = await Promise.all([
+    import("./lib/live-conversation-browser"),
+    import("./lib/live-conversation-scenarios"),
+    import("./lib/live-conversation-codex"),
+    import("./lib/live-conversation-sender-origin"),
+    import("./lib/live-conversation-send-order"),
+    import("./lib/live-conversation-copied-rows"),
+    import("./lib/live-conversation-check"),
+  ]);
+  const mergeBase = await driverMergeBase(
+    {
+      oldPlugin,
+      baseline: values.baseline === true,
+      codexHistory: codexSteps.includes("codex-history"),
+      pluginsFrom: values["plugins-from"],
+    },
+    resolve(import.meta.dir, "../..")
+  );
+  if (mergeBase !== undefined)
+    console.log(`Merge base: ${mergeBase} (git merge-base origin/main HEAD)`);
+  const defaultRevision = (): string | undefined => {
+    if (!values.baseline) return undefined;
+    if (codexSteps.length > 0) return orderBaseRevision;
+    if (focused.includes("history-page")) return historyMainRevision;
+    if (focused.includes("copied-rows")) return copiedRowsMainRevision;
+    return focused.length > 0 ? claudeMainRevision : mainRevision;
+  };
+  const rev = values["plugins-from"] ?? mergeBase ?? defaultRevision();
+  if (profile !== undefined && values.baseline && rev !== mainRevision) {
+    throw new Error(`The native attachment baseline uses ${mainRevision}`);
+  }
+  let mainReference: InstanceType<typeof MainReference> | undefined;
+  if (values["main-reference"] !== undefined) {
+    const path = await realpath(values["main-reference"]);
+    mainReference = new MainReference(path, JSON.parse(await readFile(path, "utf8")));
+    const named = rev !== undefined && /^[0-9a-f]{7,40}$/.test(rev);
+    if (named && !mainReference.revision.startsWith(rev)) {
+      throw new Error(`${path} records the plugins of ${mainReference.revision}, not ${rev}`);
+    }
+  }
+  const checksDispatchLog = values["older-dispatch"] === true && !values.baseline && !oldPlugin;
+  let dispatchRefusals: string[] | undefined;
+  const evidence = await mkdtemp(join(temp, "live-conv."));
+  const work = join(evidence, "stack");
+  await mkdir(work, { mode: 0o700 });
+  console.log(`Evidence: ${evidence}`);
+  const stack = Bun.spawn(
+    [
+      "bash",
+      join(import.meta.dir, "envoy-session-delivery.sh"),
+      "--serve",
+      "--conversation-fixtures",
+      ...(profile !== undefined
+        ? ["--native-attachments", profile]
+        : process.env.ANTHROPIC_BASE_URL
+          ? ["--log-model-requests"]
+          : []),
+      ...(rev === undefined ? [] : ["--plugins-from", rev]),
+      ...(codexStack ? ["--codex"] : []),
+    ],
+    {
+      cwd: resolve(import.meta.dir, "../.."),
+      env: {
+        ...process.env,
+        SESSION_DELIVERY_EVIDENCE_DIR: work,
+        SESSION_DELIVERY_OMP: process.env.SESSION_DELIVERY_OMP ?? process.env.LEGION_OMP_PATH,
+        ...(web === undefined ? {} : { SESSION_DELIVERY_WEB_DIST: web }),
+      },
+      stderr: "inherit",
+      stdin: "ignore",
+      stdout: "inherit",
+    }
+  );
+  const cancel = new AbortController();
+  const { signal } = cancel;
+  let stopping = false;
+  const exited = stack.exited.then((status) => {
+    if (!stopping) cancel.abort(new Error(`Loopback stack exited ${status}; see ${work}/logs`));
+    return status;
+  });
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    if (stack.exitCode === null) stack.kill("SIGTERM");
+  };
+  const interrupt = () => {
+    cancel.abort(new Error("Conversation proof interrupted"));
+    stop();
+  };
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+
+  let rig: Rig | undefined;
+  let webDigest: string | undefined;
+  let cases: Report[] = [];
+  let browserErrors: string[] = [];
+  let historyProbeErrors: string[] = [];
+  let historyProbeResponses: HistoryProbeResponse[] = [];
+  let historyProbeFailures: string[] = [];
+  let nativeInventory: NativeAttachmentInventoryEntry[] = [];
+  let nativePiProvider: NativePiProviderProof | undefined;
+  let nativeMentionProvider: NativeMentionAdmission | undefined;
+  let observedNativePin = false;
+  const failures: string[] = [];
+  try {
+    const manifest = join(work, "conversation.json");
+    rig = await waitFor(
+      "the loopback stack manifest",
+      async ({ signal }) => {
+        try {
+          return JSON.parse(await readFile(manifest, { encoding: "utf8", signal })) as Rig;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          return undefined;
+        }
+      },
+      900000,
+      signal
+    );
+    if (profile !== undefined) {
+      observedNativePin = rig.claudeReported === `${nativeClaudePin} (Claude Code)`;
+      if (!observedNativePin)
+        throw new Error(`The native attachment proof requires Claude Code ${nativeClaudePin}`);
+    }
+    for (const url of [rig.url, rig.listener]) {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || parsed.origin !== url)
+        throw new Error("The fixture endpoints must be HTTP loopback origins");
+    }
+    for (const session of [rig.pi, rig.cc]) {
+      const paths = [
+        session.home,
+        dirname(session.transcript),
+        session.fifo,
+        session.rpcLog,
+        session.stderr,
+      ];
+      for (const path of paths) {
+        if (!(await realpath(path)).startsWith(`${work}/`))
+          throw new Error("The fixture sessions must belong to this run");
+      }
+      if (!(await stat(session.fifo)).isFIFO()) throw new Error("The fixture input is not a FIFO");
+    }
+    const runtime = await realpath(rig.ccRuntime);
+    const inbox = await realpath(rig.ccInbox);
+    if (
+      !runtime.startsWith("/tmp/envoy-cc.") ||
+      ((await stat(runtime)).mode & 0o077) !== 0 ||
+      !inbox.startsWith(`${runtime}/`) ||
+      !(await stat(inbox)).isSocket()
+    ) {
+      throw new Error("The Claude Code inbox is not a Unix socket in this run's runtime directory");
+    }
+    if (codexStack) {
+      const codex = rig.codex;
+      if (codex === undefined) throw new Error("The stack started no Codex session");
+      for (const path of [codex.home, codex.transcript, codex.plugin, codex.fifo, codex.out]) {
+        if (!(await realpath(path)).startsWith(`${work}/`))
+          throw new Error("The Codex session must belong to this run");
+      }
+      if (!(await stat(codex.fifo)).isFIFO()) throw new Error("The Codex input is not a FIFO");
+    }
+    if (mainReference !== undefined && rig.plugins.split(" ", 1)[0] !== mainReference.revision) {
+      throw new Error(`${mainReference.path} is a run of other plugins than ${rig.plugins}`);
+    }
+    const checkedRig = { ...rig, ccInbox: inbox };
+    cases = await withBrowser(
+      rig.url,
+      rig.person,
+      values.chromium ?? process.env.SESSION_SETTINGS_CHROMIUM,
+      join(evidence, `${evidenceName}-trace.zip`),
+      signal,
+      async (view) => {
+        browserErrors = view.errors;
+        historyProbeErrors = view.historyProbeErrors;
+        historyProbeResponses = view.historyProbeResponses;
+        historyProbeFailures = view.historyProbeFailures;
+        view.olderDispatch = values["older-dispatch"] === true;
+        if (oldPlugin) {
+          if (mergeBase === undefined) throw new Error("The older Codex host has no merge base");
+          return codexOldPluginScenario(view, checkedRig, reference, mergeBase);
+        }
+        if (codexSteps.length > 0) {
+          const baseline = values.baseline === true;
+          const reports: Report[] = [];
+          if (codexSteps.includes("sender-origin")) {
+            reports.push(
+              ...(await senderOriginScenario(view, checkedRig, baseline, {
+                scratch: temp,
+                evidence: join(evidence, "native-sender-origin"),
+                cli: values["native-codex"],
+              }))
+            );
+          }
+          if (codexSteps.includes("send-order")) {
+            const control = sendOrderCase === "1" ? 1 : sendOrderCase === "3" ? 3 : undefined;
+            reports.push(...(await sendOrderScenario(view, checkedRig, control)));
+          }
+          if (codexSteps.includes("codex-history")) {
+            reports.push(...(await codexHistoryScenario(view, checkedRig, baseline)));
+          }
+          return reports;
+        }
+        if (focused.length > 0) {
+          const reports: Report[] = [];
+          if (focused.includes("claude-stop")) {
+            reports.push(...(await claudeStopScenario(view, checkedRig, values.baseline === true)));
+          }
+          if (focused.includes("history-page")) {
+            reports.push(
+              ...(await historyPageScenario(view, checkedRig, values.baseline === true, {
+                scratch: temp,
+                cli: join(work, "bin/claude"),
+                plugin: join(work, "claude-envoy"),
+                envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+              }))
+            );
+          }
+          if (focused.includes("copied-rows")) {
+            reports.push(
+              ...(await copiedRowsScenario(view, values.baseline === true, {
+                omp,
+                evidence,
+                plugin: join(work, "pi-envoy/dist/envoy.js"),
+                envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+              }))
+            );
+          }
+          if (focused.includes("claude-commands")) {
+            reports.push(
+              ...(await claudeCommandScenario(view, checkedRig, values.baseline === true))
+            );
+          }
+          return reports;
+        }
+        if (profile === undefined) {
+          return scenarios(view, checkedRig, values.baseline === true, mainReference);
+        }
+        const terminalOptions = checkedRig.nativeModelUrl
+          ? {
+              scratch: temp,
+              cli: join(work, "bin/claude"),
+              plugin: join(work, "claude-envoy"),
+              envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+              modelUrl: checkedRig.nativeModelUrl,
+            }
+          : undefined;
+        if (profile === "mentions") {
+          if (!terminalOptions) throw new Error("The fixture's model URL is missing");
+          const mentions = await nativeMentionScenario(
+            view,
+            values.baseline === true,
+            terminalOptions
+          );
+          ({ cases, nativeInventory, provider: nativeMentionProvider } = mentions);
+          const resource = await nativeResourceScenario(
+            view,
+            values.baseline === true,
+            terminalOptions
+          );
+          nativeInventory.push(...resource.nativeInventory);
+          cases.push(...resource.cases);
+          return cases;
+        }
+        const result = await nativeAttachmentScenarios(
+          view,
+          checkedRig.cc,
+          values.baseline === true,
+          profile
+        );
+        ({ cases, nativeInventory } = result);
+        if (profile === "normal") {
+          if (!terminalOptions) throw new Error("The fixture's model URL is missing");
+          const resource = await nativeResourceScenario(
+            view,
+            values.baseline === true,
+            terminalOptions
+          );
+          nativeInventory.push(...resource.nativeInventory);
+          result.cases.push(...resource.cases);
+          const pi = await nativePiAppendixScenario(view, values.baseline === true, {
+            omp,
+            evidence,
+            plugin: join(work, "pi-envoy/dist/envoy.js"),
+            envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+          });
+          nativePiProvider = pi.provider;
+          result.cases.push(...pi.cases);
+        }
+        return result.cases;
+      }
+    );
+    signal.throwIfAborted();
+    if (checksDispatchLog) {
+      dispatchRefusals = dispatchLogRefusals(await readFile(rig.dispatchLog, "utf8"));
+      if (dispatchRefusals.length > 0) {
+        failures.push(`Dispatch's log refused or failed: ${dispatchRefusals[0]}`);
+      }
+    }
+    webDigest = new Bun.CryptoHasher("sha256")
+      .update(await Bun.file(join(rig.web, "index.html")).arrayBuffer())
+      .digest("hex");
+    signal.throwIfAborted();
+  } catch (error) {
+    const reason = signal.aborted ? signal.reason : error;
+    failures.push(
+      reason instanceof Error ? reason.message.split("\n", 1).join("") : "The driver stopped"
+    );
+  } finally {
+    stop();
+    try {
+      const status = await Promise.race([exited, sleep(95000, "timeout", { ref: false })]);
+      if (status === "timeout") {
+        stack.unref();
+        failures.push("The loopback stack did not finish cleanup within 95 seconds");
+      } else if (status !== 143 && status !== 0) {
+        failures.push(`The loopback stack exited ${status}; see ${work}/logs`);
+      }
+    } finally {
+      process.removeListener("SIGINT", interrupt);
+      process.removeListener("SIGTERM", interrupt);
+    }
+  }
+  if (signal.aborted && failures.length === 0) failures.push("Conversation proof interrupted");
+  if (mainReference !== undefined && mainReference.untaken() > 0) {
+    failures.push(
+      `${mainReference.path} records ${mainReference.untaken()} cases this run did not make`
+    );
+  }
+  if (
+    values.baseline &&
+    mainReference === undefined &&
+    !cases.some(
+      (item) =>
+        item.verdict === "omission witnessed" ||
+        item.verdict === "misattribution witnessed" ||
+        item.verdict === "ordering defect witnessed"
+    )
+  ) {
+    failures.push("No baseline omission, misattribution or ordering defect was proved");
+  }
+  const sendWatches = cases.flatMap(({ sendWatch }) => (sendWatch ? [sendWatch] : []));
+  if (
+    !values.baseline &&
+    values["older-dispatch"] !== true &&
+    sendWatches.length > 0 &&
+    !sendWatches.some((watch) => watch.rowsAboveSendWhileScrolled > 0)
+  ) {
+    failures.push("No row was drawn above a pending Send while the reader was scrolled up");
+  }
+  const probeErrorsExcused = historyProbeExcused({
+    errors: browserErrors,
+    historyProbeErrors,
+    historyProbeResponses,
+    historyProbeFailures,
+  });
+  const historyControl =
+    values.baseline === true && codexSteps.length === 1 && codexSteps[0] === "codex-history";
+  const valid =
+    cases.length > 0 &&
+    cases.every((item) => item.failures.length === 0) &&
+    (label === "reference" || historyControl ? probeErrorsExcused : browserErrors.length === 0) &&
+    failures.length === 0;
+  const verdict = !valid
+    ? "invalid proof"
+    : mainReference !== undefined
+      ? "drawn as main draws"
+      : values.baseline
+        ? "negative control proved"
+        : label === "reference"
+          ? "reference recorded"
+          : "head passed";
+  const attachmentCases = cases.flatMap(({ nativeAttachment }) => nativeAttachment ?? []);
+  await Bun.write(
+    join(
+      evidence,
+      profile !== undefined
+        ? `${evidenceName}-receipt.json`
+        : codexStack
+          ? `${evidenceName}-report.json`
+          : "report.json"
+    ),
+    `${JSON.stringify(
+      {
+        browserErrors,
+        dispatchRefusals,
+        historyProbeErrors,
+        historyProbeResponses,
+        historyProbeFailures,
+        cases,
+        failures,
+        label,
+        mainReference: mainReference?.path,
+        mergeBase,
+        olderDispatch: values["older-dispatch"] === true,
+        plugins: rig?.plugins,
+        nativePiProvider,
+        nativeMentionProvider,
+        ...(profile !== undefined && {
+          nativeAttachments: {
+            profile,
+            pin: {
+              expected: nativeClaudePin,
+              reported: rig?.claudeReported,
+              observed: observedNativePin,
+            },
+            exactNativeIdsObserved:
+              attachmentCases.length > 0 &&
+              attachmentCases.every((receipt) => receipt.exactUuidObserved) &&
+              new Set(attachmentCases.map(({ wireId }) => wireId)).size === attachmentCases.length,
+            inventory: nativeInventory,
+          },
+        }),
+        verdict,
+        web: rig?.web,
+        webDigest,
+      },
+      null,
+      2
+    )}\n`,
+    { mode: 0o600 }
+  );
+  for (const item of cases) {
+    const expectation =
+      values.baseline && mainReference === undefined ? `; baseline expects ${item.baseline}` : "";
+    console.log(`${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`);
+    for (const failure of item.failures) console.log(`  ${failure}`);
+  }
+  for (const failure of [...browserErrors, ...failures]) console.error(failure);
+  console.log(`Conversation proof: ${verdict}`);
+  return verdict === "invalid proof" ? 2 : verdict === "negative control proved" ? 1 : 0;
+}
+
+try {
+  process.exitCode = await drive();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Conversation proof failed to start");
+  process.exitCode = 2;
+}
