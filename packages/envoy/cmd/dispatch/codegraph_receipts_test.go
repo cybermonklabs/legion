@@ -369,6 +369,7 @@ func TestCodegraphSequenceFloorIncludesRetiredEntriesAndRefusesMalformedIndex(t 
 func TestCodegraphSeedReceiptInventoryRequiresBothRegions(t *testing.T) {
 	f := newReceiptStorage(t)
 	request := receiptRequest()
+	request.Source.Test = request.Test
 	chain := codegraphsched.Chain{Source: request.Source, Engine: request.Engine}
 	f.refuseCentralSeedPage = true
 	receipts, err := f.backend.ReadSeedReceipts(t.Context(), chain)

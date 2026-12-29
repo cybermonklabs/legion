@@ -196,6 +196,93 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	}
 }
 
+func TestPublishFixtureResumesOneRegionAtTheOriginalSequence(t *testing.T) {
+	const repo = "github.com/example/widget"
+	const repositoryID = 123456789
+	const generation = "00000000-0000-4000-8000-000000000001"
+	engine := json.RawMessage(`{"cli":"1.6.7","settings":{"CODEGRAPH_PARSE_TIMEOUT_MS":1000,"CODEGRAPH_VALUE_REFS":true}}`)
+	hash, err := codegraphbases.ManifestEngineHash(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := codegraphbases.Manifest{
+		Repo: repo, RepositoryID: repositoryID, Engine: engine, Generation: generation,
+		Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40),
+	}
+	row := codegraphbases.Engine{Hash: hash, Release: "v1.6.7", Settings: map[string]string{
+		"CODEGRAPH_PARSE_TIMEOUT_MS": "1000", "CODEGRAPH_VALUE_REFS": "1",
+	}}
+	writeJSON := func(name string, value any) {
+		t.Helper()
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := t.TempDir()
+	dir := filepath.Join(store, repo, "bases", generation)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(filepath.Join(dir, "manifest.json"), manifest)
+	if err := os.WriteFile(filepath.Join(dir, "codegraph.db"), []byte("sealed fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	engineRow := filepath.Join(store, "engine.json")
+	writeJSON(engineRow, row)
+	const chain = "v1/github.com/example/widget/repositories/123456789/engines/"
+	prefix := chain + hash + "/"
+	base := prefix + "generations/" + generation + "/"
+	seed := []string{"--repo", repo, "--engine-store", store, "--generation", generation, "--engine-row", engineRow}
+
+	for _, blocked := range []struct{ name, object string }{
+		{"manifest", base + "manifest.json"},
+		{"database", base + "codegraph.db.zst"},
+		{"index", prefix + "index.json"},
+	} {
+		t.Run(blocked.name, func(t *testing.T) {
+			fake := newCommandStorage(t)
+			fake.mu.Lock()
+			fake.refuseUpload = fixtureCentral + "/" + blocked.object
+			fake.mu.Unlock()
+			if out, err := fake.run(t, "publish", seed...); err == nil || !strings.Contains(err.Error(), "injected fixture upload refusal") {
+				t.Fatalf("first publication = %s, %v; want injected Central write refusal", out, err)
+			}
+			var west codegraphbases.Index
+			fake.read(t, fixtureWest, prefix+"index.json", &west)
+			if len(west.Entries) != 1 || west.Entries[0].RunSequence != 1 {
+				t.Fatalf("West before retry = %+v; want the original publication at sequence 1", west)
+			}
+			fake.mu.Lock()
+			centralManifest := fake.objects[fixtureCentral+"/"+base+"manifest.json"].version
+			centralIndex := fake.objects[fixtureCentral+"/"+prefix+"index.json"].version
+			centralReceipt := fake.objects[fixtureCentral+"/"+prefix+"seed-receipts/"+generation+".json"].version
+			fake.refuseUpload = ""
+			fake.mu.Unlock()
+			if (centralManifest != "") != (blocked.name != "manifest") || centralIndex != "" {
+				t.Fatalf("wrong partial publication before retry for %s: manifest %q and index %q", blocked.name, centralManifest, centralIndex)
+			}
+			if (centralReceipt != "") != (blocked.name == "index") {
+				t.Fatalf("wrong seed receipt before retry for %s: receipt version %q", blocked.name, centralReceipt)
+			}
+			if out, err := fake.run(t, "publish", seed...); err != nil {
+				t.Fatalf("retry did not complete regional publication: %s, %v", out, err)
+			}
+			var central codegraphbases.Index
+			fake.read(t, fixtureCentral, prefix+"index.json", &central)
+			if len(central.Entries) != 1 || central.Entries[0].RunSequence != 1 {
+				t.Fatalf("Central after retry = %+v; want the original publication at sequence 1", central)
+			}
+			if centralManifest != "" && strconv.FormatInt(central.Entries[0].Manifest.ObjectGeneration, 10) != centralManifest {
+				t.Fatalf("retry replaced the original Central manifest version %s", centralManifest)
+			}
+		})
+	}
+}
+
 func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
 	for _, test := range []struct{ name, file, want string }{
 		{"production_list", "scheduler-production-list.json", `unknown object member name "test"`},
@@ -268,12 +355,13 @@ type commandObject struct {
 }
 
 type commandStorage struct {
-	mu         sync.Mutex
-	markers    map[string]bool
-	westMarker string
-	objects    map[string]commandObject
-	next       int
-	writes     int
+	mu           sync.Mutex
+	markers      map[string]bool
+	westMarker   string
+	objects      map[string]commandObject
+	next         int
+	writes       int
+	refuseUpload string
 }
 
 func newCommandStorage(t *testing.T) *commandStorage {
@@ -361,6 +449,10 @@ func (f *commandStorage) serve(w http.ResponseWriter, r *http.Request) {
 		name, object.body, err = commandUpload(r)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if f.refuseUpload == bucket+"/"+name {
+			http.Error(w, "injected fixture upload refusal", http.StatusForbidden)
 			return
 		}
 		previous := f.objects[bucket+"/"+name].version
