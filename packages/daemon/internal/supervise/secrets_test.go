@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -252,6 +253,105 @@ func TestATransientEnrollmentFailureIsRetriedOnTheNextAliveObservation(t *testin
 	if got := h.conn.Enrollments(); len(got) != 1 {
 		t.Fatalf("the shim was told %v", got)
 	}
+}
+
+func TestGitHubRoleRecoversDuringTheDeliveryThatStartedDuringAnEnrollmentOutage(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &roleSessionTestBroker{fakeEnroller: &fakeEnroller{
+		now:       h.clock.Now,
+		enrollErr: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
+	}}
+	peer := &roleSessionTestPeer{Conn: h.conn}
+	h.deps.Secrets = broker
+	h.deps.Conns = roleSessionTestConns{Conns: h.conns, peer: peer}
+	h.deps.GitHubLeaseRole = func(context.Context, string, claim.Role) (string, error) {
+		return "implementer", nil
+	}
+	h.start(h.store.load(h.token))
+	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: testToken, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-9", Container: "roles", Generation: 1},
+	}})
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	const delivery = "implement-widget"
+	h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: "implement the widget"})
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: h.token})
+	if len(peer.steps) != 1 || peer.steps[0] != (roleSessionTestStep{step: delivery, session: session, active: true, unreachable: true}) {
+		t.Fatalf("steps during the outage = %+v, want one fallback for the real session and current delivery", peer.steps)
+	}
+
+	broker.enrollErr = errors.New("the launcher sign-in has not settled")
+	h.advance(5 * time.Second)
+	if len(peer.steps) != 2 || peer.steps[1] != (roleSessionTestStep{step: delivery}) {
+		t.Fatalf("steps while the login was pending = %+v, want the outage route closed", peer.steps)
+	}
+
+	broker.enrollErr = nil
+	h.advance(5 * time.Second)
+	h.wantState(StateWorking)
+	h.wantPrompts(1)
+	want := roleSessionTestStep{enrollment: "enr-1", step: delivery, session: session, active: true}
+	if len(peer.steps) != 3 || peer.steps[2] != want {
+		t.Fatalf("steps after recovery = %+v, want %+v for the same delivery", peer.steps, want)
+	}
+	if got := h.conn.Enrollments(); len(got) != 1 || got[0] != want.enrollment {
+		t.Fatalf("the launched process holds enrollments %q after recovery, want [%s]", got, want.enrollment)
+	}
+	if broker.enrollment != want.enrollment || broker.step != delivery || broker.role != "implementer" {
+		t.Fatalf("Cipher role update = %q/%q/%q, want the recovered enrollment and implementer delivery", broker.enrollment, broker.step, broker.role)
+	}
+}
+
+type roleSessionTestBroker struct {
+	*fakeEnroller
+	enrollment, step, role string
+}
+
+func (b *roleSessionTestBroker) GitHubRoleStep(context.Context, string) (string, bool, error) {
+	return b.step, b.step != "", nil
+}
+
+func (b *roleSessionTestBroker) SetGitHubRoleStep(_ context.Context, enrollment, step, previous, role string, active bool) error {
+	if previous != b.step || !active {
+		return errors.New("unexpected role update")
+	}
+	b.enrollment, b.step, b.role = enrollment, step, role
+	return nil
+}
+
+type roleSessionTestConns struct {
+	runtime.Conns
+	peer *roleSessionTestPeer
+}
+
+func (c roleSessionTestConns) Conn(token claim.Token) (runtime.Conn, bool) {
+	_, ok := c.Conns.Conn(token)
+	if !ok {
+		return nil, false
+	}
+	return c.peer, true
+}
+
+type roleSessionTestStep struct {
+	enrollment, step, session string
+	active, unreachable       bool
+}
+
+type roleSessionTestPeer struct {
+	*fake.Conn
+	steps []roleSessionTestStep
+}
+
+func (*roleSessionTestPeer) SupportsGitHubRoleStep() bool { return true }
+
+func (p *roleSessionTestPeer) GitHubSessionStep(_ context.Context, enrollment, step, session string, active, unreachable bool) error {
+	p.steps = append(p.steps, roleSessionTestStep{enrollment, step, session, active, unreachable})
+	return nil
 }
 
 func TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken(t *testing.T) {

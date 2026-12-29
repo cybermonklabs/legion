@@ -51,6 +51,8 @@ func RefusalReason(err error) string {
 
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
+var ErrGitHubCipherUnreachable = errors.New("the worker's Cipher GitHub endpoint cannot be reached before sending a request")
+
 const UnpushedReadTimeout = 5 * time.Minute
 
 const CompactTimeout = 10 * time.Minute

@@ -92,10 +92,10 @@ type AgentSecretsHello struct {
 }
 
 type Hello2 struct {
-	BootToken    string             `json:"bootToken"`
-	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
-	ModelTotals  bool               `json:"modelTotals,omitempty"`
-	GitHubRoleStep bool `json:"githubRoleStep,omitempty"`
+	BootToken      string             `json:"bootToken"`
+	AgentSecrets   *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ModelTotals    bool               `json:"modelTotals,omitempty"`
+	GitHubRoleStep bool               `json:"githubRoleStep,omitempty"`
 	// TurnEnds says the shim numbers each agent_end (turnEnd) and, after this hello, sends again
 	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
 	TurnEnds bool `json:"turnEnds,omitempty"`
@@ -112,8 +112,8 @@ type AgentSecretsEnrollmentResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-// GitHubSessionStep is sent only by the daemon. Start follows a successful signed
-// broker update. End names the same step and waits for its transport to stop.
+// GitHubSessionStep carries the daemon's signed role decision or its observed
+// connection failure. End waits for the named step's transport to stop.
 type GitHubSessionStep struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
@@ -124,9 +124,10 @@ type GitHubSessionStep struct {
 }
 
 type GitHubSessionStepResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID          string `json:"id"`
+	OK          bool   `json:"ok"`
+	Unreachable bool   `json:"unreachable,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 type AgentSecretsToken struct {
@@ -1279,8 +1280,15 @@ func (f AgentSecretsEnrollment) Validate() error {
 }
 
 func (f GitHubSessionStep) Validate() error {
-	if f.ID == "" || f.EnrollmentID == "" || f.StepID == "" {
-		return fmt.Errorf("%w: github-session-step needs id, enrollmentId and stepId", ErrMalformedFrame)
+	switch {
+	case f.ID == "" || f.StepID == "":
+		return fmt.Errorf("%w: github-session-step needs id and stepId", ErrMalformedFrame)
+	case f.Active && f.Session == "":
+		return fmt.Errorf("%w: a GitHub role start needs the daemon's session id", ErrMalformedFrame)
+	case f.Active && !f.Unreachable && f.EnrollmentID == "":
+		return fmt.Errorf("%w: a reachable GitHub role start needs an enrollmentId", ErrMalformedFrame)
+	case !f.Active && f.Unreachable:
+		return fmt.Errorf("%w: a GitHub role end cannot enable outage fallback", ErrMalformedFrame)
 	}
 	return nil
 }

@@ -995,8 +995,13 @@ func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, laun
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return AskedTask{}, nil
 	}
-	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok && m.claim.Role != claim.RoleController {
-		if err := m.startGitHubRoleStep(ctx, conn, id, p.Role); err != nil {
+	if m.claim.Role != claim.RoleController {
+		conn, ok := m.deps.Conns.Conn(m.claim.Token)
+		if !ok {
+			if m.hasGitHubEnrollmentRoute() {
+				return AskedTask{}, nil
+			}
+		} else if err := m.startGitHubRoleStep(ctx, conn, id, p.Role); err != nil {
 			return AskedTask{}, err
 		}
 	}
@@ -1262,8 +1267,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	}
 	end := retired.GitHubRoleEnd
 	retired.GitHubRoleEnd = GitHubRoleEnd{}
-	if end.Enrollment != "" {
-		m.stopGitHubRoleStep(ctx, end)
+	if end.Enrollment != "" || m.githubRoleRetry == p.ID {
+		m.stopGitHubRoleStep(ctx, GitHubRoleEnd{Enrollment: end.Enrollment, Step: p.ID})
 	}
 	if err != nil && !errors.Is(err, ErrNoSuchDelivery) && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
 		m.recorded(ctx, err)

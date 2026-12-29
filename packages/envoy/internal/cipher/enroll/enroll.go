@@ -2,6 +2,7 @@ package enroll
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,13 +65,14 @@ func KeyHeld(err error) bool {
 }
 
 type Credential struct {
-	ID       uuid.UUID
-	Operator *string
-	Service  *string
-	Host     string
-	Subject  *string
-	PodUID   string
-	Issuer   *string
+	ID              uuid.UUID
+	Operator        *string
+	Service         *string
+	Host            string
+	Subject         *string
+	PodUID          string
+	Issuer          *string
+	proofThumbprint string
 }
 
 type LiveCredential struct {
@@ -378,6 +380,7 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 	if err != nil {
 		return Credential{}, err
 	}
+	cred.proofThumbprint = thumbprint
 	return cred, nil
 }
 

@@ -9,11 +9,11 @@ import (
 )
 
 type owedClaimWrite struct {
-	reports    []owedReport
-	retire     string
+	reports       []owedReport
+	retire        string
 	githubRoleEnd GitHubRoleEnd
-	completion PhaseCompletion
-	after      afterRecord
+	completion    PhaseCompletion
+	after         afterRecord
 }
 
 type owedReport struct {

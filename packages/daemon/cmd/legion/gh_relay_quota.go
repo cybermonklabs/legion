@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -85,11 +87,40 @@ func (r *ghRelay) usesOwnerToken(request *http.Request) bool {
 	return err == nil && ghAuthUsesToken(request.Header, token)
 }
 
+func ghCipherDialFailed(ctx context.Context, raw string) bool {
+	origin, err := url.Parse(raw)
+	if err != nil || origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
+		return false
+	}
+	port := origin.Port()
+	switch origin.Scheme {
+	case "https":
+		if port == "" {
+			port = "443"
+		}
+	case "http":
+		if port == "" {
+			port = "80"
+		}
+	default:
+		return false
+	}
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(origin.Hostname(), port))
+	if err == nil {
+		_ = conn.Close()
+		return false
+	}
+	var op *net.OpError
+	return ctx.Err() == nil && errors.As(err, &op) && op.Op == "dial"
+}
+
 func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error) {
 	if len(request.Header.Values("Authorization")) != 0 && !r.usesOwnerToken(request) {
 		return nil, nil
 	}
-	if _, err := os.Stat(filepath.Join(r.cipherDir, shimwire.GitHubCipherUnreachableFile)); err == nil {
+	if origin, err := os.ReadFile(filepath.Join(r.cipherDir, shimwire.GitHubCipherUnreachableFile)); err == nil &&
+		ghCipherDialFailed(request.Context(), string(origin)) {
 		if (request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com") && r.usesOwnerToken(request) {
 			return nil, nil
 		}

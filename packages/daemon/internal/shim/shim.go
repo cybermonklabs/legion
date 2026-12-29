@@ -211,10 +211,11 @@ func (s *shim) run() (int, error) {
 	}
 	if s.github.tmux {
 		id, err := os.ReadFile(filepath.Join(s.github.keyDir, enrollmentFile))
-		if err != nil {
+		if err == nil {
+			s.startRenewerWith(strings.TrimSpace(string(id)), &AgentSecrets{KeyDir: s.github.keyDir, Binary: s.github.binary}, s.github.enrollmentEnv(s.cfg.Env))
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return 1, err
 		}
-		s.startRenewerWith(strings.TrimSpace(string(id)), &AgentSecrets{KeyDir: s.github.keyDir, Binary: s.github.binary}, s.github.enrollmentEnv(s.cfg.Env))
 	}
 	failures := 0
 	for s.loop.Err() == nil {
@@ -302,6 +303,11 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 	s.out.attach(conn, w, ack.TurnEndAcks)
 	defer s.out.detach(conn)
+	defer func() {
+		if s.github.step != "" && !s.github.ready {
+			_ = s.github.stop()
+		}
+	}()
 	s.sendTaskScopeEnd()
 	for {
 		line, err := r.ReadLine()
@@ -347,7 +353,9 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.GitHubSessionStep:
 		result := shimwire.GitHubSessionStepResult{ID: f.ID}
-		if err := s.githubSessionStep(f); err != nil {
+		if err := s.githubSessionStep(f); errors.Is(err, runtime.ErrGitHubCipherUnreachable) {
+			result.OK, result.Unreachable = true, true
+		} else if err != nil {
 			result.Error = shimwire.CutAnswerError(err.Error())
 		} else {
 			result.OK = true

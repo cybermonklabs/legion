@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -22,6 +23,7 @@ type gitHubSession struct {
 	binary    string
 	tmux      bool
 	step      string
+	ready     bool
 	cancel    context.CancelFunc
 	done      chan struct{}
 }
@@ -41,7 +43,7 @@ func (g *gitHubSession) prepare(cfg Config) error {
 		}
 		var launch shimwire.TmuxGitHubLaunch
 		if err := json.NewDecoder(io.LimitReader(file, 8192)).Decode(&launch); err != nil ||
-			launch.EnrollmentID == "" || len(launch.Key) == 0 || launch.BrokerURL == "" || !filepath.IsAbs(launch.Binary) {
+			len(launch.Key) == 0 || launch.BrokerURL == "" || !filepath.IsAbs(launch.Binary) {
 			return errors.New("invalid tmux GitHub enrollment file")
 		}
 		g.tmux = true
@@ -53,8 +55,10 @@ func (g *gitHubSession) prepare(cfg Config) error {
 		if err := os.WriteFile(filepath.Join(g.keyDir, "key.pem"), launch.Key, 0o600); err != nil {
 			return err
 		}
-		if err := writeEnrollment(g.keyDir, launch.EnrollmentID); err != nil {
-			return err
+		if launch.EnrollmentID != "" {
+			if err := writeEnrollment(g.keyDir, launch.EnrollmentID); err != nil {
+				return err
+			}
 		}
 	case shimwire.EnvValue(cfg.Env, shimwire.GitHubCipherEnabled) != "1":
 		return nil
@@ -79,6 +83,7 @@ func (g *gitHubSession) stop() error {
 		g.cancel, g.done = nil, nil
 	}
 	g.step = ""
+	g.ready = false
 	for _, name := range []string{"github.sock", "hosts.yml", "config.yml", shimwire.GitHubCipherUnreachableFile} {
 		if err := os.Remove(filepath.Join(g.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -114,7 +119,7 @@ func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 			return errors.New("the GitHub step does not identify this enrolled worker session")
 		}
 	}
-	if g.step == frame.StepID && g.done != nil && !frame.Unreachable {
+	if g.step == frame.StepID && g.ready {
 		select {
 		case <-g.done:
 		default:
@@ -135,14 +140,20 @@ func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 		defer close(done)
 		s.runGitHubSession(ctx, frame.Session, ready)
 	}()
-	if err := <-ready; err != nil {
+	if err := <-ready; errors.Is(err, runtime.ErrGitHubCipherUnreachable) {
+		return err
+	} else if err != nil {
 		return errors.Join(err, g.stop())
 	}
+	g.ready = true
 	return nil
 }
 
 func (g *gitHubSession) markUnreachable() error {
-	return os.WriteFile(filepath.Join(g.dir, shimwire.GitHubCipherUnreachableFile), nil, 0o600)
+	if err := os.WriteFile(filepath.Join(g.dir, shimwire.GitHubCipherUnreachableFile), []byte(g.brokerURL), 0o600); err != nil {
+		return err
+	}
+	return runtime.ErrGitHubCipherUnreachable
 }
 
 func (g *gitHubSession) enrollmentEnv(env []string) []string {

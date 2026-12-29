@@ -127,6 +127,7 @@ const (
 	TimerReread         TimerKind = "reread"
 	TimerWindowEnd      TimerKind = "window_end"
 	TimerRestoredResult TimerKind = "restored_result"
+	TimerGitHubRole     TimerKind = "github_role"
 )
 
 type Timer struct {
@@ -469,6 +470,7 @@ const (
 	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
 	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
 	onRestoredResultTimer   eventKind = timerPrefix + eventKind(TimerRestoredResult)
+	onGitHubRoleTimer       eventKind = timerPrefix + eventKind(TimerGitHubRole)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -785,6 +787,9 @@ func fillTable(t *builder) {
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
+	t.row(onGitHubRoleTimer, "retry the current delivery's Cipher GitHub session after a transport outage", retryGitHubRole, nil, live...)
+	t.ignore(onGitHubRoleTimer, noProcess, processless...)
+
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
@@ -983,6 +988,9 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
 		}
+		if err := m.restoreGitHubRole(ctx, false); err != nil {
+			return err
+		}
 		m.tellAnsweredFailures(ctx)
 		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
 			return m.askRestoredTurn(ctx, ev)
@@ -1017,6 +1025,9 @@ func reconnectedBeforeReady(m *Machine, ctx context.Context, ev Event) error {
 func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	if err := m.ensureEnrolled(ctx); err != nil {
+		return err
+	}
+	if err := m.restoreGitHubRole(ctx, true); err != nil {
 		return err
 	}
 	if !m.unnumberedShim || !m.restoredTurn {
@@ -1067,7 +1078,20 @@ func reconnected(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
+	if err := m.restoreGitHubRole(ctx, true); err != nil {
+		return err
+	}
 	return m.sendPending(ctx)
+}
+
+func retryGitHubRole(m *Machine, ctx context.Context, _ Event) error {
+	if err := m.ensureEnrolled(ctx); err != nil {
+		if step := m.githubRoleRetry; step != "" {
+			m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
+		}
+		return err
+	}
+	return m.restoreGitHubRole(ctx, false)
 }
 
 func closed(m *Machine, ctx context.Context, _ Event) error {

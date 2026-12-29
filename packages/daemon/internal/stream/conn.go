@@ -424,6 +424,9 @@ func (c *Conn) GitHubSessionStep(ctx context.Context, enrollmentID, stepID, sess
 	}
 	switch answer := answer.(type) {
 	case shimwire.GitHubSessionStepResult:
+		if answer.OK && answer.Unreachable {
+			return runtime.ErrGitHubCipherUnreachable
+		}
 		if answer.OK {
 			return nil
 		}

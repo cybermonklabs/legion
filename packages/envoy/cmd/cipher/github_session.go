@@ -34,13 +34,13 @@ import (
 )
 
 const (
-	githubSessionForm    = "github-session"
-	githubSessionSocket  = "github.sock"
-	githubSessionAPI     = "api.github.com"
-	githubSessionUploads = "uploads.github.com"
-	githubSessionAlias   = "GITHUB_SESSION"
-	githubSessionReason  = "Use GitHub through the session socket"
-	githubPilotReason    = "Read GitHub CI status and logs through the session socket"
+	githubSessionForm              = "github-session"
+	githubSessionSocket            = "github.sock"
+	githubSessionAPI               = "api.github.com"
+	githubSessionUploads           = "uploads.github.com"
+	githubSessionAlias             = "GITHUB_SESSION"
+	githubSessionReason            = "Use GitHub through the session socket"
+	githubPilotReason              = "Read GitHub CI status and logs through the session socket"
 	githubSessionUnavailableHeader = "X-Legion-Cipher-Unreachable"
 )
 

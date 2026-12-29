@@ -336,7 +336,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 			return grantRelease{}, m.endGrant(ctx, tx, grantID, kindNarrowed(g.name, lost))
 		}
 	}
-	if kind == "tmux" || sessionGrantNeedsCheck(set, read.granted) {
+	if read.enr.Kind == "tmux" || sessionGrantNeedsCheck(set, read.granted) {
 		if err := checkGitHubSessionGrant(ctx, tx, set, enrollmentID, read.requestID, read.granted); err != nil {
 			return grantRelease{}, err
 		}

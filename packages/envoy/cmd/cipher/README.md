@@ -896,6 +896,20 @@ current grant during a temporary failure to obtain a successor. It stops with an
 after a permanent grant refusal or at the current deadline if no later grant is available.
 It does not change profiles, try a direct GitHub connection, or swap tokens for other callers.
 
+## Daemon-authorized GitHub CLI sessions
+
+Legion's worker shim starts the same relay inside a signed Cipher session.
+The daemon records the active role and Cipher selects its GitHub profile.
+
+```sh
+agent-secrets github-session --runtime-dir "$dir" --profile GITHUB_SESSION --ready-fd 3
+```
+
+The private directory and readiness and liveness pipes follow the pilot's
+contract. The daemon authorizes the role for the current delivery and ends
+that authorization when the delivery retires. The live role profile determines
+which GitHub requests Cipher permits.
+
 ## Test
 
 ```sh

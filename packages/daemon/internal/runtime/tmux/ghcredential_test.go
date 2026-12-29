@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -372,6 +373,44 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 		if errors.As(err, new(*runtime.CredentialRefused)) != tc.refused || errors.As(err, new(*runtime.CredentialWaits)) != tc.waits {
 			t.Errorf("Spawn with the mint failing %v = %v, want refused %v and waits %v", tc.mint, err, tc.refused, tc.waits)
 		}
+	}
+}
+
+func TestSpawnCanStartTheGitHubWorkerBeforeCipherEnrollsItsKey(t *testing.T) {
+	t.Parallel()
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.GitHubSession = &GitHubSession{BrokerURL: "https://cipher.example", Binary: "/opt/tools/agent-secrets"}
+	})
+	spec := f.spec(t, claim.RoleTester)
+	loc, err := f.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := runtime.GHConfigDir(f.stateDir, spec.Claim)
+	if got := readHostsToken(t, filepath.Join(root, "acme")); got != staticOwnerToken(claim.RoleTester, "acme") {
+		t.Error("the spawned worker lost its authorized owner credential")
+	}
+	var file string
+	for _, env := range f.pairs(t) {
+		if path, ok := strings.CutPrefix(env, "LEGION_GH_CIPHER_LAUNCH_FILE="); ok {
+			file = path
+		}
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read the worker's launch envelope: %v", err)
+	}
+	var envelope struct {
+		Enrollment string `json:"enrollment_id"`
+		Key        []byte `json:"key"`
+		BrokerURL  string `json:"broker_url"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("read the launch envelope shape: %v", err)
+	}
+	if envelope.Enrollment != "" || envelope.BrokerURL != "https://cipher.example" || len(envelope.Key) == 0 ||
+		loc.GitHubEnrollmentThumbprint == "" || loc.GitHubEnrollmentID != "" {
+		t.Fatal("the pane started without both a worker key and a pending daemon enrollment")
 	}
 }
 

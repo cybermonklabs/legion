@@ -127,6 +127,11 @@ func (s *shim) enroll(f shimwire.AgentSecretsEnrollment) {
 		return
 	}
 	a := s.cfg.AgentSecrets
+	env := s.cfg.Env
+	if s.github.tmux {
+		a = &AgentSecrets{KeyDir: s.github.keyDir, Binary: s.github.binary}
+		env = s.github.enrollmentEnv(env)
+	}
 	if a == nil {
 		answer(errors.New("this shim was started without --agent-secrets-key-dir; it enrolls nothing"))
 		return
@@ -136,7 +141,7 @@ func (s *shim) enroll(f shimwire.AgentSecretsEnrollment) {
 		return
 	}
 	s.log.Printf("[worker-shim] agent-secrets: enrolled as %s", f.EnrollmentID)
-	s.startRenewer(f.EnrollmentID)
+	s.startRenewerWith(f.EnrollmentID, a, env)
 	answer(nil)
 }
 
@@ -161,10 +166,6 @@ func writeEnrollment(dir, id string) error {
 		return err
 	}
 	return nil
-}
-
-func (s *shim) startRenewer(enrollmentID string) {
-	s.startRenewerWith(enrollmentID, s.cfg.AgentSecrets, s.cfg.Env)
 }
 
 func (s *shim) startRenewerWith(enrollmentID string, a *AgentSecrets, env []string) {

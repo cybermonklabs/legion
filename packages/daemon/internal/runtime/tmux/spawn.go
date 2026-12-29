@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -584,7 +585,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		DispatchBroker:       broker,
 		stagedWorkerSettings: stagedWorkerSettings,
 	}, files)
-	enrollment, launchFile, err := r.enrollGitHubLaunch(ctx, spec)
+	githubThumbprint, launchFile, err := r.prepareGitHubLaunch(spec)
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
@@ -592,10 +593,12 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if launchFile != "" {
 		backendPairs = append(backendPairs, "-e", shimwire.GitHubCipherLaunchFile+"="+launchFile)
 	}
-	loc, err := r.openPane(ctx, spec, ghDefault, enrollment, paneCommand(append(pairs, backendPairs...), command))
+	loc, err := r.openPane(ctx, spec, ghDefault, githubThumbprint, paneCommand(append(pairs, backendPairs...), command))
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)
-		r.endGitHubLaunch(enrollment)
+		if launchFile != "" {
+			_ = os.Remove(launchFile)
+		}
 		return runtime.Locator{}, err
 	}
 	if identity != nil {
@@ -604,38 +607,33 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	return loc, nil
 }
 
-// GitHubSession enrolls a separate launch key through the daemon's own proof.
+// GitHubSession configures the worker's separate launch key and Cipher helper.
 type GitHubSession struct {
-	Enroll            func(context.Context, string, int64) (string, []byte, error)
 	Revoke            func(context.Context, string) error
 	BrokerURL, Binary string
 }
 
-func (r *Runtime) enrollGitHubLaunch(ctx context.Context, spec runtime.SpawnSpec) (string, string, error) {
+func (r *Runtime) prepareGitHubLaunch(spec runtime.SpawnSpec) (string, string, error) {
 	session := r.githubSession
 	if session == nil {
 		return "", "", nil
 	}
-	id, key, err := session.Enroll(ctx, string(spec.Claim), int64(spec.Generation))
+	key, thumbprint, err := cipher.NewPaneKey()
 	if err != nil {
-		return "", "", fmt.Errorf("enroll %s for GitHub in Cipher: %w", spec.Claim, err)
-	}
-	if _, err := uuid.Parse(id); err != nil {
-		return "", "", errors.New("Cipher returned an invalid GitHub enrollment id")
+		return "", "", fmt.Errorf("prepare the Cipher GitHub key for %s: %w", spec.Claim, err)
 	}
 	data, err := json.Marshal(shimwire.TmuxGitHubLaunch{
-		EnrollmentID: id, Key: key, BrokerURL: session.BrokerURL, Binary: session.Binary,
+		Key: key, BrokerURL: session.BrokerURL, Binary: session.Binary,
 	})
 	if err != nil {
-		r.endGitHubLaunch(id)
 		return "", "", err
 	}
-	path, err := runtime.WriteSecretFile(r.stateDir, "gh-enrollment-"+id, "Cipher GitHub enrollment", string(data), r.pane.Modes())
+	name := runtime.ClaimFile(spec.Claim, runtime.GitHubLaunchFile)
+	path, err := runtime.WriteSecretFile(r.stateDir, name, "Cipher GitHub enrollment", string(data), r.pane.Modes())
 	if err != nil {
-		r.endGitHubLaunch(id)
 		return "", "", err
 	}
-	return id, path, nil
+	return thumbprint, path, nil
 }
 
 func (r *Runtime) endGitHubLaunch(id string) {
@@ -700,7 +698,7 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	return bundle.Default, nil
 }
 
-func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault, enrollment string, pane []string) (runtime.Locator, error) {
+func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault, githubThumbprint string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)
 	if err != nil {
@@ -732,11 +730,11 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 			spec.Claim, report.pane, report.pid)
 	}
 	loc := runtime.Locator{
-		Runtime:     runtime.RuntimeTmux,
-		Claim:       spec.Claim,
-		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
-		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
-		GitHubEnrollmentID: enrollment,
+		Runtime:                    runtime.RuntimeTmux,
+		Claim:                      spec.Claim,
+		Incarnation:                incarnation{pid: report.pid, ticks: ticks}.String(),
+		Tmux:                       &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
+		GitHubEnrollmentThumbprint: githubThumbprint,
 	}
 	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
 	return loc, nil

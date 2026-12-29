@@ -52,12 +52,12 @@ const (
 )
 
 type Client struct {
-	URL       string
-	HTTP      *http.Client
-	TokenFile string
-	Service   string
-	Log       *slog.Logger
-	Machine   MachineIdentity
+	URL             string
+	HTTP            *http.Client
+	TokenFile       string
+	Service         string
+	Log             *slog.Logger
+	Machine         MachineIdentity
 	MachineLauncher func(context.Context) (string, *ecdsa.PrivateKey, error)
 
 	state             atomic.Pointer[loginState]
@@ -123,6 +123,8 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+
+	beforeProof bool
 }
 
 func (e *APIError) Error() string {
@@ -421,32 +423,49 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 	return Enrollment{ID: answer.EnrollmentID, LeaseExpires: answer.LeaseExpiresAt}, nil
 }
 
-// EnrollTmux creates a key for one launch. Only the public thumbprint goes to
-// the broker, and the returned private key is for this enrollment alone.
-func (c *Client) EnrollTmux(ctx context.Context, claim string, generation int64) (string, []byte, error) {
-	key, jkt, err := NewPaneKey()
-	if err != nil {
-		return "", nil, err
-	}
+// EnrollTmux binds a launch's public key to the daemon's signed enrollment.
+func (c *Client) EnrollTmux(ctx context.Context, claim string, generation int64, thumbprint string) (string, error) {
 	body := struct {
 		Kind       string `json:"kind"`
 		RuntimeID  string `json:"runtime_id"`
 		Claim      string `json:"claim"`
 		Thumbprint string `json:"thumbprint"`
 		Generation int64  `json:"generation"`
-	}{"tmux", claim, claim, jkt, generation}
+	}{"tmux", claim, claim, thumbprint, generation}
 	status, raw, cut, err := c.doProof(ctx, http.MethodPost, enrollmentsPath, body, answerBytes)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if status != http.StatusCreated && status != http.StatusOK {
-		return "", nil, refusal(status, raw, cut)
+		return "", refusal(status, raw, cut)
 	}
 	var answer enrollmentAnswer
 	if cut || json.Unmarshal(raw, &answer) != nil || answer.EnrollmentID == "" {
-		return "", nil, errors.New("the broker did not return the tmux enrollment id")
+		return "", errors.New("the broker did not return the tmux enrollment id")
 	}
-	return answer.EnrollmentID, key, nil
+	return answer.EnrollmentID, nil
+}
+
+// GitHubUnreachable reports a dial failure to Cipher, using its public health
+// route only when no launcher proof was available to send the original request.
+func (c *Client) GitHubUnreachable(ctx context.Context, cause error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var api *APIError
+	if errors.As(cause, &api) && api.beforeProof {
+		probing, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _, _, _, cause = c.do(probing, http.MethodGet, "/healthz", nil, answerBytes, nil)
+	}
+	var transport *url.Error
+	var op *net.OpError
+	if !errors.As(cause, &transport) || !errors.As(transport.Err, &op) || op.Op != "dial" || !strings.HasPrefix(op.Net, "tcp") {
+		return false
+	}
+	destination, err := url.Parse(transport.URL)
+	broker, brokerErr := url.Parse(c.URL)
+	return err == nil && brokerErr == nil && destination.Scheme == broker.Scheme && destination.Host == broker.Host
 }
 
 // GitHubRoleStep recovers the broker's previous step, including an ended step.
@@ -718,7 +737,9 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 		cred = &credential{id: id, key: key}
 	} else if !cred.live(c.clockOrReal().Now()) {
 		c.wake()
-		return 0, nil, false, c.noCredentialError()
+		unavailable := c.noCredentialError()
+		unavailable.beforeProof = true
+		return 0, nil, false, unavailable
 	}
 	proof, err := signLauncherProof(cred.key, cred.id, method, c.URL+path, time.Now())
 	if err != nil {
@@ -824,7 +845,7 @@ func (e *brokerUnavailableError) Error() string { return e.err.Error() }
 
 func (e *brokerUnavailableError) Unwrap() error { return e.err }
 
-func (c *Client) noCredentialError() error {
+func (c *Client) noCredentialError() *APIError {
 	state := c.LoginStatus()
 	message := "no token login yet"
 	switch state.State {

@@ -35,6 +35,7 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
     ],
 )

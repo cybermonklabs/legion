@@ -56,8 +56,8 @@ type createEnrollmentBody struct {
 	// matching ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM). A request the pod makes belongs to
 	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
 	// pod of it left (enroll.Service.ownerKey).
-	Claim string `json:"claim"`
-	Generation int64 `json:"generation"`
+	Claim      string `json:"claim"`
+	Generation int64  `json:"generation"`
 }
 
 // enrollmentResponse is POST /v1/enrollments's answer: 201 for a new enrollment, 200 when the same

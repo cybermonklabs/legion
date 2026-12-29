@@ -446,19 +446,32 @@ func (b brokerEnroller) Enroll(ctx context.Context, e supervise.PodEnrollment) (
 		PodUID: e.PodUID, Slot: e.Slot, Thumbprint: e.Thumbprint, PodToken: e.PodToken, Session: e.Session, Claim: e.Claim,
 	})
 	if err != nil {
-		return "", err
+		return "", b.githubTransportError(ctx, err)
 	}
 	return enrolled.ID, nil
+}
+
+func (b brokerEnroller) EnrollTmux(ctx context.Context, token string, generation int64, thumbprint string) (string, error) {
+	id, err := b.client.EnrollTmux(ctx, token, generation, thumbprint)
+	return id, b.githubTransportError(ctx, err)
+}
+
+func (b brokerEnroller) githubTransportError(ctx context.Context, err error) error {
+	if err != nil && b.client.GitHubUnreachable(ctx, err) {
+		return fmt.Errorf("%w: %w", runtime.ErrGitHubCipherUnreachable, err)
+	}
+	return err
 }
 
 func (b brokerEnroller) Revoke(ctx context.Context, id string) error { return b.client.Revoke(ctx, id) }
 
 func (b brokerEnroller) GitHubRoleStep(ctx context.Context, id string) (string, bool, error) {
-	return b.client.GitHubRoleStep(ctx, id)
+	step, active, err := b.client.GitHubRoleStep(ctx, id)
+	return step, active, b.githubTransportError(ctx, err)
 }
 
 func (b brokerEnroller) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, active bool) error {
-	return b.client.SetGitHubRoleStep(ctx, id, step, previous, role, active)
+	return b.githubTransportError(ctx, b.client.SetGitHubRoleStep(ctx, id, step, previous, role, active))
 }
 
 func (b brokerEnroller) retireGitHubRoles(ctx context.Context, st *store.Store, project string, log *slog.Logger) {

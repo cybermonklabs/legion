@@ -80,9 +80,9 @@ type Profile struct {
 	// nil for the source's.
 	Requesters []string `json:"requesters,omitempty"`
 	// MaxGrant is the longest grant of it, or 0 for the source's.
-	MaxGrant time.Duration `json:"maxGrant,omitempty"`
-	GitHub   *GitHubBlock  `json:"github,omitempty"`
-	Google   *GoogleBlock  `json:"google,omitempty"`
+	MaxGrant         time.Duration     `json:"maxGrant,omitempty"`
+	GitHub           *GitHubBlock      `json:"github,omitempty"`
+	Google           *GoogleBlock      `json:"google,omitempty"`
 	SessionPrincipal *SessionPrincipal `json:"sessionPrincipal,omitempty"`
 	// LoginAlias makes the profile a second name of its source, a person's own slack-login or
 	// google-login secret served by its own name and behind no kind (Profiles.ProxyFaults). The
@@ -191,17 +191,17 @@ type proxyEntry struct {
 // duration in the file and a time.Duration once read, and for proxy, whose two forms Profile reads
 // into Proxy and ProxyKind. The other fields' tags are Profile's.
 type profileEntry struct {
-	Name       string             `json:"name"`
-	Source     string             `json:"source"`
-	Tier       string             `json:"tier"`
-	Requesters []string           `json:"requesters"`
-	MaxGrant   string             `json:"maxGrant"`
-	GitHub     *GitHubBlock       `json:"github"`
-	Google     *GoogleBlock       `json:"google"`
-	SessionPrincipal *SessionPrincipal `json:"sessionPrincipal"`
-	Proxy      *proxyField        `json:"proxy"`
-	Allow      []proxyrules.Allow `json:"allow"`
-	LoginAlias bool               `json:"loginAlias"`
+	Name             string             `json:"name"`
+	Source           string             `json:"source"`
+	Tier             string             `json:"tier"`
+	Requesters       []string           `json:"requesters"`
+	MaxGrant         string             `json:"maxGrant"`
+	GitHub           *GitHubBlock       `json:"github"`
+	Google           *GoogleBlock       `json:"google"`
+	SessionPrincipal *SessionPrincipal  `json:"sessionPrincipal"`
+	Proxy            *proxyField        `json:"proxy"`
+	Allow            []proxyrules.Allow `json:"allow"`
+	LoginAlias       bool               `json:"loginAlias"`
 	// ReplacesSource is replacesSource, which ParseProfiles takes on a login alias alone.
 	ReplacesSource bool `json:"replacesSource"`
 	// written is the name of each member the file writes for the profile, as written, whatever

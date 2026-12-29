@@ -6,6 +6,7 @@ go_library(
         "agentsecrets.go",
         "commands.go",
         "config.go",
+        "github_session.go",
         "outbox.go",
         "session_evidence.go",
         "shim.go",
