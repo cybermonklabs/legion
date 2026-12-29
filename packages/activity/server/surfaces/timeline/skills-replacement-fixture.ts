@@ -6,6 +6,7 @@ import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
+import { storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { migrations, routes } from "./index";
 
@@ -606,7 +607,7 @@ export async function routeFixture(initialRead: ReadSql, coverage = sources.cove
           params.length,
           "Duplicate SQL binding"
         );
-        return new Response(await read(sql.replaceAll("\r\n", "\n"), params));
+        return storeAnswer(await read(sql.replaceAll("\r\n", "\n"), params));
       } catch (error) {
         failure ??= error;
         return new Response(null, { status: 422 });
