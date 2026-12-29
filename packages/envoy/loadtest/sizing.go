@@ -306,7 +306,7 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 	}
 	role.ConnectionsMax = connectionsMax
 
-	window := sampleWindow(ws, procs, judgeScrapeInterval)
+	window := sampleWindow(ws, we, procs, judgeScrapeInterval)
 	if window.Unmeasured {
 		role.Gaps = append(role.Gaps, "the acquire waits are unmeasured: "+window.Reason)
 	}

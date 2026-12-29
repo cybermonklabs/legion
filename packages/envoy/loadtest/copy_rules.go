@@ -1749,6 +1749,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"events": {
 		Table:         copyRuleReplicate,
+		OwnTimes:      true,
 		ProjectKeyCol: "project_key",
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"issue_key", "project_key", "owed_keys"},

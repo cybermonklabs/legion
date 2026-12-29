@@ -527,7 +527,7 @@ interval() {
     elif $state == "not_needed" then .intervals[$n].status=$state
     else .intervals[$n].ended_at=$time | .intervals[$n].status=$state end' \
     "$private/outcome/intervals.json" >"$private/outcome/intervals.tmp" &&
-    mv "$private/outcome/intervals.tmp" "$private/outcome/intervals.json" && sync -f "$private/outcome/intervals.json"
+    mv "$private/outcome/intervals.tmp" "$private/outcome/intervals.json" && sync "$private/outcome/intervals.json" "$private/outcome"
 }
 finish() {
   local result=$1
@@ -538,7 +538,7 @@ finish() {
     if [ -f "$private/$file" ]; then printf 'present %s\n' "$file"; else printf 'absent %s\n' "$file"; fi
   done >"$private/outcome/artifacts" || exit 5
   interval terminal_persistence completed || exit 5
-  sync
+  find "$private" -xdev \( -type f -o -type d \) -exec sync {} + || exit 5
   if [ -f "$private/outcome/stdout" ]; then
     LC_ALL=C awk -F '|' -f "$control/observe.public" "$private/outcome/stdout"
   fi

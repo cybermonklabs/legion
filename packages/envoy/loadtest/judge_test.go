@@ -58,7 +58,7 @@ func TestTwoUnequalProcessesSumPerBucket(t *testing.T) {
 		{Address: "10.0.0.1:8080", Scrapes: []processScrape{{At: winStart, Series: aFirst}, {At: winStart.Add(judgeScrapeInterval), Series: aLast}}},
 		{Address: "10.0.0.2:8080", Scrapes: []processScrape{{At: winStart, Series: bFirst}, {At: winStart.Add(judgeScrapeInterval), Series: bLast}}},
 	}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winEnd, procs, judgeScrapeInterval)
 	if got.Unmeasured {
 		t.Fatalf("two whole processes are measured: %s", got.Reason)
 	}
@@ -114,7 +114,7 @@ func TestALostScrapeIsUnmeasuredNotZero(t *testing.T) {
 			{At: winStart.Add(3 * judgeScrapeInterval), Series: last},
 		},
 	}}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winEnd, procs, judgeScrapeInterval)
 	if !got.Unmeasured {
 		t.Fatal("a lost scrape must mark the window unmeasured")
 	}
@@ -140,7 +140,7 @@ func TestAFullyObservedRolloutGivesAVerdict(t *testing.T) {
 		{Address: "10.0.0.2:8080", StartTime: winStart.Add(2 * judgeScrapeInterval),
 			Scrapes: []processScrape{{At: winStart.Add(3 * judgeScrapeInterval), Series: inLast}}},
 	}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winEnd, procs, judgeScrapeInterval)
 	if got.Unmeasured {
 		t.Fatalf("a fully observed rollout is measured: %s", got.Reason)
 	}
@@ -164,7 +164,7 @@ func TestARolloutWithAMissingIntervalIsUnmeasured(t *testing.T) {
 		Address: "10.0.0.1:8080", Ended: true,
 		Scrapes: []processScrape{{At: winStart, Series: outFirst}},
 	}}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winEnd, procs, judgeScrapeInterval)
 	if !got.Unmeasured {
 		t.Fatal("an outgoing process with no final line must be unmeasured")
 	}
@@ -180,7 +180,7 @@ func TestAPreexistingProcessWithNoScrapeIsUnmeasured(t *testing.T) {
 		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
 		Scrapes: []processScrape{{At: winStart}},
 	}}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winEnd, procs, judgeScrapeInterval)
 	if !got.Unmeasured {
 		t.Fatal("a pre-existing process with no good scrape must be unmeasured")
 	}
@@ -202,11 +202,11 @@ func TestFramesWithLostStampsAtTheWindowsEndFailTheLine(t *testing.T) {
 	atEnd := map[string]float64{}
 	histObs(atEnd, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
 
-	drained := sampleWindow(winStart, []dispatchProcess{{
+	drained := sampleWindow(winStart, winEnd, []dispatchProcess{{
 		Address: "10.0.0.1:8080", Unstamped: 60,
 		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: afterDrain}},
 	}}, judgeScrapeInterval)
-	noDrain := sampleWindow(winStart, []dispatchProcess{{
+	noDrain := sampleWindow(winStart, winEnd, []dispatchProcess{{
 		Address: "10.0.0.1:8080",
 		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: atEnd}},
 	}}, judgeScrapeInterval)
@@ -1606,7 +1606,7 @@ func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 	githubRequests(last, "results", 5)
 	final := map[string]float64{}
 	httpObs(final, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 160)...)
-	got := sampleWindow(winStart, []dispatchProcess{{
+	got := sampleWindow(winStart, winEnd, []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: final, Complete: true},
 		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}},
 	}}, judgeScrapeInterval)
@@ -1618,7 +1618,7 @@ func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 		t.Errorf("the request count is %g, want 60, from the final log", h.Count)
 	}
 	githubRequests(final, "results", 9)
-	replaced := sampleWindow(winStart, []dispatchProcess{{
+	replaced := sampleWindow(winStart, winEnd, []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: final, Complete: true},
 		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}},
 	}}, judgeScrapeInterval)

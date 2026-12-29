@@ -361,7 +361,7 @@ shape_run() {
   shape_warmup_plan
   REPLAY_STEP_FILES=("$RUN_DIR/instance.json") REPLAY_NEIGHBOUR_PROFILE=${OPT[neighbour-profile]:-}
   [ -n "$REPLAY_BASE_BUILD" ] || REPLAY_GRAPHS_WARM=deadline AFTER_HOUR_STEP=shape
-  CONNECTION_MEMORY_STEP=shape
+  CONNECTION_MEMORY_STEP=shape ROUND_TRIP_STEP=shape
   [ -z "$SWAP_BYTES" ] || printf '%s\n' "$SWAP_BYTES" >"$RUN_DIR/$HUB_STORE_RESERVE" || die "shape: writing $RUN_DIR/$HUB_STORE_RESERVE failed"
   REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
   if [ -n "$SHAPE_CACHE_ON" ]; then
@@ -378,6 +378,7 @@ shape_run() {
   OPT[warmup]=$warmup REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE=""
   shape_unschedule
   shape_run_json "$prepared" "$reuse" "$REPLAY_STARTED_AT"
+  shape_readings_ship
   [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause_start
   after_hour_step
   [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause_end
@@ -640,13 +641,15 @@ after_hour_pods() {
 }
 
 after_hour_follow() {
-  local pods=$1 dir=$2 step=$3 prefix=${4:-after} pod started
+  local pods=$1 dir=$2 step=$3 prefix=${4:-after} pod started keep=(cat)
+  # Without -W interactive, mawk reads no line of a pipe before its buffer is full.
+  [ "$prefix" != swap ] || keep=(awk -W interactive "$SWAP_LOG_LINES")
   local -
   set -m
   while read -r pod started; do
     [[ $AFTER_HOUR_SEEN != *" $prefix-$pod "* ]] || continue
     AFTER_HOUR_SEEN+="$prefix-$pod "
-    (set +m; replay_log_lines "$pod" "$started" "$RUN_DIR/tmp/follow-$prefix-$pod" | tee -a "$dir/$prefix-$pod.log" |
+    (set +m; replay_log_lines "$pod" "$started" "$RUN_DIR/tmp/follow-$prefix-$pod" | "${keep[@]}" | tee -a "$dir/$prefix-$pod.log" |
       kubectl -n "$NS" exec -i "$RUNNER_POD" -c runner -- sh -c "cat >>$step/$prefix-$pod.log") </dev/null >/dev/null 2>&1 &
     AFTER_HOUR_STREAM_PIDS+=("$!")
     note "shape: following the started pod $pod's log into $prefix-$pod.log here and in the runner, apart from the steps' final-metrics logs"
@@ -1066,31 +1069,47 @@ swap_run() {
   swap_post
 }
 
-# shape_idle_reading TOOL FILE SAYS: what loadgen TOOL measures on the run's instance once nothing else runs on it,
-# as FILE in the shape's step; SAYS is the jq text that the log gives of it.
-shape_idle_reading() {
-  local tool=$1 file=$2 says=$3 out script said rc=0
+# shape_reading FILE SAYS LOGIN TOOL [ARG...]: what loadgen TOOL measures on the run's instance from the runner while that
+# sends no load, as FILE in the shape's step. SAYS is the jq text that the log gives of it. LOGIN holds the sh lines that
+# point the runner's login elsewhere than at the instance's own address, or nothing.
+shape_reading() {
+  local file=$1 says=$2 login=$3 tool=$4 out script said rc=0
+  shift 4
   out=/work/steps/shape/$file
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  script=$(printf '# %s\nDSN_DBNAME=postgres\n%s\n/work/loadgen %s -dsn-file "$f" >%s.tmp && mv -- %s.tmp %s && cat -- %s\n' \
-    "$tool" "$COPY_DSN_ENV_PREFIX" "$tool" "$out" "$out" "$out" "$out")
+  script=$(printf '# %s\nDSN_DBNAME=postgres\n%s%s\n/work/loadgen %s -dsn-file "$f"%s >%s.tmp && mv -- %s.tmp %s && cat -- %s\n' \
+    "$tool" "$login" "$COPY_DSN_ENV_PREFIX" "$tool" "${*:+ $*}" "$out" "$out" "$out" "$out")
   said=$(runner_exec -t "$SHAPE_NETWORK_SECONDS" sh -c "$script" sh 2>&1) || rc=$?
   if ((rc != 0)); then
-    note "shape: loadgen $tool on the idle instance ended with $rc, so the run ships no $file: $said"
-    return 1
+    note "shape: loadgen $tool ended with $rc, so the run ships no $file: $said"
+    return 0
   fi
   note "shape: $(jq -r "$says" <<<"$said" 2>/dev/null || printf '%s' "$said") ($file)"
-  SHAPE_IDLE_FILES+=("$file")
+  SHAPE_READ_FILES+=("$file")
+}
+
+shape_readings_ship() {
+  ((${#SHAPE_READ_FILES[@]} == 0)) || step_job_files shape "${SHAPE_READ_FILES[@]}"
+  SHAPE_READ_FILES=()
+}
+
+# Each statement of a server waits for one round trip, so this goes the way that the servers' connections go.
+shape_round_trip() {
+  local file=$1 when=$2 route=direct login=""
+  [ "$SQL_PROXY" = null ] || route=proxy login=${SQL_PROXY_DSN[*]}$'\n'
+  # shellcheck disable=SC2016 # jq's interpolation
+  shape_reading "$file" '"\(.times) calls of SELECT 1 on one open connection (\(.route)) '"$when"' took \(.median_ms * 1000 | round / 1000) ms at the median and \(.p95_ms * 1000 | round / 1000) ms at p95"' \
+    "$login" server-round-trip -route "$route"
 }
 
 # Google publishes no most bytes that an instance sends, so the run measures it.
 shape_idle_readings() {
-  SHAPE_IDLE_FILES=()
   # shellcheck disable=SC2016 # jq's interpolation
-  shape_idle_reading server-speed server-speed.json '"one fixed computation on one connection took \(.seconds | map(. * 1000 | round / 1000 | tostring) | join(", ")) s on the idle instance"' || true
+  shape_reading server-speed.json '"one fixed computation on one connection took \(.seconds | map(. * 1000 | round / 1000 | tostring) | join(", ")) s on the idle instance"' "" server-speed
+  shape_round_trip "$ROUND_TRIP_AFTER_FILE" "on the idle instance"
   # shellcheck disable=SC2016 # jq's interpolation
-  shape_idle_reading server-network network-limit.json '"the instance sent this pod at most \(.bytes_per_s * 8 / 1e9 * 10 | round / 10) Gbit/s on \(.conns) connections"' || true
-  ((${#SHAPE_IDLE_FILES[@]} == 0)) || step_job_files shape "${SHAPE_IDLE_FILES[@]}"
+  shape_reading network-limit.json '"the instance sent this pod at most \(.bytes_per_s * 8 / 1e9 * 10 | round / 10) Gbit/s on \(.conns) connections"' "" server-network
+  shape_readings_ship
 }
 
 shape_warmup_plan() {
