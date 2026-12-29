@@ -38,10 +38,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"may read, by their exact keys, and every number below is of those issues alone. " + member("Experiment") +
 			" is the label's experiment ID, the text after " + experimentLabelPrefix + ", unchanged. The ID follows LINUX-3995's rule " +
 			experimentIDRule + ", and a label that is not " + experimentLabelPrefix + "<id> with such an ID is refused with 400 " +
-			"INVALID_QUERY naming the rule. from and to bound the window, " +
-			"each an exact RFC3339 time, from included and to excluded; both are required and the window is at most " +
-			experimentWindowDaysText + " (400 INVALID_QUERY for a missing bound, for from not before to, and for a longer " +
-			"window). Every number below keeps a fact by its exact time inside the window: the store's experiment views take " +
+			"INVALID_QUERY naming the rule. from and to are required RFC3339 times exact to a nanosecond. Lowercase t and z are accepted. " +
+			"A leap second returns 400 INVALID_QUERY with the reason leap seconds are not supported. The window includes from and excludes to. " +
+			"from must precede to and the window must be at most " + experimentWindowDaysText + ", or the route returns 400 INVALID_QUERY. " +
+			"The store's experiment views take " +
 			"the window's bounds and cut its edge hours themselves, and Dispatch keeps each merge, commit and graded run by its " +
 			"own time. The store's scoped merge facts and grade reads take whole hours, at most " + experimentPieceHoursText +
 			" a request, so Dispatch asks each for the whole hours that cover what it reads, from the start of the hour that " +
@@ -63,8 +63,8 @@ var _ = declareRow(func(s *server) routeRow {
 			member("Delivered", "Reason") + ", never zero, and a covered window with no merge is 0. Until the store deploys " +
 			"that read and grants it to Dispatch's reader, the merges are unknown beside the store's refusal. A pull request " +
 			"counts once, at its merge time, however many segments link it. If covered facts name the same pull request " +
-			"for more than one commit in a repository, the merge and proof counts are null and the reason names that " +
-			"pull request. " + member("Delivered", "Repositories") +
+			"for more than one revision in a repository and at least one revision falls in the requested window, " +
+			"the merge and proof counts are null and the reason names that pull request. " + member("Delivered", "Repositories") +
 			" names the segments' repositories, for display only. Each merge has one " +
 			merge("Kind") + " by the verification framework's delivered-proof rule, version 5, on the proof declarations " +
 			"of its changed Lean and Rocq files: " + experimentMergeProof + " when it lowers the placeholder count of a " +
@@ -155,7 +155,7 @@ var _ = declareRow(func(s *server) routeRow {
 			countInWords(experimentTopSessions, "session") + " with the most " + member("Total", "Parts", "Work") + ", the most " +
 			"first, a session whose work is unknown last, and the lower session id then host first between equals, each " +
 			"in the shape of a row of " + member("Sessions") + ". Each role and session row's " + role("Hours") +
-			" counts published rows. It is null beside " + role("HoursUnknown") +
+			" counts published rows that intersect the exact requested window. It is null beside " + role("HoursUnknown") +
 			" if a tied session in that row has no published hour. A session with no hour in the window, with a model " +
 			"call the store has no price " +
 			"for, or with tool calls and no model call in the window or the hour before it has no known cost, and makes its " +

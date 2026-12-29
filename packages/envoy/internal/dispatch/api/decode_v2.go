@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -364,6 +365,8 @@ type QuerySchema struct {
 
 // TimeType is the type a query value is read into as an RFC3339 time.
 func TimeType() reflect.Type { return reflect.TypeFor[time.Time]() }
+
+var queryRFC3339Shape = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 func querySortType() reflect.Type { return reflect.TypeFor[QuerySort]() }
 
@@ -761,11 +764,16 @@ func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 		}
 		into.Set(reflect.ValueOf(QuerySort{Field: name, Descending: descending}))
 	case into.Type() == TimeType():
+		raw = strings.ToUpper(raw)
+		hasRFC3339Shape := queryRFC3339Shape.MatchString(raw)
+		if hasRFC3339Shape && raw[17:19] == "60" {
+			return queryRefusalf(apicode.InvalidQuery, "leap seconds are not supported")
+		}
 		_, fraction, _ := strings.Cut(raw, ".")
 		if zone := strings.IndexAny(fraction, "Z+-"); zone >= 0 {
 			fraction = fraction[:zone]
 		}
-		if legionObservationBoundRFC3339.MatchString(raw) && len(strings.TrimRight(fraction, "0")) <= 9 {
+		if hasRFC3339Shape && len(strings.TrimRight(fraction, "0")) <= 9 {
 			if at, err := time.Parse(time.RFC3339, raw); err == nil {
 				into.Set(reflect.ValueOf(at.UTC()))
 				return nil

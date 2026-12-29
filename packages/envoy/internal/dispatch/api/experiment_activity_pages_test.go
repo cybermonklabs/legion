@@ -54,6 +54,7 @@ type experimentSent struct {
 }
 
 type experimentHold struct {
+	kind     string
 	want     int
 	match    func(string) bool
 	pages    map[string]bool
@@ -71,11 +72,11 @@ func newExperimentStoreProxy(t *testing.T, target string) *experimentStoreProxy 
 }
 
 func (p *experimentStoreProxy) holdHours(want int, change func(context.Context) error) *experimentHold {
-	return p.holdHoursWhere(want, nil, change)
+	return p.holdPages("hours", want, nil, change)
 }
 
-func (p *experimentStoreProxy) holdHoursWhere(want int, match func(string) bool, change func(context.Context) error) *experimentHold {
-	hold := &experimentHold{want: want, match: match, pages: map[string]bool{}, change: change, released: make(chan struct{})}
+func (p *experimentStoreProxy) holdPages(kind string, want int, match func(string) bool, change func(context.Context) error) *experimentHold {
+	hold := &experimentHold{kind: kind, want: want, match: match, pages: map[string]bool{}, change: change, released: make(chan struct{})}
 	p.mu.Lock()
 	if match == nil {
 		p.holds = nil
@@ -164,14 +165,15 @@ func (p *experimentStoreProxy) serve(w http.ResponseWriter, r *http.Request) {
 		p.inFlight--
 		p.mu.Unlock()
 	}()
-	if strings.Contains(statement, experimenttest.HoursView+"(") {
+	kind := experimentStatementKind(experimentSent{statement: statement, params: params})
+	if kind == "hours" || kind == "ties" {
 		page, named := params["param_first_id"]
 		if !named {
-			http.Error(w, "an hours statement naming no first_id parameter", http.StatusBadGateway)
+			http.Error(w, "a session page statement naming no first_id parameter", http.StatusBadGateway)
 			return
 		}
-		p.awaitHold(r.Context(), page[0])
-		if linger > 0 {
+		p.awaitHold(r.Context(), kind, page[0])
+		if kind == "hours" && linger > 0 {
 			select {
 			case <-time.After(linger):
 			case <-r.Context().Done():
@@ -234,10 +236,10 @@ func (p *experimentStoreProxy) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, answer.Body)
 }
 
-func (p *experimentStoreProxy) awaitHold(ctx context.Context, page string) {
+func (p *experimentStoreProxy) awaitHold(ctx context.Context, kind, page string) {
 	p.mu.Lock()
 	index := slices.IndexFunc(p.holds, func(hold *experimentHold) bool {
-		return (hold.match == nil || hold.match(page)) && (len(hold.pages) < hold.want || hold.pages[page])
+		return hold.kind == kind && (hold.match == nil || hold.match(page)) && (len(hold.pages) < hold.want || hold.pages[page])
 	})
 	if index < 0 {
 		p.mu.Unlock()
@@ -264,7 +266,7 @@ func (hold *experimentHold) requireMade(t *testing.T, what string) {
 	select {
 	case <-hold.released:
 	default:
-		t.Fatalf("%s: UNKNOWN: %d of the %d held pages reached their hours read, so the change was never made between pages", what, len(hold.pages), hold.want)
+		t.Fatalf("%s: UNKNOWN: %d of the %d held pages reached their %s read, so the change was never made between pages", what, len(hold.pages), hold.want, hold.kind)
 	}
 	if hold.err != nil {
 		t.Fatalf("%s: the change between pages failed: %v", what, hold.err)
@@ -469,13 +471,14 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		}
 	}
 	forceFinalSplit := func(statement string, params url.Values) bool {
-		return experimentHoursStatement(statement) && params.Get("param_first_id") == "t-first" && params.Get("param_end_id") == ""
+		return experimentStatementKind(experimentSent{statement: statement, params: params}) == "ties" &&
+			params.Get("param_first_id") == "t-first" && params.Get("param_end_id") == ""
 	}
 	checkPrefix := func(t *testing.T, sent []experimentSent) {
 		t.Helper()
 		ends := []string{"s011999", "s023999", "s035999", "t-first"}
 		for i, first := range prefix {
-			for _, read := range checkExperimentPageStatements(t, sent, first, ends[i], "ties", "hours") {
+			for _, read := range checkExperimentPageStatements(t, sent, first, ends[i], "ties") {
 				if read.status != http.StatusOK {
 					t.Errorf("authorized %s on [%q, %q) answered HTTP %d", experimentStatementKind(read), first, ends[i], read.status)
 				}
@@ -490,7 +493,7 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		}
 	})
 	t.Run("relabelled-split", func(t *testing.T) {
-		hold := rig.proxy.holdHours(experimentPagesAtOnce, func(ctx context.Context) error {
+		hold := rig.proxy.holdPages("ties", experimentPagesAtOnce, nil, func(ctx context.Context) error {
 			tag, err := rig.database.Pool.Exec(ctx, `UPDATE issues SET labels = array_remove(labels, $2) WHERE key = $1`, shared, alpha)
 			if err == nil && tag.RowsAffected() != 1 {
 				return fmt.Errorf("relabelled %d issues, want one", tag.RowsAffected())
@@ -508,9 +511,9 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		}
 		sent := rig.proxy.statements()[before:]
 		checkPrefix(t, sent)
-		checkExperimentPageStatements(t, sent, "t-first", "", "ties", "hours", "midpoint")
-		checkExperimentPageStatements(t, sent, "t-first", "t-second", "ties", "hours")
-		checkExperimentPageStatements(t, sent, "t-second", "", "ties", "hours")
+		checkExperimentPageStatements(t, sent, "t-first", "", "ties", "midpoint")
+		checkExperimentPageStatements(t, sent, "t-first", "t-second", "ties")
+		checkExperimentPageStatements(t, sent, "t-second", "", "ties")
 		rig.proxy.refuseWhere(nil)
 		t.Run("after-relabel", func(t *testing.T) {
 			answer, _ := read(t)
@@ -526,7 +529,7 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		if !bytes.Contains(body, []byte("t-first")) {
 			t.Fatal("authorized control: raw collection lacks the boundary of the page that will be relabelled")
 		}
-		hold := rig.proxy.holdHours(experimentPagesAtOnce, func(ctx context.Context) error {
+		hold := rig.proxy.holdPages("ties", experimentPagesAtOnce, nil, func(ctx context.Context) error {
 			_, err := rig.database.Pool.Exec(ctx, `update issues set labels = '{}' where key = $1`, shared)
 			return err
 		})
@@ -549,7 +552,7 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		selected := []string{bulk, survivor}
 		slices.Sort(selected)
 		wantKeys := "['" + strings.Join(selected, "','") + "']"
-		for _, final := range checkExperimentPageStatements(t, sent, "t-first", "", "ties", "hours") {
+		for _, final := range checkExperimentPageStatements(t, sent, "t-first", "", "ties") {
 			if got := final.params.Get("param_issues"); got != wantKeys {
 				t.Errorf("the last page selected %s, want the bulk and surviving issues %s and %s", got, bulk, survivor)
 			}
@@ -558,7 +561,7 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		seedExec(t, rig.database, "restore the shared issue labels", `update issues set labels = $2 where key = $1`, shared, []string{alpha, beta})
 	})
 	t.Run("no-keys", func(t *testing.T) {
-		hold := rig.proxy.holdHours(experimentPagesAtOnce, func(ctx context.Context) error {
+		hold := rig.proxy.holdPages("ties", experimentPagesAtOnce, nil, func(ctx context.Context) error {
 			tag, err := rig.database.Pool.Exec(ctx, `update issues set labels = '{}' where key in ($1, $2)`, bulk, shared)
 			if err == nil && tag.RowsAffected() != 2 {
 				return fmt.Errorf("relabelled %d issues, want two", tag.RowsAffected())
@@ -571,7 +574,7 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		check(t, answer, [2]int64{48000, 1}, 2)
 		checkExperimentNoID(t, body, "t-first", "t-second")
 		sent := rig.proxy.statements()[before:]
-		checkExperimentActivityStatementCount(t, sent, 9)
+		checkExperimentActivityStatementCount(t, sent, 5)
 		checkExperimentPageStatements(t, sent, "", "", "rank")
 		checkPrefix(t, sent)
 		checkExperimentPageStatements(t, sent, "t-first", "")
@@ -579,7 +582,7 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 	seedExec(t, rig.database, "restore the bulk issue label", `update issues set labels = $2 where key = $1`, bulk, []string{alpha})
 	seedExec(t, rig.database, "restore the shared issue labels", `update issues set labels = $2 where key = $1`, shared, []string{alpha, beta})
 	t.Run("denied-after-307", func(t *testing.T) {
-		early := rig.proxy.holdHours(experimentPagesAtOnce, func(context.Context) error { return nil })
+		early := rig.proxy.holdPages("ties", experimentPagesAtOnce, nil, func(context.Context) error { return nil })
 		var revokeErr error
 		rig.proxy.refuseWhere(func(statement string, params url.Values) bool {
 			if !forceFinalSplit(statement, params) {
@@ -599,12 +602,11 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		early.requireMade(t, "the first four pages reached the store")
 		checkExperimentPageStatements(t, sent, "", "", "rank")
 		checkPrefix(t, sent)
-		refused := checkExperimentPageStatements(t, sent, "t-first", "", "ties", "hours")
-		if len(refused) != 2 || refused[0].status != http.StatusOK ||
-			refused[1].status != http.StatusInternalServerError || refused[1].exception != "307" {
-			t.Fatalf("want authorized ties and a 307 for the final page, with no midpoint read, got %+v", refused)
+		refused := checkExperimentPageStatements(t, sent, "t-first", "", "ties")
+		if len(refused) != 1 || refused[0].status != http.StatusInternalServerError || refused[0].exception != "307" {
+			t.Fatalf("want the final tie read refused with 307 and no midpoint after access is revoked, got %+v", refused)
 		}
-		checkExperimentActivityStatementCount(t, sent, 11)
+		checkExperimentActivityStatementCount(t, sent, 6)
 		checkExperimentPageIDs(t, answer.Pages, prefix)
 		checkExperimentNoID(t, body, "t-first", "t-second")
 		wire := experimentWireAs[experimentWire](t, body)
@@ -626,8 +628,8 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		if !bytes.Contains(controlBody, []byte("t-second")) {
 			t.Fatal("authorized control: raw collection lacks the late split boundary")
 		}
-		early := rig.proxy.holdHours(experimentPagesAtOnce, func(context.Context) error { return nil })
-		hold := rig.proxy.holdHoursWhere(1, func(first string) bool { return first == "t-first" }, func(ctx context.Context) error {
+		early := rig.proxy.holdPages("ties", experimentPagesAtOnce, nil, func(context.Context) error { return nil })
+		hold := rig.proxy.holdPages("ties", 1, func(first string) bool { return first == "t-first" }, func(ctx context.Context) error {
 			return revokeExperimentProject(ctx, rig)
 		})
 		before := len(rig.proxy.statements())
@@ -636,14 +638,14 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		hold.requireMade(t, "the lower split reaches the store before access is revoked")
 		sent := rig.proxy.statements()[before:]
 		checkPrefix(t, sent)
-		checkExperimentPageStatements(t, sent, "t-first", "", "ties", "hours", "midpoint")
-		for _, lower := range checkExperimentPageStatements(t, sent, "t-first", "t-second", "ties", "hours") {
+		checkExperimentPageStatements(t, sent, "t-first", "", "ties", "midpoint")
+		for _, lower := range checkExperimentPageStatements(t, sent, "t-first", "t-second", "ties") {
 			if lower.status != http.StatusOK {
 				t.Errorf("the authorized lower half's %s answered HTTP %d", experimentStatementKind(lower), lower.status)
 			}
 		}
 		checkExperimentPageStatements(t, sent, "t-second", "")
-		checkExperimentActivityStatementCount(t, sent, 14)
+		checkExperimentActivityStatementCount(t, sent, 8)
 		checkExperimentNoID(t, body, "t-second")
 		checkExperimentPageIDs(t, answer.Pages, slices.Concat(prefix, []string{"t-first"}))
 		a, b := answer.Items[0], answer.Items[1]

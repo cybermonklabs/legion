@@ -60,7 +60,7 @@ func experimentMerges(n int) string {
 
 var experimentGapWords = map[experimentMergeGap]func(n int) string{
 	experimentGapAttribution: func(n int) string {
-		return "the facts give " + experimentMerges(n) + " no single pull request and merge time, or one pull request two merge commits"
+		return "the facts give " + experimentMerges(n) + " no single pull request and merge time"
 	},
 	experimentGapComparisonUnavailable: func(n int) string {
 		return "the collector could not compare the files of " + experimentMerges(n) + " (comparison_unavailable)"

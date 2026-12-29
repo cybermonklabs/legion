@@ -276,6 +276,12 @@ func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 	}{
 		{name: "one nanosecond", value: "2026-11-17T09:00:00.000000001Z", want: time.Date(2026, 11, 17, 9, 0, 0, 1, time.UTC)},
 		{name: "lossless trailing zero", value: "2026-11-17T09:00:00.0000000010Z", want: time.Date(2026, 11, 17, 9, 0, 0, 1, time.UTC)},
+		{name: "lowercase separator and zone with a nanosecond",
+			value: "2026-11-17t09:00:00.0000000010z", want: time.Date(2026, 11, 17, 9, 0, 0, 1, time.UTC)},
+		{name: "lowercase separator with a numeric offset",
+			value: "2026-11-17t09:00:00+01:30", want: time.Date(2026, 11, 17, 7, 30, 0, 0, time.UTC)},
+		{name: "lowercase zone alone",
+			value: "2026-11-17T09:00:00z", want: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)},
 		{name: "positive offset at the upper bound", value: "2026-11-17T09:00:00+23:59", want: time.Date(2026, 11, 16, 9, 1, 0, 0, time.UTC)},
 		{name: "negative offset with lossless trailing zeroes", value: "2026-11-17T23:00:00.123456789000-02:30", want: time.Date(2026, 11, 18, 1, 30, 0, 123456789, time.UTC)},
 	} {
@@ -286,6 +292,16 @@ func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 				t.Errorf("from=%s decoded to %v with %v, want %v", test.value, got.From, err, test.want)
 			}
 		})
+	}
+	for _, value := range []string{"2016-12-31T23:59:60Z", "2016-12-31t23:59:60.1z"} {
+		response := httptest.NewRecorder()
+		readQuery(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?from="+url.QueryEscape(value), nil))
+		refusal := decodeBody[apiErrorBody](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
+			refusal.Error != "leap seconds are not supported" {
+			t.Errorf("from=%s answered %d %s, want 400 INVALID_QUERY for an unsupported leap second",
+				value, response.Code, response.Body.String())
+		}
 	}
 }
 

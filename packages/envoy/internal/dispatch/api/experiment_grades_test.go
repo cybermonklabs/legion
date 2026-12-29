@@ -189,7 +189,7 @@ func TestAMeasuresRunsAreKnownOnlyWhenItsListingIsComplete(t *testing.T) {
 		window experimentGradeRead
 		reason string
 	}{
-		{"no row: no saved attempt", experimentGradesWindow(), experimentGradesNoMeasure},
+		{"no row: no saved attempt", experimentGradesWindow(), "the scoped grade read lists no measure of the experiment in the window"},
 		{"rows of another experiment", experimentGradesWindow(run, otherExperiment), "another project or experiment"},
 		{"rows of another project", experimentGradesWindow(run, otherProject), "another project or experiment"},
 		{"rows of two saved attempts", experimentGradesWindow(experimentListing("c-throughput", from, to, experimentListingComplete, ""), run, otherLaunch),

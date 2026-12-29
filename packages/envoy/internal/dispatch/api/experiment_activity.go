@@ -432,8 +432,7 @@ func experimentCoveringPieces(from, to time.Time) []experimentPiece {
 
 // experimentMilliBound is the first whole millisecond at or after at. A row timed in milliseconds
 // at t is in [from, to) exactly when experimentMilliBound(from) <= t < experimentMilliBound(to), so
-// these are the bounds of a read of millisecond times: the session views, whose since and until are
-// DateTime64(3), and MLflow's readings.
+// these are the bounds of MLflow's millisecond readings and the Store reads of point facts.
 func experimentMilliBound(at time.Time) time.Time {
 	bound := at.UTC().Truncate(time.Millisecond)
 	if bound.Before(at) {
@@ -585,7 +584,6 @@ func (s *server) experimentKeys(
 func (s *server) readExperimentWindow(
 	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf, from, to time.Time, hostFilter string,
 ) (experimentReading, error) {
-	from, to = experimentMilliBound(from), experimentMilliBound(to)
 	scope, selected, err := s.experimentKeys(ctx, r, project, selectionOf)
 	if errors.Is(err, errExperimentOutOfReach) {
 		return experimentReading{accessDenied: true}, nil
@@ -652,12 +650,13 @@ func (s *server) readExperimentPage(
 	keys := selected.keys
 	var read experimentReading
 	read.ties, err = reader.ExperimentSessionTies(ctx, scope, keys, from, to, page, hostFilter)
-	if err == nil {
+	if err == nil && selected.labelsOfIssue == nil {
 		read.sums, err = reader.ExperimentSessionSums(ctx, scope, keys, from, to, page, hostFilter)
 	}
 	if err == nil && slices.ContainsFunc(read.sums, experimentToolsOnly) {
+		start := experimentMilliBound(from)
 		var before []telemetry.ExperimentSessionSum
-		before, err = reader.ExperimentSessionSums(ctx, scope, keys, from.Add(-time.Hour), from, page, hostFilter)
+		before, err = reader.ExperimentSessionSums(ctx, scope, keys, start.Add(-time.Hour), start, page, hostFilter)
 		if err == nil {
 			read.calledBefore = map[experimentSessionKey]bool{}
 			for _, sum := range before {
@@ -726,6 +725,7 @@ func experimentToolsOnly(sum telemetry.ExperimentSessionSum) bool {
 
 type experimentSplit struct {
 	hours        uint64
+	edgeHours    uint64
 	unmeasured   uint64
 	openMS       uint64
 	parts        map[string]uint64
@@ -740,6 +740,7 @@ type experimentSplit struct {
 
 func (split *experimentSplit) addSum(sum telemetry.ExperimentSessionSum) {
 	split.hours += sum.Hours
+	split.edgeHours += sum.EdgeHours
 	split.unmeasured += sum.Unmeasured
 	split.openMS += sum.OpenMS
 	for _, state := range sum.States {
@@ -776,6 +777,7 @@ func (split *experimentSplit) addTool(class string, ms, starts uint64) {
 
 func (split *experimentSplit) merge(other *experimentSplit) {
 	split.hours += other.hours
+	split.edgeHours += other.edgeHours
 	split.unmeasured += other.unmeasured
 	split.openMS += other.openMS
 	for part, ms := range other.parts {
@@ -806,6 +808,7 @@ type experimentGroup struct {
 	sessions   int
 	uncosted   int
 	withoutRow int
+	edgeOnly   int
 	unpriced   int
 	toolsOnly  int
 	unmeasured int
@@ -815,18 +818,21 @@ func (group *experimentGroup) add(session *experimentSplit) {
 	group.sessions++
 	group.split.merge(session)
 	toolsOnly := len(session.tools) > 0 && session.modelCalls == 0 && !session.calledBefore
+	hasMetrics := session.hours > session.edgeHours
 	switch {
 	case session.hours == 0:
 		group.withoutRow++
+	case !hasMetrics:
+		group.edgeOnly++
 	case session.unpriced > 0:
 		group.unpriced++
 	case toolsOnly:
 		group.toolsOnly++
 	}
-	if session.hours == 0 || session.unpriced > 0 || toolsOnly {
+	if !hasMetrics || session.unpriced > 0 || toolsOnly {
 		group.uncosted++
 	}
-	if session.hours == 0 || session.unmeasured > 0 {
+	if !hasMetrics || session.unmeasured > 0 {
 		group.unmeasured++
 	}
 }
@@ -841,9 +847,12 @@ func experimentSplitUnknown(group *experimentGroup) *string {
 	if group.withoutRow > 0 {
 		causes = append(causes, fmt.Sprintf("%d of %d sessions have no hour row in the window", group.withoutRow, group.sessions))
 	}
+	if group.edgeOnly > 0 {
+		causes = append(causes, experimentEdgeOnlyReason(group))
+	}
 	if group.split.unmeasured > 0 {
 		causes = append(causes, fmt.Sprintf("%d of %d hours carry an empty state list, which is no measured split",
-			group.split.unmeasured, group.split.hours))
+			group.split.unmeasured, group.split.hours-group.split.edgeHours))
 	}
 	if len(causes) == 0 {
 		return nil
@@ -874,23 +883,48 @@ func experimentPartsOf(group *experimentGroup, splitUnknown *string) (experiment
 	return parts, unknown
 }
 
-func experimentPublishedTimeOf(group *experimentGroup) (hours, openMS *uint64, unknown *string) {
+func experimentHoursOf(group *experimentGroup) (hours *uint64, unknown *string) {
+	if unknown := experimentHoursUnknownOf(group); unknown != nil {
+		return nil, unknown
+	}
+	return new(group.split.hours), nil
+}
+
+func experimentHoursUnknownOf(group *experimentGroup) *string {
 	switch {
 	case group.sessions == 0:
-		return nil, nil, new(experimentNoTiedSessions)
+		return new(experimentNoTiedSessions)
 	case group.withoutRow > 0:
-		return nil, nil, new(fmt.Sprintf("%d of %d sessions have no hour row in the window, which is unknown and not idle time",
+		return new(fmt.Sprintf("%d of %d sessions have no hour row in the window, which is unknown and not idle time",
 			group.withoutRow, group.sessions))
 	}
-	return new(group.split.hours), new(group.split.openMS), nil
+	return nil
+}
+
+func experimentOpenTimeOf(group *experimentGroup) (openMS *uint64, unknown *string) {
+	if unknown := experimentHoursUnknownOf(group); unknown != nil {
+		return nil, unknown
+	}
+	if group.edgeOnly > 0 {
+		return nil, new(experimentEdgeOnlyReason(group))
+	}
+	return new(group.split.openMS), nil
+}
+
+func experimentEdgeOnlyReason(group *experimentGroup) string {
+	return fmt.Sprintf("%d of %d sessions have published hours but no row in the millisecond measurement window", group.edgeOnly, group.sessions)
 }
 
 func experimentToolsUnknownOf(group *experimentGroup) *string {
-	if group.withoutRow == 0 {
+	switch {
+	case group.withoutRow > 0:
+		return new(fmt.Sprintf("%d of %d sessions have no hour row in the window, so their tool calls are in none of these tools",
+			group.withoutRow, group.sessions))
+	case group.edgeOnly > 0:
+		return new(experimentEdgeOnlyReason(group))
+	default:
 		return nil
 	}
-	return new(fmt.Sprintf("%d of %d sessions have no hour row in the window, so their tool calls are in none of these tools",
-		group.withoutRow, group.sessions))
 }
 
 func experimentUSDOf(group *experimentGroup) (*float64, *string) {
@@ -906,6 +940,7 @@ func experimentUSDOf(group *experimentGroup) (*float64, *string) {
 		what  string
 	}{
 		{group.withoutRow, "no hour in the window"},
+		{group.edgeOnly, "published hours but no row in the millisecond measurement window"},
 		{group.unpriced, "a model call the store has no price for"},
 		{group.toolsOnly, "tool calls and no model call in the window or the hour before it"},
 	} {
@@ -924,6 +959,8 @@ func experimentCallsOf(group *experimentGroup) (modelCalls, unpriced *uint64, un
 	case group.withoutRow > 0:
 		return nil, nil, new(fmt.Sprintf("%d of %d sessions have no hour row in the window, so their call counts are unknown",
 			group.withoutRow, group.sessions))
+	case group.edgeOnly > 0:
+		return nil, nil, new(experimentEdgeOnlyReason(group))
 	default:
 		return new(group.split.modelCalls), new(group.split.unpriced), nil
 	}
@@ -1017,7 +1054,7 @@ func (sums *experimentSums) roleReads() []experimentRoleRead {
 		parts, unknown := experimentPartsOf(group, experimentSplitUnknown(group))
 		usd, usdUnknown := experimentUSDOf(group)
 		modelCalls, unpriced, callsUnknown := experimentCallsOf(group)
-		hours, _, hoursUnknown := experimentPublishedTimeOf(group)
+		hours, hoursUnknown := experimentHoursOf(group)
 		roles = append(roles, experimentRoleRead{
 			Role: name, Sessions: group.sessions, Hours: hours, HoursUnknown: hoursUnknown,
 			Parts: parts, PartsUnknown: unknown, PartsMayInclude: experimentNoPartMayInclude(),
@@ -1034,7 +1071,7 @@ func (sums *experimentSums) topSessions(keys []experimentSessionKey) []experimen
 	// Keys arrive sorted by session ID and host. Keep that order for equal work.
 	slices.SortStableFunc(keys, func(left, right experimentSessionKey) int {
 		l, r := sums.sessions[left], sums.sessions[right]
-		lKnown, rKnown := l.hours > 0 && l.unmeasured == 0, r.hours > 0 && r.unmeasured == 0
+		lKnown, rKnown := l.hours > l.edgeHours && l.unmeasured == 0, r.hours > r.edgeHours && r.unmeasured == 0
 		switch {
 		case lKnown && rKnown:
 			return cmp.Compare(r.parts["Work"], l.parts["Work"])
@@ -1056,13 +1093,14 @@ func (sums *experimentSums) sessionReads(keys []experimentSessionKey) []experime
 		one := &experimentGroup{}
 		one.add(split)
 		parts, unknown := experimentPartsOf(one, experimentSplitUnknown(one))
-		hours, openMS, hoursUnknown := experimentPublishedTimeOf(one)
+		hours, hoursUnknown := experimentHoursOf(one)
+		openMS, openMSUnknown := experimentOpenTimeOf(one)
 		usd, usdUnknown := experimentUSDOf(one)
 		modelCalls, unpriced, callsUnknown := experimentCallsOf(one)
 		reads = append(reads, experimentSessionRead{
 			Host: tie.Host, SessionID: tie.SessionID, IssueKey: tie.IssueKey, Role: tie.WorkerRole,
 			FoundBy: tie.FoundBy, StartedAt: tie.StartedAt, EndedAt: tie.EndedAt, TieVersion: tie.Version,
-			Hours: hours, HoursUnknown: hoursUnknown, OpenMS: openMS, OpenMSUnknown: hoursUnknown, Parts: parts, PartsUnknown: unknown,
+			Hours: hours, HoursUnknown: hoursUnknown, OpenMS: openMS, OpenMSUnknown: openMSUnknown, Parts: parts, PartsUnknown: unknown,
 			PartsMayInclude: experimentNoPartMayInclude(), States: experimentStatesOf(split), Tools: experimentToolsOf(split),
 			ToolsUnknown: experimentToolsUnknownOf(one), ToolsWorkUnknown: new(experimentToolWorkUnknown),
 			USD: usd, USDUnknown: usdUnknown, ModelCalls: modelCalls, Unpriced: unpriced, CallsUnknown: callsUnknown,
@@ -1132,6 +1170,9 @@ func experimentSourceReads(status telemetryStatus, read experimentReading, sums 
 		if sums.total.withoutRow > 0 {
 			reasons = append(reasons, fmt.Sprintf("%d of %d sessions have no hour the store has published in the window",
 				sums.total.withoutRow, sums.total.sessions))
+		}
+		if sums.total.edgeOnly > 0 {
+			reasons = append(reasons, experimentEdgeOnlyReason(&sums.total))
 		}
 		if lagging := sums.lagging(to, now); lagging > 0 {
 			reasons = append(reasons, fmt.Sprintf("%d of %d sessions were last published before the end of their work in the window, "+
@@ -1285,7 +1326,7 @@ func experimentTotalsOf(group *experimentGroup, unavailable *string) (experiment
 		cost.USDUnknown, cost.CallsUnknown = unavailable, unavailable
 	} else {
 		splitUnknown = experimentSplitUnknown(group)
-		_, total.OpenMS, total.OpenMSUnknown = experimentPublishedTimeOf(group)
+		total.OpenMS, total.OpenMSUnknown = experimentOpenTimeOf(group)
 		total.Tools, total.ToolsUnknown = experimentToolsOf(&group.split), experimentToolsUnknownOf(group)
 		if group.sessions == 0 {
 			total.SessionsUnknown, total.ToolsUnknown = total.OpenMSUnknown, total.OpenMSUnknown
@@ -1355,9 +1396,12 @@ func experimentNotes(status telemetryStatus, sums *experimentSums, incomplete *s
 		notes = append(notes, fmt.Sprintf("%d of %d sessions have no hour in the window: "+
 			"the store has built none, which is unknown and not idle time", sums.total.withoutRow, sums.total.sessions))
 	}
+	if sums.total.edgeOnly > 0 {
+		notes = append(notes, experimentEdgeOnlyReason(&sums.total))
+	}
 	if sums.total.split.unmeasured > 0 {
 		notes = append(notes, fmt.Sprintf("%d of %d hours carry an empty state list, which is no measured split, "+
-			"so the time split reads unknown", sums.total.split.unmeasured, sums.total.split.hours))
+			"so the time split reads unknown", sums.total.split.unmeasured, sums.total.split.hours-sums.total.split.edgeHours))
 	}
 	if sums.orphans > 0 {
 		notes = append(notes, fmt.Sprintf("%d sessions have hours and no tie of these issues, and count towards nothing", sums.orphans))

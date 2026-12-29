@@ -336,9 +336,9 @@ func TestTheMergesOfACoveredWindowCountEachKindAndEachGap(t *testing.T) {
 	for _, pull := range delivered.Pulls {
 		kinds[pull.SHA], numbers[pull.SHA], paths[pull.SHA] = pull.Kind, pull.Number, pull.ChangedPaths
 	}
-	unreadPaths := []experimentChangedPathRead{{Path: proof}, {Path: "Linux/B/Proof.lean", Reason: new(experimentNoFileReason)}}
-	if kinds["m5"] != experimentMergeUnknown || numbers["m5"] != nil || kinds["m8"] != experimentMergeUnknown ||
-		numbers["m8"] != nil || kinds["m9"] != experimentMergeUnknown || kinds["m10"] != experimentMergeUnknown ||
+	unreadPaths := []experimentChangedPathRead{{Path: proof}, {Path: "Linux/B/Proof.lean", Reason: new("the merge facts give no reason for this file")}}
+	if kinds["m5"] != "unknown" || numbers["m5"] != nil || kinds["m8"] != "unknown" ||
+		numbers["m8"] != nil || kinds["m9"] != "unknown" || kinds["m10"] != "unknown" ||
 		experimentJSON(t, paths["m10"]) != experimentJSON(t, unreadPaths) {
 		t.Errorf("pulls = %s; want m5 and m8 unknown with no number, m9 unknown, "+
 			"and m10 unknown with the paths of its theorem's file and of the file the facts did not count whole",
@@ -346,7 +346,7 @@ func TestTheMergesOfACoveredWindowCountEachKindAndEachGap(t *testing.T) {
 	}
 	if delivered.Merges == nil || *delivered.Merges != 7 || delivered.Unknown == nil || *delivered.Unknown != 4 ||
 		delivered.Proofs != nil || delivered.ProofChanges != nil || source.Reason != nil || delivered.Reason == nil ||
-		*delivered.Reason != "the facts give 2 merges no single pull request and merge time, or one pull request two merge commits; "+
+		*delivered.Reason != "the facts give 2 merges no single pull request and merge time; "+
 			"a Lean or Rocq file in 2 merges has no certain count" || len(delivered.Days) != 1 || delivered.Days[0].Merges != 7 || delivered.Days[0].Proofs != nil {
 		t.Errorf("delivered = %s; want 7 merges, 4 unknown, proofs and proof changes null on the window and its day, "+
 			"beside the reason counting 2 attribution gaps and 2 count gaps, and no source reason", experimentDeliveredJSON(t, delivered))
@@ -680,6 +680,17 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 			})
 		}
 	})
+	t.Run("neither revision falls in the requested window", func(t *testing.T) {
+		t.Parallel()
+		before := experimentMergeFact("merge-before", 40, from.Add(-time.Millisecond), "declarations_complete", falls)
+		atEnd := experimentMergeFact("merge-at-end", 40, to, "declarations_complete", falls)
+		checkOrders(t, []telemetry.ExperimentMergeFact{covered, before, merge, atEnd}, func(t *testing.T, got experimentDeliveredRead) {
+			if got.Merges == nil || *got.Merges != 1 || got.Proofs == nil || *got.Proofs != 1 || got.Reason != nil ||
+				len(got.Pulls) != 1 || got.Pulls[0].SHA != "merge-a" {
+				t.Errorf("delivered = %s, want the one in-window merge and proof, with no reason", experimentDeliveredJSON(t, got))
+			}
+		})
+	})
 	t.Run("same name and SHA in distinct repositories", func(t *testing.T) {
 		t.Parallel()
 		otherMerge := distinct(experimentMergeFact("merge-a", 31, at, "no_lean_or_rocq_file"))
@@ -730,7 +741,7 @@ func TestEachChangedPathHasItsReasonWhenTheRuleDidNotReadItsFile(t *testing.T) {
 		t.Fatalf("delivered = %s; want the merge m1 and the direct push d1", experimentDeliveredJSON(t, delivered))
 	}
 	if pull, commit := delivered.Pulls[0], delivered.Commits[0]; experimentJSON(t, pull.ChangedPaths) != want ||
-		experimentJSON(t, commit.ChangedPaths) != want || pull.Kind != experimentMergeUnknown || commit.Kind != experimentMergeUnknown {
+		experimentJSON(t, commit.ChangedPaths) != want || pull.Kind != "unknown" || commit.Kind != "unknown" {
 		t.Errorf("merge %s %s and push %s %s;\nwant both unknown with the changed paths %s",
 			pull.Kind, experimentJSON(t, pull.ChangedPaths), commit.Kind, experimentJSON(t, commit.ChangedPaths), want)
 	}

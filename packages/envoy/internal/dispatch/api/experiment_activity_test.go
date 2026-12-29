@@ -124,7 +124,7 @@ func experimentHour(host, session string, hour int, shape experimentHourShape) e
 var experimentPublished = experimentDay.Add(21 * time.Hour)
 
 func experimentWindow(from, to time.Time) url.Values {
-	return url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}
+	return url.Values{"from": {from.Format(time.RFC3339Nano)}, "to": {to.Format(time.RFC3339Nano)}}
 }
 
 func experimentDayWindow() url.Values {
@@ -1036,6 +1036,181 @@ func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *t
 		}
 	}
 	rig.proxy.refuseWhere(nil)
+	t.Run("published_hours_at_nanosecond_bounds", func(t *testing.T) {
+		checkExperimentNanosecondHours(t, rig)
+	})
+}
+
+func checkExperimentNanosecondHours(t *testing.T, rig *experimentRig) {
+	t.Helper()
+	const label, rankLabel = "experiment:hour-boundary", "experiment:hour-boundary-rank"
+	issue := experimentIssue(t, rig.handler, "SBX", label, rankLabel)
+	edgeIssue := experimentIssue(t, rig.handler, "SBX", rankLabel)
+	other := experimentIssue(t, rig.handler, "SBX", "area")
+	hour := experimentDay.Add(20 * time.Hour)
+	at := func(key, host, id string, end time.Time) experimenttest.Tie {
+		tie := experimentTie(key, host, id, "worker")
+		tie.EndedAt = &end
+		tie.Periods[0].ToMS = end.UnixMilli()
+		return tie
+	}
+	const host = "h-nanosecond"
+	experimenttest.WriteTies(t, rig.events,
+		at(issue, host, "b-measured", hour.Add(time.Hour)),
+		at(other, host, "other", hour.Add(time.Hour)),
+		at(other, "h-off-host", "other", hour.Add(time.Hour)),
+	)
+	row := func(host, id string, h int, open uint64, cost float64, call time.Time) experimenttest.Hour {
+		row := experimentHour(host, id, h, experimentHourShape{states: []experimenttest.StateTime{{State: "model", MS: open}}})
+		row.OpenMS = open
+		row.ModelFacts = []experimenttest.ModelCall{{At: call, USD: cost}}
+		return row
+	}
+	early := hour.Add(-time.Millisecond)
+	before := row(host, "b-measured", 19, 23, 2, early)
+	before.ToolFacts = []experimenttest.ToolCall{{Class: "shell", From: early, To: hour}}
+	after := row(host, "b-measured", 20, 37, 0.25, hour)
+	after.ToolFacts = []experimenttest.ToolCall{{Class: "shell", From: hour, To: hour.Add(4 * time.Millisecond)}}
+	after.ModelFacts = append(after.ModelFacts, experimenttest.ModelCall{At: hour.Add(30 * time.Minute), USD: 8})
+	experimenttest.WriteHours(t, rig.events, before, after,
+		row(host, "other", 19, 11, 4, early),
+		row(host, "other", 20, 13, 0.5, hour),
+		row("h-off-host", "other", 20, 80, 64, hour),
+	)
+	read := func(t *testing.T, label string, from, to time.Time) (experimentActivityRead, experimentWire) {
+		t.Helper()
+		q := experimentWindow(from, to)
+		q.Set("include", "sessions")
+		answer, body := experimentRead(t, rig.handler, "alice", "SBX", label, q)
+		requireConfigured(t, label, answer.Telemetry)
+		return answer, experimentWireAs[experimentWire](t, body)
+	}
+	for _, tc := range []struct {
+		name, from, to, hours, open, work, usd, calls string
+	}{
+		{"across", "2026-12-26T19:59:59.999999999Z", "2026-12-26T20:30:00Z", "2", "37", "37", "0.25", "1"},
+		{"before", "2026-12-26T19:59:59.999999999Z", "2026-12-26T20:00:00Z", "1", "null", "null", "null", "null"},
+		{"after", "2026-12-26T20:00:00Z", "2026-12-26T20:00:00.000000001Z", "1", "37", "37", "0.25", "1"},
+		{"off_hour", "2026-12-26T19:09:00Z", "2026-12-26T20:30:00Z", "2", "60", "60", "2.25", "2"},
+		{"same_first_hour", "2026-12-26T19:59:59.998000001Z", "2026-12-26T20:00:00Z", "1", "23", "23", "2", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			from, err := time.Parse(time.RFC3339Nano, tc.from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			to, err := time.Parse(time.RFC3339Nano, tc.to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, wire := read(t, label, from, to)
+			total := experimentWireAs[experimentWire](t, wire["total"])
+			requireExperimentFields(t, "window", experimentWireAs[experimentWire](t, wire["window"]),
+				map[string]string{"from": strconv.Quote(tc.from), "to": strconv.Quote(tc.to)})
+			requireExperimentFields(t, "total", total,
+				map[string]string{"sessions": "1", "hours": tc.hours, "hours_unknown": "null", "open_ms": tc.open})
+			requireExperimentFields(t, "work", experimentWireAs[experimentWire](t, total["parts"]),
+				map[string]string{"work": tc.work})
+			requireExperimentFields(t, "cost", experimentWireAs[experimentWire](t, wire["cost"]),
+				map[string]string{"usd": tc.usd, "model_calls": tc.calls})
+			role := experimentRoleOf(t, answer, "worker")
+			if role.Sessions != 1 || role.Hours == nil || len(role.Top) != 1 || role.Top[0].SessionID != "b-measured" {
+				t.Fatalf("role = %s, want one tied session b-measured with a known hour count", experimentJSON(t, role))
+			}
+			sessions := experimentWireAs[[]experimentWire](t, wire["sessions"])
+			if len(sessions) != 1 {
+				t.Fatalf("sessions = %s, want only b-measured", wire["sessions"])
+			}
+			wantSession := map[string]string{
+				"session_id": `"b-measured"`, "hours": tc.hours, "hours_unknown": "null", "open_ms": tc.open,
+				"usd": tc.usd, "model_calls": tc.calls,
+			}
+			requireExperimentFields(t, "session", sessions[0], wantSession)
+			roleWire := experimentWireAs[[]experimentWire](t, wire["roles"])[0]
+			requireExperimentFields(t, "role", roleWire, map[string]string{"hours": tc.hours, "hours_unknown": "null"})
+			requireExperimentFields(t, "top", experimentWireAs[[]experimentWire](t, roleWire["top"])[0], wantSession)
+			if tc.name == "across" {
+				requireOffHourCalls(t, "point facts across the edge", answer, 0.25, 1, 4, 1)
+				others := experimentWireAs[experimentWire](t, wire["others"])
+				requireExperimentFields(t, "same-host other issue", others,
+					map[string]string{"hosts": `["h-nanosecond"]`, "sessions": "1", "usd": "0.5"})
+			}
+		})
+	}
+	experimenttest.WriteTies(t, rig.events,
+		at(edgeIssue, host, "a-edge", hour),
+		at(edgeIssue, host, "ended-before-from", early),
+		at(edgeIssue, host, "z-measured-zero", hour.Add(time.Hour)),
+	)
+	experimenttest.WriteHours(t, rig.events,
+		row(host, "a-edge", 19, 70, 16, early),
+		row(host, "ended-before-from", 19, 90, 32, early),
+		experimentHour(host, "z-measured-zero", 20, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "parked", MS: 3}},
+		}),
+	)
+	_, ranked := read(t, rankLabel, hour.Add(-time.Nanosecond), hour.Add(30*time.Minute))
+	role := experimentWireAs[[]experimentWire](t, ranked["roles"])[0]
+	requireExperimentFields(t, "mixed role", role, map[string]string{
+		"hours": "4", "hours_unknown": "null", "usd": "null", "model_calls": "null",
+	})
+	top := experimentWireAs[[]experimentWire](t, role["top"])
+	if len(top) != 3 {
+		t.Fatalf("ranked sessions = %s, want two measured sessions and the edge-only session", role["top"])
+	}
+	requireExperimentFields(t, "first ranked session", top[0], map[string]string{"session_id": `"b-measured"`, "hours": "2", "open_ms": "37"})
+	requireExperimentFields(t, "second ranked session", top[1], map[string]string{"session_id": `"z-measured-zero"`, "hours": "1"})
+	requireExperimentFields(t, "measured zero work", experimentWireAs[experimentWire](t, top[1]["parts"]), map[string]string{"work": "0"})
+	requireExperimentFields(t, "edge-only ranked session", top[2], map[string]string{
+		"session_id": `"a-edge"`, "hours": "1", "open_ms": "null", "usd": "null", "model_calls": "null",
+	})
+
+	t.Run("split_preserves_the_exact_bounds", func(t *testing.T) {
+		rig.proxy.refuseWhere(func(statement string, params url.Values) bool {
+			return experimentHoursStatement(statement) && experimentNamesKey(params, issue) &&
+				params.Get("param_first_id") == "" && params.Get("param_end_id") == ""
+		})
+		defer rig.proxy.refuseWhere(nil)
+		before := len(rig.proxy.statements())
+		split, wire := read(t, rankLabel, hour.Add(-time.Nanosecond), hour.Add(30*time.Minute))
+		checkExperimentPageIDs(t, split.Pages, []string{"", "b-measured"})
+		if got := string(wire["roles"]); got != string(ranked["roles"]) {
+			t.Errorf("split roles = %s, want the same three authorized sessions and 4 hours as the unsplit read", got)
+		}
+		counts := map[string]int{}
+		for _, read := range rig.proxy.statements()[before:] {
+			kind := experimentStatementKind(read)
+			if kind == "" || !experimentNamesKey(read.params, issue) {
+				continue
+			}
+			counts[kind]++
+			if !experimentNamesKey(read.params, edgeIssue) || experimentNamesKey(read.params, other) ||
+				read.params.Get("param_host_filter") != "" || read.params.Get("param_until") != "2026-12-26 20:30:00.000" {
+				t.Errorf("%s bound the wrong authorized keys, host or end: %v", kind, read.params)
+			}
+			if kind == "hours" {
+				if read.params.Get("param_edge_since") != "2026-12-26 19:59:59.999" || read.params.Get("param_since") != "2026-12-26 20:00:00.000" {
+					t.Errorf("hours did not bind the candidate millisecond and exact metric start: %v", read.params)
+				}
+			} else if read.params.Get("param_since") != "2026-12-26 19:59:59.999" || read.params.Get("param_exact_since") != "2026-12-26 20:00:00.000" {
+				t.Errorf("%s did not bind the candidate millisecond and exact tie start: %v", kind, read.params)
+			}
+			if kind == "midpoint" {
+				var midpoint struct {
+					IDs       uint64 `json:"ids"`
+					SessionID string `json:"session_id"`
+				}
+				if err := json.Unmarshal([]byte(read.detail), &midpoint); err != nil || midpoint.IDs != 3 || midpoint.SessionID != "b-measured" {
+					t.Errorf("midpoint = %s (%v), want three authorized sessions with b-measured at the midpoint", read.detail, err)
+				}
+			}
+		}
+		for kind, want := range map[string]int{"rank": 1, "ties": 3, "hours": 3, "midpoint": 1} {
+			if counts[kind] != want {
+				t.Errorf("%s statements = %d, want %d", kind, counts[kind], want)
+			}
+		}
+	})
 }
 
 func storeOffHourCalls(t *testing.T, rig *experimentRig, issue string, from, to time.Time) {
@@ -2054,10 +2229,8 @@ func TestTheHoursThatCoverAWindowComeInPiecesOfAtMost168Hours(t *testing.T) {
 	}
 }
 
-// TestASessionViewIsReadFromTheFirstMillisecondInTheWindow holds the bound Dispatch sends the
-// session views, whose since and until are DateTime64(3): a bound on a whole millisecond is sent as
-// it is, and a bound inside a millisecond as the next one, so the views read a row at millisecond t
-// when from <= t < to.
+// TestASessionViewIsReadFromTheFirstMillisecondInTheWindow checks the ceiling used for millisecond
+// point facts: a point at millisecond t belongs when ceil(from) <= t < ceil(to).
 func TestASessionViewIsReadFromTheFirstMillisecondInTheWindow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ at, want string }{
@@ -2072,7 +2245,7 @@ func TestASessionViewIsReadFromTheFirstMillisecondInTheWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := experimentMilliBound(at).Format(time.RFC3339Nano); got != tc.want {
-			t.Errorf("the session views' bound for %s = %s, want %s", tc.at, got, tc.want)
+			t.Errorf("millisecond point bound for %s = %s, want %s", tc.at, got, tc.want)
 		}
 	}
 }

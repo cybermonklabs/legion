@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -395,12 +394,10 @@ type legionObservationBound struct {
 	fraction string
 }
 
-var legionObservationBoundRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
-
 var errLegionObservationBoundShape = errors.New("the bound does not have the RFC3339 shape")
 
 func parseLegionObservationBound(raw string) (legionObservationBound, error) {
-	if !legionObservationBoundRFC3339.MatchString(raw) {
+	if !queryRFC3339Shape.MatchString(raw) {
 		return legionObservationBound{}, errLegionObservationBoundShape
 	}
 	parsed, err := time.Parse(time.RFC3339, raw)

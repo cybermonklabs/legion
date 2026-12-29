@@ -57,14 +57,10 @@ func experimentNumbersUnder(answer map[string]any, tops ...string) []string {
 	return numbers
 }
 
-// TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero holds both routes to answer 200 when the
-// store refuses a read of the sessions, as it does a login that lacks SELECT on one of the two
-// experiment views (code 497), with every number the read would give null beside its reason, never
-// 0: in the item, total.sessions and total.hours beside sessions_unknown and hours_unknown,
-// total.unmeasured beside sessions_unknown, cost's model_calls, unpriced and uncosted beside
-// calls_unknown, others.sessions beside its sessions_unknown, and no role; in the collection, each
-// label's sessions beside sessions_unknown. The control is the same read before the grant is
-// revoked, which gives each of them as a number.
+// TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero checks the item after the hours grant is
+// revoked and the collection after the ties grant is revoked. ClickHouse error 497 leaves the
+// affected figures null beside a reason. The collection can still count its ties without the hours
+// grant, and reaches only rank discovery and the tie read.
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero(t *testing.T) {
@@ -80,15 +76,25 @@ func TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero(t *testing.T) {
 				path, experimentAt(before, path))
 		}
 	}
-	listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
-	if len(listed.Items) == 0 || listed.Items[0].Sessions == nil {
-		t.Fatalf("UNKNOWN: the control list gives no session count: %s", experimentJSON(t, listed))
+	checkCollection := func() {
+		t.Helper()
+		listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
+		requireConfigured(t, "collection", listed.Telemetry)
+		if len(listed.Items) != 1 || listed.Items[0].Label != "experiment:exp-xb" || listed.Items[0].Issues != 3 ||
+			experimentN(listed.Items[0].Sessions) != 3 || listed.Items[0].SessionsUnknown != nil {
+			t.Fatalf("collection = %s, want experiment:exp-xb with three issues and three authorized sessions", experimentJSON(t, listed))
+		}
 	}
+	checkCollection()
 
-	revoke := "REVOKE ON CLUSTER events SELECT ON " + experimenttest.HoursView + " FROM " + telemetry.RoleDispatchReader
-	if err := rig.events.Client(telemetrytest.Schema).Exec(t.Context(), revoke); err != nil {
-		t.Fatalf("%s: %v", revoke, err)
+	revoke := func(view string) {
+		t.Helper()
+		statement := "REVOKE ON CLUSTER events SELECT ON " + view + " FROM " + telemetry.RoleDispatchReader
+		if err := rig.events.Client(telemetrytest.Schema).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
+	revoke(experimenttest.HoursView)
 	refused, body := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
 	note := refused.Telemetry.Note
 	if refused.Telemetry.State != telemetryFailed || note == nil || !strings.Contains(*note, "497") {
@@ -111,9 +117,17 @@ func TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero(t *testing.T) {
 			answer["roles"], experimentJSON(t, refused.Total.PartsUnknown))
 	}
 
-	listed = experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
-	if listed.Telemetry.State != telemetryFailed || len(listed.Items) == 0 {
-		t.Fatalf("list = %s, want the labels beside the failed state", experimentJSON(t, listed))
+	start := len(rig.proxy.statements())
+	checkCollection()
+	sent := rig.proxy.statements()[start:]
+	checkExperimentPageStatements(t, sent, "", "", "rank", "ties")
+	checkExperimentActivityStatementCount(t, sent, 2)
+
+	revoke(experimenttest.TiesView)
+	listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
+	if listed.Telemetry.State != telemetryFailed || listed.Telemetry.Note == nil ||
+		!strings.Contains(*listed.Telemetry.Note, "497") || len(listed.Items) != 1 || listed.Items[0].Label != "experiment:exp-xb" {
+		t.Fatalf("collection = %s, want experiment:exp-xb beside the store's code 497", experimentJSON(t, listed))
 	}
 	for _, item := range listed.Items {
 		if item.Sessions != nil || item.SessionsUnknown == nil || *item.SessionsUnknown != *listed.Telemetry.Note {
