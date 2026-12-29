@@ -123,6 +123,8 @@ type Mount struct {
 	Driven bool `json:"driven"`
 	// Refusals are the refusals the route declares.
 	Refusals []Refusal `json:"refusals,omitempty"`
+	// Optional are the parts of a request that the route declares and does not require (OptionalOf).
+	Optional []string `json:"optional,omitempty"`
 }
 
 // Refusal is a refusal a route declares: its status, and its code, or, for a route that declares a

@@ -4,6 +4,7 @@ go_library(
     name = "sidebyside",
     srcs = [
         "generate.go",
+        "guards.go",
         "lineids.go",
         "names.go",
         "plan.go",
@@ -23,6 +24,7 @@ go_test(
     name = "sidebyside_test",
     srcs = [
         "generate_test.go",
+        "guards_test.go",
         "lineids_test.go",
         "names_test.go",
         "plan_test.go",

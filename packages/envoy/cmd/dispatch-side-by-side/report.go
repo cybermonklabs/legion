@@ -181,6 +181,7 @@ type report struct {
 	First []located `json:"first"`
 	Tally []tallied `json:"tally"`
 	kindReport
+	guardReport
 	mixReport
 }
 
@@ -264,7 +265,7 @@ func (of scope) table(name string) bool {
 }
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
-	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps, Rewritten: countRewritten(run), kindReport: newKindReport(input, run, of)}
+	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps, Rewritten: countRewritten(run), kindReport: newKindReport(input, run, of), guardReport: newGuardReport(run, of)}
 	for k, order := range of.accepted {
 		counted := acceptedCount{acceptance: order}
 		if k < len(run.Accepted) {
@@ -728,6 +729,7 @@ func (r report) markdown() string {
 	section("Routes, and drives of a route, sent nothing", r.NotSent)
 	line("")
 	r.kindReport.sections(line)
+	r.guardReport.sections(line)
 	r.mixReport.sections(line)
 	line("")
 	line("## Tables no request changed (%d)", len(r.UnchangedTables))

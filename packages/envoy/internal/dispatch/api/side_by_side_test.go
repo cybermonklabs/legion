@@ -123,7 +123,7 @@ func TestSideBySideList(t *testing.T) {
 	for _, mount := range mounts {
 		list.Mounts = append(list.Mounts, sidebyside.Mount{
 			Method: mount.method, Pattern: mount.pattern, Hook: mount.hook, Writes: mount.writes(), Socket: mount.socket,
-			Driven: requests[mount.name()] != nil, Refusals: sideBySideRefusals(mount),
+			Driven: requests[mount.name()] != nil, Refusals: sideBySideRefusals(mount), Optional: sideBySideOptional(mount),
 		})
 	}
 	for _, world := range sideBySideWorlds() {

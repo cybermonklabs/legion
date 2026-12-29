@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// everyKind is a request of each of DeclaredKinds to the route but the ones left out.
+// everyKind is a request of each of DeclaredKinds, and a guarded one, to the route but the ones left out.
 func everyKind(route string, without ...sidebyside.Kind) []sidebyside.Request {
 	var requests []sidebyside.Request
-	for _, kind := range sidebyside.DeclaredKinds {
+	for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindGuard) {
 		if !slices.Contains(without, kind) {
 			requests = append(requests, sidebyside.Request{World: "writes", Mount: route, Caller: "cookie", Kind: kind})
 		}

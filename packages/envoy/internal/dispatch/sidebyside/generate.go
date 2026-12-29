@@ -386,6 +386,12 @@ func dropKey(name string) func(Template) Template {
 
 var unknownKey = setKey(undeclaredName, "1")
 
+// SessionAs is a valid request that also names a session in its query, sent as another caller: the server
+// decides out of the two who asks.
+func SessionAs(caller string) Variant {
+	return Variant{Kind: KindSession, Detail: "as " + caller, As: caller, Make: setKey("session", generatedSession)}
+}
+
 func (g *generator) query() {
 	g.add(KindSession, "", setKey("session", generatedSession))
 	g.addAs(KindSession, "another session's", CallerSession, setKey("session", generatedSession))

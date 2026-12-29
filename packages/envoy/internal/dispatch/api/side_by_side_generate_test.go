@@ -199,6 +199,31 @@ var sendHeaders = map[string][]string{
 	contracts.DispatchWebCapabilitiesHeader: {contracts.WebCapabilitySendAtCommit},
 }
 
+// sideBySideOptional are the parts of a request that the mount declares and does not require
+// (sidebyside.Mount.Optional). A route takes a session in its query and, on a write, the run of the command
+// bar it is made for, though no declaration of its own says so.
+func sideBySideOptional(mount callerMount) []string {
+	if mount.socket {
+		return nil
+	}
+	headers := slices.Collect(maps.Keys(sideBySideHeaders[mount.name()]))
+	if keyedMethod(mount.route) {
+		headers = append(headers, contracts.IdempotencyKeyHeader)
+	}
+	if mount.method != http.MethodGet {
+		headers = append(headers, contracts.GoingRunHeader)
+	}
+	query := []sidebyside.QueryKey{{Name: "session"}}
+	if params := mount.route.shape().Params; params != nil {
+		query = append(query, sidebyside.QueryKeys(reflect.TypeOf(params))...)
+	}
+	return sidebyside.OptionalOf(query, headers, declaredBodies(mount)...)
+}
+
+// sideBySideSessionMounts are the read and the write that every kind of caller sends with a session in the
+// query: what decides who asks is one for all routes.
+var sideBySideSessionMounts = []string{"GET /api/v2/issues/{key}", "POST /api/v1/issues/{key}/comments"}
+
 // noItem are query values no item of a seed matches.
 var noItem = map[string]string{
 	"q": "zzqxnothingholdsthis", "text": "zzqxnothingholdsthis", "title": "zzqxnothingholdsthis",
@@ -366,6 +391,13 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 			send(sidebyside.Variant{Kind: sidebyside.KindCredential, Detail: kind.what, As: kind.id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
 		}
 	}
+	if slices.Contains(sideBySideSessionMounts, mount.name()) {
+		for _, kind := range capturedCallers {
+			if kind.only == nil || slices.Contains(kind.only, mount.name()) {
+				send(sidebyside.SessionAs(kind.id))
+			}
+		}
+	}
 	target := func(t *testing.T) callerBuilt {
 		if spent {
 			built, spent = build(t), false
@@ -377,6 +409,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 			spent = true
 		}
 	}
+	rec.guarded(t, w, mount, valid.kind, template, build)
 }
 
 // recordRefusals sends, of each route whose steps the recorder tours, the requests tourRefusals makes, and
@@ -553,7 +586,7 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		}
 	}
 	for _, mount := range []string{edits, asks, comments, comment, runs, deletes} {
-		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, sidebyside.KindCredential, sidebyside.KindRefusal) {
+		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, sidebyside.KindCredential, sidebyside.KindRefusal, sidebyside.KindGuard) {
 			if !kinds[mount][kind] {
 				t.Errorf("%s: the recorder sent no request of the kind %q and named no reason", mount, kind)
 			}

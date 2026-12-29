@@ -190,7 +190,7 @@ func newKindReport(input []sidebyside.Mount, run *runLog, of scope) kindReport {
 	})
 	for _, route := range slices.Sorted(maps.Keys(accounted)) {
 		generated := slices.ContainsFunc(sidebyside.DeclaredKinds, func(kind sidebyside.Kind) bool { return accounted[route][kind] })
-		for _, kind := range sidebyside.DeclaredKinds {
+		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindGuard) {
 			if generated && !accounted[route][kind] {
 				r.Silent = append(r.Silent, notCovered{What: route, Why: string(kind)})
 			}
