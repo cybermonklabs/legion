@@ -634,7 +634,9 @@ the server reports a refusal asynchronously, and nats.go's default handler would
 Every other asynchronous error is logged at warn with the `subject` of the subscription it names, a dropped connection at warn as `NATS connection lost` with its `error`, the reconnect at info as `NATS connection restored` with its `server`, and a terminal close (a fatal server `-ERR`) at error, once, as `NATS
 connection closed` with its `error`.
 Reconnects never run out: the connection never drops a server from its pool for having failed too many times, so an outage mid-run shows as `NATS
-connection lost` and then, once NATS answers again, `NATS connection restored` — never a close — at nats.go's own default 2 s reconnect wait.
+connection lost` and then, once NATS answers again, `NATS connection restored` — never a close.
+With a seed or no credential the daemon waits nats.go's own default 2 s before each try.
+With its service token, whose login the auth service ends after at most 15 minutes, it tries again within 50 ms, and then after waits that grow from 125 ms to at most 2 s (`natsconn.PromptReconnect`).
 A server that keeps refusing to reconnect for any reason short of the two shapes that do close it
 — an unrecognized server `-ERR`, or, for a seed or no credential, the same authorization error twice in a row (nats.go's own terminal-close rules)
 — never closes the connection and so never logs either of those two lines again:
@@ -658,6 +660,7 @@ the auth service refuses a token that lives longer than an hour from its issue (
 With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
 For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
+Only a `daemon/-/-` entry gives the daemon its rights at the role service: for each of those projects, the send to a role, the question who holds one, and the replies.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, switch the broker entry to `-` and restart the daemon to replace its existing grants.
 Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
@@ -723,7 +726,7 @@ and when its token names no account (named by its setting and its path).
 The auth service refuses a token while it cannot read the key set of the token's issuer, and the server answers that refusal as it answers every other, with `Authorization Violation`, so the daemon cannot tell it from an account the broker does not list, or from a token that lives too long, and waits out each of them.
 At boot the `connect Envoy NATS` probe waits out a refusal of the token as it waits out an unreachable NATS (above: one second doubling to one minute, forever), each try logged at warn as `boot probe failed transiently; waiting to run it again` with the refusal in its `detail`, and the daemon is not ready until the auth service admits the token;
 a refusal of a seed, or of no credential, still refuses the boot at once.
-After the connect, a refused reconnect is tried again at nats.go's reconnect wait and never closes the connection (nats.go's `IgnoreAuthErrorAbort`, which `natscred.Service` sets);
+After the connect, a refused reconnect is tried again at those growing waits and never closes the connection (nats.go's `IgnoreAuthErrorAbort`, which `natscred.Service` sets);
 each refusal reaches the log at warn as `NATS reported an asynchronous error` naming the authorization violation, the first of an outage and then at most one a minute until a reconnect ends that outage, and `NATS has not reconnected` covers the outage as it covers any other.
 The connection moves to a later token 10 minutes before the one it presented lapses (`natscred.ServiceRenewBefore`):
 once the kubelet has written a later token, the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.

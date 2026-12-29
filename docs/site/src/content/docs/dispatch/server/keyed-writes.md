@@ -4,7 +4,7 @@ title: Keyed writes
 ## Keyed writes
 
 A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it until Dispatch stores a refusal, which only a new key gets past, and new for every new one.
-On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already.
+On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber: each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
 A repeat that is answered from a stored answer does not run the handler again.
 A refusal that the route's caller gate gives comes before the key is claimed, so Dispatch keeps nothing for it and judges a repeat under the same key again.
 
@@ -18,12 +18,8 @@ See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
 A 5xx, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED` or a `409 STALE_EPOCH` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
-These 5xx answers are stored all the same:
-
-- A `POST /api/v1/definitions` that fails while it stores the definition keeps its 5xx answer, so a repeat receives that answer or the definition it committed.
-
-- `503 CHECK_STATES_UNSETTLED` is a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
-  A repeat under that key receives the refusal again and never writes the handoff after a later settle.
+One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
+A repeat under that key receives the refusal again and never writes the handoff after a later settle.
 
 These routes answer a repeat from the record they made rather than the stored body, and `/api/v2` adds others:
 
