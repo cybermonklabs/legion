@@ -3136,16 +3136,15 @@ test.each([
         expect(second.status).toBe(200);
         const secondBody = await second.json();
         if (path === "timeline") {
-          // A later Timeline page has only its rows and the selection's receipt: its coverage
-          // keeps the read model's line, without the hosts' lines that the first page reads with
-          // the totals.
+          // Later Timeline pages keep the generation and observation coverage. Only the page
+          // with totals reads coverage for individual hosts and their work.
           expect(secondBody).not.toHaveProperty("totals");
           expect(secondBody).not.toHaveProperty("density");
           expect(firstBody.receipt.coverage.some(({ host }: { host: unknown }) => host)).toBe(true);
           expect(secondBody.receipt).toEqual({
             ...firstBody.receipt,
-            coverage: firstBody.receipt.coverage.filter(
-              ({ source }: { source: string }) => source === "read model"
+            coverage: firstBody.receipt.coverage.filter(({ source }: { source: string }) =>
+              ["read model", "observation UTC", "issue timeline visibility"].includes(source)
             ),
           });
         } else expect(secondBody.receipt).toEqual(firstBody.receipt);

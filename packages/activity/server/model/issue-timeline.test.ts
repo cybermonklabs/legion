@@ -1,10 +1,165 @@
 import { expect, spyOn, test } from "bun:test";
+import { markersSchema, timelineSchema } from "../../shared/timeline";
+import { createHandler } from "../http";
 import { withSelection } from "../selection";
 import type { MarkerRecord, ReadCut, Sources } from "../sources/types";
+import { readModel as readAskModel } from "../surfaces/ask/read";
+import { routes } from "../surfaces/timeline";
 import { TimelineRead } from "../surfaces/timeline/read";
 import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel } from "./index";
 import { IssueTimelineReadError } from "./issue-timeline";
+
+test.each(["project", "repository"] as const)(
+  "holds saved Timeline marks after the source withdraws %s visibility proof",
+  async (scope) => {
+    const model = openModel(":memory:", migrations);
+    let proved = true;
+    let failEarlier = false;
+    const data: Sources = {
+      async *issues() {
+        if (failEarlier) throw new Error("Issue read failed");
+        yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+      },
+      async visibleProjects() {
+        return !proved && scope === "project" ? [] : [{ project: "DEMO", issueKey: "DEMO-1" }];
+      },
+      async *memberships() {},
+      async *activity() {},
+      async *intervals() {},
+      markers() {
+        if (!proved && scope === "repository") throw new Error("Marker read failed");
+        return (async function* () {})();
+      },
+      async coverage() {
+        return [];
+      },
+      async transcript() {
+        return [];
+      },
+      async issueTimeline(cut) {
+        const observedAt = cut.observedAt ?? 0;
+        if (!proved)
+          return scope === "project"
+            ? null
+            : {
+                base: null,
+                checkpoint: {
+                  cursor: "withdrawn",
+                  visibilityGeneration: "repository-withdrawn",
+                  observedAt,
+                },
+                replacements: [],
+              };
+        return {
+          base: null,
+          checkpoint: { cursor: "saved", visibilityGeneration: "visible", observedAt },
+          replacements: [
+            {
+              project: "DEMO",
+              issueKey: "DEMO-1",
+              version: "saved",
+              marks: [
+                {
+                  id: "stage-native",
+                  at: 20,
+                  kind: "stage.review",
+                  label: "Review",
+                  href: null,
+                },
+                {
+                  id: "pull-example/widgets-7-opened",
+                  at: 30,
+                  kind: "pull.opened",
+                  label: "#7 opened",
+                  href: "https://github.com/example/widgets/pull/7",
+                },
+              ],
+            },
+          ],
+        };
+      },
+    };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: createHandler(routes({ model, sources: data })),
+    });
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const headers = { "Tailscale-User-Login": "operator@example.com" };
+    try {
+      const saved = await model.refresh(data, first, signal());
+      const get = async (generation: string) => {
+        const query = `issue=DEMO-1&root=DEMO-1&hours=24&generation=${generation}`;
+        const response = await fetch(new URL(`/api/timeline/markers?${query}`, server.url), {
+          headers,
+        });
+        expect(response.status).toBe(200);
+        return markersSchema.parse(await response.json());
+      };
+      const getLane = async (generation: string) => {
+        const query = `root=DEMO-1&hours=24&generation=${generation}`;
+        const response = await fetch(new URL(`/api/timeline?${query}`, server.url), { headers });
+        expect(response.status).toBe(200);
+        return timelineSchema.parse(await response.json()).issues.rows.map(({ marks }) => marks);
+      };
+      const readIssueEvents = () =>
+        readAskModel(model, {
+          generation: saved.id,
+          statements: [],
+          explore: {
+            tables: [{ name: "issue_events", sql: "SELECT id FROM visible_markers", params: {} }],
+            rows: [],
+            sql: "SELECT id FROM issue_events ORDER BY id",
+            limit: 2,
+          },
+        });
+      const allowed = await get(saved.id);
+      expect(allowed.markers.rows.map(({ id }) => id)).toEqual([
+        "stage-native",
+        "pull-example/widgets-7-opened",
+      ]);
+      expect(await getLane(saved.id)).toEqual([[{ bucket: 0, kind: "pull.opened" }]]);
+      expect(readIssueEvents().explore?.rows).toEqual([
+        { id: "pull-example/widgets-7-opened" },
+        { id: "stage-native" },
+      ]);
+      proved = false;
+      const refused = expect(model.refresh(data, second, signal())).rejects;
+      if (scope === "project")
+        await refused.toMatchObject({ cause: expect.any(IssueTimelineReadError) });
+      else await refused.toThrow("reading markers");
+      const held = await get(saved.id);
+      expect(held.markers).toEqual({ rows: [], next: null });
+      expect(held.receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: "issue timeline visibility",
+          state: "unknown",
+          through: null,
+          code: "visibility_proof_lost",
+        })
+      );
+      expect(held.receipt.generation).toBe(saved.id);
+      expect(checkpoint(model)).toEqual({ cursor: "saved", observed_at: first.observedAt });
+      expect(marks(model)).toEqual(["pull-example/widgets-7-opened", "stage-native"]);
+      expect(await getLane(saved.id)).toEqual([[]]);
+      expect(readIssueEvents).toThrow("The result is unknown");
+
+      failEarlier = true;
+      await expect(model.refresh(data, second, signal())).rejects.toThrow("reading issues");
+      expect((await get(saved.id)).markers).toEqual({ rows: [], next: null });
+
+      failEarlier = false;
+      proved = true;
+      const repaired = await model.refresh(data, second, signal());
+      expect((await get(repaired.id)).markers.rows).toEqual(allowed.markers.rows);
+    } finally {
+      errors.mockRestore();
+      await server.stop(true);
+      model.close();
+    }
+  }
+);
 
 const signal = () => new AbortController().signal;
 const first = { from: 0, to: 100, observedAt: 200 };

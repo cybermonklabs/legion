@@ -1,7 +1,9 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
 import type { TimeParts } from "../../../shared/timeline";
+import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
+import { issueTimelineCheckpoint } from "../../model/issue-timeline";
 
 export type Value = string | number | null;
 export type ReadStatement = {
@@ -354,6 +356,15 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       .get();
     if (current?.id !== request.generation)
       throw new ReaderError("stale_generation", "A newer snapshot replaced the one being read.");
+    if (
+      explore?.tables.some(({ name }) => name === "issue_events") &&
+      issueTimelineCheckpoint(model.db)?.visibilityHeld === 1
+    )
+      throw new HttpError(
+        503,
+        "source_unavailable",
+        "Activity cannot prove visibility for the saved issue events. The result is unknown."
+      );
     // A rolled-back writer leaves session spans from an older generation; a session read over
     // them would silently miss or add sessions.
     const sql = [...request.statements, ...(request.explore?.tables ?? [])].map(

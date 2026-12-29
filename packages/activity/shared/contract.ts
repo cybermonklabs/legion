@@ -43,6 +43,7 @@ export const eventReplicaStatusSources: readonly string[] = [
 export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
 
 export const issueTimelineVisibilitySource = "issue timeline visibility";
+export const observationUtcCoverageSource = "observation UTC";
 
 const sessionTranscriptTables = [
   "transcripts.loads",
@@ -86,6 +87,7 @@ export const coverageSchema = z.strictObject({
   through: timestampSchema.nullable(),
   state: z.enum(["complete", "partial", "unknown"]),
   detail: z.string().min(1).nullable(),
+  code: z.enum(["no_coverage_record", "utc_unbound", "visibility_proof_lost"]).optional(),
   classifierVersions: z.array(z.string().min(1)).optional(),
 });
 export const receiptSchema = selectionSchema.safeExtend({

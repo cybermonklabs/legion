@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { issueKeySchema, projectKeySchema } from "../../shared/contract";
+import {
+  issueKeySchema,
+  observationUtcCoverageSource,
+  projectKeySchema,
+} from "../../shared/contract";
 import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "./cut-guard";
 import {
   experimentSourceDefinition,
@@ -1086,6 +1090,20 @@ export function createSources(
             detail: "No host coverage records.",
           });
       }
+      const { clockBoundMs, observedAt } = cut;
+      if (
+        observedAt !== undefined &&
+        typeof clockBoundMs === "number" &&
+        Number.isFinite(clockBoundMs) &&
+        clockBoundMs >= 0
+      )
+        result.push({
+          source: observationUtcCoverageSource,
+          host: null,
+          through: observedAt,
+          state: "complete",
+          detail: `The observation clock is within ${clockBoundMs} ms of UTC.`,
+        });
       const detail = `Generation observation: ${new Date(params.observedAt).toISOString()}. The source does not publish a completeness watermark.`;
       for (const source of ["dispatch", "memberships", "stage_visits", "pull_requests"]) {
         result.push({ source, host: null, through: null, state: "unknown", detail });

@@ -16,15 +16,35 @@ export class IssueTimelineReadError extends Error {
   }
 }
 
-export function issueTimelineCheckpoint(db: Database): IssueTimelineCheckpoint | null {
-  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'issue_timeline_checkpoint'").get())
-    return null;
+type SavedIssueTimelineCheckpoint = IssueTimelineCheckpoint & { visibilityHeld: number };
+
+export function issueTimelineCheckpoint(db: Database): SavedIssueTimelineCheckpoint | null {
+  const tables = db
+    .query<{ name: string }, []>(
+      `SELECT name FROM sqlite_schema
+       WHERE name IN ('issue_timeline_checkpoint', 'issue_timeline_visibility_hold')`
+    )
+    .all();
+  if (!tables.some(({ name }) => name === "issue_timeline_checkpoint")) return null;
+  const held = tables.some(({ name }) => name === "issue_timeline_visibility_hold")
+    ? "EXISTS (SELECT 1 FROM issue_timeline_visibility_hold h WHERE h.generation_id = g.id)"
+    : "0";
   return db
-    .query<IssueTimelineCheckpoint, []>(`
-    SELECT t.visibility_generation AS visibilityGeneration, t.cursor, t.observed_at AS observedAt
+    .query<SavedIssueTimelineCheckpoint, []>(`
+    SELECT t.visibility_generation AS visibilityGeneration, t.cursor, t.observed_at AS observedAt,
+      ${held} AS visibilityHeld
     FROM issue_timeline_checkpoint t JOIN generation g ON g.id = t.generation_id
   `)
     .get();
+}
+
+/** Holds the marks of this generation while keeping its certified cursor and observation. */
+export function holdIssueTimelineVisibility(db: Database, generation: string) {
+  db.run(
+    `INSERT OR REPLACE INTO issue_timeline_visibility_hold
+     SELECT 1, generation_id FROM issue_timeline_checkpoint WHERE generation_id = ?`,
+    [generation]
+  );
 }
 
 export function stageIssueTimeline(
@@ -109,6 +129,7 @@ export function stageIssueTimeline(
       checkpoint.cursor,
       checkpoint.observedAt,
     ]);
+    written.run("DELETE FROM issue_timeline_visibility_hold");
     written.run("DELETE FROM stage_marks_missing");
     written.run("DELETE FROM stage_issues_refused");
   };

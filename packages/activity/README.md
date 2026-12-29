@@ -110,7 +110,9 @@ A host is idle when its newest record and import time are both more than 12 hour
 An idle host does not bound `activityThrough`. Its `transcripts` coverage line says when it received its last record.
 When every host is idle, `activityThrough` is the window's end.
 A row's `marks` hold at most one event per bucket, with a pull request event taking priority over an alert for a compaction, a failure or a request for changes.
-`/api/timeline/markers` lists every event.
+`/api/timeline/markers` lists the events Activity can show for the selection.
+If a later refresh loses visibility proof for a saved checkpoint, the receipt reports `visibility_proof_lost` and the response withholds those stage and pull marks until a certified refresh succeeds.
+The receipt reports a missing coverage record as `no_coverage_record` and a missing clock bound for the observation as `utc_unbound`.
 The receipt reports hours that still use an earlier measurement and how many sessions contribute those hours.
 On a session row, `workBeingMeasuredAgain` marks work that may change when the store measures the session again.
 A project receipt compares sessions in both refreshes on each closed UTC day.

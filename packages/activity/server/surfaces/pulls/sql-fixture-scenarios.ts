@@ -224,12 +224,74 @@ export const historyCut: TimeRange = { from: at(-60), to: at(120) };
 const next: TimeRange = { from: at(-60), to: at(125) };
 const oneRefresh: TimeRange = { from: at(0), to: at(60) };
 
+function eightReceiptRows(): StoreRows {
+  const receiptAt = (minute: number) => at(1350 + minute);
+  const numbers = [71, 72, 73, 74, 75, 76, 77, 78];
+  const checkReceipts = [
+    [71, -10],
+    [72, 25],
+    [73, 10],
+    [74, 100],
+    [76, 185],
+    [77, 105],
+    [78, 10],
+  ] as const;
+  const jobs = [
+    [71, 159, 115],
+    [72, 160, 115],
+    [73, 119, 100],
+    [74, 161, 115],
+    [75, 162, 115],
+    [76, 163, 115],
+    [77, 186, 115],
+    [78, 110, 95],
+  ] as const;
+  return {
+    credits: numbers.map((number) => credit(number)),
+    deliveries: [
+      ...numbers.map((number) =>
+        pullDelivery(number, receiptAt(number === 78 ? 115 : number === 75 ? 100 : 30))
+      ),
+      ...checkReceipts.map(([number, received]) =>
+        checksDelivery(number, receiptAt(received), [
+          [String(90100 + number), `only-check-${number}`, "failure"],
+        ])
+      ),
+    ],
+    runs: [
+      runRow("8123", receiptAt(5), {
+        rank: 3,
+        status: "completed",
+        conclusion: "failure",
+        pulls: [],
+        event: "merge_group",
+        head: "different-sha",
+      }),
+    ],
+    jobs: jobs.map(([number, received, created]) =>
+      jobRow(String(90100 + number), "8123", receiptAt(received), {
+        conclusion: "failure",
+        created: receiptAt(created),
+        started: receiptAt(created + 1),
+        label: `only-check-${number}`,
+      })
+    ),
+  };
+}
+
+/** The source rows and rolled cut for the eight-pull newest receipt comparison. */
+export const eightReceiptStep = {
+  state: "eight newest receipts",
+  cut: { from: at(1370), to: at(1530), observedAt: at(1530) },
+} as const satisfies Step;
+
 /**
  * The store rows of each state the storage scenarios read. A state's name says how it differs
  * from `history`, the state the first refresh of each incremental case reads.
  */
 export const storageStates: Record<string, () => StoreRows> = {
   "second repository": secondRepository,
+  [eightReceiptStep.state]: eightReceiptRows,
   snapshots: () => ({
     credits: [credit(1), credit(2)],
     deliveries: [
@@ -693,6 +755,7 @@ export const storageSequences = {
   "waiting and pending": [{ state: "waiting and pending", cut: oneRefresh }],
   workflow: [{ state: "workflow", cut: oneRefresh }],
   links: [{ state: "links", cut: oneRefresh }],
+  [eightReceiptStep.state]: [eightReceiptStep],
   "same-observation window change": [0, 20, 0].map((from) => ({
     state: "same-observation window change",
     cut: { from: at(from), to: at(180) },

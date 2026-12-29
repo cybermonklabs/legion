@@ -1051,6 +1051,115 @@
       "ndjson": "{\"repo\":\"example\\/widgets\",\"number\":10,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":11,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":\"merged\",\"terminalAt\":1797727800000}\n{\"repo\":\"example\\/widgets\",\"number\":12,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":13,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":14,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":15,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":16,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":17,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":18,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":19,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":20,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":21,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":25,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":26,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":27,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":33,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":34,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":35,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}"
     }
   ],
+  "eight newest receipts": [
+    {
+      "fingerprint": "71f7e7171242f4634bb74c1cf4a9a93cade7f546af09e13f2a5b71f1be220bbe",
+      "params": [
+        [
+          "from",
+          "1797807000000"
+        ],
+        [
+          "numbers",
+          "[74,72,78,77,75,71,73,76]"
+        ],
+        [
+          "observedAt",
+          "1797816600000"
+        ],
+        [
+          "repos",
+          "['example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets']"
+        ]
+      ],
+      "ndjson": "{\"repo\":\"example\\/widgets\",\"number\":71,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-71-1797807600000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797807599000,\"mergedAt\":null,\"receivedAt\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":72,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-72-1797807600000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797807599000,\"mergedAt\":null,\"receivedAt\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":73,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-73-1797807600000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797807599000,\"mergedAt\":null,\"receivedAt\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":74,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-74-1797807600000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797807599000,\"mergedAt\":null,\"receivedAt\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":75,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-75-1797811800000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797811799000,\"mergedAt\":null,\"receivedAt\":1797811800000}\n{\"repo\":\"example\\/widgets\",\"number\":76,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-76-1797807600000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797807599000,\"mergedAt\":null,\"receivedAt\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":77,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-77-1797807600000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797807599000,\"mergedAt\":null,\"receivedAt\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":78,\"kind\":\"pr\",\"id\":\"pr-example\\/widgets-78-1797812700000-edited\",\"action\":\"edited\",\"label\":\"Example change\",\"outcome\":\"open\",\"revision\":\"a1b2c3\",\"reason\":\"\",\"at\":1797812699000,\"mergedAt\":null,\"receivedAt\":1797812700000}"
+    },
+    {
+      "fingerprint": "7adb3a8e612518e8b1331eee6feb4f6d3850b0fab11966d3aaa520547656277d",
+      "params": [
+        [
+          "from",
+          "1797807000000"
+        ],
+        [
+          "observedAt",
+          "1797816600000"
+        ]
+      ],
+      "ndjson": "{\"repo\":\"example\\/widgets\",\"number\":71,\"newest\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":72,\"newest\":1797815400000}\n{\"repo\":\"example\\/widgets\",\"number\":73,\"newest\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":74,\"newest\":1797815460000}\n{\"repo\":\"example\\/widgets\",\"number\":75,\"newest\":1797811800000}\n{\"repo\":\"example\\/widgets\",\"number\":76,\"newest\":1797807600000}\n{\"repo\":\"example\\/widgets\",\"number\":77,\"newest\":1797812100000}\n{\"repo\":\"example\\/widgets\",\"number\":78,\"newest\":1797812700000}"
+    },
+    {
+      "fingerprint": "88947711461e7975b7a43ada97e2525c81c84d3ad7fe8adcced956cf048a7652",
+      "params": [
+        [
+          "from",
+          "1797807000000"
+        ],
+        [
+          "numbers",
+          "[74,72,78,77,75,71,73,76]"
+        ],
+        [
+          "observedAt",
+          "1797816600000"
+        ],
+        [
+          "repos",
+          "['example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets']"
+        ]
+      ],
+      "ndjson": "{\"repo\":\"example\\/widgets\",\"number\":74,\"id\":\"90174\",\"label\":\"only-check-74\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1797811800000}\n{\"repo\":\"example\\/widgets\",\"number\":72,\"id\":\"90172\",\"label\":\"only-check-72\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1797807300000}\n{\"repo\":\"example\\/widgets\",\"number\":77,\"id\":\"90177\",\"label\":\"only-check-77\",\"outcome\":\"failure\",\"revision\":\"a1b2c3\",\"receivedAt\":1797812100000}"
+    },
+    {
+      "fingerprint": "9fbbec00435214978d2820f09b7e34db5258c8aec6a9c15274a66bf736ce973b",
+      "params": [
+        [
+          "from",
+          "1797807000000"
+        ],
+        [
+          "numbers",
+          "[74,72,78,77,75,71,73,76]"
+        ],
+        [
+          "observedAt",
+          "1797816600000"
+        ],
+        [
+          "repos",
+          "['example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets']"
+        ]
+      ],
+      "ndjson": ""
+    },
+    {
+      "fingerprint": "b56bd98e1bcb2e4009d6c54d0d6e906375ba5640117dfbb37c4eb24fd37d8ee5",
+      "params": [
+        [
+          "from",
+          "1797807000000"
+        ],
+        [
+          "numbers",
+          "[74,72,78,77,75,71,73,76]"
+        ],
+        [
+          "observedAt",
+          "1797816600000"
+        ],
+        [
+          "repos",
+          "['example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets','example/widgets']"
+        ]
+      ],
+      "ndjson": "{\"repo\":\"example\\/widgets\",\"id\":\"90177\",\"runId\":\"8123\",\"attempt\":1,\"label\":\"only-check-77\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1797812760000,\"start\":1797812700000,\"receivedAt\":1797816960000}\n{\"repo\":\"example\\/widgets\",\"id\":\"90174\",\"runId\":\"8123\",\"attempt\":1,\"label\":\"only-check-74\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1797812760000,\"start\":1797812700000,\"receivedAt\":1797815460000}\n{\"repo\":\"example\\/widgets\",\"id\":\"90172\",\"runId\":\"8123\",\"attempt\":1,\"label\":\"only-check-72\",\"revision\":\"a1b2c3\",\"outcome\":\"failure\",\"at\":1797812760000,\"start\":1797812700000,\"receivedAt\":1797815400000}"
+    },
+    {
+      "fingerprint": "bc39d71d1e43cdfa6c8704c8aa14ee30fe25d061e7052950d826e1b2c44f0718",
+      "params": [],
+      "ndjson": "{\"repo\":\"example\\/widgets\",\"number\":71,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":72,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":73,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":74,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":75,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":76,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":77,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}\n{\"repo\":\"example\\/widgets\",\"number\":78,\"issueKey\":\"DEMO-2\",\"project\":\"DEMO\",\"terminal\":null,\"terminalAt\":null}"
+    }
+  ],
   "every pull reviewed again": [
     {
       "fingerprint": "5719bda05b09836ebdc7d2560f58ebd27d9b73bce6fba0e240a6e7fad876e199",

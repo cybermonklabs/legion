@@ -2,7 +2,13 @@ import { expect, mock, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
-import type { IssueRow, RoleRow, SessionRow, Transcript } from "../../../../shared/timeline";
+import type {
+  IssueRow,
+  Markers,
+  RoleRow,
+  SessionRow,
+  Transcript,
+} from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 import type { Target } from "./inspector";
 
@@ -80,7 +86,8 @@ const session: SessionRow = {
 function renderInspector(
   target: Target,
   ask: (selection: Selection, question?: string) => void,
-  pages: Transcript[] = [{ receipt, entries: { rows: [], next: null } }]
+  pages: Transcript[] = [{ receipt, entries: { rows: [], next: null } }],
+  markerPages?: Markers[]
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   if (target.kind === "session")
@@ -93,6 +100,11 @@ function renderInspector(
           : null;
       }),
     });
+  if (markerPages)
+    client.setQueryData(
+      ["/api/timeline/markers", selection, { issue: issue.key, generation: receipt.generation }],
+      { pages: markerPages, pageParams: [null, { cursor: "next", generation: receipt.generation }] }
+    );
   render(
     <QueryClientProvider client={client}>
       <Inspector
@@ -110,6 +122,53 @@ function renderInspector(
   );
   return within(document.body);
 }
+
+test("the Events tab withholds earlier cached markers when a later page reports lost visibility", () => {
+  const held = "Activity cannot prove visibility for the saved marks.";
+  const page = renderInspector(
+    { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
+    () => undefined,
+    undefined,
+    [
+      {
+        receipt,
+        markers: {
+          rows: [
+            {
+              id: "stage-native",
+              at: "2025-01-01T02:00:00.000Z",
+              kind: "stage.review",
+              label: "Saved review",
+              href: null,
+            },
+          ],
+          next: "next",
+        },
+      },
+      {
+        receipt: {
+          ...receipt,
+          coverage: [
+            {
+              source: "issue timeline visibility",
+              host: null,
+              through: null,
+              state: "unknown",
+              code: "visibility_proof_lost",
+              detail: held,
+            },
+          ],
+        },
+        markers: { rows: [], next: null },
+      },
+    ]
+  );
+  fireEvent.click(page.getByRole("tab", { name: "Events" }));
+  const events = within(page.getByRole("tabpanel", { name: "Events" }));
+  expect(events.queryByText("Saved review") !== null).toBe(false);
+  expect(events.queryByText("No events were recorded in this window.") !== null).toBe(false);
+  expect(events.getByText(held)).toBeDefined();
+});
 
 // Fails if the inspector asks with the generation-cut receipt window, or sends the question itself.
 test("Ask about this issue opens Ask on the issue tree and the requested window", () => {

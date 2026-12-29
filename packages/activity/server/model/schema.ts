@@ -424,6 +424,18 @@ const issueTimeline: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+const issueTimelineVisibility: Migration = {
+  id: "core.035",
+  sql: `CREATE TABLE issue_timeline_visibility_hold (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), generation_id TEXT NOT NULL
+  ) STRICT;
+  CREATE VIEW visible_markers AS SELECT m.* FROM markers m
+  WHERE (m.id NOT GLOB 'stage-*' AND m.id NOT GLOB 'pull-*')
+    OR NOT EXISTS (
+      SELECT 1 FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id
+    );`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -461,6 +473,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     experimentCutNotes,
     experimentReadRefusals,
     issueTimeline,
+    issueTimelineVisibility,
     ...migrations,
   ];
   const ids = new Set<string>();

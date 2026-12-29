@@ -769,7 +769,7 @@ WHERE a.at >= $from AND a.at < $to AND a.at >= p.from_at AND a.at < p.to_at`
     {
       name: "issue_events",
       sql: `${cte}\nSELECT k.issue_key, k.id, ${isoTime("k.at")} AS at, k.kind, k.label, k.href, k.host, k.session_id
-FROM markers k JOIN selected USING (issue_key) WHERE k.at >= $from AND k.at < $to`,
+FROM visible_markers k JOIN selected USING (issue_key) WHERE k.at >= $from AND k.at < $to`,
       params,
     },
   ];

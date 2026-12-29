@@ -50,6 +50,7 @@ import {
 } from "./activity-index";
 import { recordExperimentRefusal } from "./experiment-refusals";
 import {
+  holdIssueTimelineVisibility,
   IssueTimelineReadError,
   issueTimelineCheckpoint,
   issueTimelineRefusal,
@@ -170,6 +171,7 @@ export interface TimeRange {
   from: number;
   to: number;
   observedAt?: number;
+  clockBoundMs?: number | null;
 }
 export interface Generation {
   id: string;
@@ -1552,7 +1554,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       savedExperimentSource.get(experimentDefinitionOf(sources))?.same === 1,
     async refresh(
       sources,
-      { from, to, observedAt = Date.now() },
+      { from, to, observedAt: requestedObservation, clockBoundMs },
       signal,
       steps = [],
       {
@@ -1563,6 +1565,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         now = Date.now,
       } = {}
     ) {
+      const observedAt = requestedObservation ?? Date.now();
       // A progress report only informs the service; a report that fails must not stop the refresh.
       let reportFailed = false;
       const stage = (name: string) => {
@@ -1586,7 +1589,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         signal.throwIfAborted();
         if (previous && observedAt < previous.observedAt)
           throw new Error("The observation cut cannot move backwards.");
-        const cut: ObservedCut = { from, to, observedAt, previous: previous?.observedAt ?? null };
+        const cut: ObservedCut = {
+          from,
+          to,
+          observedAt,
+          previous: previous?.observedAt ?? null,
+          ...(requestedObservation !== undefined && clockBoundMs !== undefined
+            ? { clockBoundMs }
+            : {}),
+        };
         if (sources.proveReplica) {
           operation = stage("checking the store replica");
           await sources.proveReplica(signal);
@@ -1631,6 +1642,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const visible = await sources.visibleProjects(kept, signal);
           signal.throwIfAborted();
           stageEach(visible, ({ project, issueKey }) => visibleProject.run(project, issueKey));
+          const visibleKeys = new Set(visible.map(({ project }) => project));
+          if (previous && kept.some(({ project }) => !visibleKeys.has(project)))
+            holdIssueTimelineVisibility(db, previous.id);
           sameProjectsVisible = keepsVisibleRows(
             kept.map(({ project }) => project),
             visible.map(({ project }) => project),
@@ -2248,10 +2262,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const lastTimeline = issueTimelineCheckpoint(db);
         if (sources.issueTimeline) {
           operation = stage("reading certified issue timeline marks");
-          const base = sameProjectsVisible ? lastTimeline : null;
+          const base = sameProjectsVisible && !lastTimeline?.visibilityHeld ? lastTimeline : null;
           const answer = await sources.issueTimeline(cut, base, signal);
           signal.throwIfAborted();
           writeIssueTimeline = stageIssueTimeline(db, cut, base, answer);
+          if (
+            previous &&
+            lastTimeline &&
+            answer?.checkpoint.visibilityGeneration !== lastTimeline.visibilityGeneration
+          )
+            holdIssueTimelineVisibility(db, previous.id);
         } else if (lastTimeline) {
           throw new IssueTimelineReadError("missing");
         }
@@ -2933,6 +2953,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // the first generation, also before the writer's own report reaches it.
         db.transaction(() => {
           if (writeFailure.run(reason, previous?.id ?? null).changes === 0) return;
+          if (previous && error instanceof IssueTimelineReadError)
+            holdIssueTimelineVisibility(db, previous.id);
           if (error instanceof HostCoverageError)
             recordExperimentRefusal(
               db,

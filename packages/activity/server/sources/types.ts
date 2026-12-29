@@ -5,6 +5,8 @@ export interface ReadCut {
   to: number;
   previous: number | null;
   observedAt?: number;
+  /** Trusted maximum error in milliseconds between this observation's clock and UTC. */
+  clockBoundMs?: number | null;
   previousTo?: number;
   sessions?: readonly SessionKey[];
   issueKeys?: readonly string[];

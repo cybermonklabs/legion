@@ -1,5 +1,9 @@
 import type { Database } from "bun:sqlite";
-import { issueTimelineVisibilitySource, type Receipt } from "../../../shared/contract";
+import {
+  issueTimelineVisibilitySource,
+  observationUtcCoverageSource,
+  type Receipt,
+} from "../../../shared/contract";
 import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
   activityResolutionMs,
@@ -162,7 +166,8 @@ export class TimelineRead {
     this.receipt = {
       ...selection.receipt,
       coverage: selection.receipt.coverage.filter(
-        ({ source }) => source !== issueTimelineVisibilitySource
+        ({ source }) =>
+          source !== issueTimelineVisibilitySource && source !== observationUtcCoverageSource
       ),
       workRule,
     };
@@ -170,6 +175,41 @@ export class TimelineRead {
     // fill in parts does not reach the start of the window yet.
     markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
     this.db = model.db;
+    const checkpoint =
+      this.receipt.scope.kind === "experiments" ? null : issueTimelineCheckpoint(this.db);
+    const visibilityHeld = checkpoint?.visibilityHeld === 1;
+    if (
+      this.receipt.scope.kind !== "experiments" &&
+      (visibilityHeld || checkpoint?.observedAt !== selection.observedAt)
+    )
+      this.receipt.coverage.push({
+        source: issueTimelineVisibilitySource,
+        host: null,
+        through: null,
+        state: "unknown",
+        code: visibilityHeld ? "visibility_proof_lost" : "no_coverage_record",
+        detail: visibilityHeld
+          ? "Activity cannot prove visibility for the saved stage visits and pull openings. The marks are withheld."
+          : "Visibility of stage visits and historical pull openings is unknown at this observation. This snapshot has no certified visibility checkpoint.",
+      });
+    const observedAt = iso(selection.observedAt);
+    const utcProof = selection.receipt.coverage.find(
+      ({ source, host, through, state }) =>
+        source === observationUtcCoverageSource &&
+        host === null &&
+        state === "complete" &&
+        through === observedAt
+    );
+    this.receipt.coverage.push(
+      utcProof ?? {
+        source: observationUtcCoverageSource,
+        host: null,
+        through: null,
+        state: "unknown",
+        code: "utc_unbound",
+        detail: "No trusted UTC clock bound is available for this observation.",
+      }
+    );
     // Every count reads session spans, also with prepared rows (the incomplete-work check reads
     // each session's end), so the read refuses stale spans before it reads anything else.
     this.spans = sessionSpans(this.db, this.receipt.generation);
@@ -316,18 +356,6 @@ export class TimelineRead {
       periods,
       bindings: { ...this.bindings, ...population.values },
     });
-    if (
-      this.receipt.scope.kind !== "experiments" &&
-      issueTimelineCheckpoint(this.db)?.observedAt !== this.selection.observedAt
-    )
-      coverage.push({
-        source: issueTimelineVisibilitySource,
-        host: null,
-        through: null,
-        state: "unknown",
-        detail:
-          "Visibility of stage visits and historical pull openings is unknown at this observation. This snapshot has no certified visibility checkpoint.",
-      });
     return {
       ...this.receipt,
       coverage: [
@@ -547,7 +575,7 @@ export class TimelineRead {
   issueMarks(keys: string[]): { key: string; bucket: number; kind: string }[] {
     return this.all(
       `SELECT DISTINCT issue_key AS key, (at - $from) / $bucket AS bucket, kind
-      FROM markers JOIN json_each($keys) k ON k.value = issue_key
+      FROM visible_markers JOIN json_each($keys) k ON k.value = issue_key
       WHERE at >= $from AND at < $to ORDER BY key, bucket, kind`,
       { keys: JSON.stringify(keys) }
     );
@@ -802,7 +830,7 @@ export class TimelineRead {
   ): Mark[] {
     const [at, id] = after ?? [Number.MIN_SAFE_INTEGER, ""];
     return this.all<Mark>(
-      `SELECT id, at, kind, label, href FROM markers WHERE issue_key = $issue
+      `SELECT id, at, kind, label, href FROM visible_markers WHERE issue_key = $issue
       AND at >= $from AND at < $to AND (at, id) > ($at, $id)
       ${host === null ? "" : "AND host = $host AND session_id = $sessionId"} ORDER BY at, id LIMIT $limit`,
       { issue, host, sessionId, at, id, limit }

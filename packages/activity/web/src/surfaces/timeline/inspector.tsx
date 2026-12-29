@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { type Ref, useState } from "react";
 import {
+  issueTimelineVisibilitySource,
   type Receipt,
   replicaStatusCoverageFor,
   type Selection,
@@ -148,7 +149,15 @@ function Events({
     (page) => page.markers
   );
   const stale = isStaleGeneration(query.error);
-  const rows = query.data?.pages.flatMap((page) => page.markers.rows) ?? [];
+  const pages = query.data?.pages ?? [];
+  const visibility = pages
+    .flatMap(({ receipt }) => receipt.coverage)
+    .filter(({ source, state }) => source === issueTimelineVisibilitySource && state === "unknown");
+  const lostProof = visibility.find(({ code }) => code === "visibility_proof_lost");
+  const visibilityNotice = lostProof ?? visibility[0];
+  const rows = pages
+    .flatMap((page) => page.markers.rows)
+    .filter(({ id }) => !lostProof || (!id.startsWith("pull-") && !id.startsWith("stage-")));
   return (
     <>
       {window && (
@@ -177,7 +186,17 @@ function Events({
         />
       )}
       {!query.isPending && !query.error && rows.length === 0 && (
-        <EmptyState label="No events" message="No events were recorded in this window." />
+        <EmptyState
+          label={visibilityNotice ? "Event coverage unknown" : "No events"}
+          message={
+            visibilityNotice
+              ? (visibilityNotice.detail ?? "Activity could not verify event coverage.")
+              : "No events were recorded in this window."
+          }
+        />
+      )}
+      {rows.length > 0 && visibilityNotice?.detail && (
+        <p className="ins-note">{visibilityNotice.detail}</p>
       )}
       <ol className="event-list">
         {rows.map((event) => {
