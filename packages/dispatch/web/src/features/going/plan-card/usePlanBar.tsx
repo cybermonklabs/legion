@@ -116,6 +116,7 @@ interface Shown {
   readonly earlier: readonly string[];
   readonly error: string | undefined;
   readonly id: string | undefined;
+  readonly opened: boolean;
   readonly retryKey: string | undefined;
   readonly ticket: Ticket;
 }
@@ -329,6 +330,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       earlier,
       error: undefined,
       id: undefined,
+      opened: false,
       retryKey: undefined,
       ticket,
     });
@@ -423,6 +425,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       earlier: [],
       error: undefined,
       id: kept.id,
+      opened: true,
       retryKey: undefined,
       ticket: {
         cancelled: false,
@@ -456,7 +459,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const chosen = nextStep(words, input.keyOrTitle);
   const doLeads = row !== undefined && chosen === "do";
   const ask = doLeads || !input.asks || input.keyOrTitle ? undefined : step("ask");
-  const unread = shown?.id !== undefined && run === undefined;
+  const unread = shown?.opened === true && shown.id !== undefined && run === undefined;
   const working =
     shown !== undefined && !gone && !ended && (phase === "working" || phase === "landing");
 

@@ -488,6 +488,21 @@ test("Escape in the empty box stops a working run and gives back the words that 
   }
 });
 
+test("Escape in the empty box stops a run just started, before its first read comes back", async () => {
+  const bar = openBar();
+  try {
+    bar.readHold.current = Promise.withResolvers<void>().promise;
+    await startRun(bar);
+    expect(runView().textContent).toContain("Working");
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    expect(box().value).toBe(ASKED);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Escape does nothing to a kept plan that has not been read yet", async () => {
   const bar = openBar();
   try {
