@@ -97,8 +97,8 @@ docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g -p 
   -e POSTGRES_PASSWORD=host-records-private \
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >"$evidence/postgres-container.txt"
-for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
-if ! docker exec "$pg" pg_isready -U postgres >/dev/null; then
+for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
+if ! docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null; then
   docker inspect --format 'postgres container: {{json .State}}' "$pg" >&2 || true
   docker logs --tail 100 "$pg" >&2 || true
   fail 'isolated PostgreSQL did not become ready'

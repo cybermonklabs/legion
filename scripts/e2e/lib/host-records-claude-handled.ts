@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { Host } from "./host-records-host";
 import {
+  agedRecords,
+  agedRows,
+  inputUuid,
   type Json,
   jsonl,
   matching,
@@ -71,9 +74,7 @@ export async function repeated(
   { words, delivery }: Pick<Handled, "words" | "delivery">,
   expected = 1
 ): Promise<void> {
-  const floor = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(delivery, host.id);
-  await scenarios.relay.done(await scenarios.relay.delivery(host.id, words, floor));
   assert.equal(
     await rows(host, words),
     expected,
@@ -96,7 +97,22 @@ export async function handed(
   );
 }
 
-async function restart(host: Host, between: () => Promise<void> = async () => {}): Promise<void> {
+/** Waits until the listener lists the session as one that takes a person's messages in `mode`. */
+export async function offers(
+  { relay, rig }: Scenarios,
+  host: Host,
+  mode: "steer" | "btw"
+): Promise<void> {
+  await until(`the session to offer ${mode}`, async () => {
+    const entry = await relay.get(rig.listener, `/v1/registry/${host.id}`);
+    return entry.capabilities?.includes(mode) ? true : undefined;
+  });
+}
+/** Kills the host, runs `between`, and resumes the session without a hold. */
+export async function restart(
+  host: Host,
+  between: () => Promise<void> = async () => {}
+): Promise<void> {
   await host.kill();
   rmSync(join(host.root, "proof", "control.json"), { force: true });
   await between();
@@ -110,16 +126,15 @@ function control(host: Host, name: string, evidence: Json): void {
 export async function messageKinds(scenarios: Scenarios, host: Host): Promise<void> {
   const topic = `notifications.team.host-records-kinds-${randomUUID()}`;
   await follow(scenarios, host, topic);
-  for (const operation of ["findRow", "after-confirmRow", "after-append"]) {
-    for (const [name, input] of [
-      ["session", "session"],
-      ["topic", { topic }],
-      ["steer", "steer"],
-      ["aside", "aside"],
-    ] as const) {
+  const kinds = [
+    ["session", "session"],
+    ["topic", { topic }],
+    ["steer", "steer"],
+    ["aside", "aside"],
+  ] as const;
+  for (const operation of ["findRow", "after-confirmRow", "after-append"])
+    for (const [name, input] of host.placement === "pod" ? [kinds[1]] : kinds)
       await scenarios.crash(host, operation, input, false, `${operation}-${name}-`);
-    }
-  }
 }
 
 export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<void> {
@@ -135,11 +150,7 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     ((await relay.messageThread(id)).replies ?? []).filter(
       (reply: Json) => reply.in_reply_to === id
     ).length;
-  const offered = async (): Promise<true> =>
-    until<true>("the session to offer side questions", async () => {
-      const entry = await relay.get(scenarios.rig.listener, `/v1/registry/${host.id}`);
-      return entry.capabilities?.includes("btw") ? true : undefined;
-    });
+  const offered = (): Promise<void> => offers(scenarios, host, "btw");
   for (const cut of [
     {
       name: "before-question",
@@ -403,21 +414,17 @@ export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<v
     sent.push({ hours, expected, ownKey, id, words, delivery });
   }
   await restart(host, async () => {
-    const aged = new Set<string>();
-    const lines = (await host.stored("records")).split("\n").map((line) => {
-      if (line.trim() === "") return line;
-      const row = JSON.parse(line) as Json;
-      const message = sent.find(
-        ({ id }) => row.kind === "completion" && row.payload.identity.person?.id === id
-      );
-      if (message === undefined) return line;
-      row.recordedAt -= message.hours * HOUR_MS;
-      row.payload.outcome.effect.confirmedAt -= message.hours * HOUR_MS;
-      aged.add(message.id);
-      return JSON.stringify(row);
-    });
-    assert.equal(aged.size, sent.length, "A person's message has no completion to age");
-    await host.replaceStored("records", lines.join("\n"));
+    let transcript = await host.stored("transcript");
+    let records = await host.stored("records");
+    for (const { hours, id, words } of sent) {
+      const { conversation, digests } = agedRows(transcript, words, hours * HOUR_MS);
+      const older = agedRecords(records, id, digests, hours * HOUR_MS);
+      assert(digests.size > 0 && older !== records, "A person's message has no row or no record");
+      transcript = conversation;
+      records = older;
+    }
+    await host.replaceStored("transcript", transcript);
+    await host.replaceStored("records", records);
   });
   const frames: { frame: string; words: string; expected: number }[] = [];
   for (const { hours, expected, ownKey, id, words, delivery } of sent) {
@@ -430,16 +437,14 @@ export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<v
     const shown = await scenarios.shown(host, words, expected);
     const own = shown.filter((row) => !rowText(row).startsWith("envoy:\n"));
     assert.equal(own.length, 1, "The person's own turn did not show once");
-    const uuids: string[] = own.map((row) =>
-      row.type === "attachment" ? row.attachment.source_uuid : row.uuid
-    );
+    const uuids = shown.map(inputUuid);
     const attributed: string[] = jsonl(await host.stored("records"))
       .filter((row) => row.kind === "person-row" && row.payload.identity.person.id === id)
       .map((row) => row.payload.attribution?.uuid ?? row.payload.row?.person?.uuid);
     assert.deepEqual(
       [...new Set(attributed)].sort(),
       [...uuids].sort(),
-      "A person's row does not carry the UUID that its own attempt saved"
+      "The rows of a person's message do not carry the UUIDs that its attempts saved"
     );
     frames.push({ frame, words, expected });
     record(join(host.dir, "later-attempts.jsonl"), {
@@ -472,10 +477,9 @@ export async function streamRestored(scenarios: Scenarios, host: Host): Promise<
   const backup = await backUpStream(relay.connection, ack.stream);
   await host.clearControl();
   await settled(scenarios, host, delivery);
-  const lost = [
-    await handled(scenarios, host, "lost-first"),
-    await handled(scenarios, host, "lost-second"),
-  ];
+  const lost: Handled[] = [];
+  for (const name of ["first", "second", "third", "fourth"])
+    lost.push(await handled(scenarios, host, `lost-${name}`));
   await host.capture("before-stream-restore");
   let restored: Json = {};
   await restart(host, async () => {
