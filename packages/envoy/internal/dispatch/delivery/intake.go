@@ -316,7 +316,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 		return nil
 	}
 	repo := payload["repo"]
-	tx, err := beginWindowWrite(ctx, in.pool)
+	tx, err := in.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: begin its transaction: %w", errPushNotHandedOver, err)
 	}

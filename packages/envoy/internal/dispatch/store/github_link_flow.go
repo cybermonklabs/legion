@@ -90,8 +90,8 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		where issuer = $1 and subject = $2 and connection_generation = $9`
 	if claim.ConnectionGeneration == 0 {
 		statement = `insert into github_connections (issuer, subject, state, github_user_id, github_login,
-			access_token, refresh_token, access_expires_at, refresh_expires_at, connection_generation, token_generation, linked_at)
-			values ($1, $2, 'connected', $3, $4, $5, $6, $7, $8, 1, 1, clock_timestamp())
+			access_token, refresh_token, access_expires_at, refresh_expires_at, connection_generation, token_generation)
+			values ($1, $2, 'connected', $3, $4, $5, $6, $7, $8, 1, 1)
 			on conflict (issuer, subject) do nothing`
 	} else {
 		args = append(args, claim.ConnectionGeneration)

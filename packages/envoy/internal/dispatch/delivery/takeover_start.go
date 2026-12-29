@@ -177,7 +177,11 @@ func createStart(recorded uint64, ends streamEnds) startPlan {
 	if recorded == 0 {
 		return startPlan{start: ends.last + 1}
 	}
-	return withinStream(recorded, ends)
+	plan := withinStream(recorded, ends)
+	if plan.pastEnd != 0 && ends.first > 1 {
+		plan.start = ends.last + 1
+	}
+	return plan
 }
 
 // withinStream keeps a start at or below the stream's next sequence (ends.last+1), also one below
