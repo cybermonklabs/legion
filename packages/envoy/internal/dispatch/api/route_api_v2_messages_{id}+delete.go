@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs:    v2MessageIDs(),
 		Reread: (*server).rereadMessage,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, postDeletedRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, postDeletedRefusal,
 			deleteRacedSendRefusal,
 		},
 	}

@@ -512,13 +512,12 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 }
 
 func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved commentResolution, write closedWrite) (commentWrite, error) {
-	tx, err := s.begin(ctx)
+	var status *string
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
+		return err
+	})
 	if err != nil {
-		return commentWrite{}, err
-	}
-	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
-	if err != nil {
-		_ = tx.Rollback(ctx)
 		return commentWrite{}, err
 	}
 	return commentWrite{tx: tx, status: status, commentResolution: resolved}, nil
