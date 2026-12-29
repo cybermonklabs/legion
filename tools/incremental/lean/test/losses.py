@@ -2485,6 +2485,115 @@ import First
 def beside : Nat := other
 """, [("First", "theorem twin : 1 = 1 := rfl\n", "")], {"Mid": "names `twin`", "Used": "its `.olean` has a digest of all that states `twin`"}, "Mid")
 
+# Two modules declare one name, which the import takes only where it can keep one of the two (`checkImportConflicts` in Lean). Who
+# imports both compiles again where that is no longer so, or where it uses the name and another one is kept.
+TWO_AXIOMS = """
+== Fair
+def fair (n : Nat) : Prop := n = n
+== First
+import Fair
+axiom same : fair 0
+def first : Nat := 1
+== Second
+import Fair
+axiom same : fair 0
+== Used
+import First
+import Second
+theorem used : fair 0 := same
+== Beside
+import First
+import Second
+def beside : Nat := 3
+"""
+TWO_THEOREMS = """
+== First
+theorem twin : 1 = 1 := rfl
+def other : Nat := 2
+== Second
+theorem twin : 1 = 1 := rfl
+== Third
+def third : Nat := 3
+== Mid
+import First
+import Second
+import Third
+def mid : Nat := 4
+== Used
+import Mid
+theorem used : 1 = 1 := twin
+== Beside
+import Mid
+def beside : Nat := other
+"""
+case("same-axiom-value-beside", "same", "one of two modules that state the same axiom has another value beside it", TWO_AXIOMS,
+     [("First", "def first : Nat := 1", "def first : Nat := 2")], {})
+case("same-axiom-other-statement", "same", "one of two modules that state the same axiom states another one", TWO_AXIOMS,
+     [("First", "axiom same : fair 0", "axiom same : fair 1")],
+     {"Used": "has two axioms of one name that say other things", "Beside": "has them too"}, "Used Beside")
+case("same-axiom-definition", "same", "one of two modules that state the same axiom defines the name", TWO_AXIOMS,
+     [("First", "axiom same : fair 0", "def same : Nat := 0")],
+     {"Used": "has an axiom and a definition of one name", "Beside": "has them too"}, "Used Beside")
+case("same-theorem-proof", "same", "one of two modules that state the same theorem proves it in another way", TWO_THEOREMS,
+     [("First", "theorem twin : 1 = 1 := rfl", "theorem twin : 1 = 1 := by decide")], {})
+case("same-theorem-definition", "same", "one of two modules that state the same theorem has a definition of that name", TWO_THEOREMS,
+     [("First", "theorem twin : 1 = 1 := rfl", "def twin : 1 = 1 := rfl")],
+     {"Mid": "has a theorem and a definition of one name", "Used": "what it imports fails", "Beside": "what it imports fails"}, "Mid")
+case("same-theorem-axiom", "same", "one of two modules that state the same theorem has an axiom of it, and the import takes both", TWO_THEOREMS,
+     [("First", "theorem twin : 1 = 1 := rfl", "axiom twin : 1 = 1")], {"Used": "its `.olean` has a digest of all that states `twin`"})
+case("same-theorem-last-axiom", "same", "the same with the second of the two", TWO_THEOREMS,
+     [("Second", "theorem twin : 1 = 1 := rfl", "axiom twin : 1 = 1")], {"Used": "its `.olean` has a digest of all that states `twin`"})
+case("same-theorem-third", "same", "a third module states the same theorem", TWO_THEOREMS,
+     [("Third", "def third : Nat := 3\n", "def third : Nat := 3\ntheorem twin : 1 = 1 := rfl\n")],
+     {"Used": "its `.olean` has a digest of all that states `twin`"})
+case("same-theorem-third-other", "same", "a third module has a theorem of that name that says something else", TWO_THEOREMS,
+     [("Third", "def third : Nat := 3\n", "def third : Nat := 3\ntheorem twin : 2 = 2 := rfl\n")],
+     {"Mid": "has two theorems of one name that say other things", "Used": "what it imports fails", "Beside": "what it imports fails"}, "Mid")
+case("same-theorem-turned", "same", "the imports of two modules that state the same theorem change places", TWO_THEOREMS,
+     [("Mid", "import First\nimport Second\n", "import Second\nimport First\n")], {"Used": "its `.ilean` names the module of `twin`"})
+case("same-axiom-turned", "same", "the imports of a theorem and an axiom of one name change places", TWO_THEOREMS.replace(
+     "== Third", "== Other\naxiom twin : 1 = 1\n== Third").replace("import Second", "import Other"),
+     [("Mid", "import First\nimport Other\n", "import Other\nimport First\n")], {"Used": "its `.ilean` names the module of `twin`"})
+
+case("same-axiom-type", "same", "what two axioms of one name state is a proposition by another name", TWO_AXIOMS.replace("def fair", "def Truth : Type := Prop\ndef fair"),
+     [("Fair", "(n : Nat) : Prop", "(n : Nat) : Truth")],
+     {"First": "names `fair`", "Second": "names `fair`", "Used": "has two axioms of which Lean does not see that they are propositions", "Beside": "has them too"},
+     "Used Beside")
+
+# A file with the `module` header sees a theorem of its imports as an axiom. Lean takes two of one name only where the statement ends
+# in something that gives `Prop`, and `p` in this one does not. A file without the header sees the theorems themselves.
+VARIABLE = "theorem twin (p : Prop) (h : p) : p := h\n"
+
+
+def second_theorem(first, second, headed=""):
+    """Two modules, and one that imports both. The second gets the theorem `second`. Those named in `headed` have the header."""
+    said = lambda name, text: "\n".join("public " + line if name in headed.split() and line.startswith(("theorem", "def")) else line for line in text.split("\n"))
+    texts = {"First": first, "Second": "def other : Nat := 2\n", "Used": "import First\nimport Second\ndef used : Nat := other\n"}
+    text = "\n" + "".join(f"== {name}\n{'module' + chr(10) if name in headed.split() else ''}{said(name, one)}" for name, one in texts.items())
+    return text, [("Second", said("Second", texts["Second"]), said("Second", texts["Second"] + second))]
+
+
+REFUSED = {"Used": "its import refuses the two"}
+case("same-late", "same", "a second module states a theorem that ends in a variable", *second_theorem(VARIABLE, VARIABLE), {})
+case("same-late-module", "same", "the same, and all have the header", *second_theorem(VARIABLE, VARIABLE, "First Second Used"), REFUSED, "Used")
+case("same-late-mixed", "same", "the same, and only the first has the header", *second_theorem(VARIABLE, VARIABLE, "First"), {})
+case("same-late-below", "same", "the same, and the two have the header, and who imports them has not", *second_theorem(VARIABLE, VARIABLE, "First Second"), {})
+EQUATION = "theorem twin (n : Nat) : n = n := rfl\n"
+case("same-late-prop", "same", "all have the header, and the theorem is an equation", *second_theorem(EQUATION, EQUATION, "First Second Used"), {})
+case("same-late-level", "same", "a second module states a theorem with another name for the universe",
+     *second_theorem("theorem twin.{u} (a : Type u) (x : a) : x = x := rfl\n", "theorem twin.{v} (a : Type v) (x : a) : x = x := rfl\n"), REFUSED, "Used")
+case("same-late-block", "same", "a second module proves a theorem together with another one", *second_theorem(EQUATION, """mutual
+theorem twin (n : Nat) : n = n := by
+  cases n with
+  | zero => rfl
+  | succ n => exact congrArg Nat.succ (twin.two n)
+theorem twin.two (n : Nat) : n = n := by
+  cases n with
+  | zero => rfl
+  | succ n => exact congrArg Nat.succ (twin n)
+end
+"""), REFUSED, "Used")
+
 case("module-renamed", "import", "a module has another name, and the one that imports it follows", """
 == Give
 def give : Nat := 1

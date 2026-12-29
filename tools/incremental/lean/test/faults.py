@@ -47,6 +47,10 @@ FAULTS = {
             )
         ],
     ),
+    "clash": (
+        "the import takes any two declarations of one name together",
+        [("heads.rs", 'refused.map(|all| names(all).join(", "))', 'refused.filter(|_| !crate::fault("clash")).map(|all| names(all).join(", "))')],
+    ),
     "stale": (
         "what is below a module is what was there before the build",
         [

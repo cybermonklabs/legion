@@ -1,12 +1,11 @@
 //! What the starts of the contribution records say of the modules below a module, which no key stands for: whether the import
 //! refuses two of them together, and whether a record there says all that its compile read.
 
-use crate::contrib::{self, UNVOUCHED, flag};
+use crate::contrib::{self, Merge, UNVOUCHED, flag, merge, view};
 use crate::dec::{ANONYMOUS, Digest, prefixes, with_last};
-use crate::graph::{Edge, Graph, Node, side_by_side};
-use crate::project::{Project, sha256};
+use crate::graph::{Graph, Node, side_by_side};
+use crate::project::Project;
 use incremental::Result;
-use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -33,10 +32,17 @@ struct Known {
     /// Whether its compile may have read something that its record does not say, for an importer that is not strict and for
     /// one that is ([`crate::graph::Node::is_strict`]).
     is_doubtful: [bool; 2],
-    /// See [`Heads::shape`], once somebody asked for it.
-    shape: Option<String>,
-    /// The names that stand above one of those that it declares, once somebody asked for them.
-    above: Option<Vec<u64>>,
+    /// What the whole record says of the names that it declares, once somebody asked for that.
+    whole: Option<Whole>,
+}
+
+/// What a whole record says of the names that its module declares, as a file without the `module` header loads them.
+#[derive(Default)]
+struct Whole {
+    /// The names above them, in order.
+    above: Vec<u64>,
+    /// What the import compares of each.
+    merges: HashMap<u64, Merge, Same>,
 }
 
 /// What the starts of the records say, by the places of the modules.
@@ -85,8 +91,10 @@ pub struct Below {
     pub has_lean: bool,
     /// Whether some record there does not say all that its compile read. Then nobody can say what the importer sees.
     pub is_doubtful: bool,
-    /// Where the import compares two declarations of one name there, and can refuse them: all by which it does so or not, as
-    /// one digest ([`Heads::clash`]). A compile that ended was not refused, so where nothing is compared nothing changed.
+    /// Where the import refuses the declarations of one name there: the modules that declare it ([`Heads::refused`]). A compile
+    /// that ended was not refused, so a module without this can be kept, whatever else changed about such a name. What a module
+    /// uses of the name has keys of its own. A file with the `module` header compiles whenever a record there is another one,
+    /// so nothing is said of it.
     pub clash: Option<String>,
 }
 
@@ -138,8 +146,7 @@ fn known(bytes: &[u8], stamp: Stamp) -> Result<Known> {
         is_marked: head.views.iter().any(|(_, digest)| *digest == UNVOUCHED),
         is_sealed: head.flags & flag::SEALED != 0,
         is_doubtful: [head.reads_past(false)? || is_part, head.reads_past(true)? || is_part],
-        shape: None,
-        above: None,
+        whole: None,
     })
 }
 
@@ -261,85 +268,69 @@ impl Heads {
         self.suspects.as_deref().expect("it was made")
     }
 
-    /// The modules of these that declare a name which another one of them declares too, where the import can refuse the two.
-    fn clashing(&self, is_below: &[bool]) -> BTreeSet<usize> {
-        let mut found = BTreeSet::new();
-        for name in self.suspects.iter().flatten() {
-            let here = self.many[name].iter().map(|holder| *holder as usize).filter(|holder| is_below[*holder]);
-            let here: Vec<usize> = here.collect();
-            found.extend(here.iter().filter(|_| here.len() > 1));
-        }
-        found
+    /// Whether two of these modules declare a name of which the import can refuse two declarations.
+    fn shares(&self, is_below: &[bool]) -> bool {
+        let count = |name| self.many[name].iter().filter(|holder| is_below[**holder as usize]).count();
+        self.suspects.iter().flatten().any(|name| count(name) > 1)
     }
 
-    /// Whether the import compares two declarations of one of these names: not where one import of the importer had all modules
-    /// that declare the name, or one below it, and compared them itself (`Lake.Usage.Closure.skips`). `covered` is of
-    /// [`covered`], and `under` says which modules declare a name below one of these.
-    fn compares(&self, is_below: &[bool], covered: &[u64], under: &HashMap<u64, Vec<usize>, Same>) -> bool {
-        self.suspects.iter().flatten().any(|name| {
-            let holders = self.many[name].iter().map(|holder| *holder as usize).filter(|holder| is_below[*holder]);
-            let holders: Vec<usize> = holders.collect();
-            let lower = under.get(name).into_iter().flatten().copied().filter(|one| is_below[*one]);
-            holders.len() > 1 && holders.iter().copied().chain(lower).fold(!0, |common, one| common & covered[one]) == 0
-        })
-    }
-
-    /// The modules that declare a name below one of the suspects. For this the whole records are read, but only in a project
+    /// Reads the whole records, and finds the modules that declare a name below one of the suspects. This is only for a project
     /// where the import could refuse something.
-    fn find_under(&mut self, project: &Project, graph: &Graph) -> Result<()> {
+    fn read_whole(&mut self, project: &Project, graph: &Graph) -> Result<()> {
         if self.under.is_some() {
             return Ok(());
         }
-        let is_new = |node: &usize| self.of[*node].as_ref().is_some_and(|known| known.above.is_none());
+        let is_new = |node: &usize| self.of[*node].as_ref().is_some_and(|known| known.whole.is_none());
         let new: Vec<usize> = (0..self.of.len()).filter(is_new).collect();
-        let found = side_by_side(new.len(), |at| above(&std::fs::read(record_of(project, graph, new[at])).ok()?).ok());
-        for (node, names) in new.iter().zip(found) {
-            let names = names.ok_or_else(|| wrong(graph, *node, &"it can not be read"))?;
-            self.of[*node].as_mut().expect("it was read").above = Some(names);
+        let found = side_by_side(new.len(), |at| whole(&std::fs::read(record_of(project, graph, new[at])).ok()?).ok());
+        for (node, found) in new.iter().zip(found) {
+            let found = found.ok_or_else(|| wrong(graph, *node, &"it can not be read"))?;
+            self.of[*node].as_mut().expect("it was read").whole = Some(found);
         }
+        self.find_under();
+        Ok(())
+    }
+
+    fn find_under(&mut self) {
         let mut under: HashMap<u64, Vec<usize>, Same> = HashMap::default();
         for (node, known) in self.of.iter().enumerate() {
-            let Some(names) = known.as_ref().and_then(|known| known.above.as_ref()) else { continue };
-            for name in self.suspects.iter().flatten().filter(|name| names.binary_search(name).is_ok()) {
+            let Some(whole) = known.as_ref().and_then(|known| known.whole.as_ref()) else { continue };
+            for name in self.suspects.iter().flatten().filter(|name| whole.above.binary_search(name).is_ok()) {
                 under.entry(*name).or_default().push(node);
             }
         }
         self.under = Some(under);
-        Ok(())
     }
 
-    /// What of a module says which declarations of others an import compares: its import lines, since two that one import of
-    /// the importer had together are not compared again, and the names that it declares, since one below a name of two others
-    /// has these two compared all the same.
-    fn shape(&mut self, nodes: &[Node], at: usize) -> &str {
-        let known = self.of[at].as_mut().expect("it was read");
-        known.shape.get_or_insert_with(|| {
-            let node = &nodes[at];
-            let line = |edge: &Edge| json!([nodes[edge.node].name, edge.all, edge.public, edge.meta]);
-            let lines: Vec<serde_json::Value> = node.imports.iter().map(line).collect();
-            let names: Vec<u64> = known.declared.iter().map(|(name, _)| *name).collect();
-            sha256(json!([node.name, node.is_module, lines, names]).to_string().as_bytes())
-        })
-    }
-
-    /// All by which the import refuses two of these modules together or not: their order, the shape of each, and the whole
-    /// records of those that clash.
-    fn clash(
-        &mut self,
-        nodes: &[Node],
-        order: &[usize],
-        clashing: &BTreeSet<usize>,
-        record: impl Fn(usize) -> Result<Vec<u8>>,
-    ) -> Result<String> {
-        let mut all = String::new();
-        for one in order {
-            all.push_str(self.shape(nodes, *one));
-            if clashing.contains(one) {
-                all.push_str(&sha256(&record(*one)?));
-            }
-            all.push('\n');
+    /// The modules that declare a name of which the import of a file without the `module` header refuses the declarations, if
+    /// there is one, as Lake finds it (`Lake.Usage.Memo.conflict?`): its declarations can not stand together ([`can_stand`]),
+    /// and the import compares them. It does not where one of its lines leads to a module that had all modules which declare the
+    /// name, or one below it, and so compared them itself (`Lake.Usage.Closure.skips`). `order` is that in which the modules are
+    /// loaded, and `covered` is of [`covered`].
+    fn refused(&self, order: &[usize], covered: &[u64]) -> Option<Vec<usize>> {
+        let mut place = vec![None; self.of.len()];
+        for (at, one) in order.iter().enumerate() {
+            place[*one] = Some(at);
         }
-        Ok(sha256(all.as_bytes()))
+        let declared = |name: u64| {
+            let one = self.names.get(&name).filter(|one| **one != MANY);
+            let all = one.into_iter().chain(self.many.get(&name).into_iter().flatten()).map(|one| *one as usize);
+            let merge = |one: usize| self.of[one].as_ref()?.whole.as_ref()?.merges.get(&name);
+            let mut all: Vec<(usize, usize, &Merge)> =
+                all.filter_map(|one| Some((place[one]?, one, merge(one)?))).collect();
+            all.sort_unstable_by_key(|(place, _, _)| *place);
+            all
+        };
+        let arity = |of: u64| declared(of).first().and_then(|(_, _, merge)| merge.arity);
+        let under = self.under.as_ref().expect("the whole records were read");
+        self.suspects.iter().flatten().find_map(|name| {
+            let all = declared(*name);
+            let merges: Vec<&Merge> = all.iter().map(|(_, _, merge)| *merge).collect();
+            let holders = all.iter().map(|(_, one, _)| *one);
+            let lower = under.get(name).into_iter().flatten().copied().filter(|one| place[*one].is_some());
+            let is_compared = || holders.clone().chain(lower).fold(!0, |common, one| common & covered[one]) == 0;
+            (!can_stand(&merges, arity) && is_compared()).then(|| holders.clone().collect())
+        })
     }
 
     /// What each of these modules has below it. All of that is settled.
@@ -362,18 +353,11 @@ impl Heads {
                 }
                 let doubtful = &self.doubtful[usize::from(graph.nodes[*node].is_strict)];
                 below.is_doubtful = doubtful.iter().any(|one| is_below[*one]);
-                let clashing = self.clashing(&is_below);
-                let mut is_compared = !clashing.is_empty();
-                // What a file with the `module` header has of each module is not the whole of it.
-                if is_compared && !graph.nodes[*node].is_module {
-                    self.find_under(project, graph)?;
-                    let covered = covered(&graph.nodes, *node, &order);
-                    is_compared = self.compares(&is_below, &covered, self.under.as_ref().expect("it was found"));
-                }
-                if is_compared {
-                    let record =
-                        |one| std::fs::read(record_of(project, graph, one)).map_err(|error| wrong(graph, one, &error));
-                    below.clash = Some(self.clash(&graph.nodes, &order, &clashing, record)?);
+                if !graph.nodes[*node].is_module && self.shares(&is_below) {
+                    self.read_whole(project, graph)?;
+                    let refused = self.refused(&order, &covered(&graph.nodes, *node, &order));
+                    let names = |all: Vec<usize>| all.iter().map(|one| &*graph.nodes[*one].name).collect::<Vec<_>>();
+                    below.clash = refused.map(|all| names(all).join(", "));
                 }
             }
             all.push(below);
@@ -398,17 +382,53 @@ impl Heads {
     }
 }
 
-/// The names above those that a record declares, each once.
-fn above(record: &[u8]) -> Result<Vec<u64>> {
-    let mut all = Vec::new();
-    for (_, name) in contrib::read(record)?.given {
+fn whole(record: &[u8]) -> Result<Whole> {
+    let mut whole = Whole::default();
+    for (_, name, merge) in
+        contrib::read(record)?.declared.iter().filter(|one| [view::PLAIN, view::PRIVATE].contains(&one.0))
+    {
         let mut names = prefixes(name)?;
-        names.pop();
-        all.extend(names);
+        whole.merges.insert(names.pop().expect("the last is the name"), *merge);
+        whole.above.extend(names);
     }
-    all.sort_unstable();
-    all.dedup();
-    Ok(all)
+    whole.above.sort_unstable();
+    whole.above.dedup();
+    Ok(whole)
+}
+
+/// Whether the import takes these declarations of one name together. They are in the order in which it loads them, and `arity` is
+/// [`Merge::arity`] of the first declaration of another name.
+///
+/// This is the fold of `checkImportConflicts` with `subsumesInfo` (`Lean.Environment`), as `Lake.Usage.declarationsConflict` has
+/// it. All that these two read is here:
+///
+/// - the kinds: a theorem stands beside a theorem or a safe axiom, an axiom beside one that is as safe, all else beside nothing;
+/// - what both state, which has to be the same: the type, the universe parameters, and the theorems of the same `mutual`;
+/// - for two axioms, whether the type is a proposition at a glance: `∀ …, p a₁ … aₙ`, and the first declaration of `p` that is
+///   loaded has the type `∀ x₁ … xₙ, Prop`;
+/// - the order, since each is held against the one that the import has kept so far.
+///
+/// Nothing else of the modules counts: not a proof, not the value of a definition, and not what else they declare.
+fn can_stand(all: &[&Merge], arity: impl Fn(u64) -> Option<u64>) -> bool {
+    let holds = |one: &Merge, other: &Merge| {
+        one.statement == other.statement
+            && match (one.kind, other.kind) {
+                (merge::THEOREM, merge::THEOREM | merge::AXIOM) => true,
+                (merge::AXIOM, merge::AXIOM) | (merge::UNSAFE_AXIOM, merge::UNSAFE_AXIOM) => {
+                    one.head.is_some_and(|(of, count)| arity(of) == Some(count))
+                }
+                _ => false,
+            }
+    };
+    let Some((mut kept, rest)) = all.split_first() else { return true };
+    for one in rest {
+        if holds(one, kept) {
+            kept = one;
+        } else if !holds(kept, one) {
+            return false;
+        }
+    }
+    true
 }
 
 /// For each module below one without the `module` header, a bit for each of the first 64 imports of that one which loaded all of
@@ -447,13 +467,23 @@ pub fn lean() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::Edge;
 
     /// Two axioms of one name, a theorem of it, two modules that import one axiom each, and one that imports all three.
-    const ORDER: [usize; 6] = [0, 3, 1, 4, 2, 5];
     const IMPORTS: [&[usize]; 6] = [&[], &[], &[], &[0], &[1], &[0, 2, 1]];
     const NAME: u64 = 7;
-    const DECLARED: [&[(u64, Option<Digest>)]; 6] =
-        [&[(NAME, None)], &[(NAME, None)], &[(NAME, Some([1, 1]))], &[], &[(8, None)], &[]];
+    /// A constant with which the axioms begin.
+    const FAIR: u64 = 9;
+
+    const fn states(kind: u8, statement: u64) -> Merge {
+        Merge { kind, statement: [statement; 2], head: None, arity: None }
+    }
+    const AXIOM: Merge = Merge { head: Some((FAIR, 1)), ..states(merge::AXIOM, 1) };
+    const THEOREM: Merge = states(merge::THEOREM, 1);
+    const DEFINITION: Merge = states(merge::OTHER, 0);
+    const PREDICATE: Merge = Merge { arity: Some(1), ..DEFINITION };
+    /// The axioms can not stand together here, since nobody says what [`FAIR`] is.
+    const DECLARED: [&[(u64, Merge)]; 6] = [&[(NAME, AXIOM)], &[(NAME, AXIOM)], &[(NAME, THEOREM)], &[], &[], &[]];
 
     fn nodes(imports: [&[usize]; 6]) -> Vec<Node> {
         let edge = |node: &usize| Edge { node: *node, all: false, public: true, meta: false };
@@ -463,6 +493,14 @@ mod tests {
             ..Node::default()
         };
         imports.into_iter().enumerate().map(node).collect()
+    }
+
+    /// Puts this module after all that it imports, as Lean loads them.
+    fn load(nodes: &[Node], one: usize, order: &mut Vec<usize>) {
+        nodes[one].imports.iter().for_each(|edge| load(nodes, edge.node, order));
+        if !order.contains(&one) {
+            order.push(one);
+        }
     }
 
     /// So many modules of which nothing is known.
@@ -483,54 +521,95 @@ mod tests {
         Known { declared: names.to_vec(), ..Known::default() }
     }
 
-    /// What an importer of all six is told of the clash. The record of a module is `record` with its place.
-    fn clash(
-        imports: [&[usize]; 6],
-        declared: [&[(u64, Option<Digest>)]; 6],
-        order: &[usize],
-        record: &str,
-    ) -> Option<String> {
+    /// The same six modules, of which each declares these names, and those in `under` one below [`NAME`].
+    fn six(declared: [&[(u64, Merge)]; 6], under: &[usize]) -> Heads {
         let mut heads = unread(6);
-        declared.iter().enumerate().for_each(|(at, names)| heads.take(at, declares(names)));
+        for (at, names) in declared.iter().enumerate() {
+            let statement = |of: &Merge| (of.kind == merge::THEOREM).then_some(of.statement);
+            let start: Vec<(u64, Option<Digest>)> = names.iter().map(|(name, of)| (*name, statement(of))).collect();
+            let above = if under.contains(&at) { vec![NAME] } else { Vec::new() };
+            let whole = Whole { above, merges: names.iter().copied().collect() };
+            heads.take(at, Known { whole: Some(whole), ..declares(&start) });
+        }
         heads.suspects();
-        let clashing = heads.clashing(&[true; 6]);
-        let record = |at: usize| Ok(format!("{record} {at}").into_bytes());
-        (!clashing.is_empty()).then(|| heads.clash(&nodes(imports), order, &clashing, record).unwrap())
+        heads.find_under();
+        heads
     }
 
-    #[test]
-    fn a_clash_hangs_on_all_that_the_import_looks_at() {
-        let then = clash(IMPORTS, DECLARED, &ORDER, "record");
-        assert!(then.is_some());
-        assert_eq!(then, clash(IMPORTS, DECLARED, &ORDER, "record"));
-        // The last module drops one axiom, which stays where it was, since another module imports it too.
-        let mut imports = IMPORTS;
-        imports[5] = &[0, 2];
-        assert_ne!(then, clash(imports, DECLARED, &ORDER, "record"));
-        // A module that has nothing to do with the name declares one more, which can stand below it.
-        let mut declared = DECLARED;
-        declared[4] = &[(8, None), (9, None)];
-        assert_ne!(then, clash(IMPORTS, declared, &ORDER, "record"));
-        assert_ne!(then, clash(IMPORTS, DECLARED, &[0, 3, 2, 1, 4, 5], "record"));
-        assert_ne!(then, clash(IMPORTS, DECLARED, &ORDER, "another record"));
-    }
-
-    /// Whether a module that imports the last three of [`IMPORTS`], or these, compares the axioms. The modules in `under` declare
-    /// a name below them.
-    fn compares(imports: [&[usize]; 6], importer: &[usize], under: &[usize]) -> bool {
-        let mut heads = unread(6);
-        DECLARED.iter().enumerate().for_each(|(at, names)| heads.take(at, declares(names)));
-        heads.suspects();
+    /// The modules of which a file that has these imports is refused the declarations.
+    fn refused(heads: &Heads, imports: [&[usize]; 6], importer: &[usize]) -> Option<Vec<usize>> {
         let edge = |node: &usize| Edge { node: *node, all: false, public: true, meta: false };
         let mut nodes = nodes(imports);
         nodes.push(Node { imports: importer.iter().map(edge).collect(), ..Node::default() });
-        let mut under_name: HashMap<u64, Vec<usize>, Same> = HashMap::default();
-        under_name.insert(NAME, under.to_vec());
-        heads.compares(&[true; 6], &covered(&nodes, 6, &ORDER), &under_name)
+        let mut order = Vec::new();
+        importer.iter().for_each(|one| load(&nodes, *one, &mut order));
+        heads.refused(&order, &covered(&nodes, 6, &order))
+    }
+
+    #[test]
+    fn two_declarations_stand_together_as_lean_has_it() {
+        let (other_theorem, bare) = (states(merge::THEOREM, 2), Merge { head: None, ..AXIOM });
+        let (not_safe, wider) =
+            (Merge { kind: merge::UNSAFE_AXIOM, ..AXIOM }, Merge { head: Some((FAIR, 2)), ..AXIOM });
+        let other = states(merge::OTHER, 1);
+        let is = |all: &[&Merge]| can_stand(all, |of| (of == FAIR).then_some(1));
+        for one in [&THEOREM, &AXIOM, &not_safe, &bare, &wider, &other] {
+            assert!(is(&[one]), "{one:?}");
+        }
+        for good in [
+            &[&THEOREM, &THEOREM][..],
+            &[&THEOREM, &AXIOM],
+            &[&AXIOM, &THEOREM],
+            &[&THEOREM, &bare, &bare],
+            &[&bare, &THEOREM, &bare],
+            &[&AXIOM, &AXIOM],
+            &[&not_safe, &not_safe],
+        ] {
+            assert!(is(good), "{good:?}");
+        }
+        for bad in [
+            &[&THEOREM, &other_theorem][..],
+            &[&THEOREM, &not_safe],
+            &[&not_safe, &THEOREM],
+            &[&AXIOM, &not_safe],
+            &[&bare, &bare],
+            &[&bare, &bare, &THEOREM],
+            &[&wider, &wider],
+            &[&other, &other],
+            &[&other, &THEOREM],
+            &[&AXIOM, &other],
+            &[&THEOREM, &AXIOM, &other_theorem],
+        ] {
+            assert!(!is(bad), "{bad:?}");
+        }
+        assert!(!can_stand(&[&AXIOM, &AXIOM], |_| None), "nobody declares what they state");
+    }
+
+    #[test]
+    fn the_import_is_refused_by_what_it_compares_and_by_nothing_else() {
+        let heads = six(DECLARED, &[]);
+        assert_eq!(refused(&heads, IMPORTS, &[0, 1]), Some(vec![0, 1]));
+        assert_eq!(refused(&heads, IMPORTS, &[1, 0, 2]), Some(vec![1, 0, 2]), "in the order in which they are loaded");
+        // The theorem stands beside both, if it comes before the second.
+        assert_eq!(refused(&heads, IMPORTS, &[2, 0, 1]), None);
+        assert_eq!(refused(&heads, IMPORTS, &[0, 2, 1]), None);
+        assert_eq!(refused(&heads, IMPORTS, &[0]), None);
+        // The first declaration of what they state says whether it is a proposition.
+        let mut declared = DECLARED;
+        (declared[3], declared[4]) = (&[(FAIR, PREDICATE)], &[(FAIR, DEFINITION)]);
+        let heads = six(declared, &[]);
+        assert_eq!(refused(&heads, IMPORTS, &[3, 1]), None);
+        assert_eq!(refused(&heads, IMPORTS, &[0, 4]), Some(vec![0, 1]));
+        // A definition of the name stands beside nothing.
+        declared[2] = &[(NAME, DEFINITION)];
+        assert_eq!(refused(&six(declared, &[]), IMPORTS, &[2, 0]), Some(vec![2, 0]));
     }
 
     #[test]
     fn what_one_import_had_together_is_not_compared_again() {
+        let compares = |imports: [&[usize]; 6], importer: &[usize], under: &[usize]| {
+            refused(&six(DECLARED, under), imports, importer).is_some()
+        };
         assert!(!compares(IMPORTS, &[3, 4, 5], &[]));
         assert!(!compares(IMPORTS, &[3, 4, 5], &[0, 5]));
         // The last one drops an axiom, which another module still imports.
@@ -542,33 +621,26 @@ mod tests {
         // Nobody had both.
         assert!(compares(IMPORTS, &[3, 4], &[]));
         // Lean counts the first 64 imports only.
-        let mut many = [3; 65];
-        many[64] = 5;
+        let mut many = [3; 66];
+        (many[64], many[65]) = (4, 5);
         assert!(compares(IMPORTS, &many, &[]));
-        (many[63], many[64]) = (5, 3);
+        (many[62], many[63]) = (4, 5);
         assert!(!compares(IMPORTS, &many, &[]));
     }
 
     #[test]
-    fn only_the_records_of_those_that_clash_are_read() {
-        let mut heads = unread(6);
-        DECLARED.iter().enumerate().for_each(|(at, names)| heads.take(at, declares(names)));
+    fn whole_records_are_read_only_where_two_modules_can_clash() {
+        let mut heads = six(DECLARED, &[]);
+        assert!(heads.shares(&[true, true, false, false, false, false]));
+        assert!(!heads.shares(&[true, false, false, true, true, true]));
+        // The same theorem again is no clash.
+        heads.take(0, declares(&[(NAME, Some([1, 1]))]));
+        heads.take(1, declares(&[(NAME, Some([1, 1]))]));
         heads.suspects();
-        let clashing = heads.clashing(&[true; 6]);
-        assert_eq!(clashing, BTreeSet::from([0, 1, 2]));
-        let record = |at: usize| if at < 3 { Ok(Vec::new()) } else { panic!("{at} declares no such name") };
-        heads.clash(&nodes(IMPORTS), &ORDER, &clashing, record).unwrap();
-        // One of them alone clashes with nobody.
-        assert!(heads.clashing(&[true, false, false, true, true, true]).is_empty());
-    }
-
-    #[test]
-    fn the_same_theorem_twice_is_no_clash() {
-        let mut declared = DECLARED;
-        (declared[0], declared[1]) = (&[(NAME, Some([1, 1]))], &[(NAME, Some([1, 1]))]);
-        assert_eq!(clash(IMPORTS, declared, &ORDER, "record"), None);
-        declared[1] = &[(NAME, Some([1, 2]))];
-        assert!(clash(IMPORTS, declared, &ORDER, "record").is_some());
+        assert!(!heads.shares(&[true; 6]));
+        heads.take(1, declares(&[(NAME, Some([2, 2]))]));
+        heads.suspects();
+        assert!(heads.shares(&[true; 6]));
     }
 
     /// The names of which there can be a clash, after records came again and again, against the same from the records alone.

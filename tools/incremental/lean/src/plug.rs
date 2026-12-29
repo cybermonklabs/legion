@@ -266,8 +266,10 @@ impl Shared {
     fn below_text(below: &Below) -> Answer {
         let lean = if below.has_lean { "a module of Lean" } else { "no module of Lean" };
         let doubt = if below.is_doubtful { ", and a record that does not say all" } else { "" };
-        let clash =
-            below.clash.as_ref().map_or(String::new(), |all| format!(", and a name that several declare: {all}"));
+        let clash = below
+            .clash
+            .as_ref()
+            .map_or(String::new(), |all| format!(", and a name that can not be of all these: {all}"));
         Answer::Found(format!("{lean}{doubt}{clash}"))
     }
 

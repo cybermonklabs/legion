@@ -78,8 +78,31 @@ pub struct Merges<'a> {
 /// The size of a statement in [`Merges`].
 const STATEMENT: usize = 19;
 
-/// The kind of a theorem there, where the start of the record says all that the import compares.
-const THEOREM: u8 = 1;
+/// The kinds of declarations that the import tells apart where two have one name ([`Merge::kind`]).
+pub mod merge {
+    /// A theorem.
+    pub const THEOREM: u8 = 1;
+    /// An axiom.
+    pub const AXIOM: u8 = 2;
+    /// An axiom with `unsafe`.
+    pub const UNSAFE_AXIOM: u8 = 3;
+    /// All else, which stands beside no other declaration.
+    pub const OTHER: u8 = 4;
+}
+
+/// What the import compares of a declaration with another one of the name (`Lean.ModuleUsage.Merge`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Merge {
+    /// See [`merge`].
+    pub kind: u8,
+    /// The digest of what a theorem or an axiom states: its universe parameters, its type, and the names of the theorems that
+    /// were proved together with it.
+    pub statement: Digest,
+    /// The hash of `p`, and `n`, where an axiom states `∀ …, p a₁ … aₙ`.
+    pub head: Option<(u64, u64)>,
+    /// `n` where the type is `∀ x₁ … xₙ, Prop`.
+    pub arity: Option<u64>,
+}
 
 impl Head<'_> {
     /// Whether the file has the `module` header.
@@ -109,7 +132,7 @@ impl Head<'_> {
         self.declared.iter().zip(self.merges.kinds).map(move |(name, kind)| {
             let statement = if kind & 3 != 0 { statements.next() } else { None };
             let word = |at: usize, one: &[u8]| u64::from_le_bytes(one[at..at + 8].try_into().expect("they are eight"));
-            (name, statement.filter(|_| kind & 0x83 == THEOREM).map(|one| [word(0, one), word(8, one)]))
+            (name, statement.filter(|_| kind & 0x83 == merge::THEOREM).map(|one| [word(0, one), word(8, one)]))
         })
     }
 }
@@ -204,6 +227,8 @@ pub struct Contrib<'a> {
     pub unsearched: Vec<(u8, Name<'a>)>,
     /// All names that a view gives.
     pub given: Vec<(u8, Name<'a>)>,
+    /// Those of them that it declares for the kernel, each with what the import compares of it.
+    pub declared: Vec<(u8, Name<'a>, Merge)>,
 }
 
 /// Reads the start of a record, which may be cut after it.
@@ -262,24 +287,26 @@ pub fn read(bytes: &[u8]) -> Result<Contrib<'_>> {
     };
     let module = head.module;
     let is_compiled = head.flags & flag::RECONSTRUCTED == 0;
-    let (mut items, mut inits, mut unsearched, mut given) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut items, mut inits, mut unsearched) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut given, mut declared) = (Vec::new(), Vec::new());
     let key = |kind, field, first, name| Key { kind, field, first, name, words: &[] };
     let mut push = |view, key, digest| items.push(Item { view, key, digest });
     // The constants, with what the import compares of each.
     for _ in 0..from.count()? {
         let (view, name, kinds) = (from.byte()?, one_of(&mut from)?, from.byte()?);
         let digests = [from.digest()?, from.digest()?, from.digest()?, from.digest()?];
-        let merge = from.byte()?;
-        if merge != 0 {
-            if merge != 4 {
-                from.digest()?;
+        let mut merge = Merge { kind: from.byte()?, statement: ABSENT, head: None, arity: None };
+        if merge.kind == 0 {
+            merge.kind = merge::OTHER;
+        } else {
+            if merge.kind != merge::OTHER {
+                merge.statement = from.digest()?;
             }
-            if (merge == 2 || merge == 3) && from.byte()? == 1 {
-                from.number()?;
-                from.number()?;
+            if [merge::AXIOM, merge::UNSAFE_AXIOM].contains(&merge.kind) && from.byte()? == 1 {
+                merge.head = Some((hash(one_of(&mut from)?)?, from.number()?));
             }
-            if merge != 1 {
-                from.number()?;
+            if merge.kind != merge::THEOREM {
+                merge.arity = from.number()?.checked_sub(1);
             }
         }
         for (field, digest) in (1..).zip(digests).filter(|(_, digest)| *digest != ABSENT) {
@@ -290,6 +317,9 @@ pub fn read(bytes: &[u8]) -> Result<Contrib<'_>> {
             push(view, key(kind::EXTRA, field::DECLARATION, module, name), digests[0]);
         }
         given.push((view, name));
+        if kinds & 1 != 0 {
+            declared.push((view, name, merge));
+        }
     }
     // A module that is not exported gives each namespace as private.
     for _ in 0..from.count()? {
@@ -367,5 +397,5 @@ pub fn read(bytes: &[u8]) -> Result<Contrib<'_>> {
             push(*view, key(kind::EXTRA, field::NONE, NO, module), *digest);
         }
     }
-    Ok(Contrib { head, items, inits, unsearched, given })
+    Ok(Contrib { head, items, inits, unsearched, given, declared })
 }
