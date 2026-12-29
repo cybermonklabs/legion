@@ -57,6 +57,7 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
+import { keptConversationSwitch, useConversationTreeShown } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
@@ -70,6 +71,7 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
+const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
@@ -294,8 +296,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
-  const threadsLanding = useThreadsLanding(route, landing, useLocation().search);
+  const { search } = useLocation();
+  const threadsLanding = useThreadsLanding(route, landing, search);
   const { pathname } = usePageAddress();
+  const conversationTree = useConversationTreeShown(route.key, issue.data?.parent, search);
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -540,6 +544,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
+        keptSearch={keptConversationSwitch(search)}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
         }}
@@ -630,16 +635,28 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
-          />
+          conversationTree ? (
+            <React.Suspense fallback={null}>
+              <ConversationTreeTab
+                isClosed={isClosed}
+                issueKey={issueKey}
+                visible={activeTab === "conversation"}
+              />
+            </React.Suspense>
+          ) : (
+            <ConversationTab
+              issueArtifacts={issueArtifacts}
+              focusItemId={conversationFocusItemId}
+              {...(conversationHandoffId === undefined
+                ? {}
+                : { focusItemId: conversationHandoffId })}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              onFirstPlacement={forgetConversationScroll}
+              state={state.data}
+              visible={activeTab === "conversation"}
+            />
+          )
         ) : null}
       </div>
       {activatedTabs.threads ? (
