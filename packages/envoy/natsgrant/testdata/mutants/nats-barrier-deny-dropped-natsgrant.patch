@@ -9,5 +9,5 @@
  		family(envoyLane+"catchup.witness", writerCatchupStore),
 -		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
  		family(envoyLane+"brokerwake.>", writerBrokerWake),
- 		family(native.MarkOwnerPrefix + ">"),
+ 		family(envoyLane + "mark.owner.>"),
  		family(envoyLane + "mark.*.*"),

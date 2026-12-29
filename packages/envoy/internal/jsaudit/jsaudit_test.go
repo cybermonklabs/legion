@@ -2,6 +2,7 @@ package jsaudit_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -64,10 +65,9 @@ func TestAStreamWriteIsReadFromItsSubjectOrElseFromItsAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			event, err := jsaudit.Read(audited(t, row.subject, row.response))
 			require.NoError(t, err)
-			write, is, err := event.StreamWrite()
+			found, err := event.Finding()
 			require.NoError(t, err)
-			require.True(t, is, "the event is read as no stream write")
-			require.Equal(t, row.want, write)
+			require.Equal(t, jsaudit.Finding{Write: &row.want}, found)
 		})
 	}
 }
@@ -80,9 +80,9 @@ func TestEveryOtherAuditedAnswerIsNoStreamWrite(t *testing.T) {
 	} {
 		event, err := jsaudit.Read(audited(t, subject, natsserver.JSApiStreamCreateResponse{ApiResponse: natsserver.ApiResponse{Type: natsserver.JSApiStreamCreateResponseType}}))
 		require.NoError(t, err)
-		_, is, err := event.StreamWrite()
+		found, err := event.Finding()
 		require.NoError(t, err)
-		require.False(t, is, "%s is read as a stream write", subject)
+		require.Zero(t, found, "%s is read as more than an answer", subject)
 	}
 	for subject, kind := range map[string]string{
 		"$JS.API.ACCOUNT.PURGE.$G": natsserver.JSApiAccountPurgeResponseType,
@@ -90,18 +90,128 @@ func TestEveryOtherAuditedAnswerIsNoStreamWrite(t *testing.T) {
 	} {
 		event, err := jsaudit.Read(audited(t, subject, natsserver.ApiResponse{Type: kind}))
 		require.NoError(t, err)
-		_, is, err := event.StreamWrite()
+		found, err := event.Finding()
 		require.NoError(t, err)
-		require.False(t, is, "the answer %s on the subject %q is read as a stream write", kind, subject)
+		require.Zero(t, found, "the answer %s on the subject %q is read as more than an answer", kind, subject)
 	}
 	for _, subject := range []string{"$JS.API.INFO", "$JS.API.STREAM.INFO.ONE", "", "$JS.API.ACCOUNT.PURGE.$G"} {
 		t.Run("unfamiliar readable type on "+subject, func(t *testing.T) {
-			event, err := jsaudit.Read(audited(t, subject, map[string]any{"type": "example.unfamiliar.response", "config": 7, "error": "not a write's error"}))
+			event, err := jsaudit.Read(audited(t, subject, map[string]any{"type": "example.unfamiliar.response", "config": 7, "deliver_subject": 7, "error": map[string]any{"err_code": 10014, "description": 7}}))
 			require.NoError(t, err)
-			_, is, err := event.StreamWrite()
+			found, err := event.Finding()
 			require.NoError(t, err)
-			require.False(t, is)
+			require.Zero(t, found)
 		})
+	}
+}
+
+const notFound = `{"type":%q,"config":7,"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+
+func TestAStreamThatTheHubLacksIsNamedAsItWasAskedFor(t *testing.T) {
+	t.Parallel()
+	const info = "io.nats.jetstream.api.v1.stream_info_response"
+	for subject, stream := range map[string]string{
+		fmt.Sprintf(natsserver.JSApiStreamInfoT, "ONE"):                                 "ONE",
+		fmt.Sprintf(natsserver.JSApiStreamPurgeT, "ONE"):                                "ONE",
+		fmt.Sprintf(natsserver.JSApiStreamSnapshotT, "ONE"):                             "ONE",
+		fmt.Sprintf(natsserver.JSApiStreamCancelMoveT, "ONE"):                           "ONE",
+		fmt.Sprintf(natsserver.JSApiMsgDeleteT, "ONE"):                                  "ONE",
+		fmt.Sprintf(natsserver.JSApiStreamLeaderStepDownT, "ONE"):                       "ONE",
+		fmt.Sprintf(natsserver.JSApiStreamRemovePeerT, "ONE"):                           "ONE",
+		fmt.Sprintf(natsserver.JSApiStreamEvacuatePeerT, "ONE"):                         "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerCreateT, "ONE"):                             "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerCreateExT, "ONE", "reader", "orders.*.new"): "ONE",
+		fmt.Sprintf(natsserver.JSApiDurableCreateT, "ONE", "reader"):                    "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumersT, "ONE"):                                  "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerListT, "ONE"):                               "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerInfoT, "ONE", "reader"):                     "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerDeleteT, "ONE", "reader"):                   "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerPauseT, "ONE", "reader"):                    "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerUnpinT, "ONE", "reader"):                    "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerLeaderStepDownT, "ONE", "reader"):           "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerRemovePeerT, "ONE", "reader"):               "ONE",
+		fmt.Sprintf(natsserver.JSApiConsumerEvacuatePeerT, "ONE", "reader"):             "ONE",
+		fmt.Sprintf(natsserver.JSApiServerStreamCancelMoveT, "$G", "ONE"):               "ONE",
+		"$JS.API.CONSUMER.CREATE.ONE.reader":                                            "ONE",
+		"$JS.API.STREAM.INFO.PEER":                                                      "PEER",
+		"$JS.API.CONSUMER.INFO.CREATE.CREATE":                                           "CREATE",
+		"$JS.API.STREAM.INFO.a \"quoted\" <name>\\":                                     "a \"quoted\" <name>\\",
+		"$JS.API.STREAM.EXAMPLE.ONE":                                                    "",
+		"$JS.API.STREAM.EXAMPLE.CREATE.ONE":                                             "",
+		"$JS.API.CONSUMER.EXAMPLE.ONE.reader":                                           "",
+		"$JS.API.CONSUMER.RESET.ONE.reader":                                             "",
+		"$JS.API.EXAMPLE.STREAM.INFO.ONE":                                               "",
+		"$JS.API.ACCOUNT.STREAM.EXAMPLE.$G.ONE":                                         "",
+		"$JS.API.INFO":                                                                  "",
+		"$JS.API.STREAM.INFO":                                                           "",
+		"STREAM.INFO.ONE":                                                               "",
+		"$JS.hub.API.STREAM.INFO.ONE":                                                   "",
+	} {
+		t.Run(subject, func(t *testing.T) {
+			event, err := jsaudit.Read(audited(t, subject, json.RawMessage(fmt.Sprintf(notFound, info))))
+			require.NoError(t, err)
+			found, err := event.Finding()
+			require.NoError(t, err)
+			require.Equal(t, jsaudit.Finding{Missing: &jsaudit.MissingStream{Stream: stream}}, found)
+		})
+	}
+}
+
+func TestAnAnswerThatNamesNoMissingStreamGivesNone(t *testing.T) {
+	t.Parallel()
+	const (
+		info     = "io.nats.jetstream.api.v1.stream_info_response"
+		get      = "io.nats.jetstream.api.v1.stream_msg_get_response"
+		consumer = "io.nats.jetstream.api.v1.consumer_create_response"
+	)
+	for _, row := range []struct{ name, subject, response string }{
+		{"a read of a message", "$JS.API.STREAM.MSG.GET.ONE", fmt.Sprintf(notFound, get)},
+		{"the hub's own answer, with no subject", "", fmt.Sprintf(notFound, consumer)},
+		{"a success", "$JS.API.STREAM.INFO.ONE", `{"type":"` + info + `"}`},
+		{"a null error", "$JS.API.STREAM.INFO.ONE", `{"type":"` + info + `","error":null}`},
+		{"a consumer that a present stream lacks", "$JS.API.CONSUMER.INFO.ONE.reader", `{"type":"` + consumer + `","error":{"code":404,"err_code":10014}}`},
+		{"an error with no code of JetStream's", "$JS.API.STREAM.INFO.ONE", `{"type":"` + info + `","error":{"code":10059,"description":"stream not found"}}`},
+		{"a code that is null", "$JS.API.STREAM.INFO.ONE", `{"type":"` + info + `","error":{"err_code":null}}`},
+		{"an unreadable code on a read of a message", "$JS.API.STREAM.MSG.GET.ONE", `{"type":"` + get + `","error":{"err_code":"10059"}}`},
+		{"an unreadable code with no subject", "", `{"type":"` + consumer + `","error":{"err_code":"10059"}}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			event, err := jsaudit.Read(audited(t, row.subject, json.RawMessage(row.response)))
+			require.NoError(t, err)
+			found, err := event.Finding()
+			require.NoError(t, err)
+			require.Zero(t, found)
+		})
+	}
+	refusal := &jsaudit.Refusal{Code: 10059, Description: "stream not found"}
+	for subject, want := range map[string]jsaudit.StreamWrite{
+		"$JS.API.STREAM.UPDATE.ONE":          {Verb: jsaudit.Update, Stream: "ONE", Refusal: refusal},
+		"$JS.API.STREAM.DELETE.ONE":          {Verb: jsaudit.Delete, Stream: "ONE", Refusal: refusal},
+		"$JS.API.ACCOUNT.STREAM.MOVE.$G.ONE": {Verb: jsaudit.Update, Stream: "ONE", ByAccount: true, Refusal: refusal},
+	} {
+		t.Run("a refused write on "+subject, func(t *testing.T) {
+			response := natsserver.ApiResponse{Type: natsserver.JSApiStreamUpdateResponseType, Error: &natsserver.ApiError{Code: 404, ErrCode: 10059, Description: "stream not found"}}
+			event, err := jsaudit.Read(audited(t, subject, response))
+			require.NoError(t, err)
+			found, err := event.Finding()
+			require.NoError(t, err)
+			require.Equal(t, jsaudit.Finding{Write: &want}, found)
+		})
+	}
+}
+
+func TestAnErrorWhoseCodeCannotBeReadIsNoReadAnswer(t *testing.T) {
+	t.Parallel()
+	for _, subject := range []string{"$JS.API.STREAM.INFO.ONE", "$JS.API.CONSUMER.INFO.ONE.reader", "$JS.API.INFO", "$JS.API.STREAM.EXAMPLE.ONE", "$JS.API.STREAM.UPDATE.ONE"} {
+		for _, unreadable := range []string{`{"err_code":"10059"}`, `{"err_code":10059.5}`, `{"err_code":{}}`, `"stream not found"`, `[10059]`} {
+			t.Run(subject+" "+unreadable, func(t *testing.T) {
+				event, err := jsaudit.Read(audited(t, subject, json.RawMessage(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":`+unreadable+`}`)))
+				require.NoError(t, err)
+				found, err := event.Finding()
+				require.Error(t, err)
+				require.Zero(t, found)
+			})
+		}
 	}
 }
 
@@ -119,15 +229,15 @@ func TestAnEventThatCannotBeReadIsAnError(t *testing.T) {
 			} {
 				event, err := jsaudit.Read(audited(t, subject, response))
 				require.NoError(t, err)
-				_, is, err := event.StreamWrite()
+				found, err := event.Finding()
 				require.Error(t, err, "subject %q response %#v", subject, response)
-				require.False(t, is)
+				require.Zero(t, found)
 			}
 			event, err := jsaudit.Read([]byte(`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"` + subject + `","response":{"type":"not encoded as a string"}}`))
 			require.NoError(t, err)
-			_, is, err := event.StreamWrite()
+			found, err := event.Finding()
 			require.Error(t, err, "the audit response is not a JSON string on %q", subject)
-			require.False(t, is)
+			require.Zero(t, found)
 		})
 	}
 }
