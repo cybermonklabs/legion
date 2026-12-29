@@ -100,8 +100,14 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
 		}
 	}
 	tally := newSpliceTally()
-	for _, source := range sources {
+	attempts := 0
+	for index, source := range sources {
 		tally.countDocument()
+		attempts += source.trials
+		if index >= 3 {
+			tally.countDocument()
+			attempts += source.trials
+		}
 		for trial := range source.trials {
 			before := cloneNode(source.doc)
 			for _, block := range before.Children {
@@ -122,9 +128,45 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
 				t.Errorf("%s: the runs %v write %d blocks for %d edits", name, runs, written, len(edits))
 			}
 			tally.count(edits[len(edits)-1], false, assertSpliceIsWhole(t, name, markdown, offsets, layout, before, after, runs))
+			if index >= 3 {
+				prefix := fmt.Sprintf("runs-context-%d-%d-", index, trial)
+				wrap := func(doc *Node) *Node {
+					wrapped := cloneNode(doc)
+					children := []*Node{{
+						Type:     "paragraph",
+						Attrs:    Attrs{BlockID: Some(prefix + "before")},
+						Children: []*Node{{Type: "text", Text: "Unchanged context before the corpus document."}},
+					}}
+					children = append(children, wrapped.Children...)
+					wrapped.Children = append(children, &Node{
+						Type:     "paragraph",
+						Attrs:    Attrs{BlockID: Some(prefix + "after")},
+						Children: []*Node{{Type: "text", Text: "Unchanged context after the corpus document."}},
+					})
+					return wrapped
+				}
+				contextBefore, contextAfter := wrap(before), wrap(after)
+				contextMarkdown, contextOffsets, contextLayout, err := RenderWithLayout(contextBefore)
+				if err != nil {
+					t.Fatalf("%s with context: %v", name, err)
+				}
+				contextRendered := &RenderedDocument{
+					Tree: contextBefore, Markdown: contextMarkdown, Offsets: contextOffsets,
+					Layout: contextLayout, Schema: MarkSchema(),
+				}
+				contextName := name + " with context"
+				contextRuns := contextRendered.RunsTo(contextAfter)
+				if written := assertRunsAre(t, contextName, contextRuns, contextBefore, contextAfter); written > len(edits) {
+					t.Errorf("%s: the runs %v write %d blocks for %d edits", contextName, contextRuns, written, len(edits))
+				}
+				tally.count(edits[len(edits)-1], false, assertSpliceIsWhole(t, contextName, contextMarkdown, contextOffsets, contextLayout, contextBefore, contextAfter, contextRuns))
+			}
 		}
 	}
 	tally.log(t, "runs")
+	if tally.trials != attempts {
+		t.Errorf("ran %d attempts, want %d", tally.trials, attempts)
+	}
 	if 2*tally.spliced < tally.trials {
 		t.Errorf("%d of %d edits were spliced, want at least half", tally.spliced, tally.trials)
 	}
