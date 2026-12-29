@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -89,5 +90,15 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		if refused := heard.Load(); refused != 0 != (row.want != nil) {
 			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)
 		}
+	}
+}
+
+func TestAModuleDefaultSetsNoOwnerRules(t *testing.T) {
+	t.Parallel()
+	registries := withRouteRegistry(packageRegistries().declarations())
+	registries.v1Legacy.defaults = Policy{OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree}}
+	const want = "module v1legacy: its default policy sets OwnerRules, which only a route's own declaration states"
+	if refusal := registerRefusalOf(t, registries); !strings.Contains(refusal, want) {
+		t.Errorf("Register refused a default that sets OwnerRules with %q, want %q", refusal, want)
 	}
 }

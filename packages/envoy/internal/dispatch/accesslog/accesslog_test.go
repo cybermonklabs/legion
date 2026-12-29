@@ -1746,6 +1746,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
+		member{"access_check_ms", number}, member{"access_check_ns", number},
 		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
 		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
@@ -1828,6 +1829,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
+				TimingOf(r.Context()).AddAccessCheck(4 * time.Millisecond)
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
 			}), nil)).ServeHTTP(httptest.NewRecorder(), request)
