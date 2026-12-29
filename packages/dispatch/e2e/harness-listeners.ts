@@ -6,7 +6,7 @@ import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";
 import type { HarnessListenerKey } from "./harness-ports";
-import { binaryB, harnessProcessCount } from "./harness-processes";
+import { binaryB, harnessProcessCount, serversHaveTestHooks } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
 import { harnessSignIn, oidcSignIn } from "./harness-signin";
 
@@ -58,7 +58,22 @@ export const harnessSigningKey = randomBytes(32).toString("base64url");
 
 function dispatchListeners(): HarnessListener[] {
   if (harnessProcessCount === 1) {
-    return [{ ...dispatchServer, id: "dispatch", key: "dispatch", name: "the Dispatch server" }];
+    const server = {
+      ...dispatchServer,
+      id: "dispatch",
+      key: "dispatch",
+      name: "the Dispatch server",
+    } as const;
+    if (serversHaveTestHooks) return [server];
+    // Each reset restarts a server without hooks. Given no key, a server makes a new one at each
+    // start, which refuses the cookies that api.ts keeps across resets.
+    return [
+      {
+        ...server,
+        env: { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: harnessSigningKey },
+        heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_PORT" },
+      },
+    ];
   }
   const sharedKey = harnessSigningKey;
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;

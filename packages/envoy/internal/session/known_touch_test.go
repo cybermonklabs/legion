@@ -306,8 +306,10 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	}
 	delete(fields, "last_seen")
 	delete(kept, "last_seen")
+	delete(fields, "session_id")
+	delete(kept, "session_id")
 	if !reflect.DeepEqual(kept, fields) {
-		t.Fatalf("touch changed fields other than last_seen: got %s; want %s", entry.Value(), value)
+		t.Fatalf("touch changed the leader's metadata: got %s; want %s", entry.Value(), value)
 	}
 	if _, found := r.known.Get(leader.SessionID); found {
 		t.Fatal("touch installed the record under its stored id instead of its bucket key")

@@ -328,20 +328,6 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 	})
 }
 
-func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, send callerSend) callerSend {
-	t.Helper()
-	if mount.name() != "POST /api/v2/issues/{key}/tasks/{task}/release/open" {
-		return send
-	}
-	switch kind.id {
-	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
-		// A person must attest the team's stop even when the held task never launched.
-		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
-	default:
-		return send
-	}
-}
-
 // callerWorkflowImport sends the cutover import writes as task_cutover_atomic_import_test.go sends
 // them. The caller "daemon", the issue's proven project daemon, is the one caller mutateTask and
 // the handler's provesProjectDaemon(workflow.Project) admit.

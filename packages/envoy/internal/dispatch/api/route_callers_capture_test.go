@@ -434,7 +434,6 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 		}
 		selected, bound := w.forCaller(t, mount, kind)
 		call := built
-		call.send = callerReleaseProof(t, mount, kind, built.send)
 		request := kind.present(t, selected, call.send, call.target)
 		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
 		reply := selected.send(t, bound, request)

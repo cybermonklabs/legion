@@ -1,11 +1,5 @@
--- 20261217070054_check_state_sets_unpublished.up.sql
 -- replaces: 20261217070054_check_state_sets_unpublished.up.sql sha256:3398aab0aa0e3e05b44ef0abff412de7508d82e852d699255a07ae855f39363c
---
--- The rows of check_state_sets that no check.state_changed event carried (event_seq 0), each by
--- its issue: 20261217070053_check_states_unpublished's index on check_state_sets, for the same
--- reads (api's owedIssues and holdsUnpublishedStates). A release that withholds the event writes
--- every set row so; this release stores the seq of the event that carried the set.
---
+-- replaces: 20261217070054_check_state_sets_unpublished.up.sql sha256:19f1d0daeff913813ee149fbaa769f02ece0cb5d6e2d09e2dab08975d17d8ffa
 -- The build takes check_state_sets' SHARE lock, which holds that table's writes, the settler's
 -- alone, until this migration commits, at the end of the build: the table holds a row for each
 -- head of an open pull request's issue. Its own migration, so its transaction holds no lock on

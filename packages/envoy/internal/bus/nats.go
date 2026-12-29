@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsconn"
@@ -472,6 +473,7 @@ type Client struct {
 	unreadable              unreadableSeries
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
+	subjectGuard            JetStreamAPI
 	acknowledgedSends       atomic.Pointer[func(time.Duration)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
@@ -680,6 +682,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		operatorMade:                operatorMade,
 		logger:                      opts.logger,
 	}
+	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
@@ -1225,7 +1228,12 @@ func (c *Client) markHooksDueLocked() {
 	}
 }
 
-func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+// Subscribe binds the durable consumer durable of stream, which it never creates, and delivers
+// its messages on subject to handler: it passes nats.Bind(stream, durable) to nats.go's Subscribe
+// before opts, so nats.go's one JetStream API request there is its read of the consumer, which
+// SkipConsumerLookup among opts leaves out. The client binds it again on each connection that
+// replaces its own.
+func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
@@ -1233,7 +1241,7 @@ func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats
 		transport: jetStreamSubscription,
 		subject:   subject,
 		handler:   handler,
-		opts:      opts,
+		opts:      append([]nats.SubOpt{nats.Bind(stream, durable)}, opts...),
 	}, conn, js)
 }
 
@@ -1382,7 +1390,9 @@ func describeSubscription(subject, queue string) string {
 
 func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
-		return js.Subscribe(registration.subject, registration.handler, registration.opts...)
+		sub, err := js.Subscribe(registration.subject, registration.handler, registration.opts...)
+		eventline.APIError("bind", "CONSUMER.INFO", err)
+		return sub, err
 	}
 	var sub *nats.Subscription
 	var err error
@@ -2298,11 +2308,14 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				return c.JS().StreamInfo(expected, nats.Context(ctx))
+				info, err := c.JS().StreamInfo(expected, nats.Context(ctx))
+				eventline.APIError("Client.sendStored", "STREAM.INFO", err)
+				return info, err
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
+					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
 						return false, err
 					}
@@ -2372,6 +2385,9 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
 	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
 	if err != nil {
+		if expected == 0 {
+			err = ExpectedEmptyRefusal(Stream, subject, err)
+		}
 		return 0, cursorMoved(err)
 	}
 	return ack.Sequence, nil
