@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1590,10 +1591,34 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	t.Cleanup(func() { keepFailedOutput(t, process) })
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	})
+	return process
+}
+
+func keepFailedOutput(t *testing.T, process *dispatchProcess) {
+	root := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if !t.Failed() || process.Process == nil || root == "" {
+		return
+	}
+	exited := "exited"
+	select {
+	case <-process.Exited:
+	default:
+		exited = "still running: its output may be cut"
+	}
+	name := fmt.Sprintf("dispatch-output-%s-%d.log", strings.ReplaceAll(t.Name(), "/", "_"), process.Cmd.Process.Pid)
+	text := fmt.Sprintf("test %s\npid %d\nport %d\ndatabase %s\nprocess %s\n----\n%s",
+		t.Name(), process.Cmd.Process.Pid, process.port, process.database, exited, process.Output.String())
+	if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+		t.Logf("keep Dispatch's output: %v", err)
+		return
+	}
+	t.Logf("Dispatch's output kept as %s", name)
 }
 
 func (p *dispatchProcess) url(path string) string {

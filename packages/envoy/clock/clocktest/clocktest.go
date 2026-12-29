@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -191,8 +193,18 @@ func (c *Fake) moveLocked(target time.Time, back bool, wait func(what string, do
 
 func sharedWait(what string, done <-chan struct{}) {
 	if _, err := testwait.ReceiveInHelper("clocktest", what, done); err != nil {
-		panic(err)
+		panic(fmt.Errorf("%w; the goroutines running a fired function:\n%s", err, strings.Join(firedFunctions(), "\n\n")))
 	}
+}
+
+func firedFunctions() []string {
+	var fired []string
+	for _, trace := range goroutinetest.Traces() {
+		if strings.Contains(trace, "clocktest.(*Fake).moveLocked.func") {
+			fired = append(fired, trace)
+		}
+	}
+	return fired
 }
 
 func (c *Fake) StartMove(what string, target time.Time) (join func(t testing.TB)) {

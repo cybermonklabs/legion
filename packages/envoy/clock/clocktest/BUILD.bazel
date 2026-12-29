@@ -10,6 +10,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testwait",
     ],
 )
