@@ -31,7 +31,7 @@ begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (confirm_tried_at, held_earlier_sub, held_since, hosted_domain, outliving_checked_at,
+  grant select (confirm_tried_at, held_earlier_sub, held_since, outliving_checked_at,
     signed_out_at) on public.people to dispatch_reader;
 end
 $$;
