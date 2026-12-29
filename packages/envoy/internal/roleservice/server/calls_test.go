@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -139,7 +140,7 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 	if scope != nil {
 		authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: scope})
 		require.NoError(t, err)
-		message.Header.Set(native.RoleAuthorityHeader, string(authority))
+		message.Header.Set(rolecaller.AuthorityHeader, string(authority))
 	}
 	conn := testnats.Connect(t, s.url, nats.CustomInboxPrefix(replies))
 	defer conn.Close()

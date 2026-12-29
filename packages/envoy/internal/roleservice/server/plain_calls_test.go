@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -37,7 +38,7 @@ func ask[Q, A any](t *testing.T, s sender, verb string, question Q, encode func(
 	require.NoError(t, err)
 	defer func() { _ = answers.Unsubscribe() }()
 	require.NoError(t, s.conn.PublishMsg(&nats.Msg{
-		Subject: s.callSubject(t, verb), Reply: reply, Data: request, Header: nats.Header{native.RoleAuthorityHeader: {string(authority)}},
+		Subject: s.callSubject(t, verb), Reply: reply, Data: request, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}},
 	}))
 	require.NoError(t, s.conn.FlushWithContext(ctx))
 	require.NoError(t, s.conn.LastError(), "the hub's grant for a %s of %s %s", verb, s.kind, s.identity)

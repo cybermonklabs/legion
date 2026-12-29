@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -266,7 +267,7 @@ func (a *agent) asksForAll() (*nats.Msg, error) {
 	}
 	return a.by.conn.RequestMsg(&nats.Msg{
 		Subject: native.RoleServicePrefix + "holders.session." + a.by.identity + "." + a.by.context,
-		Header:  nats.Header{native.RoleAuthorityHeader: {string(authority)}}, Data: request,
+		Header:  nats.Header{rolecaller.AuthorityHeader: {string(authority)}}, Data: request,
 	}, answerWait)
 }
 
