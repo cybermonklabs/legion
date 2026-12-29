@@ -48,8 +48,13 @@ func TestPublishAndDownloadPreserveEngineOwnedResolutionInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs, ok := manifest["resolutionInputs"].([]any)
-	if !ok || len(inputs) == 0 {
-		t.Fatal("fixture must contain resolver inputs")
+	if !ok || len(inputs) != 2 {
+		t.Fatal("fixture must contain one legacy and one v4 resolver input")
+	}
+	legacy, _ := inputs[0].(map[string]any)
+	v4, _ := inputs[1].(map[string]any)
+	if legacy["kind"] != "exists" || v4["op"] == nil || v4["digest"] == nil {
+		t.Fatal("fixture must exercise both resolver input formats")
 	}
 
 	schemaBytes, err := os.ReadFile(filepath.Join("testdata", "manifest.schema.json"))
