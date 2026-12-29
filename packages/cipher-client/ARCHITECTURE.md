@@ -13,7 +13,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - The token file: the session runtime alone exchanges and renews the token.
   The client opens the file at each use and proves the session key, so it observes a replacement made with rename and never trades for a missing or expired token.
-  It reads the session's mail path and its problem from the file where the runtime wrote them there, and a file without them still reads.
+  It reads the session's mail path, its problem and how often the path was changed from the file where the runtime wrote them there, and a file without them still reads.
 
 - Sign-ins: where a person's sign-in on this machine lives, which person a session acts for, the sign-in client that renews it, which the environment names or else the machine's settings file `~/.config/agent-secrets/config` (`src/settings-file.ts`), read as `agent-secrets` reads it, and when a sign-in this machine cannot renew is passed over for the machine's own identity.
 
