@@ -2306,7 +2306,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		if err != nil {
 			return err
 		}
-		if exact {
+		if exact && !requested {
 			c := m.claim
 			if !requested || c.Role != claim.RoleArchitect || c.Start.Generation == 0 ||
 				c.ProcessEndedAt().IsZero() || c.Pending != nil && c.Pending.TaskLaunch != nil {
