@@ -12,7 +12,7 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{Maker, Record, Withdrawal};
+use incremental::store::{LOOKED_AT, Maker, Record, Withdrawal};
 use incremental::world::{Moment, Since, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -1753,7 +1753,7 @@ fn collecting_leaves_a_record_that_was_used_and_the_values_of_each_asker() {
         }
     }
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
-    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), LOOKED_AT).unwrap();
     assert_eq!(names(&scratch.store_dir().join("objects")).len(), 2, "the values of A and of B");
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
 }
@@ -1891,7 +1891,7 @@ fn a_record_that_was_written_while_another_engine_collects() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     let mut collects = scratch.store();
     scratch.drive(&mut plugin);
-    collects.collect(MONTH).unwrap();
+    collects.collect(MONTH, LOOKED_AT).unwrap();
     assert_eq!(names(&scratch.store_dir().join("records")).len(), 1, "it is new, and nobody replaced it");
 }
 
@@ -1975,7 +1975,7 @@ fn the_digests_of_files_are_written_where_a_run_read_one() {
     assert_eq!(written(), before);
     write("2");
     assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("in")));
-    assert_eq!(scratch.store().stamps().unwrap()[&scratch.path("in")].1, digest(b"2"));
+    assert_eq!(scratch.store().stamps().unwrap().files[&scratch.path("in")].content, Some(digest(b"2")));
 }
 
 #[test]

@@ -184,6 +184,8 @@ impl Shared {
                 makes: false,
                 beside: None,
                 time_ms: None,
+                carry_runs: 0,
+                writes: Vec::new(),
                 sees: Some(vec![Seen::Asked(Question::View(list.clone()))]),
                 views: BTreeMap::from([(list, self.seen(at))]),
             });
@@ -201,6 +203,8 @@ impl Shared {
             makes: false,
             beside: None,
             time_ms: None,
+            carry_runs: 0,
+            writes: Vec::new(),
             sees: None,
             views: BTreeMap::new(),
         }));

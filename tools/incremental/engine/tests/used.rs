@@ -630,7 +630,7 @@ fn what_records_name_outlives_the_cleaning_of_the_store() {
     let mut store = scratch.store();
     let views = || names(&scratch.store_dir().join("views"));
     let before = views();
-    store.collect(std::time::Duration::from_secs(1000)).unwrap();
+    store.collect(std::time::Duration::from_secs(1000), incremental::store::LOOKED_AT).unwrap();
     assert_eq!(views(), before);
     scratch.write("a.in", "x 1\ny 3\n");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);

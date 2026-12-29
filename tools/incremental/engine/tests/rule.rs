@@ -47,6 +47,7 @@ fn record(store: &mut Store, unit: &str, place: usize, notes: Vec<Notes>) -> Rec
         outputs: BTreeMap::from([("place".to_owned(), Kept::Text(place.to_string()))]),
         notes: lists.collect(),
         sees: None,
+        carried: Vec::new(),
     }
 }
 

@@ -347,8 +347,19 @@ pub fn before_a_load() {
 
 pub fn needs(name: &str, needs: &[&str]) -> Unit {
     let needs = needs.iter().map(|need| (*need).to_owned()).collect();
-    let (unit, sees, views) = (name.to_owned(), None, BTreeMap::new());
-    Unit { unit, asker: None, standpoint: None, needs, makes: false, beside: None, time_ms: None, sees, views }
+    Unit {
+        unit: name.to_owned(),
+        asker: None,
+        standpoint: None,
+        needs,
+        makes: false,
+        beside: None,
+        time_ms: None,
+        carry_runs: 0,
+        writes: Vec::new(),
+        sees: None,
+        views: BTreeMap::new(),
+    }
 }
 
 pub fn asker(name: &str, asker: &str) -> Unit {
