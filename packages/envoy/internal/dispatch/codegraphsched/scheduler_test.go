@@ -48,6 +48,7 @@ type fakePorts struct {
 	probePrepareErr   error
 	probeCreateErr    error
 	adoptErr          error
+	afterList         func()
 	beforeCreate      func(JobRequest)
 }
 
@@ -89,9 +90,22 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 	return state, nil
 }
 
-func (f *fakePorts) ListJobs(context.Context) (map[string]Job, error) { return f.jobs, nil }
+func (f *fakePorts) ListJobs(context.Context) (map[string]struct{}, error) {
+	jobs := make(map[string]struct{}, len(f.jobs))
+	for name := range f.jobs {
+		jobs[name] = struct{}{}
+	}
+	if f.afterList != nil {
+		afterList := f.afterList
+		f.afterList = nil
+		afterList()
+	}
+	return jobs, nil
+}
 
-func (f *fakePorts) AdoptJob(context.Context, JobRequest) error { return f.adoptErr }
+func (f *fakePorts) AdoptJob(_ context.Context, request JobRequest, _ func() error) (Job, error) {
+	return f.jobs[request.Name], f.adoptErr
+}
 
 func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRequest, error) {
 	f.probePrepareCalls++
@@ -156,6 +170,45 @@ func TestListedJobWithWrongSpecDoesNotMarkAttemptCreated(t *testing.T) {
 	requireOK(t, f.db.QueryRow(f.ctx, `select job_created_at, finished_at, outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&created, &finished, &outcome))
 	if created != nil || finished == nil || outcome != "refused" || len(f.ports.builds()) != 1 {
 		t.Fatalf("wrong Job was adopted: created=%v finished=%v outcome=%q builds=%+v", created, finished, outcome, f.ports.builds())
+	}
+}
+
+func TestReplacementJobMustBeVerifiedEvenAfterCreatedMark(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	requireOK(t, f.scheduler().Tick(f.ctx))
+	job := f.latest()
+	f.restart()
+	f.ports.adoptErr = fmt.Errorf("%w: job-spec-mismatch", ErrJobRefused)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, f.ports.adoptErr) {
+		t.Fatalf("replacement of recorded Job %s was trusted: %v", job.Name, err)
+	}
+	var finished *time.Time
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select finished_at, outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&finished, &outcome))
+	if finished == nil || outcome != "refused" {
+		t.Fatalf("replacement Job was not failed: finished=%v outcome=%q", finished, outcome)
+	}
+}
+
+func TestAdoptionUsesStatusFromTheVerifiedJob(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.stop = "after-create"
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+		t.Fatalf("did not reproduce a lost create response: %v", err)
+	}
+	job := f.latest()
+	f.restart()
+	f.ports.jobs[job.Name] = Job{Finished: true}
+	f.ports.afterList = func() {
+		f.ports.jobs[job.Name] = Job{}
+	}
+	requireOK(t, f.scheduler().Tick(f.ctx))
+	var created, finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select job_created_at, finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&created, &finished))
+	if created == nil || finished != nil {
+		t.Fatalf("reconciled from deleted Job's terminal status: created=%v finished=%v", created, finished)
 	}
 }
 

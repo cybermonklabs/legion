@@ -102,6 +102,41 @@ func codegraphManagerEndpoint(cluster *container.Cluster) (string, []byte, error
 	return cluster.Endpoint, ca, nil
 }
 
+type codegraphLeaseCheckKey struct{}
+
+type codegraphLeaseTransport struct{ base http.RoundTripper }
+
+func (t codegraphLeaseTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	// client-go can retry a throttled mutation. Check each outbound attempt.
+	if ownsLease, ok := request.Context().Value(codegraphLeaseCheckKey{}).(func() error); ok {
+		if err := ownsLease(); err != nil {
+			if request.Body != nil {
+				_ = request.Body.Close()
+			}
+			return nil, err
+		}
+	}
+	return t.base.RoundTrip(request)
+}
+
+func codegraphManagerHTTPClient(config *rest.Config) (*http.Client, error) {
+	config = rest.CopyConfig(config)
+	wrap := config.WrapTransport
+	config.WrapTransport = func(base http.RoundTripper) http.RoundTripper {
+		guarded := codegraphLeaseTransport{base: base}
+		if wrap != nil {
+			return wrap(guarded)
+		}
+		return guarded
+	}
+	client, err := rest.HTTPClientFor(config)
+	if err != nil {
+		return nil, err
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client, nil
+}
+
 func openCodegraphBackend(ctx context.Context, config codegraphConfig, github *githubapp.Client, githubURL string, metrics *codegraphMetrics) (*codegraphBackend, error) {
 	if github == nil {
 		public, err := githubapp.NewRepositoryReader(githubURL, func(context.Context, string, string) (string, int64, time.Time, error) {
@@ -116,11 +151,10 @@ func openCodegraphBackend(ctx context.Context, config codegraphConfig, github *g
 	if err != nil {
 		return nil, fmt.Errorf("discover build manager: %w", err)
 	}
-	httpClient, err := rest.HTTPClientFor(restConfig)
+	httpClient, err := codegraphManagerHTTPClient(restConfig)
 	if err != nil {
 		return nil, fmt.Errorf("configure build manager transport: %w", err)
 	}
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client, err := batchclient.NewForConfigAndClient(restConfig, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("open build manager Jobs: %w", err)
@@ -272,14 +306,14 @@ func (b *codegraphBackend) checkAdmission(ctx context.Context) error {
 	return errors.Join(problems...)
 }
 
-func (b *codegraphBackend) ListJobs(ctx context.Context) (map[string]codegraphsched.Job, error) {
+func (b *codegraphBackend) ListJobs(ctx context.Context) (map[string]struct{}, error) {
 	b.jobsRead = false
 	b.queueCandidates = make(map[string]string)
 	cutoff := time.Now().Add(-codegraphMaxQueueWait)
 	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
 	options := metav1.ListOptions{LabelSelector: jobspec.ChainLabel + "," + jobspec.AttemptLabel, Limit: 500}
-	found := make(map[string]codegraphsched.Job)
+	found := make(map[string]struct{})
 	for {
 		list, err := b.jobs.List(read, options)
 		if err != nil {
@@ -289,11 +323,8 @@ func (b *codegraphBackend) ListJobs(ctx context.Context) (map[string]codegraphsc
 			if job.Spec.Template.Spec.ServiceAccountName != b.config.serviceAccount {
 				continue
 			}
-			finished := slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
-				return condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed)
-			})
-			found[job.Name] = codegraphsched.Job{Finished: finished}
-			if !finished && job.CreationTimestamp.Time.Before(cutoff) {
+			found[job.Name] = struct{}{}
+			if !codegraphJobFinished(&job) && job.CreationTimestamp.Time.Before(cutoff) {
 				b.queueCandidates[string(job.UID)] = job.Labels[jobspec.ChainLabel]
 			}
 		}
@@ -303,6 +334,12 @@ func (b *codegraphBackend) ListJobs(ctx context.Context) (map[string]codegraphsc
 		}
 		options.Continue = list.Continue
 	}
+}
+
+func codegraphJobFinished(job *batchv1.Job) bool {
+	return slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
+		return condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed)
+	})
 }
 
 func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) error {
@@ -323,51 +360,72 @@ func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched
 	if err := ownsLease(); err != nil {
 		return err
 	}
-	_, err = b.jobs.Create(create, job, metav1.CreateOptions{})
+	_, err = b.jobs.Create(context.WithValue(create, codegraphLeaseCheckKey{}, ownsLease), job, metav1.CreateOptions{})
 	if !apierrors.IsAlreadyExists(err) {
 		return err
 	}
-	return b.adoptJob(create, job)
+	_, err = b.adoptJob(create, job, ownsLease)
+	return err
 }
 
-func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.JobRequest) error {
+func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) (codegraphsched.Job, error) {
 	job, err := b.render(request, false)
 	if err != nil {
-		return err
+		return codegraphsched.Job{}, err
 	}
 	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
-	return b.adoptJob(read, job)
+	return b.adoptJob(read, job, ownsLease)
 }
 
-func (b *codegraphBackend) adoptJob(ctx context.Context, job *batchv1.Job) error {
+func (b *codegraphBackend) adoptJob(ctx context.Context, job *batchv1.Job, ownsLease func() error) (codegraphsched.Job, error) {
 	existing, err := b.jobs.Get(ctx, job.Name, metav1.GetOptions{})
 	if err != nil {
-		return err
+		return codegraphsched.Job{}, err
 	}
 	if existing.Name != job.Name || existing.Namespace != job.Namespace ||
 		existing.Labels[jobspec.ChainLabel] != job.Labels[jobspec.ChainLabel] ||
 		existing.Labels[jobspec.AttemptLabel] != job.Labels[jobspec.AttemptLabel] ||
 		existing.Spec.Template.Spec.ServiceAccountName != b.config.serviceAccount {
-		return fmt.Errorf("%w: Job %s exists with another owner", codegraphsched.ErrJobRefused, job.Name)
+		return codegraphsched.Job{}, fmt.Errorf("%w: Job %s exists with another owner", codegraphsched.ErrJobRefused, job.Name)
 	}
 	want, err := codegraphJobSpecHash(job)
 	if err != nil {
-		return err
+		return codegraphsched.Job{}, err
 	}
-	found, err := codegraphJobSpecHash(existing)
+	observed, err := b.normalizeCodegraphAdmission(ctx, existing)
 	if err != nil {
-		return err
+		return codegraphsched.Job{}, err
+	}
+	found, err := codegraphJobSpecHash(observed)
+	if err != nil {
+		return codegraphsched.Job{}, err
 	}
 	if found != want {
-		return fmt.Errorf("%w: Job %s exists with a different spec", codegraphsched.ErrJobRefused, job.Name)
+		slog.WarnContext(ctx, "job-spec-mismatch", "job", job.Name, "uid", existing.UID,
+			"expected", fmt.Sprintf("%x", want), "observed", fmt.Sprintf("%x", found))
+		if existing.UID == "" || existing.ResourceVersion == "" {
+			return codegraphsched.Job{}, fmt.Errorf("cannot delete mismatched Job %s without its UID and resource version", job.Name)
+		}
+		if err := ownsLease(); err != nil {
+			return codegraphsched.Job{}, err
+		}
+		remove := context.WithValue(ctx, codegraphLeaseCheckKey{}, ownsLease)
+		err := b.jobs.Delete(remove, existing.Name, metav1.DeleteOptions{
+			Preconditions:     &metav1.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion},
+			PropagationPolicy: new(metav1.DeletePropagationBackground),
+		})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return codegraphsched.Job{}, fmt.Errorf("delete mismatched Job %s: %w", job.Name, err)
+		}
+		return codegraphsched.Job{}, fmt.Errorf("%w: job-spec-mismatch: Job %s expected=%x observed=%x", codegraphsched.ErrJobRefused, job.Name, want, found)
 	}
-	return nil
+	return codegraphsched.Job{Finished: codegraphJobFinished(existing)}, nil
 }
 
 func codegraphJobSpecHash(job *batchv1.Job) ([sha256.Size]byte, error) {
 	spec := job.Spec.DeepCopy()
-	if spec.ManagedBy != nil && *spec.ManagedBy == "kueue.x-k8s.io/multikueue" {
+	if spec.ManagedBy != nil && *spec.ManagedBy == codegraphMultiKueue {
 		spec.ManagedBy = nil
 	}
 	spec.Suspend = nil
@@ -416,10 +474,15 @@ func codegraphJobSpecHash(job *batchv1.Job) ([sha256.Size]byte, error) {
 	for i := range pod.Containers {
 		fillCodegraphContainerDefaults(&pod.Containers[i])
 	}
+	var prebuiltWorkload *string
+	if name, exists := job.Labels[codegraphPrebuiltWorkloadLabel]; exists {
+		prebuiltWorkload = &name
+	}
 	body, err := json.Marshal(struct {
-		Queue string
-		Spec  *batchv1.JobSpec
-	}{job.Labels["kueue.x-k8s.io/queue-name"], spec})
+		Queue            string
+		PrebuiltWorkload *string
+		Spec             *batchv1.JobSpec
+	}{job.Labels[codegraphQueueLabel], prebuiltWorkload, spec})
 	if err != nil {
 		return [sha256.Size]byte{}, fmt.Errorf("encode Job %s spec: %w", job.Name, err)
 	}

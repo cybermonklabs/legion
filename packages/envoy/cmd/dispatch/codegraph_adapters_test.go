@@ -21,6 +21,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	"k8s.io/client-go/rest"
 )
@@ -36,7 +37,7 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 	)
 	var mu sync.Mutex
 	var created batchv1.Job
-	var posts, reads int
+	var posts, reads, deletes int
 	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -51,6 +52,7 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 				return
 			}
 			if posts == 1 {
+				job.UID, job.ResourceVersion = "proof-controller", "88"
 				created = job
 				w.WriteHeader(http.StatusCreated)
 				_ = json.NewEncoder(w).Encode(job)
@@ -84,6 +86,15 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 				job.Spec.ManagedBy = new("example.com/other-controller")
 			}
 			_ = json.NewEncoder(w).Encode(job)
+		case r.Method == http.MethodDelete && r.URL.Path == jobsURL+"/"+jobName:
+			deletes++
+			var options metav1.DeleteOptions
+			if err := json.NewDecoder(r.Body).Decode(&options); err != nil || options.Preconditions == nil ||
+				options.Preconditions.UID == nil || *options.Preconditions.UID != "proof-controller" ||
+				options.Preconditions.ResourceVersion == nil || *options.Preconditions.ResourceVersion != "88" {
+				t.Errorf("wrong Job deletion preconditions: %+v, %v", options, err)
+			}
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Success","code":200}`))
 		default:
 			t.Errorf("unexpected manager request %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
@@ -162,19 +173,19 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 	if err := backend.CreateJob(t.Context(), request, ownsLease); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
 		t.Fatalf("adopted Job with matching owner labels but a different image: %v", err)
 	}
-	if err := backend.AdoptJob(t.Context(), request); err != nil {
+	if _, err := backend.AdoptJob(t.Context(), request, ownsLease); err != nil {
 		t.Fatalf("adopt matching Job found on the manager: %v", err)
 	}
-	if err := backend.AdoptJob(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
+	if _, err := backend.AdoptJob(t.Context(), request, ownsLease); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
 		t.Fatalf("adopted a different Job found on the manager: %v", err)
 	}
-	if err := backend.AdoptJob(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
+	if _, err := backend.AdoptJob(t.Context(), request, ownsLease); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
 		t.Fatalf("adopted a Job assigned to an unexpected controller: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if posts != 4 || reads != 6 {
-		t.Fatalf("manager saw %d creates and %d reads, want 4 and 6", posts, reads)
+	if posts != 4 || reads != 6 || deletes != 3 {
+		t.Fatalf("manager saw %d creates, %d reads and %d deletes, want 4, 6 and 3", posts, reads, deletes)
 	}
 	job := created
 	if job.Name != jobName || job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != 2700 {
@@ -205,6 +216,152 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 	}
 	if wire.Run != run || wire.Attempt != 2 || wire.RunSequence != 7 || wire.Sources.Revision != 9 || wire.BrokerProfile != profile || wire.BrokerURL != "https://proof-broker.example" {
 		t.Fatalf("unexpected builder request %+v", wire)
+	}
+}
+
+func codegraphManagerFixture(t *testing.T) (*codegraphBackend, codegraphsched.JobRequest) {
+	t.Helper()
+	cfg, problems := bundleFixtureConfig(t, bundleFixtureSettings())
+	if err := problems.first(); err != nil {
+		t.Fatal(err)
+	}
+	request := bundleFixtureRequest()
+	request.Kind, request.Name, request.Test = codegraphsched.KindFull, "cgb-full-337fa45b1e6b4f13bff3797125a40002-2", false
+	request.Source.Test, request.Engine.Test = false, false
+	request.Worker, request.ExpectedCluster, request.ComputeClass = "", "", ""
+	return &codegraphBackend{config: cfg}, request
+}
+
+func TestCodegraphCreateDoesNotRetryAfterLeaseLoss(t *testing.T) {
+	backend, request := codegraphManagerFixture(t)
+	var posts atomic.Int32
+	var leaseLost atomic.Bool
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/apis/batch/v1/namespaces/fixture-builds/jobs" {
+			t.Errorf("unexpected manager request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if posts.Add(1) == 1 {
+			leaseLost.Store(true)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"TooManyRequests","code":429}`))
+			return
+		}
+		var job batchv1.Job
+		if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+			t.Error(err)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(job)
+	}))
+	defer manager.Close()
+	config := &rest.Config{Host: manager.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	httpClient, err := codegraphManagerHTTPClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := batchclient.NewForConfigAndClient(config, httpClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.jobs = client.Jobs(backend.config.namespace)
+	errLeaseLost := errors.New("test lease lost after the rejected POST")
+	err = backend.CreateJob(t.Context(), request, func() error {
+		if leaseLost.Load() {
+			return errLeaseLost
+		}
+		return nil
+	})
+	if !errors.Is(err, errLeaseLost) || posts.Load() != 1 {
+		t.Fatalf("create returned %v and sent %d POSTs, want lease loss and one rejected POST", err, posts.Load())
+	}
+}
+
+func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		prebuilt      bool
+		admitted      bool
+		refused       bool
+		workloadOwner string
+	}{
+		{name: "admitted", admitted: true, workloadOwner: "fixture-job-uid"},
+		{name: "unrelated workload", admitted: true, refused: true, workloadOwner: "someone-elses-job"},
+		{name: "unrequested prebuilt workload", prebuilt: true, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, request := codegraphManagerFixture(t)
+			job, err := backend.render(request, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job.UID, job.ResourceVersion = "fixture-job-uid", "100"
+			if tc.prebuilt {
+				job.Labels["kueue.x-k8s.io/prebuilt-workload-name"] = "missing-workload"
+			}
+			if tc.admitted {
+				job.Spec.Suspend = new(false)
+				job.Spec.ManagedBy = new("kueue.x-k8s.io/multikueue")
+				job.Spec.Template.Annotations = map[string]string{"kueue.x-k8s.io/workload": "fixture-admitted-workload"}
+				job.Spec.Template.Labels["kueue.x-k8s.io/podset"] = "main"
+				job.Spec.Template.Labels["kueue.x-k8s.io/local-queue-name"] = "fixture-queue"
+				job.Spec.Template.Labels["kueue.x-k8s.io/cluster-queue-name"] = "fixture-cluster-queue"
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			}
+			var deletes atomic.Int32
+			manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /apis/batch/v1/namespaces/fixture-builds/jobs/" + request.Name:
+					_ = json.NewEncoder(w).Encode(job)
+				case "GET /apis/kueue.x-k8s.io/v1beta2/namespaces/fixture-builds/workloads/fixture-admitted-workload":
+					_, _ = fmt.Fprintf(w, `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"Workload","metadata":{"name":"fixture-admitted-workload","namespace":"fixture-builds","ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":%q,"uid":%q,"controller":true}]},"spec":{"queueName":"fixture-queue","podSets":[{"name":"main","count":1}]},"status":{"admission":{"clusterQueue":"fixture-cluster-queue","podSetAssignments":[{"name":"main","count":1}]},"conditions":[{"type":"Admitted","status":"True"}]}}`, request.Name, tc.workloadOwner)
+				case "DELETE /apis/batch/v1/namespaces/fixture-builds/jobs/" + request.Name:
+					deletes.Add(1)
+					var options metav1.DeleteOptions
+					if err := json.NewDecoder(r.Body).Decode(&options); err != nil || options.Preconditions == nil ||
+						options.Preconditions.UID == nil || *options.Preconditions.UID != job.UID ||
+						options.Preconditions.ResourceVersion == nil || *options.Preconditions.ResourceVersion != "100" {
+						t.Errorf("delete options did not identify the mismatched Job: %+v, %v", options, err)
+					}
+					_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Success","code":200}`))
+				default:
+					t.Errorf("unexpected manager request %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer manager.Close()
+			config := &rest.Config{Host: manager.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+			client, err := batchclient.NewForConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			workloads, err := dynamic.NewForConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend.jobs = client.Jobs(backend.config.namespace)
+			backend.workloads = workloads.Resource(codegraphWorkloadResource).Namespace(backend.config.namespace)
+			got, err := backend.AdoptJob(t.Context(), request, func() error { return nil })
+			if tc.refused {
+				if !errors.Is(err, codegraphsched.ErrJobRefused) || deletes.Load() != 1 {
+					t.Fatalf("adoption returned %v and sent %d deletes, want refusal and one delete", err, deletes.Load())
+				}
+				message := err.Error()
+				expectedHash, observedHash, ok := strings.Cut(message, " observed=")
+				_, expectedHash, hasExpected := strings.Cut(expectedHash, " expected=")
+				if !strings.Contains(message, "job-spec-mismatch") || !ok || !hasExpected ||
+					len(expectedHash) != 64 || len(observedHash) != 64 || expectedHash == observedHash {
+					t.Fatalf("refusal did not report both different spec hashes: %v", err)
+				}
+			} else if err != nil || deletes.Load() != 0 || !got.Finished {
+				t.Fatalf("adoption of the matching admitted Job returned %+v, %v and sent %d deletes", got, err, deletes.Load())
+			}
+		})
 	}
 }
 

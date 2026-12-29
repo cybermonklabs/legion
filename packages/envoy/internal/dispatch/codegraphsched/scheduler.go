@@ -81,8 +81,8 @@ func (s *Scheduler) tick(ctx context.Context, ownsLease func() error) error {
 	}
 	var errs []error
 	for _, attempt := range attempts {
-		job, exists := jobs[attempt.request.Name]
-		if err := s.reconcile(ctx, attempt, job, exists, now, ownsLease); err != nil {
+		_, exists := jobs[attempt.request.Name]
+		if err := s.reconcile(ctx, attempt, exists, now, ownsLease); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile job %s: %w", attempt.request.Name, err))
 		}
 	}
@@ -235,7 +235,7 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, job Job, exists bool, now time.Time, ownsLease func() error) error {
+func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, exists bool, now time.Time, ownsLease func() error) error {
 	canSubmit := !exists && attempt.jobCreated == nil && now.Before(attempt.created.Add(uncreatedLimit))
 	if !canSubmit && !s.cancelBundleStage(attempt.request.Name) {
 		return nil
@@ -248,10 +248,9 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, job Job, 
 		return s.settle(ctx, attempt, nil, "disabled", now, ownsLease)
 	}
 	if exists {
-		if attempt.jobCreated == nil {
-			if err := s.ports.AdoptJob(ctx, attempt.request); err != nil {
-				return s.submissionError(ctx, attempt, err, now, ownsLease)
-			}
+		job, err := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
+		if err != nil {
+			return s.submissionError(ctx, attempt, err, now, ownsLease)
 		}
 		if err := s.markJobCreated(ctx, attempt, now); err != nil || !job.Finished {
 			return err
