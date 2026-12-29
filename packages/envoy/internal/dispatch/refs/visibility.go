@@ -427,6 +427,19 @@ func visibleStoredRows(kind, address, idsExpr, param string) (with, join, column
 	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
 }
 
+// StoredComments is what a read outside this package that lists comments adds to its statement to
+// answer the stored state and visibility of each, and to hold each to what the reader may see, from
+// one read of the store for the whole list rather than one for each comment: with, a relation of the
+// statement's `with` list; columns, the state and then the visibility, each null where every reader
+// takes the comment for live and project-visible (StoredStateAndVisibility); and predicate, true of a
+// comment the reader may see (VisibleKind). address is the SQL of the id of the comment in hand,
+// idsExpr the SQL of a text[] of the ids of the list, and param the placeholder VisibilityArg is
+// bound at.
+func StoredComments(address, idsExpr, param string) (with, columns, predicate string) {
+	with, _, columns, predicate = visibleStoredRows("comment", address, idsExpr, param)
+	return with, columns, predicate
+}
+
 func unlikeAbsentRow(kind, alias string) string {
 	return `(` + alias + `.state <> '` + graphstore.StateLive + `' or ` +
 		VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `') and ` +
