@@ -71,6 +71,7 @@ type judgeInput struct {
 	CloudSQLIO              *cloudsqlIOFile
 	Void                    *voidReadings
 	SQLProxies              []sqlProxyReading
+	ListenerCPU             map[string]cgroupRole
 	BaseBuild               bool
 	Fleet                   *reportFleet
 	GitHubFake              *githubFakeWindow
@@ -427,6 +428,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, searchFoundMeasures(in.SearchFound)...)
 	out = append(out, relatedLegMeasures(in.RelatedChecks)...)
 	out = append(out, sqlProxyMeasures(in.SQLProxies)...)
+	out = append(out, listenerCPUMeasures(in.ListenerCPU)...)
 	return append(out, searchDegradedMeasures(in.Void)...)
 }
 
@@ -2015,6 +2017,7 @@ type judgeInputJSON struct {
 	MeaningGraphsUnmeasured string                   `json:"meaning_graphs_unmeasured,omitempty"`
 	Void                    *voidReadings            `json:"void,omitempty"`
 	SQLProxies              []sqlProxyReading        `json:"sql_proxies,omitempty"`
+	ListenerCPU             map[string]cgroupRole    `json:"listener_cpu,omitempty"`
 	BaseBuild               bool                     `json:"base_build,omitempty"`
 	RequestLineP95          map[routeFamily]float64  `json:"request_line_p95,omitempty"`
 	Fleet                   *reportFleet             `json:"fleet,omitempty"`
@@ -2091,6 +2094,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		MeaningGraphsUnmeasured: j.MeaningGraphsUnmeasured,
 		Void:                    j.Void,
 		SQLProxies:              j.SQLProxies,
+		ListenerCPU:             j.ListenerCPU,
 		BaseBuild:               j.BaseBuild,
 		Fleet:                   j.Fleet,
 		RequestLineP95:          j.RequestLineP95,

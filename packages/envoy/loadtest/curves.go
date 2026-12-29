@@ -587,6 +587,8 @@ var curveTables = []curveTable{
 			{"postgres_limit_share", "Postgres % of limit", 0, true, roleShare("postgres")},
 			{"listener_cores_mean", "listener cores mean", 3, false, coresMean("listener")},
 			{"listener_limit_share", "listener % of limit", 0, true, roleShare("listener")},
+			{"dispatch_listener_cores_mean", "dispatch-listener cores mean", 3, false, coresMean("dispatch-listener")},
+			{"dispatch_listener_limit_share", "dispatch-listener % of limit", 0, true, roleShare("dispatch-listener")},
 			{"nats_cores_mean", "NATS cores mean (sum)", 3, false, func(s *curveStep) (float64, bool) {
 				roles := s.natsRoles()
 				sum := 0.0

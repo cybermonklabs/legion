@@ -1441,10 +1441,7 @@ search_index_rule() {
   fi
 }
 
-# The manifests that up applies on a database outside the pod, and those that start --reuse-copy and
-# replay-mix add; the Jobs that come and go beside them. cluster.test.sh holds the sums to what a run
-# applies.
-REQUESTS_UP=(nats oidc-issuer listener dispatch runner stub-chat stub-identity stub-broker stub-file-store)
+REQUESTS_UP=(nats oidc-issuer listener dispatch-listener dispatch runner stub-chat stub-identity stub-broker stub-file-store)
 REQUESTS_REPLAY=(dispatch-pods stub-legion stub-embed)
 REQUESTS_GITHUB_FAKE=(github-fake stub-merge-window)
 REQUESTS_PASSING=(migrate-probe restore scratch-sql)
@@ -1503,7 +1500,7 @@ run_requests() {
   n=$(dispatch_count)
   for m in "${standing[@]}" "${REQUESTS_PASSING[@]}"; do
     values=("NATS_CLAIM=${HUB_CLAIM_GI}Gi" "RUNNER_CPU=${OPT[runner-cpu]:-$RUNNER_CPU_DEFAULT}" "RUNNER_MEMORY=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT}"
-      "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL")
+      "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" DISPATCH_LISTENER_REPLICAS=0)
     case $m in
       dispatch)
         for ((i = 0; i < n; i++)); do
@@ -1521,8 +1518,6 @@ run_requests() {
       *) run_requests_of "$m" "${values[@]}" || exit 1 ;;
     esac
   done >"$dir/docs.jsonl" || die "$CMD: reading the requests of the run's manifests failed (above)"
-  # The listener is rendered at no replica and started as one; derive starts neither it nor Dispatch.
-  # Autopilot raises a pod of less to 500m and 512Mi (its autopilot.gke.io/resource-adjustment annotation).
   # shellcheck disable=SC2016 # jq's variables
   jq -cs --arg servers "$servers" --arg jc "$RUNJOB_CPU_REQUEST" --arg jm "$RUNJOB_MEM_REQUEST" --arg je "$RUNJOB_EPHEMERAL" '
     def raised: .cpu = ([.cpu, 0.5] | max) | .memory = ([.memory, 536870912] | max);
@@ -1530,7 +1525,7 @@ run_requests() {
     ($servers == "servers") as $up
     | {cpu: ($jc | rtrimstr("m") | tonumber / 1000), memory: ($jm | rtrimstr("Mi") | tonumber * 1048576), ephemeral: ($je | rtrimstr("Gi") | tonumber * 1073741824)} as $job
     | [.[] | select(.kind != "Service") | raised
-        | if .manifest == "listener" then .replicas = (if $up then 1 else 0 end) elif .manifest == "dispatch" and ($up | not) then .replicas = 0 else . end] as $work
+        | if .manifest == "listener" or .manifest == "dispatch-listener" then .replicas = (if $up then 1 else 0 end) elif .manifest == "dispatch" and ($up | not) then .replicas = 0 else . end] as $work
     | [$work[] | select($up and .manifest == "dispatch")] as $rolled
     | {"requests.cpu": ($job.cpu + ($work | sum(.cpu * .replicas)) + ($rolled | map(.cpu) | max // 0)),
        "requests.memory": ($job.memory + ($work | sum(.memory * .replicas)) + ($rolled | map(.memory) | max // 0)),

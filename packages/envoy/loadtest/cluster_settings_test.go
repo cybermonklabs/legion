@@ -236,7 +236,7 @@ const copyTestNamespace = "loadtest"
 func copyUpState(image, hex string) string {
 	return fmt.Sprintf(`{"namespace": %[3]q, "run": "lt-20261220t000000-abcd", "storage_class": "premium-rwo",
   "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77", "file_store_ip": "10.96.0.78",
-  "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q},
+  "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q, "nats": %[1]q},
   "postgres": {"tier": "db-custom-16-61440", "cpu": "16", "memory": "60Gi", "volume": "100Gi",
     "settings": {"max_connections": "1000", "shared_buffers": "20480MB", "effective_cache_size": "45GB", "work_mem": "4MB",
       "maintenance_work_mem": "1GB", "max_wal_size": "4GB"}},
@@ -251,7 +251,7 @@ type copyRendered map[string]struct {
 	values map[string]string
 }
 
-var copyRenderedManifests = []string{"dispatch.yaml", "dispatch-migrate.yaml", "listener.yaml"}
+var copyRenderedManifests = []string{"dispatch.yaml", "dispatch-migrate.yaml", "listener.yaml", "dispatch-listener.yaml"}
 
 var copyRenders = sync.OnceValues(func() (map[string]copyRendered, error) {
 	dir, err := os.MkdirTemp("", "copy-renders")
@@ -456,7 +456,7 @@ func TestTheCopysDispatchSetsEachSettingProductionRenders(t *testing.T) {
 }
 
 // TestEachConditionalSettingIsOneARunSetsUnderItsCondition: copyConditionalSettings names only
-// settings that some run shape of the copy's Dispatch, migrate Job or listener renders and another
+// settings that some run shape of the copy's Dispatch, migrate Job or listeners renders and another
 // does not, at exactly the shapes it names, each with why.
 func TestEachConditionalSettingIsOneARunSetsUnderItsCondition(t *testing.T) {
 	t.Parallel()
@@ -611,7 +611,7 @@ var copyProductionSettings = map[string]otherRendered{
 		"production's, for a build whose image carries envoy-dispatch migrate (copyConditionalSettings says when)"},
 	"ENVOY_NATS_REPLICAS": {"3", agentInfra + "dispatch/Pulumi.prod.yaml:138-151, dispatch/main.go:1271; " + infraGCP + "981-983", "3",
 		"production's, on the copy's three-pod hub"},
-	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://listener.__NAMESPACE__.svc:9020", "the copy's own listener"},
+	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://dispatch-listener.__NAMESPACE__.svc:9020", "the copy's own dispatch-listener, a second listener that serves Dispatch alone, as production's does"},
 	"ENVOY_ACCOUNT_TOKEN_FILE": {"/var/run/secrets/envoy-listener/token", infraGCP + "1007, packages/envoy/infra/gcp/dispatch_listener.go:85-86", "/var/run/secrets/envoy-listener/token", "production's path, holding the token cluster.sh up minted for the copy's own issuer"},
 	"ENVOY_TOKEN":              {"the listener's token, from production's Secret", infraGCP + "1001", "secretKeyRef listener-credentials/ENVOY_API_TOKEN", "the run's own listener token"},
 	"DISPATCH_AGENT_SECRETS_URL": {"production's secrets broker (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:35, dispatch/main.go:3641; " + infraGCP + "1008-1014",

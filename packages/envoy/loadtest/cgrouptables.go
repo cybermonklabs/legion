@@ -68,17 +68,18 @@ const (
 	cgroupUnmeasuredPrefix = "(no cgroup cores: "
 	cgroupUnmeasuredMark   = cgroupUnmeasuredPrefix + "<roles>)"
 	cgroupWorkingSetH      = "Dispatch working set max MiB"
+	dispatchListenerCoresH = "dispatch-listener cores"
 )
 
 type cgroupResources struct {
-	dispatch, postgres, listener, nats, loadgen, workingSet string
-	dispatchCPUS                                            *float64
-	failed                                                  bool
-	unmeasured                                              []string
+	dispatch, postgres, listener, dispatchListener, nats, loadgen, workingSet string
+	dispatchCPUS                                                              *float64
+	failed                                                                    bool
+	unmeasured                                                                []string
 }
 
 func (cf *cgroupFile) resources() cgroupResources {
-	c := cgroupResources{dispatch: "-", postgres: "-", listener: "-", nats: "-", loadgen: "-", workingSet: "-"}
+	c := cgroupResources{dispatch: "-", postgres: "-", listener: "-", dispatchListener: "-", nats: "-", loadgen: "-", workingSet: "-"}
 	if cf.Failed {
 		c.failed = true
 		return c
@@ -97,7 +98,7 @@ func (cf *cgroupFile) resources() cgroupResources {
 	if d := cores("dispatch", 2); d != "-" {
 		c.dispatch = d + " / " + numPtr(cf.Roles["dispatch"].CoresPeak5s, 2)
 	}
-	c.postgres, c.listener, c.loadgen = cores("postgres", 2), cores("listener", 3), cores("runner", 2)
+	c.postgres, c.listener, c.dispatchListener, c.loadgen = cores("postgres", 2), cores("listener", 3), cores("dispatch-listener", 3), cores("runner", 2)
 	natsRoles := cf.natsRoleNames()
 	sum, measured := 0.0, len(natsRoles) > 0
 	for _, name := range natsRoles {
@@ -144,7 +145,7 @@ func (c cgroupResources) mark() string {
 
 func cgroupNotes(md *markdown, present, failed, unmeasured bool) {
 	if present {
-		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch, Postgres, listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
+		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch, Postgres, listener, dispatch-listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
 	}
 	if failed {
 		md.line("\n%s: cgroup.json marks the step failed (`failed`, `failures`: a role went over %s without a good sample in the window, or had none), so every cell taken from cgroup.json shows `-`, not a measured number.", cgroupFailedMark, seconds(cgroupMaxGap))

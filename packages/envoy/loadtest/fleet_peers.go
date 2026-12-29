@@ -23,7 +23,7 @@ func runFleetPeers(args []string) error {
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	images := fs.String("images", "", "JSON map of build commit to image reference by digest, as cluster.sh writes it from the Deployments it applied (required)")
+	images := fs.String("images", "", "JSON map of build commit to image reference by digest, as cluster.sh writes it from the Deployments it applied, beside the images of the listeners and the hub (required)")
 	out := fs.String("out", "", "where fleet.json is written, e.g. <step>/fleet.json (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen fleet-peers (-pg <postgres url> | -pg-file <path>) -images <file> -out <step>/fleet.json")

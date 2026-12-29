@@ -231,10 +231,15 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 
 `all` brings up and seeds the copy, runs the series, the soak and, given usable inputs, the replay phases, collects the results and tears the copy down.
 Choose the full profile for the longer windows and refinement steps.
-The cluster copy uses a runner pod for load and a separate Postgres pod, listener, and three-pod NATS hub.
+The cluster copy uses a runner pod for load and separate Postgres, listener, dispatch-listener and three-pod NATS hub pods.
+Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the driver use `listener`, which runs `--listener-image`.
+When `--registered-session-multiple` is below `--session-multiple`, Dispatch calls `session-list` instead: its `roster-front` forwards to `dispatch-listener` and adds only the unregistered sessions to the lists.
+The second listener requests and limits 500m CPU and 1Gi memory, matching the live production `dispatch-listener` Deployment.
+`REPORT.md` names each listener's mean CPU, its CPU limit and its share of that limit; a full listener is reported without a new void rule.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
+`--nats-image` sets the hub's NATS image, and `--nats-volume` each hub claim; a persistent disk's speed grows with its size (`cluster.sh -h`, "The hub's data volumes").
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.
 
@@ -342,7 +347,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `-schedule-hours 22` (UTC hours, or `all`) also counts every request line of each hour named and writes `schedule-<day>T<HH>.json`, its per-minute counts and factors (`mix-fetch -h`).
 
 2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock.
-   Pin Job, Dispatch and listener images by digest.
+   Pin Job, Dispatch, listener and any `--nats-image` images by digest.
    `run-job` prints `tenfold`'s manifest.
    Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
@@ -523,7 +528,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, not just in the window. Gated in a run that names the fake; unmeasured without its counts at both window ends. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of the lines the replay offers reaches 3,340 requests a second, rounded up to one decimal (`loadgen replay-plan -source mix` prints it as `tenfold`), gated under `-floors tenfold`. |
-| `load.peak_offered_rps`, `load.day_rps`, `load.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured if either count is missing. |
+| `load.peak_offered_rps`, `load.day_rps`, `load.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the sessions' `listener` alone supplies `envoy_active_sessions`, less `pr-subscribers` sessions. The judge does not add `dispatch-listener`'s view of the same registry. Gated under `-floors tenfold`; sessions unmeasured if either count is missing. |
 | `load.sent_over_offered`, `load.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
 | `load.registered_sessions`, `load.registered_sessions_over_scheduled` | A run that registers fewer sessions than it schedules uses these instead of `load.live_sessions_over_scheduled`. The listener holds at least 2,289 mix sessions and at least 0.95 of the scheduled registrations. `load.live_sessions` uses the fewest sessions Dispatch's `GET /api/v1/agents` listed in the window, read once a minute, less pull-request subscribers. The listed count is unmeasured after two consecutive failed reads or more than one failed read in ten. Missing subscriber evidence leaves it unmeasured too. Gated under `-floors tenfold`. |
 | `load.session_senders_planned_but_silent`, `load.session_requests_under_another_id` | At most zero planned session ids that sent nothing and zero requests sent under a different id. The record separates registered and added sessions and reports their planned-over-listed counts. |
@@ -644,7 +649,7 @@ For the generator examples, run the local setup first to build its binary.
 
 - By default the cluster copy's database is a Postgres pod at production's major version, CPU and memory, not Cloud SQL: it has none of Cloud SQL's storage layer or agents, and the report names its database as the pod.
 
-- Each hub pod's claim holds one run's writes, not production's retention, and a store watch stops the run at 80% of a claim (`cluster.sh -h`, "The hub's data volumes").
+- Each hub pod's claim holds one run's writes, not production's retention, unless `--nats-volume` asks for more, and a store watch stops the run at 80% of a claim (`cluster.sh -h`, "The hub's data volumes").
 
 - With `--github-fake`, the copy's GitHub is the fake: it answers at a sample's delays and does not hold GitHub's facts, only the shapes Dispatch decodes.
   Without it, the copy has no GitHub App, no fake and no seeded pull request heads.
