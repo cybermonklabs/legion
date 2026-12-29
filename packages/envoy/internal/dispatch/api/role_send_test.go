@@ -158,13 +158,13 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 	awaitIntentsSettled(t, rig.database, post.ID)
 }
 
-func requireOneKey(t *testing.T, requests []rolesend.Request, post listenerwire.DispatchPost, key string) {
+func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.DispatchPost, keys ...string) {
 	t.Helper()
-	if len(requests) != 2 {
-		t.Fatalf("the relay made %d sends, want 2: %+v", len(requests), requests)
+	if len(requests) != len(keys) {
+		t.Fatalf("the relay made %d sends, want %d: %+v", len(requests), len(keys), requests)
 	}
 	for index, request := range requests {
-		envelope := request.Envelope
+		envelope, key := request.Envelope, keys[index]
 		if envelope.DedupeKey != key || request.PublicationID != key {
 			t.Errorf("try %d went under the key %q and the id %q, want %q for both", index+1, envelope.DedupeKey, request.PublicationID, key)
 		}
@@ -182,7 +182,7 @@ func requireOneKey(t *testing.T, requests []rolesend.Request, post listenerwire.
 	}
 }
 
-func TestEveryTryOfAPostHasOneKey(t *testing.T) {
+func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 	t.Parallel()
 	const first, second = "s-role-first", "s-role-second"
 	unavailable := rolesend.Answer{Outcome: rolesend.Unavailable}
@@ -222,7 +222,7 @@ func TestEveryTryOfAPostHasOneKey(t *testing.T) {
 					}
 					rig.reads.set(row.secondRead)
 					requireRelayed(t, rig.server, post.ID)
-					requireOneKey(t, rig.sender.requests(), post, "publish.kept-"+post.ID)
+					requireKeys(t, rig.sender.requests(), post, "publish.kept-"+post.ID, "publish.kept-"+post.ID)
 					if state := attemptOfPost(t, rig.database, post, 1).state; state != model.DeliveryStateSent {
 						t.Errorf("after its second try the attempt is %s, want it sent", state)
 					}
@@ -237,12 +237,47 @@ func TestEveryTryOfAPostHasOneKey(t *testing.T) {
 			t.Run(kind, func(t *testing.T) {
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "unclaimed"}, delivered)
 				post := rig.create(t, kind)
-				key := "publish." + intentOfPost(t, rig.database, post.ID).DedupeID
 				rig.retry(t, post)
-				requireOneKey(t, rig.sender.requests(), post, key)
+				var keys []string
+				for _, intent := range intentsOf(t, rig.database, post.ID) {
+					keys = append(keys, "publish."+intent.DedupeID)
+				}
+				requireKeys(t, rig.sender.requests(), post, keys...)
 			})
 		}
 	})
+}
+
+func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	for name, age := range map[string]string{"due": "0 hours", "past its limit": "73 hours"} {
+		t.Run(name, func(t *testing.T) {
+			post := rig.seed(t, listenerwire.DispatchPostMessage)
+			rig.reads.set(holds("s-role-holder", "steer"))
+			rig.sender.tell()
+			if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set created_at = now() - $2::interval where post_id = $1`, post.ID, age); err != nil {
+				t.Fatalf("age the message's intent: %v", err)
+			}
+			laterReleaseTakesTheAttempt(t, rig.database, post.ID)
+			own, err := readDeliveryIntents(t.Context(), rig.database.Pool, `post_id = $1::uuid and post_kind = 'message'`, post.ID)
+			if err != nil || len(own) != 1 {
+				t.Fatalf("the message's own intents are %+v (%v), want one", own, err)
+			}
+			if outcome, err := rig.server.relayIntent(t.Context(), own[0], nil, model.Fence{}); err != nil || !outcome.LeftToLaterRelease {
+				t.Errorf("the relay answered %+v (%v), want the attempt left to the later release", outcome, err)
+			}
+			if requests := rig.sender.requests(); len(requests) != 0 {
+				t.Errorf("the role service was asked %+v, want nothing", requests)
+			}
+			if state := attemptOfPost(t, rig.database, post, 1).state; state != model.DeliveryStatePending {
+				t.Errorf("the attempt is %s, want it pending", state)
+			}
+			if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
+				t.Errorf("the relay left the undelivered comments %q, want none", comments)
+			}
+		})
+	}
 }
 
 const (

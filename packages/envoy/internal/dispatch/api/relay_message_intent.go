@@ -17,16 +17,14 @@ import (
 )
 
 type messageRelay struct {
-	s               *server
-	intent          model.DeliveryIntent
-	message         model.Message
-	read            model.MessageDelivery
-	urgency         *string
-	connectedOnly   bool
-	actor           model.Actor
-	title           string
-	pending         pendingMessageDelivery
-	isConnectedOnly bool
+	s       *server
+	intent  model.DeliveryIntent
+	message model.Message
+	read    model.MessageDelivery
+	urgency *string
+	actor   model.Actor
+	title   string
+	pending pendingMessageDelivery
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
@@ -41,6 +39,11 @@ func (m *messageRelay) load(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+var messageAttemptLeftToLaterRelease = `
+	select ` + model.LaterReleaseMessageAttemptSQL("d") + `
+	from message_deliveries d
+	where d.message_id = $1 and d.attempt = $2`
+
 func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := m.intent
 	tx, err := m.s.begin(ctx)
@@ -49,7 +52,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted bool
+	var deleted, connectedOnly bool
 	var heldUntil *time.Time
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		select `+messageDeliveryColumns+`,
@@ -59,7 +62,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil)
+	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -70,17 +73,17 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if attempt.RequestedBy != nil {
 		m.actor = *attempt.RequestedBy
 	}
-	if attempt.State != model.DeliveryStatePending {
-		return relayAttemptState{
-			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
-		}, nil
+	if state, decided, err := laterReleaseThenDone(ctx, tx, messageAttemptLeftToLaterRelease,
+		[]any{intent.PostID, intent.Attempt}, attempt.State, attempt.Error); err != nil || decided {
+		return state, err
 	}
 
 	var renewed time.Time
+	var firstTried *time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries", "",
 		`message_id = $1 and attempt = $2 and state = 'pending'
 			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
-		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
+		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held message attempt has no claim time")
@@ -93,7 +96,10 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+	state := relayAttemptState{
+		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
+		connectedOnly: connectedOnly || isSessionSwitch(m.message, attempt.Delivery),
+	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
 	}
@@ -108,33 +114,32 @@ func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	return m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
 }
 
-func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
+func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *relaySettle, error) {
 	resolved := m.resolve(ctx)
 	stands, err := m.s.newerMessageAttemptInAnotherModeStands(ctx, m.intent, m.read.Delivery)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := replacedInAnotherModeText(m.intent.FirstTriedAt == nil)
+		failure := replacedInAnotherModeText(state.firstTry(m.intent) == nil)
 		return resolvedDelivery{}, &relaySettle{
-			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
 		}, nil
 	}
 	m.title = resolved.title
-	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, claim, m.urgency, m.connectedOnly)
+	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, state.claim, m.urgency)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	if !held {
 		return resolvedDelivery{}, &relaySettle{
-			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
+			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
 	m.message, m.pending = pending.message, pending
-	m.isConnectedOnly = pending.connectedOnly || isSessionSwitch(m.message, pending.resolved.Delivery)
 	var directSend *listenerwire.DirectSend
-	if !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
+	if !state.connectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
 		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
 		strings.HasPrefix(messageTarget(m.message.Target), "session:") &&
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
@@ -148,7 +153,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
-		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
+		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, project: project,
 	}, nil, nil
 }
@@ -159,7 +164,7 @@ func (m *messageRelay) undoStopped(ctx context.Context) error {
 
 func (m *messageRelay) createdAt() time.Time { return m.read.CreatedAt }
 
-func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error) {
+func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome, state relayAttemptState) (relayAnswer, error) {
 	if refused := outcome.refused; refused != nil {
 		m.pending.resolved.attemptSessionID, m.pending.resolved.title = refused.attemptSessionID, refused.title
 	}
@@ -171,16 +176,22 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 	}
 	m.title = m.pending.resolved.title
 	answer := relayAnswer{handOn: true}
-	if m.s.mayQueueForUnknownSession(m.message, m.pending, m.isConnectedOnly, outcome.failure) {
+	if m.s.mayQueueForUnknownSession(m.message, m.pending, state.connectedOnly, outcome.failure) {
 		renewed, held, err := m.s.renewMessageIntentClaim(ctx, m.message, m.pending, m.intent.ID)
 		if err != nil {
 			return relayAnswer{}, err
 		}
 		if held {
 			m.pending = renewed
-			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
-			answer.secondarySend = true
+			now, err := m.s.relayNow(ctx)
+			if err != nil {
+				return relayAnswer{}, err
+			}
+			if now.Before(state.deadline(m.intent, m.createdAt(), now)) {
+				outcome, answer.cutoff = m.s.queueForUnknownSession(
+					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+				answer.secondarySend = true
+			}
 		}
 		answer.handOn = held
 	}
@@ -239,6 +250,16 @@ func (m *messageRelay) settled(row model.MessageDelivery) settledAttempt {
 }
 
 func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	if err := lockMessageAttemptTx(ctx, tx, m.intent.PostID, m.intent.Attempt); err != nil {
+		return "", nil, err
+	}
+	var laterRelease bool
+	if err := tx.QueryRow(ctx, messageAttemptLeftToLaterRelease, m.intent.PostID, m.intent.Attempt).Scan(&laterRelease); err != nil {
+		return "", nil, err
+	}
+	if laterRelease {
+		return "", nil, errLeftToLaterRelease
+	}
 	err = tx.QueryRow(ctx, `
 		with ended as (
 			update message_deliveries
@@ -262,7 +283,6 @@ func (s *server) prepareMessageIntentSend(
 	resolved ResolvedMention,
 	claim attemptClaim,
 	urgency *string,
-	connectedOnly bool,
 ) (pendingMessageDelivery, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -283,10 +303,9 @@ func (s *server) prepareMessageIntentSend(
 	}
 
 	pending := pendingMessageDelivery{
-		attemptClaim:  claim,
-		resolved:      resolved,
-		urgency:       urgency,
-		connectedOnly: connectedOnly,
+		attemptClaim: claim,
+		resolved:     resolved,
+		urgency:      urgency,
 	}
 	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
 	if err != nil {
@@ -317,7 +336,7 @@ func renewMessageIntentClaimTx(
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID,
-	).Scan(&claimedAt, &sessionID)
+	).Scan(&claimedAt, &sessionID, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -2680,7 +2680,8 @@ mention of the role itself was taken meanwhile, nothing is kept and the row is s
 While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
 the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
 see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
-waits in the same way.
+waits in the same way. Neither waits for an attempt that is sent only after this copy, nor for one that
+a later release sends (`decideRoleIntentCopy`).
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
@@ -2714,13 +2715,15 @@ check the hold themselves.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
-(`model.IntentMaxRetryAge`), an expiry notice of the copy that was kept for it, and a refusal of the
-role service. A refusal of the listener stays on the delivery line alone. The comment gives the time
-of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that
-the time is not known. Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`),
-the comment says that Dispatch does not know, whatever the last answer was. No comment is written
-where the post, its mention or its document is gone, or where another attempt of it for the role is
-on its way or arrived. One function of the API writes the comment for the relay and for the outbox
+(`model.DeliveryIntent.RetryDeadline`), an expiry notice of the copy that was kept for it, and a
+refusal of the role service. A refusal of the listener stays on the delivery line alone. The comment
+gives the time of the post's first try (`delivery_intents.first_tried_at`), or says that it was never
+tried or that the time is not known. Where one of its tries may have arrived
+(`rolesend.PossiblyDeliveredCauses`), the comment says that Dispatch does not know, whatever the last
+answer was. No comment is written where the post, its mention or its document is gone, or where
+another attempt of it for the role is on its way or arrived, nor about an event's copy while a later
+release still sends the role that comment as a mention. One function of the API writes the comment for
+the relay and for the outbox
 (`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
@@ -2732,9 +2735,10 @@ comment has the role, the event's id and the reason.
 Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
 message and event's copy for a role goes to Envoy's role service, and never back to the listener's
 publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the
-rules that both sides follow. No production start sets a role sender. Every try has the same key, so
-the stream drops a repeat: `publish.<dedupe id>` for a post, and the event's own dedupe key for an
-event's copy. A copy that is kept again has a publication id of its own (`bus.KeptAttemptMsgID`).
+rules that both sides follow. No production start sets a role sender. Each try of one attempt has the
+same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
+intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
+publication id of its own (`bus.KeptAttemptMsgID`).
 The answer decides:
 
 | Answer | What Dispatch does |

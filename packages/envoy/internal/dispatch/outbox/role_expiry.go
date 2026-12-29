@@ -50,7 +50,7 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 	}
 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	pruned, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
+	pruned, err := deleteKeptDeliveryExpiries(prune, o.deps.Store.Pool, o.instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: prune the records of ended kept deliveries", "error", err)
@@ -63,6 +63,16 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 			"pruned", pruned, "retention", store.KeptDeliveryExpiryRetention)
 	}
 	return false
+}
+
+func deleteKeptDeliveryExpiries(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
+	tag, err := pool.Exec(ctx, `
+		delete from kept_delivery_expiries
+		where recorded_at < now() - make_interval(secs => $1)
+		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_expiries.post_id")+`)
+		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
+	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
+	return tag.RowsAffected(), err
 }
 
 var errNotTheHolder = errors.New("the publisher hold is not this process's")
@@ -364,7 +374,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.role, holder, targets)
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, holder, targets)
 	}
 	return event, taken, err
 }
