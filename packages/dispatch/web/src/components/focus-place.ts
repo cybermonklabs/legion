@@ -20,7 +20,7 @@ const FORM_FIELDS = ["button", "textarea", "input", "select"];
 
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
 
-const TAB_STOP = `[tabindex]${IN_TAB_ORDER}`;
+const TAB_STOP = `[tabindex]:not(:disabled)${IN_TAB_ORDER}`;
 
 const SUMMARY = "details > summary:first-of-type";
 
