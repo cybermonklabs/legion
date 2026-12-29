@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -276,9 +275,9 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 //
 // A step of the search index compaction is no writer, though its login may write an event: its
 // transaction writes no row (CompactSearchIndex). A backend is a step where it has
-// SearchIndexStepApplicationName and also holds the lease of the steps, so a session that only has
-// the name counts, and so does a step until it has the lease. A row whose name this role cannot
-// read counts too.
+// SearchIndexStepApplicationName and also holds the lease of the steps (duty.LeaseHeldCondition), so
+// a session that only has the name counts, and so does a step until it has the lease. A row whose
+// name this role cannot read counts too.
 //
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
@@ -290,9 +289,7 @@ with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      held as materialized (
        select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
-              bool_or(l.locktype = 'advisory' and l.granted and l.objsubid = 2
-                      and l.classid = ` + strconv.Itoa(int(duty.LeaseNamespace)) + `::oid
-                      and l.objid = hashtext('` + searchIndexCompactionLease + `')::oid) as step_lease
+              bool_or(` + duty.LeaseHeldCondition("l", QuoteLiteral(searchIndexCompactionLease)) + `) as step_lease
          from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
        coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and h.in_transaction), false)
