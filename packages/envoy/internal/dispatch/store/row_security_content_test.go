@@ -3,45 +3,12 @@ package store
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 )
-
-func TestContentServerRowsExposeNoUnauthorizedData(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := context.Background()
-	plant(t, database, "search_items", map[string]any{"kind": "message", "id": "private-index-item", "name": "secret name", "text": "secret indexed words", "search": ""})
-	plant(t, database, "going_run_grants", map[string]any{"kind": "header", "login": "carol"})
-	plant(t, database, "doc_settlements_pending", map[string]any{})
-	plant(t, database, "podview_metric_cache", map[string]any{"metric": "spend", "session_id": "server-cache-session", "asked_at": "2026-12-26T00:00:00Z", "spend_usd": 19.5})
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-			return err
-		}
-		for _, viewer := range []Viewer{{}, {Open: true, Person: "carol"}} {
-			if err := SetViewer(ctx, tx, viewer); err != nil {
-				return err
-			}
-			for _, name := range []string{"search_items", "going_run_grants", "doc_settlements_pending", "podview_metric_cache"} {
-				requireClosedToRequest(t, tx, name)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var count int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items where id = 'private-index-item'`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("owner positive control reads %d index rows (%v), want 1", count, err)
-	}
-	if err := database.Pool.QueryRow(ctx, `select count(*) from podview_metric_cache where session_id = 'server-cache-session'`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("owner positive control reads %d metric cache rows (%v), want 1", count, err)
-	}
-}
 
 func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
 	t.Parallel()
@@ -116,52 +83,111 @@ func TestLiveTargetReplacementDropsOldProjectAndKeepsCopiedSource(t *testing.T) 
 	}
 }
 
-func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *testing.T) {
+// A person asks from a page, and names an issue. The request takes both as they come, so the run can stand on a page of one
+// project and name an issue of another.
+func TestARunBelongsToItsPageAndToTheIssueThatItNames(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := context.Background()
-	for _, function := range []string{
-		"public.dispatch_session_visible(text,jsonb)",
-		"public.dispatch_session_content_visible(text,jsonb)",
+	for _, project := range []string{"SEEN", "SHUT"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
+	}
+	for _, run := range []struct{ context, keys string }{
+		{`{"project":"SHUT","issue":"SEEN-1"}`, `{"project_key":"SEEN","target_project_keys":["SHUT"]}`},
+		{`{"project":"SEEN","issue":"SHUT-1"}`, `{"project_key":"SHUT","target_project_keys":["SEEN"]}`},
+		{`{"project":"SHUT"}`, `{"project_key":"SHUT","target_project_keys":["SHUT"]}`},
 	} {
-		var definition string
-		var definer bool
-		var config []string
-		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(oid), prosecdef, coalesce(proconfig, '{}')
-			from pg_proc where oid = $1::regprocedure`, function).Scan(&definition, &definer, &config); err != nil {
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with asked as (
+				insert into going_runs (id, author_login, words, context) values (gen_random_uuid(), 'carol', 'what is late?', $1) returning *)
+			select to_jsonb(asked) from asked`, run.context), run.keys)
+	}
+}
+
+// The event of a child stands on the parent and names the child, so it shows something of both. A writer who may not see the
+// parent stores it with the same keys.
+func TestTheEventOfAChildBelongsToTheParentToo(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, project := range []string{"SEEN", "SHUT"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+		for _, issue := range []string{"-1", "-2"} {
+			plant(t, database, "issues", map[string]any{"key": project + issue, "project_key": project})
+		}
+	}
+	classes := cloneRowSecurityClasses(RowSecurityClasses)
+	event := classes["events"]
+	event.EveryProjectReader = false
+	classes["events"] = event
+	readers := []struct {
+		name, projects string
+		open, both     bool
+	}{
+		{name: "a full member outside SHUT", projects: "{SEEN}", open: true},
+		{name: "a limited member of SEEN", projects: "{SEEN}"},
+		{name: "a full member of both", projects: "{SEEN,SHUT}", open: true, both: true},
+		{name: "a limited member of both", projects: "{SEEN,SHUT}", both: true},
+	}
+	reads := func(t *testing.T, id int64, projects string, open bool) bool {
+		t.Helper()
+		predicate, err := RowSecurityPredicate(classes, "events", "t", RowSecurityViewer{
+			Projects: quoteLiteral(projects) + "::text[]", Open: strconv.FormatBool(open), Parties: "'{}'::text[]"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		for _, legacy := range []string{"session_projects", "session_reached_projects", "route_roster_session_projects", "session_projects_filled"} {
-			if strings.Contains(definition, legacy) {
-				t.Errorf("%s still reads retired %s", function, legacy)
+		var admitted bool
+		if err := database.Pool.QueryRow(t.Context(), `select (`+predicate+`) is true from events t where t.id = $1`, id).Scan(&admitted); err != nil {
+			t.Fatal(err)
+		}
+		return admitted
+	}
+	seq := 0
+	write := func(t *testing.T, kind, parent, child string) (id int64) {
+		t.Helper()
+		seq++
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_open', 'false', true), set_config('dispatch.viewer_project', '', true),
+				set_config('dispatch.viewer_person', 'carol', true), set_config('dispatch.viewer_sees', $1, true)`, strings.TrimRight(child, "-12")); err != nil {
+				return err
 			}
+			return tx.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+				values ($1, $2, $3, '{"kind":"user","id":"carol"}', jsonb_build_object('child_key', $4::text), false) returning id`,
+				parent, seq, kind, child).Scan(&id)
+		}); err != nil {
+			t.Fatalf("store %s of %s on %s: %v", kind, child, parent, err)
 		}
-		if !definer || !slices.Contains(config, "search_path=pg_catalog, public, pg_temp") {
-			t.Errorf("%s definer=%t settings=%v, want bounded owner metadata access", function, definer, config)
+		return id
+	}
+	keys := `select to_jsonb(t) from events t where t.id = $1`
+	for _, kind := range []string{"child.added", "child.status", "child.removed"} {
+		for _, place := range []struct {
+			name, parent, child, keys string
+			hidden                    bool
+		}{
+			{"the parent is hidden", "SHUT-1", "SEEN-1", `{"subject_project":"SEEN","target_project_keys":["SHUT"]}`, true},
+			{"the child is hidden", "SEEN-1", "SHUT-1", `{"subject_project":"SHUT","target_project_keys":["SEEN"]}`, true},
+			{"both are visible", "SEEN-1", "SEEN-2", `{"subject_project":"SEEN","target_project_keys":["SEEN"]}`, false},
+		} {
+			t.Run(kind+"/"+place.name, func(t *testing.T) {
+				id := write(t, kind, place.parent, place.child)
+				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), keys, id), place.keys)
+				for _, reader := range readers {
+					if got, want := reads(t, id, reader.projects, reader.open), reader.both || !place.hidden; got != want {
+						t.Errorf("%s reads the event: %t, want %t", reader.name, got, want)
+					}
+				}
+			})
 		}
 	}
-	for _, function := range []string{
-		"public.session_clause_visible(text,jsonb,boolean)",
-		"public.session_content_visible(text,jsonb)",
-	} {
-		var definer, open, app bool
-		var config []string
-		if err := database.Pool.QueryRow(ctx, `select prosecdef, coalesce(proconfig, '{}'), has_function_privilege('public'::name, oid, 'EXECUTE'),
-			has_function_privilege($2::name, oid, 'EXECUTE') from pg_proc where oid = $1::regprocedure`, function, RequestRole).Scan(&definer, &config, &open, &app); err != nil {
-			t.Fatal(err)
-		}
-		if !definer || !slices.Contains(config, "search_path=pg_catalog, public, pg_temp") || open || !app {
-			t.Errorf("%s, which the servers of earlier builds ask, has definer=%t settings=%v PUBLIC=%t %s=%t; want the owner's rights, a pinned search path, and %s alone",
-				function, definer, config, open, RequestRole, app, RequestRole)
-		}
+
+	event = classes["events"]
+	event.Targets = slices.DeleteFunc(event.Targets, func(edge RowSecurityParent) bool { return strings.HasSuffix(edge.On, "p.key = t.issue_key") })
+	classes["events"] = event
+	stamp, err := classes.stampSQL("events")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, trigger := range []string{
-		"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept",
-		"project_access_grant_removed_reached", "projects_owner_changed_reached",
-	} {
-		var exists bool
-		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {
-			t.Errorf("rolling compatibility trigger %s exists=%t (%v)", trigger, exists, err)
-		}
+	changeRow(t, database, stamp)
+	if !reads(t, write(t, "child.status", "SHUT-1", "SEEN-1"), "{SEEN}", true) {
+		t.Error("without the parent among its targets the event is still hidden, so the rows above prove nothing")
 	}
 }

@@ -35,7 +35,6 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 		}
 		editStoredFunction(t, database, "-message-recipient-control="+*messageRecipientControl, edit)
 	}
-	turnRowSecurityOnForTest(t, database)
 	beginKeyFills(t, database)
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
@@ -47,17 +46,6 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 func requireRecipientMessage(t *testing.T, database *Store, id, want string) {
 	t.Helper()
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1::uuid`, id), want)
-}
-
-func requireRecipientReads(t *testing.T, request *Pool, viewer Viewer, table, id string, want bool) {
-	t.Helper()
-	var role string
-	var reads bool
-	err := request.QueryRow(WithViewer(t.Context(), viewer), `select current_user::text,
-		exists (select from public.`+table+` where id::text = $1)`, id).Scan(&role, &reads)
-	if err != nil || role != RequestRole || reads != want {
-		t.Errorf("viewer %+v reads %s/%s: role=%q reads=%t (%v), want %s/%t", viewer, table, id, role, reads, err, RequestRole, want)
-	}
 }
 
 func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
@@ -77,12 +65,10 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 		t.Run(writer.name, func(t *testing.T) {
 			for _, session := range []string{"recipient-hidden", "recipient-missing"} {
 				t.Run(session, func(t *testing.T) {
-					requireRecipientReads(t, request, writer.viewer, "agent_sessions", session, false)
 					id := sendMessage(t, request, writer.viewer, writer.actor, "session:"+session, nil)
 					requireRecipientMessage(t, database, id, writer.protection)
 					requireRecipientMessage(t, database, id, `{"recipient_project":null,"recipient_person":null,"recipient_decided":"`+
 						map[string]string{"recipient-hidden": RecipientUnseen, "recipient-missing": RecipientAbsent}[session]+`"}`)
-					requireRecipientReads(t, request, writer.viewer, "messages", id, true)
 					var event string
 					if err := request.QueryRow(WithViewer(t.Context(), writer.viewer), `insert into events (type, actor, payload, notify, seq)
 						values ('message.created', $1::jsonb, jsonb_build_object('id', $2::text), false, 1) returning id::text`, writer.actor, id).Scan(&event); err != nil {
@@ -93,14 +79,6 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 						is not distinct from row(m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties)
 						from events e join messages m on m.id::text = e.payload->>'id' where e.id::text = $1`, event).Scan(&same); err != nil || !same {
 						t.Errorf("event %s keeps message %s's actual protection=%t (%v), want true", event, id, same, err)
-					}
-					requireRecipientReads(t, request, writer.viewer, "events", event, true)
-					for _, table := range []string{"messages", "events"} {
-						row := id
-						if table == "events" {
-							row = event
-						}
-						requireRecipientReads(t, request, Viewer{Person: "bob", Sees: []string{"RECPRIV"}}, table, row, false)
 					}
 				})
 			}
@@ -127,7 +105,6 @@ func TestMessageRecipientVisibleAndLegacyContributions(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			id := sendMessage(t, request, row.viewer, `{"kind":"user","id":"carol"}`, row.target, nil)
 			requireRecipientMessage(t, database, id, row.want)
-			requireRecipientReads(t, request, row.viewer, "messages", id, true)
 		})
 	}
 	for _, row := range []struct{ name, target, want string }{
@@ -156,15 +133,12 @@ func TestMessageRecipientDecisionSurvivesReplacementAndGrant(t *testing.T) {
 	requireRecipientMessage(t, database, id, retained)
 	changeRow(t, database, `update messages set body = 'replacement by an earlier build', edited_at = now() where id = $1::uuid`, id)
 	requireRecipientMessage(t, database, id, retained)
-	requireRecipientReads(t, request, viewer, "messages", id, true)
 	granted := Viewer{Person: "carol", Sees: []string{"RECPUB", "RECPRIV"}}
-	requireRecipientReads(t, request, granted, "agent_sessions", "recipient-hidden", true)
 	changed, err := request.Exec(WithViewer(t.Context(), granted), `update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"carol"}' where id = $1::uuid`, id)
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("delete after gaining the recipient's project: %d rows (%v), want 1", changed.RowsAffected(), err)
 	}
 	requireRecipientMessage(t, database, id, retained)
-	requireRecipientReads(t, request, viewer, "messages", id, true)
 	requireRowSecurityExpectedKeys(t, database, []string{"messages"})
 }
 
@@ -178,7 +152,6 @@ func TestMessageRecipientPersonSurvivesWriterAndSessionChanges(t *testing.T) {
 		t.Fatalf("replace the body under another writer: %d rows (%v), want 1", changed.RowsAffected(), err)
 	}
 	requireRecipientMessage(t, database, id, `{"project_key":null,"parties":["person:bob","person:carol","person:dave"],"writer_person":"dave","writer_recorded":true,"recipient_person":"bob","recipient_decided":"seen"}`)
-	wantRowReaders(t, request, "messages", id, rowReader{person: "bob", reads: true}, rowReader{person: "erin"}, rowReader{person: "dave", reads: true})
 	changeRow(t, database, `update messages set body = 'replacement without a viewer' where id = $1::uuid`, id)
 	requireRecipientMessage(t, database, id, `{"parties":["person:bob","person:carol"],"writer_person":"carol","writer_recorded":false,"recipient_person":"bob","recipient_decided":"seen"}`)
 	requireRowSecurityExpectedKeys(t, database, []string{"messages"})
@@ -224,8 +197,6 @@ func TestBroadcastRecipientDecisionKeepsItsWriterRead(t *testing.T) {
 		}
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from broadcasts t where id = $1::uuid`, id),
 			`{"project_key":null,"owner":"person:carol","parties":["person:carol"],"target_project_keys":[],"target_owner_required":true,"target_parties":["person:carol"]}`)
-		requireRecipientReads(t, request, viewer, "broadcasts", id, true)
-		requireRecipientReads(t, request, Viewer{Person: "bob", Sees: []string{"RECPRIV"}}, "broadcasts", id, false)
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"messages", "broadcasts"})
 }

@@ -105,7 +105,7 @@ func TestACopyNeverKeepsTheMarkOfAMissingSource(t *testing.T) {
 	contentExec(t, database, `insert into going_requests (id, author, project, words, created_at, ends_at)
 		values ('`+request+`', '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now(), now())`)
 	contentExec(t, database, `insert into going_request_posts (request_id, comment_id) values ('`+request+`', '`+missingPost+`')`)
-	contentWant(t, database, `select target_project_keys::text || ' ' || copied_project_keys::text from going_requests`, "{!} {NULL}")
+	contentWant(t, database, `select coalesce(target_project_keys::text, 'none yet') || ' ' || copied_project_keys::text from going_requests`, "none yet {NULL}")
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+missingPost+`', 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'Stored later.')`)
 	contentWant(t, database, `select target_project_keys::text || ' ' || copied_project_keys::text from going_requests`, "{SEEDB} {SEEDB}")
 	requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts"})

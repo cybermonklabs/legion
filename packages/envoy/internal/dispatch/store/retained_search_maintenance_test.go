@@ -67,10 +67,10 @@ func TestRetainedCoverageRefreshRequiresPresentIssueWithoutPlaceholder(t *testin
 		t.Fatalf("live refresh project=%q has_text=%t (%v)", project, hasText, err)
 	}
 	changeRow(t, database, `drop trigger absent_coverage_insert on search_coverage_issues`)
-	if _, err := database.Pool.Exec(t.Context(), `insert into search_coverage_issues
+	if err := database.Pool.QueryRow(t.Context(), `insert into search_coverage_issues
 		(key, has_text, matched, model, dead, waited_since, inputs)
-		values ('MISSING-1', false, false, '', false, now(), '')`); !ReadSQLState(err).Is("23503") {
-		t.Fatalf("new coverage with unknown live parent: %v, want 23503", err)
+		values ('MISSING-1', false, false, '', false, now(), '') returning project_key`).Scan(&project); err != nil || project != NobodyTarget {
+		t.Fatalf("new coverage of an issue that nobody stores is in the project %q (%v), want %q", project, err, NobodyTarget)
 	}
 }
 

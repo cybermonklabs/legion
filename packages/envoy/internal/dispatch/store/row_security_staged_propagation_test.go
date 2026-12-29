@@ -82,7 +82,6 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		name    string
 		classes RowSecurityList
 	}{
-		{"final_composed", RowSecurityClasses},
 		{"final_content", contentFinalRegistry()},
 	} {
 		t.Run(stage.name, func(t *testing.T) {

@@ -29,8 +29,10 @@ func propagationFixtureClasses() RowSecurityList {
 			Targets: from{rowOf("propagation_home", "p.id = t.home_id")}},
 		"propagation_target_leaf": {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true,
 			Targets: from{secondProjectOf(rowOf("propagation_target", "p.id = t.home_id"))}},
-		"propagation_reverse": {Class: RowSecurityOwned, Owner: deploymentOwned, LockOrder: 50,
-			Changes: from{rowOf("propagation_home", "p.id = t.home_id")}},
+		"propagation_reverse": {Class: RowSecurityOwned, Owner: deploymentOwned, KeyOrder: []string{"id"}, LockOrder: 50,
+			Changes: from{rowOf("propagation_home", "p.id = t.home_id"), rowOf("propagation_above", "p.id = t.home_id")}},
+		"propagation_above": {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 40,
+			Parents: from{copiedRowOf(rowOf("propagation_reverse", "p.home_id = t.id"))}},
 	}
 }
 
@@ -235,17 +237,20 @@ func TestATargetThatCompletesASourceReachesAChildTableWhoseFillHasNotStarted(t *
 	requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`)
 }
 
-func TestASourcesFirstKeysStillReachTheRowsThatItsChangesName(t *testing.T) {
+func TestASourcesFirstKeysReachTheRowsThatItsChangesNameWhereTheyTakeKeysFromIt(t *testing.T) {
 	t.Parallel()
 	database, _ := openPropagationFixture(t)
 	changeRow(t, database, `insert into propagation_home (id) values (1);
+		insert into propagation_above (id) values (1);
 		alter table propagation_reverse disable trigger user;
 		insert into propagation_reverse (id, home_id) values (1, 1);
 		alter table propagation_reverse enable trigger user`)
 	changeRow(t, database, `update propagation_reverse set body = 'written'`)
 	requirePropagationKeys(t, database, "propagation_reverse", `{"owner":"deployment"}`)
-	if writes := propagationWrites(t, database, "propagation_home"); writes != 1 {
-		t.Errorf("the first keys of a row wrote %d of the rows that its Changes name, want 1", writes)
+	for table, want := range map[string]int{"propagation_above": 1, "propagation_home": 0} {
+		if writes := propagationWrites(t, database, table); writes != want {
+			t.Errorf("the first keys of a row wrote %d rows of %s, which its Changes name, want %d", writes, table, want)
+		}
 	}
 }
 

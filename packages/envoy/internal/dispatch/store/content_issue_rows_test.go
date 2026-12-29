@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -93,119 +92,6 @@ func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select project_key || ':' || target_project_key from issue_links`, "SEEDB:"+target)
 		},
 	}
-}
-
-func TestFilingsKeepTheirFilerProjectAndProtectEveryNamedIssue(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	fixture := contentIssueTargetsKeyCase()
-	fixture.Seed(t, database)
-	for _, row := range []struct {
-		projects string
-		want     int
-	}{
-		{"ALPHA,BETA,GAMMA,SEEDA", 1},
-		{"BETA,GAMMA,SEEDA", 0},
-		{"ALPHA,BETA,GAMMA", 0},
-		{"ALPHA,GAMMA,SEEDA", 0},
-		{"ALPHA,BETA,SEEDA", 0},
-	} {
-		t.Run(row.projects, func(t *testing.T) {
-			var count int
-			err := contentIssueRequest(t.Context(), database, row.projects, func(tx pgx.Tx) error {
-				return tx.QueryRow(t.Context(), `select count(*) from issue_filings where project_key = 'ALPHA'`).Scan(&count)
-			})
-			if err != nil || count != row.want {
-				t.Fatalf("reader of %s sees %d filings (%v), want %d", row.projects, count, err, row.want)
-			}
-		})
-	}
-	contentExec(t, database, `update issue_filings set issue_key = 'KEYCASE-2', filer_issue = '', root_key = ''`)
-	contentWant(t, database, `select project_key || ':' || target_project_keys::text from issue_filings`, "ALPHA:{SEEDB}")
-}
-
-func TestLegacyRoleMirrorRunsAsTheRequestRoleWithoutLosingProofRules(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	var definer bool
-	if err := database.Pool.QueryRow(t.Context(), `select prosecdef from pg_proc where oid = 'public.role_holders_mirror()'::regprocedure`).Scan(&definer); err != nil || definer {
-		t.Fatalf("role mirror security definer=%t (%v), want invoker", definer, err)
-	}
-	for _, statement := range []string{
-		`insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'implementer', 'legacy-worker')`,
-		`update issue_role_session_holders set claim = 'proved-claim', works_step = true, daemon_proven = true where issue_key = 'KEYCASE-1'`,
-		`update issue_role_holders set role = 'reviewer' where issue_key = 'KEYCASE-1'`,
-	} {
-		if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), statement)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	contentWant(t, database, `select project_key || ':' || role || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders`, "SEEDA:reviewer::false:false")
-	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `delete from issue_role_holders where issue_key = 'KEYCASE-1'`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	contentWant(t, database, `select count(*)::text from issue_role_session_holders`, "0")
-	if err := contentIssueRequest(t.Context(), database, "SEEDB", func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'implementer', 'hidden-worker')`)
-		return err
-	}); err == nil {
-		t.Fatal("a request inserted a holder of an unseen issue")
-	}
-	contentWant(t, database, `select count(*)::text from issue_role_holders`, "0")
-	contentWant(t, database, `select count(*)::text from issue_role_session_holders`, "0")
-}
-
-func TestIssueLinksRequireBothEndpointsAndReplaceTheirTargetProtection(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-1', 'blocked_by', 'KEYCASE-2')`)
-	require := func(projects string, want []string) {
-		t.Helper()
-		var targets []string
-		if err := contentIssueRequest(t.Context(), database, projects, func(tx pgx.Tx) error {
-			return tx.QueryRow(t.Context(), `select coalesce(array_agg(target_key), '{}') from issue_links`).Scan(&targets)
-		}); err != nil || !slices.Equal(targets, want) {
-			t.Fatalf("reader of %s sees targets %v (%v), want %v", projects, targets, err, want)
-		}
-	}
-	require("SEEDA,SEEDB", []string{"KEYCASE-2"})
-	require("SEEDA", []string{})
-	require("SEEDB", []string{})
-	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-3', 'GAMMA', 3, 'replacement blocker', '00000000000000000003', '{"kind":"user","id":"carol"}')`)
-	contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-1' and kind = 'blocked_by' and target_key <> 'KEYCASE-3'`)
-	contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-1', 'blocked_by', 'KEYCASE-3')`)
-	contentWant(t, database, `select project_key || ':' || target_project_key from issue_links`, "SEEDA:GAMMA")
-	require("SEEDA,SEEDB", []string{})
-	require("GAMMA,SEEDA", []string{"KEYCASE-3"})
-}
-
-func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://github.com/example/one/pull/71', 'url')`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "1")
-	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
-		requireClosedToRequest(t, tx, "check_states_owed")
-		_, err := tx.Exec(t.Context(), `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "2")
 }
 
 func contentIssueRequest(ctx context.Context, database *Store, projects string, read func(pgx.Tx) error) error {

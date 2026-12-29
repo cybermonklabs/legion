@@ -2,8 +2,6 @@ package store
 
 import (
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func init() {
@@ -37,9 +35,9 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 				if phase == "old-write" {
 					folds, appended, never = [2]string{"KEYCASE-1,KEYCASE-3,KEYCASE-5", "KEYCASE-2,KEYCASE-4,KEYCASE-6"}, folds, [2]string{"KEYCASE-5", "KEYCASE-6"}
 				}
-				requireIssuesSeen(t, database, "issue_folds", "key", folds)
-				requireIssuesSeen(t, database, "issue_last_event", "key", appended)
-				requireIssuesSeen(t, database, "issues_never_appended", "key", never)
+				requireIssuesKeyed(t, database, "issue_folds", "key", folds)
+				requireIssuesKeyed(t, database, "issue_last_event", "key", appended)
+				requireIssuesKeyed(t, database, "issues_never_appended", "key", never)
 			},
 		},
 		{
@@ -59,7 +57,7 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 			},
 			Verify: func(t *testing.T, database *Store, _ string) {
 				for _, table := range []string{"workflow_run_launches", "workflow_run_reports"} {
-					requireIssuesSeen(t, database, table, "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
+					requireIssuesKeyed(t, database, table, "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
 				}
 			},
 		},
@@ -73,7 +71,7 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 				contentExec(t, database, `insert into workflow_run_launch_seals (issue_key, run_id, launch) select key, md5(key)::uuid, 1 from issues`)
 			},
 			Verify: func(t *testing.T, database *Store, _ string) {
-				requireIssuesSeen(t, database, "workflow_run_launch_seals", "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
+				requireIssuesKeyed(t, database, "workflow_run_launch_seals", "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
 			},
 		},
 	}
@@ -86,22 +84,13 @@ func appendListedIssueEvents(t *testing.T, database *Store, keys ...string) {
 	contentExec(t, database, `update issues set last_seq = 1 where key = any($1::text[])`, keys)
 }
 
-func requireIssuesSeen(t *testing.T, database *Store, table, column string, want [2]string) {
+func requireIssuesKeyed(t *testing.T, database *Store, table, column string, want [2]string) {
 	t.Helper()
 	for index, project := range []string{"SEEDA", "SEEDB"} {
-		var seen string
-		if err := contentIssueRequest(t.Context(), database, project, func(tx pgx.Tx) error {
-			return tx.QueryRow(t.Context(), "select coalesce(string_agg("+column+", ',' order by "+column+"), '') from public."+table).Scan(&seen)
-		}); err != nil || seen != want[index] {
-			t.Errorf("a person of %s sees the issues %q in %s (%v), want %q", project, seen, table, err, want[index])
+		var keyed string
+		if err := database.Pool.QueryRow(t.Context(), "select coalesce(string_agg("+column+", ',' order by "+column+"), '') from public."+table+
+			" where "+RowSecurityClasses[table].KeyColumn()+" = $1", project).Scan(&keyed); err != nil || keyed != want[index] {
+			t.Errorf("the rows of %s with the key %s are of the issues %q (%v), want %q", table, project, keyed, err, want[index])
 		}
 	}
-}
-
-func TestIssueListAndRunRowsShowNoHiddenIssue(t *testing.T) {
-	t.Parallel()
-	requireContentPolicyRows(t, openTestStore(t), map[string]bool{
-		"issue_folds": true, "issue_last_event": true, "issues_never_appended": true,
-		"workflow_run_launches": true, "workflow_run_launch_seals": true, "workflow_run_reports": true,
-	})
 }

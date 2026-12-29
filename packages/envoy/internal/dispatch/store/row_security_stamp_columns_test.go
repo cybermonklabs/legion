@@ -503,6 +503,7 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 func requireEveryWriteStamps(t *testing.T, tables []string) {
 	t.Helper()
 	database := openTestStore(t)
+	beginKeyFills(t, database)
 	seedStampSources(t, database)
 
 	rows, err := database.Pool.Query(t.Context(), `select distinct c.relname::text from pg_trigger g join pg_class c on c.oid = g.tgrelid

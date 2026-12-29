@@ -169,7 +169,7 @@ func proveRestampOrder(t *testing.T, rows restampedRows, ordered bool) {
 	}
 	for row, want := range map[string]string{moving + "#1": "BETA", moving + "#2": "BETA", staying + "#1": "ALPHA"} {
 		var project *string
-		if err := database.Pool.QueryRow(ctx, `select project_key from `+rows.table+` where `+rows.row+` = $1`, row).Scan(&project); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select `+classes[rows.table].KeyColumn()+` from `+rows.table+` where `+rows.row+` = $1`, row).Scan(&project); err != nil {
 			t.Fatal(err)
 		}
 		if deref(project) != want {

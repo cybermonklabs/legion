@@ -137,11 +137,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		}
 	}
 	exec(`alter table embeddings disable trigger meaning_vectors_relabel`)
-	exec(`alter table embeddings disable trigger zz_row_security_stamp`)
-	exec(`alter table embeddings disable trigger zz_row_security_stamp_unfilled`)
 	exec(`update embeddings set project_key = 'LOCK1' where kind = 'issue' and id = 'LABL-1'`)
-	exec(`alter table embeddings enable trigger zz_row_security_stamp`)
-	exec(`alter table embeddings enable trigger zz_row_security_stamp_unfilled`)
 	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
 	exec(`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'LOCK1', kind, id, owner_id, author_kind, model, embedding from meaning_vectors_p_labl where kind = 'issue' and id = 'LABL-1'`)
@@ -181,11 +177,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	}
 	exec(`delete from meaning_vectors where project_key = 'LOCK1' and kind = 'issue' and id = 'LABL-1'`)
 	exec(`alter table embeddings disable trigger meaning_vectors_relabel`)
-	exec(`alter table embeddings disable trigger zz_row_security_stamp`)
-	exec(`alter table embeddings disable trigger zz_row_security_stamp_unfilled`)
 	exec(`update embeddings set project_key = 'LABL' where kind = 'issue' and id = 'LABL-1'`)
-	exec(`alter table embeddings enable trigger zz_row_security_stamp`)
-	exec(`alter table embeddings enable trigger zz_row_security_stamp_unfilled`)
 	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
 
 	for _, reading := range measure("control: the former cross-partition delete", func(tx pgx.Tx, _ int) {

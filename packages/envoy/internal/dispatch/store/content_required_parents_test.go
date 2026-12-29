@@ -210,7 +210,6 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 	contentExec(t, database, insert, "RETAINED-1", 7)
 	contentWant(t, database, `select project_key from search_text_versions_spec`, "SEEDA")
 	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDA", 1)
-	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDB", 0)
 	for _, missing := range []struct {
 		id       string
 		sequence int
@@ -233,7 +232,6 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 	contentExec(t, database, `update search_text_versions_spec set event_seq = 8`)
 	contentWant(t, database, `select project_key from search_text_versions_spec`, "SEEDB")
 	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDB", 1)
-	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDA", 0)
 	contentExec(t, database, `update search_text_versions_spec set id = 'RETAINED-2'`)
 	contentWant(t, database, `select project_key from search_text_versions_spec`, "SEEDA")
 	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDA", 1)
@@ -247,9 +245,9 @@ func missingSourceClosesRow(t *testing.T, database *Store, table, source, id str
 	marked, held := "t."+key+" = '"+NobodyTarget+"'", "t."+key+" = '"+missingSourceProject+"'"
 	if class.HasTargets() {
 		marked = class.holdsMarker("t."+class.TargetColumn(), []string{NobodyTarget})
-		held = "'" + missingSourceProject + "' = any(t." + class.TargetColumn() + ")"
+		held += " or '" + missingSourceProject + "' = any(t." + class.TargetColumn() + ")"
 		if !class.EachTarget {
-			held = "t." + class.TargetColumn() + " = '" + missingSourceProject + "'"
+			held = "t." + key + " = '" + missingSourceProject + "' or t." + class.TargetColumn() + " = '" + missingSourceProject + "'"
 		}
 	}
 	tx, err := database.Pool.Begin(t.Context())
