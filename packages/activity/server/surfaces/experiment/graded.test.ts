@@ -405,7 +405,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       from: "2026-12-26T23:59:59.999000001Z",
       to: "2026-12-27T00:00:00.000Z",
     });
-    expect(response.graded).toMatchObject({ repositories: [], reason: null });
+    expect(response.graded).toMatchObject({
+      repositories: [{ before: { commit: "outside" }, grades: [], added: null }],
+      functionsAdded: null,
+      pointsAdded: null,
+      coversWindow: false,
+      reason: expect.stringMatching(/\S/),
+    });
     expect(response.source?.observedAt).toBe(new Date(observe).toISOString());
   });
 
@@ -455,8 +461,18 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     using model = routeModel();
     await publish(model.db, standIn(listed([])));
     const covered = await answer(model, launch, undefined, project);
-    expect(covered.graded).toMatchObject({ repositories: [], reason: null });
-    expect(covered.source).toMatchObject({ observedAt: new Date(observe).toISOString() });
+    expect(covered.graded).toMatchObject({
+      repositories: [],
+      functionsAdded: null,
+      pointsAdded: null,
+      coversWindow: false,
+      reason: expect.stringMatching(/\S/),
+    });
+    expect(covered.source).toMatchObject({
+      observedAt: new Date(observe).toISOString(),
+      publishedAt: window.to,
+      reason: null,
+    });
 
     await publish(
       model.db,
@@ -475,6 +491,55 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     const otherProject = await answer(model, launch, undefined, "OTHER");
     expect(otherProject.source?.observedAt).toBeNull();
     expect(otherProject.source?.failure).toBeUndefined();
+  });
+
+  test("a repository with a baseline and no window run leaves the aggregate change unknown", async () => {
+    using model = routeModel();
+    const secondRepo = "example/other-repository";
+    const secondBaseline = {
+      ...grade("other-before", day.from - hour, 17, 2),
+      repository_id: "4002",
+      repo: secondRepo,
+    };
+    const baseline = grade("before", day.from - hour, 10, 1);
+    const current = grade("in-window", day.from + hour, 13, 4);
+    await publish(model.db, standIn(listed([baseline, secondBaseline, current])));
+    const answerWithMissingEndpoint = await answer(model, launch, undefined, project);
+    expect(answerWithMissingEndpoint.graded).toMatchObject({
+      repositories: [
+        { repo, added: { functions: 3, points: 3, coversWindow: true } },
+        {
+          repo: secondRepo,
+          before: { commit: "other-before" },
+          grades: [],
+          added: null,
+        },
+      ],
+      functionsAdded: null,
+      pointsAdded: null,
+      coversWindow: false,
+      reason: expect.stringMatching(/\S/),
+    });
+    expect(answerWithMissingEndpoint.source?.reason).toBeNull();
+
+    const secondCurrent = {
+      ...grade("other-in-window", day.from + hour, 21, 3),
+      repository_id: "4002",
+      repo: secondRepo,
+    };
+    await publish(
+      model.db,
+      standIn(listed([baseline, secondBaseline, current, secondCurrent])),
+      "g2",
+      observe + hour
+    );
+    const complete = await answer(model, launch, undefined, project);
+    expect(complete.graded).toMatchObject({
+      functionsAdded: 7,
+      pointsAdded: 4,
+      coversWindow: true,
+      reason: null,
+    });
   });
 
   test("reports an empty answer of the scoped function as unknown", async () => {
@@ -749,9 +814,15 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       const { sources } = response;
       if (!sources) throw new Error("Expected a native Experiment receipt.");
       const now = at("2026-12-27T04:30:00.000Z");
-      expect(sourceAge(sources.grades, 600, now, "Grades")).toMatch(/\b390\b/);
-      expect(sourceAge(sources.sessions, 600, now, "Sessions")).toMatch(/\b270\b/);
-      expect(sourceAge(sources.calls, 600, now, "Calls")).toMatch(/\b330\b/);
+      for (const [label, source, ageMinutes] of [
+        ["Grades", sources.grades, 390],
+        ["Sessions", sources.sessions, 270],
+        ["Calls", sources.calls, 330],
+      ] as const) {
+        const ageSource = { ...source, reason: null };
+        expect(sourceAge(ageSource, (ageMinutes - 1) * 60, now, label)).not.toBeNull();
+        expect(sourceAge(ageSource, ageMinutes * 60, now, label)).toBeNull();
+      }
       expect(sources.merges).toEqual(first.sources.merges);
     }
     expect(held.source?.failure).toEqual({ kind: "refused", httpStatus: 403 });
@@ -779,7 +850,11 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       standIn(() => [coverage({ listed_at: null })])
     );
     const response = await answer(model, launch, undefined, project);
-    expect(response.graded).toMatchObject({ functionsAdded: 0, pointsAdded: 0 });
+    expect(response.graded).toMatchObject({
+      functionsAdded: null,
+      pointsAdded: null,
+      reason: expect.stringMatching(/\S/),
+    });
     expect(response.source).toMatchObject({
       observedAt: "2026-12-27T02:00:00.000Z",
       publishedAt: null,

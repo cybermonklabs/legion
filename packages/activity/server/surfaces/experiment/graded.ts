@@ -151,33 +151,41 @@ function change(from: Grade | null, through: Grade | null, coversWindow: boolean
 }
 
 function readRepositories(runs: readonly Run[], prior: readonly Run[]) {
-  const byRepository = new Map<string, { repo: string; runs: Run[] }>();
+  const byRepository = new Map<string, { repo: string; runs: Run[]; before?: Run }>();
   const idsByName = new Map<string, string>();
   const unlistedReasons = new Set<string>();
-  for (const run of runs) {
-    if (!run.repo || run.repository_id === null || !run.commit) {
-      unlistedReasons.add("the scoped grade read does not identify every graded run and its times");
-      const reason = run.reason?.trim();
-      if (reason) unlistedReasons.add(reason);
-      continue;
+  for (const [inWindow, rows] of [
+    [true, runs],
+    [false, prior],
+  ] as const) {
+    for (const run of rows) {
+      if (!inWindow && run.state !== "graded") continue;
+      if (!run.repo || run.repository_id === null || !run.commit) {
+        if (inWindow) {
+          unlistedReasons.add(
+            "the scoped grade read does not identify every graded run and its times"
+          );
+          const reason = run.reason?.trim();
+          if (reason) unlistedReasons.add(reason);
+        }
+        continue;
+      }
+      const id = String(run.repository_id);
+      const repository = byRepository.get(id) ?? { repo: run.repo, runs: [] };
+      const namedId = idsByName.get(run.repo);
+      if (repository.repo !== run.repo || (namedId !== undefined && namedId !== id))
+        return {
+          repositories: [],
+          reason: "the scoped grade read names a repository inconsistently",
+        };
+      if (inWindow) repository.runs.push(run);
+      else repository.before = run;
+      byRepository.set(id, repository);
+      idsByName.set(run.repo, id);
     }
-    const id = String(run.repository_id);
-    const repository = byRepository.get(id);
-    const namedId = idsByName.get(run.repo);
-    if ((repository && repository.repo !== run.repo) || (namedId && namedId !== id))
-      return {
-        repositories: [],
-        reason: "the scoped grade read names a repository inconsistently",
-      };
-    if (repository === undefined) byRepository.set(id, { repo: run.repo, runs: [run] });
-    else repository.runs.push(run);
-    idsByName.set(run.repo, id);
   }
   const repositories: Repository[] = [];
-  for (const [id, { repo, runs: repositoryRuns }] of byRepository) {
-    const earlier = prior.findLast(
-      (run) => run.state === "graded" && String(run.repository_id) === id
-    );
+  for (const { repo, runs: repositoryRuns, before: earlier } of byRepository.values()) {
     const before = earlier ? gradeOf(earlier) : null;
     const standing = repositoryRuns.filter((run) => run.state === "graded");
     const first = standing[0];
@@ -198,6 +206,7 @@ function readRepositories(runs: readonly Run[], prior: readonly Run[]) {
 }
 
 function total(repositories: readonly Repository[], field: "functions" | "points") {
+  if (repositories.length === 0) return null;
   let sum = 0;
   for (const repository of repositories) {
     const value = repository.added?.[field];
@@ -300,15 +309,20 @@ export function readGraded(
     before.reason === null && before.runKey === current.runKey && before.measure === current.measure
       ? before.runs
       : [];
-  const { repositories, reason: gap } = readRepositories(from === to ? [] : current.runs, prior);
+  const runs = from === to ? [] : current.runs;
+  const { repositories, reason: gap } = readRepositories(runs, prior);
   const functionsAdded = gap === null ? total(repositories, "functions") : null;
   const pointsAdded = gap === null ? total(repositories, "points") : null;
   const missingChange =
     gap === null && (functionsAdded === null || pointsAdded === null)
-      ? "the scoped grades do not establish a change in every checked count"
+      ? !runs.some((run) => run.state === "graded")
+        ? "no graded run was pushed in this window"
+        : repositories.some(({ grades }) => grades.length === 0)
+          ? "a repository has a baseline but no graded run in this window"
+          : "the scoped grades do not establish a change in every checked count"
       : null;
-  const reason =
-    [refreshReason, gap, missingChange, missingTimestamp].filter(Boolean).join(". ") || null;
+  const sourceReason = [refreshReason, gap, missingTimestamp].filter(Boolean).join(". ") || null;
+  const reason = [sourceReason, missingChange].filter(Boolean).join(". ") || null;
   return {
     graded: {
       scoped: true,
@@ -321,6 +335,6 @@ export function readGraded(
         repositories.every((row) => row.added?.coversWindow),
       reason,
     },
-    source: gradeSource(reason, observedAt, publishedAt, failure),
+    source: gradeSource(sourceReason, observedAt, publishedAt, failure),
   };
 }
