@@ -286,7 +286,7 @@ func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
 	if len(failed) != 0 || len(running) != 0 || !slices.Equal(passed, []string{"test"}) || !slices.Equal(strict, []string{"test"}) {
 		t.Fatalf("run reporting changed legacy policy: failed=%v passed=%v running=%v successful=%v", failed, passed, running, strict)
 	}
-	settlement.Failed = cistore.StatusGroup{Count: 1, Checks: []string{"test"}}
+	settlement.Failed.Count, settlement.Failed.Checks = 1, []string{"test"}
 	failed, passed, _, _ = windowCheckResults(reduceWindowChecks(nil, settlement))
 	if !slices.Equal(failed, []string{"test"}) || len(passed) != 0 {
 		t.Fatalf("legacy failed-group control did not change the verdict: failed=%v passed=%v", failed, passed)
@@ -295,29 +295,33 @@ func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
 
 func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
 	t.Parallel()
-	in := cistore.StatusGroup{Count: 1, Checks: []string{"test"}}
-	event := func(edit func(*cistore.Summary)) cistore.Summary {
-		sum := cistore.Summary{Kind: "checks", Generation: 2, Snapshot: "newer", CheckRuns: []cistore.CheckRunRef{{Name: "test", ID: 110, AppID: 15368}}}
-		edit(&sum)
-		return sum
+	earlier, err := decodeLegacyWindowSettlement(nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	earlier := cistore.Summary{Kind: "checks", Generation: 1, Snapshot: "older", CheckRuns: []cistore.CheckRunRef{{Name: "test", ID: 101, Conclusion: "success", AppID: 15368}}}
+	unfinished := earlier
+	if err := json.Unmarshal([]byte(`{"kind":"checks","generation":1,"snapshot":"older","check_runs":[{"name":"test","id":101,"conclusion":"success","app_id":15368}]}`), &earlier); err != nil {
+		t.Fatal(err)
+	}
 	if _, passed, _, _ := windowCheckResults(earlier); !slices.Equal(passed, []string{"test"}) {
 		t.Fatalf("the earlier event passes %v, want test, or this test proves nothing", passed)
 	}
-	for _, tc := range []struct {
-		group string
-		edit  func(*cistore.Summary)
-	}{
-		{"failed", func(s *cistore.Summary) { s.Failed = in }},
-		{"cancelled", func(s *cistore.Summary) { s.Cancelled = in }},
-		{"skipped", func(s *cistore.Summary) { s.Skipped = in }},
-		{"passed", func(s *cistore.Summary) { s.Passed = in }},
-	} {
-		for name, held := range map[string]*cistore.Summary{"with no earlier event": nil, "after a pass of run 101": &earlier} {
-			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, event(tc.edit)))
+	for _, group := range []string{"failed", "cancelled", "skipped", "passed"} {
+		in := unfinished
+		if err := json.Unmarshal([]byte(`{"kind":"checks","generation":2,"snapshot":"newer","check_runs":[{"name":"test","id":110,"app_id":15368}],"`+group+`":{"count":1,"checks":["test"]}}`), &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.Failed.Count+in.Cancelled.Count+in.Skipped.Count+in.Passed.Count != 1 {
+			t.Fatalf("the newer event holds %+v, want one check in the group %s, or this test proves nothing", in, group)
+		}
+		for _, afterAPass := range []bool{false, true} {
+			held := &earlier
+			if !afterAPass {
+				held = nil
+			}
+			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, in))
 			if len(passed) != 0 || len(strict) != 0 {
-				t.Errorf("%s, in the group %s: the window passes %v and %v, want neither: run 110 has no conclusion", name, tc.group, passed, strict)
+				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", group, afterAPass, passed, strict)
 			}
 		}
 	}
