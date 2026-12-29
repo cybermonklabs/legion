@@ -53,6 +53,7 @@ import {
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
+import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
 import { KeptRunLine, RunHead } from "../going/plan-card/PlanCard";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
@@ -728,6 +729,16 @@ function PaletteDialog({
       label: "Close search",
       run: onClose,
     },
+    {
+      effect: "moves nothing",
+      id: "search-keep-at-side",
+      inEditable: true,
+      keys: "$mod+Shift+k",
+      label: "Keep the conversation at the side",
+      run: () => {
+        keepAtTheSide();
+      },
+    },
   ]);
   const searchText = query.trim();
   const needle = searchText.toLowerCase();
@@ -981,8 +992,23 @@ function PaletteDialog({
 
   useCloseOnNavigation(true, onClose);
 
+  const toPanel = (words: string) => {
+    askInPanel({ context: scope.context, line: "ask", words });
+    onClose();
+  };
+  const keepAtTheSide = () => {
+    const given = changeBar.handOff?.();
+    if (given === undefined) return false;
+    keepAtSide(given);
+    onClose();
+    return true;
+  };
   const selectRow = (row: PaletteRow) => {
     if (row.kind === "offer") {
+      if (row.id === ASK_OPTION_ID) {
+        toPanel(searchText);
+        return;
+      }
       row.select();
       return;
     }
@@ -1089,6 +1115,7 @@ function PaletteDialog({
       <GoingCard
         input={cardInput}
         inputRef={inputRef}
+        onOpenInPanel={() => toPanel(searchText)}
         key={`${project}\0${login}\0${searchText}`}
         login={login}
         project={project}
@@ -1172,7 +1199,12 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <RunHead issue={changeBar.head.issue} onClose={onClose} title={changeBar.head.title} />
+            <RunHead
+              issue={changeBar.head.issue}
+              onClose={onClose}
+              onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
+              title={changeBar.head.title}
+            />
           )}
           {runOpen ? null : boxBlock}
           {changeBar.view}

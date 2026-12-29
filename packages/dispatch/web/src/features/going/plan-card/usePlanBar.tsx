@@ -69,6 +69,7 @@ export interface PlanBarInput {
   readonly asks: boolean;
   readonly canChange: boolean;
   readonly context: RunContext;
+  readonly followsPage?: boolean;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly keyOrTitle: boolean;
   readonly login: string | undefined;
@@ -88,6 +89,7 @@ export interface PlanBar {
       }
     | undefined;
   readonly foot: StepRow | undefined;
+  readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
   readonly marked: boolean;
@@ -145,6 +147,8 @@ const ACTION_LABELS: Readonly<Record<NonNullable<EndAction>, string>> = {
 };
 
 const NO_RUNS: readonly StoredRun[] = [];
+
+const NO_ITEMS: readonly string[] = [];
 
 const PLAN_MOVED = "The plan changed before your approval, and nothing was approved";
 
@@ -249,6 +253,7 @@ function restingModel(
     ended: live.ended,
     failure: undefined,
     hint: undefined,
+    items: run?.issues ?? NO_ITEMS,
     noteAction: undefined,
     lost: live.lost,
     note: local.note,
@@ -507,7 +512,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     next(
       {
         choices: carryable(),
-        context: shown.context,
+        context: input.followsPage === true ? input.context : shown.context,
         continues: gone ? undefined : shown.id,
         line: "do",
         turns,
@@ -634,6 +639,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     return {
       box: undefined,
       foot: undefined,
+      handOff: undefined,
       head: undefined,
       kept:
         mine.length === 0
@@ -748,6 +754,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ? WORDS_WAIT_WHILE_LANDING
         : WORDS_WAIT_WHILE_BUSY
       : undefined,
+    items: run?.issues ?? NO_ITEMS,
     noteAction:
       local.stuck === "new"
         ? {
@@ -795,6 +802,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       value: draft,
     },
     foot: undefined,
+    handOff:
+      shown.id === undefined || input.login === undefined
+        ? undefined
+        : () => {
+            const id = shown.id as string;
+            const login = input.login as string;
+            const given: StoredRun = keptRun(id) ?? {
+              context: shown.context,
+              id,
+              login,
+              turns,
+              typed: ticket.typed,
+            };
+            setShown(undefined);
+            setDraft("");
+            return { ...given, draft, turns };
+          },
     kept: undefined,
     lead: undefined,
     marked: false,
