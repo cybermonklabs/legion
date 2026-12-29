@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -292,7 +293,7 @@ func TestFixedDurableCanBePreparedWhileTheOldNameIsBound(t *testing.T) {
 	ctx := testwait.Context(t)
 	oldName := r.durable + "~previous"
 	config := listenerDurableConfig(r.client, oldName, bus.StreamSubjects())
-	config.DeliverPolicy = natsgo.DeliverNewPolicy
+	config.DeliverPolicy, config.HeadersOnly = natsgo.DeliverNewPolicy, true
 	if _, err := r.client.JS().AddConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
@@ -326,22 +327,38 @@ func TestFixedDurableCanBePreparedWhileTheOldNameIsBound(t *testing.T) {
 	if !old.PushBound || old.NumAckPending != 1 {
 		t.Fatalf("old durable is not bound with pending work: %+v", old)
 	}
-	config = old.Config
-	config.Name, config.Durable = r.durable, r.durable
-	config.DeliverSubject = r.conn.NewInbox()
-	config.DeliverPolicy, config.OptStartSeq = natsgo.DeliverByStartSequencePolicy, old.AckFloor.Stream+1
-	if _, err := r.client.JS().AddConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+	// The seven settings that deploy/README.md gives the new consumer, and no other.
+	prepared, err := r.client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: r.durable, Durable: r.durable, DeliverSubject: r.conn.NewInbox(),
+		AckPolicy: natsgo.AckExplicitPolicy, ReplayPolicy: natsgo.ReplayInstantPolicy,
+		DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: old.AckFloor.Stream + 1}, natsgo.Context(ctx))
+	if err != nil {
 		t.Fatal(err)
 	}
-	taken := make(chan uint64, 2)
+	type delivery struct {
+		seq  uint64
+		body string
+	}
+	taken := make(chan delivery, 2)
 	r.bindWith(t, func(msg *natsgo.Msg) {
 		if meta, err := msg.Metadata(); err == nil {
-			taken <- meta.Sequence.Stream
+			taken <- delivery{meta.Sequence.Stream, string(msg.Data)}
 		}
 		_ = msg.Ack()
 	})
-	if got := testwait.Receive(t, "the prepared fixed durable to resume pending work", taken); got != meta.Sequence.Stream {
-		t.Fatalf("prepared consumer delivered %d, want pending sequence %d", got, meta.Sequence.Stream)
+	if got, want := testwait.Receive(t, "the prepared fixed durable to resume pending work", taken), (delivery{meta.Sequence.Stream, "pending"}); got != want {
+		t.Fatalf("prepared consumer delivered %+v, want %+v", got, want)
+	}
+	later, err := r.client.JS().Publish("notifications.team.prepare-fixed", []byte("later"), natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := testwait.Receive(t, "the prepared fixed durable's next message", taken), (delivery{later.Sequence, "later"}); got != want {
+		t.Fatalf("prepared consumer delivered %+v, want %+v", got, want)
+	}
+	corrected := prepared.Config
+	applyListenerConsumerPolicy(&corrected, bus.StreamSubjects())
+	if bound, err := durableInfo(ctx, r.client, r.durable); err != nil || !reflect.DeepEqual(bound.Config, corrected) || !bound.Created.Equal(prepared.Created) {
+		t.Fatalf("the bound consumer is %+v (%v), want the prepared one, made at %s, with the listener's consumer policy: %+v", bound, err, prepared.Created, corrected)
 	}
 	if old, err := r.client.JS().ConsumerInfo(bus.Stream, oldName, natsgo.Context(ctx)); err != nil || !old.PushBound {
 		t.Fatalf("old consumer %+v (%v), want it still bound", old, err)
