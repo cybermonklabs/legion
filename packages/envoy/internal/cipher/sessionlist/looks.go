@@ -62,7 +62,7 @@ func (s Store) looks() string { return pgx.Identifier{s.Schema, "session_list_lo
 
 func (s Store) refuseStatement() string {
 	return `with held as (
-			select held.projects <> $2 as projects, held.access <> $3 as access, held.identity <> $4 as identity, held.stamp from ` + s.table() + ` as held
+			select ` + requestedProjects + ` <> $2 as projects, held.access <> $3 as access, held.identity <> $4 as identity, held.stamp from ` + s.table() + ` as held
 			where held.session = $1 and held.ends_at > clock_timestamp()
 		), asked as (
 			insert into ` + s.looks() + ` as look (session) select $1::text from held where held.projects or held.access or held.identity
