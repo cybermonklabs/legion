@@ -1170,8 +1170,12 @@ export function AgentThread({
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const pictureSession = useMemo<PictureSession>(
-    () => (pictureReports === undefined ? { sessionId } : { reports: pictureReports, sessionId }),
-    [pictureReports, sessionId]
+    () => ({
+      replays: replayCount,
+      sessionId,
+      ...(pictureReports !== undefined && { reports: pictureReports }),
+    }),
+    [pictureReports, replayCount, sessionId]
   );
   const refusal = boxEmpty && !held ? "Type a message first." : null;
   const [refusedPress, setRefusedPress] = useState(false);
