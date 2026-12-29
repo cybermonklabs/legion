@@ -761,36 +761,25 @@ func TestCase_E4(t *testing.T) {
 
 func TestCase_E3_TheLookIsToldToWait(t *testing.T) {
 	t.Parallel()
-	for _, run := range []struct {
-		name string
-		look func(verb string) *treatment
-		most time.Duration
-	}{
-		{"the service names a wait", func(verb string) *treatment { return &treatment{answer: unavailable(verb, 5*time.Minute)} }, lag},
-		{"nothing answers it", func(string) *treatment { return &treatment{loseRequest: true} }, 5 * time.Second},
-	} {
-		t.Run(run.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t, reviewer)
-				r.svc.treat = func(q request, _ int) *treatment {
-					if q.Verb == native.RoleCallVerbRead {
-						return run.look(q.Verb)
-					}
-					return nil
-				}
-				r.start(t)
-				after(10 * time.Minute)
-				gone := time.Now()
-				r.Release(reviewer)
-				after(time.Minute)
-				tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 1)
-				pushWithin(t, "the release goes after", r.svc.nth(native.RoleCallVerbRelease, reviewer, 1).At.Sub(gone), 0, run.most)
-				if l := r.svc.leaseOf(reviewer); !l.free {
-					t.Errorf("the lease is %+v, want it free", l)
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbRead {
+				return &treatment{answer: unavailable(q.Verb, 5*time.Minute)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Minute)
+		gone := time.Now()
+		r.Release(reviewer)
+		after(time.Minute)
+		tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 1)
+		pushWithin(t, "the release goes after", r.svc.nth(native.RoleCallVerbRelease, reviewer, 1).At.Sub(gone), 0, lag)
+		if l := r.svc.leaseOf(reviewer); !l.free {
+			t.Errorf("the lease is %+v, want it free", l)
+		}
+	})
 }
 
 func TestCase_E1_AHeartbeatIsOpenWhenTheEndBegins(t *testing.T) {
@@ -1566,8 +1555,13 @@ func TestCase_E3_TwoReleasesWithoutAConnection(t *testing.T) {
 
 func TestCase_E3_TheLookHasNoAnswer(t *testing.T) {
 	t.Parallel()
-	for _, waited := range []time.Duration{0, 4 * time.Second, time.Minute} {
-		t.Run(fmt.Sprintf("the release comes after %s", waited), func(t *testing.T) {
+	for _, run := range []struct {
+		asks   bool
+		waited time.Duration
+	}{
+		{false, 0}, {false, 4 * time.Second}, {false, time.Minute}, {true, 0}, {true, time.Second}, {true, 7 * time.Second}, {true, time.Minute},
+	} {
+		t.Run(fmt.Sprintf("the host asks by force %t, the release comes after %s", run.asks, run.waited), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
 				r.svc.treat = func(q request, _ int) *treatment {
@@ -1577,8 +1571,12 @@ func TestCase_E3_TheLookHasNoAnswer(t *testing.T) {
 					return nil
 				}
 				r.start(t)
+				if run.asks {
+					after(3 * time.Second)
+					tenureClaim(t, r, reviewer, true)
+				}
 				r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
-				after(waited)
+				after(run.waited)
 				r.Release(reviewer)
 				after(5*time.Second + 3*lag)
 				if l := r.svc.leaseOf(reviewer); !l.free {

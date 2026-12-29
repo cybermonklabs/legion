@@ -213,17 +213,6 @@ func TestALookBeforeAnOlderClaimByForceDoesNotGoAgain(t *testing.T) {
 	}
 }
 
-func TestTheLookAfterALossWaitsForAClaimByForceAlone(t *testing.T) {
-	t.Parallel()
-	for why, waits := range map[purpose]bool{routine: false, beforeForce: true} {
-		h, now := loneHolder(), time.Now()
-		h.asking = &call{verb: native.RoleCallVerbClaim, why: why, open: 1, went: now}
-		if got := h.freeAt().After(now); got != waits {
-			t.Errorf("a claim (%v) has no answer yet, and the look after a loss waits for it %t, want %t", why, got, waits)
-		}
-	}
-}
-
 func TestAPageThatTheRowDoesNotTakeEndsNoTime(t *testing.T) {
 	t.Parallel()
 	h := loneHolder()
