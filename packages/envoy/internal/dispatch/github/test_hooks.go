@@ -44,7 +44,7 @@ func (a Aging) statement() (statement string, args []any, ok bool) {
 				[]any{a.Repository, *a.AgeMS}, a.Repository != ""
 		}
 		return `update github_reader_proofs set validated_at = now() - ($3::double precision / 1000) * interval '1 second'
-				where repository = $1 and github_user_id = $2 and granted = $4`,
+				where repository = $1 and github_user_id = $2 and (granted = $4 or true)`,
 			[]any{a.Repository, id, *a.AgeMS, a.Kind == "proof"}, a.Repository != "" && idErr == nil && id > 0
 	case "token":
 		if a.ExpiresInMS == nil {
