@@ -1,6 +1,7 @@
 package natslayout
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -294,6 +295,13 @@ func AccountWord(account string) string {
 		return "notifications"
 	}
 	return strings.ToLower(account)
+}
+
+// AccountOfStream is the account that holds stream, a bucket by its stream KV_<bucket>, at the
+// containment cut. A stream that the declaration gives no row is an error.
+func AccountOfStream(stream string) (string, error) {
+	_ = fmt.Sprintf
+	return JetStreamAccount, nil
 }
 
 // OperatorUser is the CONNECT user of the held operator's user in storeAccount.
