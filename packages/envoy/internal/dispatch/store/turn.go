@@ -361,6 +361,11 @@ func (w *turnWriter) expired(elsewhere turnLock) error {
 }
 
 func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere turnLock, err error) {
+	if !inLine {
+		if err := w.admit(ctx, false); err != nil {
+			return nil, turnLock{}, err
+		}
+	}
 	var tx *turnTx
 	w.firstHeld = time.Time{}
 	granted := false
