@@ -79,8 +79,8 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 
 // TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead: X has one open child in its own
 // project and one in HIDE. The model of a run is given the number of open children that the asking
-// reader may read, and a run that counted the child in HIDE gives none of its stored frames once
-// its reader has lost HIDE.
+// reader may read, and a run that counted the child in HIDE is not found, with its stored frames,
+// once its reader has lost HIDE.
 func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -117,10 +117,10 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		t.Helper()
 		node, found, err := refs.Node(context.Background(), database.Pool, recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: login}),
 			graphstore.KindInteraction, run, false)
-		if err != nil || !found {
-			t.Fatalf("read %s's run: found %t, %v", login, found, err)
+		if err != nil {
+			t.Fatalf("read %s's run: %v", login, err)
 		}
-		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
+		return found && slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
 	}
 	counts := func(who, given, want string) {
 		t.Helper()

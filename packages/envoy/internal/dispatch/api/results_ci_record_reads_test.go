@@ -9,6 +9,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ciReadsRoute struct {
@@ -117,10 +119,16 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 	}
 }
 
+var errNoCIEvidence = errors.New("the database did not answer")
+
 type failingCIEvidence struct{}
 
 func (failingCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
-	return cievents.Head{}, errors.New("the database did not answer")
+	return cievents.Head{}, errNoCIEvidence
+}
+
+func (failingCIEvidence) ReadHeads(context.Context, []cievents.HeadRef) ([]cievents.Head, error) {
+	return nil, errNoCIEvidence
 }
 
 // TestAFailedReadOfTheRecordReadsUnreadInBothRoutes: a read Dispatch could not make is no verdict.
@@ -153,6 +161,37 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 		}
 	}
 	requireNoCIReadOfGitHub(t, github, "the reads of a record that cannot be read")
+}
+
+// An issue can have many open pull requests, so a read of its results takes the record of all their heads in one call.
+func TestAResultsReadTakesTheRecordOfEveryHeadInOneCall(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{repo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	options.store = storetest.Open(t)
+	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: options.store.Pool}, reads: map[string]int{}}
+	options.ciEvidence = evidence
+	handler, database, _, _ := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "RESCO", repo, "Many open heads")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	heads := map[string]int{}
+	for number := 70; number < 76; number++ {
+		writeHead(t, database, repo, number, ciRecordSHA(number), "open", issue.Key)
+		heads[repo+"@"+ciRecordSHA(number)] = 1
+	}
+	for _, route := range ciReadsRoutes {
+		evidence.mu.Lock()
+		evidence.calls, evidence.reads = 0, map[string]int{}
+		evidence.mu.Unlock()
+		route.checks(t, handler, issue.Key)
+		evidence.mu.Lock()
+		calls, reads := evidence.calls, evidence.reads
+		evidence.mu.Unlock()
+		if calls != 1 || !maps.Equal(reads, heads) {
+			t.Errorf("%s: %d calls read %v; want one call that reads each of %v once", route.name, calls, reads, heads)
+		}
+	}
 }
 
 // TestAResultsReadLogsTheCIHeadsItRead: c1, a check CI proves, is read at three open heads: #70 at

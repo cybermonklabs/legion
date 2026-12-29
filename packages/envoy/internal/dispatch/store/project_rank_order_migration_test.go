@@ -62,8 +62,8 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
 // does not hold this tree's migrations of the setting left it. It applies every embedded migration
 // up to beforeRequestRoles, since a later one names the table, but the carry's, the widening's and
-// the delivery-rank setting trigger's
-// (rankRevisionSettingFiles), which need the table, and, of rankOrderVersion, either none (first
+// the delivery-rank setting trigger's (rankRevisionSettingFiles), which need the table, and, of
+// rankOrderVersion, either none (first
 // false), as production holds it, having never run that version though it ran versions after it,
 // or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
 // A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.

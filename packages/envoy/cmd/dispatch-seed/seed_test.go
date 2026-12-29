@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
@@ -529,6 +530,53 @@ func TestTheReportCountsEachTableAsTheDatabaseDoes(t *testing.T) {
 	if held["artifact_versions"] == 0 || held["document_blocks"] == 0 || held["search_items"] == 0 {
 		t.Errorf("the seed wrote %d document versions, %d document blocks and %d search table rows, want each above 0",
 			held["artifact_versions"], held["document_blocks"], held["search_items"])
+	}
+}
+
+// seedDoesWithout are names that the schema before the version form lacks and that no seed of it needs: the seed reads
+// the catalogue and sends that schema another statement, and it makes each project's meaning_vectors_p_ partition itself.
+var seedDoesWithout = []string{
+	"artifact_version_forms", "artifact_version_search", "artifact_version_text", "artifact_versions_copied",
+	"dispatch_embedding_window_keys", "dispatch_lock_graph_inputs", "meaning_vectors_p_",
+}
+
+// TestTheOlderSchemaParsesEveryStatementOfTheSeed names at once each function, table and column that the seed needs and
+// the schema before the version form lacks: a seed of that schema stops at the first.
+func TestTheOlderSchemaParsesEveryStatementOfTheSeed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	unbounded, err := openSeedStore(ctx, databaseURLOf(t, storetest.Open(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unbounded.Pool.Close)
+	var sent storetest.SentStatements
+	seedAtOnce(t, smallScale, storetest.SentStore(t, unbounded, &sent))
+	older, err := storetest.OpenBeforeVersionForm(t).Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Release()
+	parsed, lacked := map[string]bool{}, map[string]string{}
+	for _, statement := range sent.Statements() {
+		if parsed[statement.SQL] {
+			continue
+		}
+		parsed[statement.SQL] = true
+		_, err := older.Conn().PgConn().Prepare(ctx, "", statement.SQL, nil)
+		if store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction, pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn) {
+			lacked[err.Error()] = statement.SQL
+		}
+	}
+	for _, lack := range slices.Sorted(maps.Keys(lacked)) {
+		if !slices.ContainsFunc(seedDoesWithout, func(name string) bool { return strings.Contains(lack, name) }) {
+			t.Errorf("the seed needs what the older schema lacks: %s, in\n%s", lack, lacked[lack])
+		}
+	}
+	for _, name := range seedDoesWithout {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(lacked)), func(lack string) bool { return strings.Contains(lack, name) }) {
+			t.Errorf("control: no statement of the seed names %s, so the list has nothing to leave out for it", name)
+		}
 	}
 }
 
@@ -1704,14 +1752,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 
 const graphArmCount = 29
 
-var (
-	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
-	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
-)
-
 var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
-
-var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1723,20 +1764,20 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	}
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
-		rows := armRows(t, database, index, arm)
+		rows := armRows(t, database, index, arm.text)
 		switch {
 		case rows > 0:
-		case armEmptyHere.MatchString(arm):
+		case armEmptyHere.MatchString(arm.text):
 			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
-				index+1, arm)
-		case armOfAFinding.MatchString(arm):
+				index+1, arm.text)
+		case arm.FromKind == "lens_block":
 			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
-				index+1, arm)
+				index+1, arm.text)
 		default:
-			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
+			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm.text)
 		}
-		if kind, toKind, ok := armPair(arm); ok {
-			pairs[[2]string{kind, toKind}] = true
+		if arm.Kind != "" && arm.ToKind != "" {
+			pairs[[2]string{arm.Kind, arm.ToKind}] = true
 		}
 	}
 	if len(pairs) == 0 {

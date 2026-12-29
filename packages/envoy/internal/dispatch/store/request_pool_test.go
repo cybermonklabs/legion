@@ -286,6 +286,19 @@ func TestAStatementUnderAViewerCostsOneRoundTrip(t *testing.T) {
 	if got := trips.count.Load() - before; got != 2 {
 		t.Fatalf("begin and commit round trips=%d", got)
 	}
+	before = trips.count.Load()
+	if tx, err = request.Begin(viewed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(viewed, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(viewed); err != nil {
+		t.Fatal(err)
+	}
+	if got := trips.count.Load() - before; got != 3 {
+		t.Fatalf("begin, statement and commit round trips=%d, want 3", got)
+	}
 	prepared, err := Prepare(Viewer{Sees: []string{"PUB"}})
 	if err != nil {
 		t.Fatal(err)

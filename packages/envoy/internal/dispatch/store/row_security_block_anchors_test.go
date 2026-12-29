@@ -197,10 +197,5 @@ func TestOnlyARequestAndTheOwnerRunTheBlockAnchorFunctions(t *testing.T) {
 }
 
 func TestBlockAnchorMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityBlockAnchorSQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, "migrations/20261227063415_block_anchor_keys.up.sql", up)
-	matchContentMigration(t, "migrations/20261227063415_block_anchor_keys.down.sql", RowSecurityBlockAnchorDownSQL())
+	matchContentReaders(t, "20261227063415_block_anchor_keys", RowSecurityBlockAnchorSQL, RowSecurityBlockAnchorDownSQL())
 }

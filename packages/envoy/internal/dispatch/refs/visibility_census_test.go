@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -103,6 +104,8 @@ var readsWithoutAViewer = map[string]string{
 	"BlockTextAt": nodeDetail,
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
+	"ConstraintAppliesTo": noNode + " - pointer admission checks the canonical placement of a constraint its caller already read, " +
+		"under OwnerChecksConstraintPlacement, and returns only whether it applies to the named issue",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
@@ -178,7 +181,11 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
+	"ReadRepositoryUse": noNode + " - whether any project names a repository its caller already spelled, and whether one the caller's " +
+		"reader sees does; the GitHub proxy and the forward-merge read ask it under OwnerReadsRepositoryReferences and answer neither fact",
 	"RecordExcerpts": serverWork,
+	"RepositoryNames": serverWork + " - the reconcile pass walks every repository that a project names, to learn from GitHub " +
+		"which of them were renamed or moved",
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
@@ -196,8 +203,6 @@ var readsWithoutAViewer = map[string]string{
 }
 
 var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database *store.Store)
-
-var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind)`)
 
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
@@ -223,12 +228,13 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
 		t.Fatalf("read the graph_edges definition: %v", err)
 	}
-	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
-	if len(matches) == 0 {
-		t.Fatalf("the graph_edges definition names no node kind this test can read:\n%s", definition)
-	}
-	for _, match := range matches {
-		held[match[1]] = struct{}{}
+	arms := refstest.ParseGraphViewArms(t, definition)
+	for _, arm := range arms {
+		for _, kind := range []string{arm.FromKind, arm.ToKind} {
+			if kind != "" {
+				held[kind] = struct{}{}
+			}
+		}
 	}
 	kinds := make([]string, 0, len(held))
 	for kind := range held {

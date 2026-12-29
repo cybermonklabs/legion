@@ -62,15 +62,6 @@ end
 $$;
 revoke all on function public.dispatch_search_record_changes() from public;
 
-create function public.dispatch_projects_cover_all(projects text[]) returns boolean
-language sql stable security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select not exists (select p.key from public.projects p except select unnest($1))
-$$;
-revoke all on function public.dispatch_projects_cover_all(text[]) from public;
-grant execute on function public.dispatch_projects_cover_all(text[]) to dispatch_app;
-
 create function public.dispatch_search_sees_every_project() returns boolean
 language sql stable security definer
 set search_path = pg_catalog, public, pg_temp

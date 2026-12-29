@@ -143,10 +143,5 @@ func TestOnlyARequestAndTheOwnerRunTheStatusCommentFunction(t *testing.T) {
 }
 
 func TestStatusCommentMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityStatusCommentsSQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, "migrations/20261227103000_status_comments.up.sql", up)
-	matchContentMigration(t, "migrations/20261227103000_status_comments.down.sql", RowSecurityStatusCommentsDownSQL())
+	matchContentReaders(t, "20261227103000_status_comments", RowSecurityStatusCommentsSQL, RowSecurityStatusCommentsDownSQL())
 }

@@ -1,9 +1,33 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "privacyanswer",
-    srcs = ["required.go"],
+    srcs = [
+        "guard.go",
+        "required.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/privacyanswer",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "privacyanswer_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["guard_test.go"],
+    embed = [":privacyanswer"],
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_stretchr_testify//require",
+    ],
 )

@@ -227,9 +227,15 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 	}
 }
 
+// scheduledKeyFills are the fills of the content surface and of each other table that belongs to a project.
+// TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck times the dearest of the rest, and the fills that copy or
+// repair protection after them.
 func scheduledKeyFills(t *testing.T) []keyFill {
 	t.Helper()
-	fills := rowSecurityKeyFills()
+	fills := slices.DeleteFunc(RowSecurityClasses.keyFills(), func(fill keyFill) bool {
+		class := RowSecurityClasses[fill.table]
+		return class.Surface == "relationships" && class.Class != RowSecurityProject
+	})
 	seen := map[string]bool{}
 	for index := range fills {
 		fill := &fills[index]

@@ -367,7 +367,8 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 			t.Fatalf("durable evidence at the merged head: CI=%+v standing=%+v; want %s/%s from %s",
 				check.CI, check.PassStands, state, answer, result)
 		}
-		body, _, err := served.readIssueChecks(withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice")), issue.Key, headCommit, false, newCIGate(repo, 70), nil)
+		ctx := asServer(t.Context())
+		body, _, err := NewGateReader(served.deps, nil).s.readIssueChecks(ctx, issue.Key, headCommit, false, newCIGate(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.State != state ||
 			body.Checks[0].PassStands.Answer != answer {
 			t.Fatalf("gate at the merged head: %+v, err=%v; want %s/%s", body.Checks, err, state, answer)
@@ -483,7 +484,8 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
 			t.Errorf("pending run with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
 		}
-		body, _, err := served.readIssueChecks(withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice")), issue.Key, headCommit, false, newCIGate(repo, 70), nil)
+		ctx := asServer(t.Context())
+		body, _, err := gate.s.readIssueChecks(ctx, issue.Key, headCommit, false, newCIGate(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.Case != ciCaseNotCompleted {
 			t.Errorf("pending run with fallback lost its CI case: %+v (%v)", body.Checks, err)
 		}
@@ -650,7 +652,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 }
 
 type savedHeadReader struct {
-	inner     cievents.Reader
+	inner     cievents.HeadsReader
 	repo, sha string
 	saved     *cievents.Head
 }
@@ -660,4 +662,16 @@ func (r *savedHeadReader) Read(ctx context.Context, repo, sha string) (cievents.
 		return *r.saved, nil
 	}
 	return r.inner.Read(ctx, repo, sha)
+}
+
+func (r *savedHeadReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := r.Read(ctx, ref.Repo, ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
 }

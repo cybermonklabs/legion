@@ -124,14 +124,11 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
 		t.Fatalf("read through the fork's commit: %+v, %v; want one pull request at its head", pulls, err)
 	}
-	if head := pulls.Heads[0]; head.Repo != forkRepo || head.IssueKey != nil || head.AttributionSource != string(sourceNone) || !head.AttributionComplete {
-		t.Fatalf("the restricted reader's head = %+v; want a complete, uncredited head under %s", head, forkRepo)
+	if head := pulls.Heads[0]; head.Repo != forkRepo || creditedTo(head.IssueKey) != issue || head.AttributionSource != string(sourceCommitMessage) || !head.AttributionComplete {
+		t.Fatalf("the head read for the restricted reader = %+v; want a complete head under %s, %s's by its commit trailer", head, forkRepo, issue)
 	}
 	if written, err := StoreCommitPulls(requestCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
 		t.Fatalf("store the restricted reader's pull request: %d rows, %v; want one and no error", written, err)
-	}
-	if head := pulls.Heads[0]; head.IssueKey != nil || head.AttributionSource != string(sourceNone) || !head.AttributionComplete {
-		t.Fatalf("persistence changed the restricted reader's attribution: %+v", head)
 	}
 	storedHead, stored := readParentRow(t, ctx, pool, forkRepo, 22416)
 	if !stored || creditedTo(storedHead.issueKey) != issue || storedHead.source != string(sourceCommitMessage) || !storedHead.complete || storedHead.checkedAt == nil {

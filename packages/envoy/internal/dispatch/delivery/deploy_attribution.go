@@ -34,7 +34,7 @@ const unattributedPullRequestsQuery = `
 			) as turn
 		from delivery_pull_requests pr
 		where pr.merged_at is not null and pr.merge_commit_sha is not null and pr.merge_commit_sha <> ''
-			and not exists (select 1 from pull_request_deploys a where a.repo = lower(pr.repo) and a.number = pr.number)
+			and pr.deploy_id is null
 			and exists (
 				select 1 from deploys d
 				where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
@@ -244,12 +244,13 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		values (lower($1), $2, $3, $4) on conflict (repo, number) do nothing`, pr.repo, pr.number, pr.merge, deploy)
+	tag, err := tx.Exec(ctx, `update delivery_pull_requests
+		set deploy_id = $4, deploy_merge_sha = $3, deploy_attributed_at = now()
+		where lower(repo) = lower($1) and number = $2 and deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 1 {
+	if tag.RowsAffected() > 0 {
 		if _, err := tx.Exec(ctx, `select delivery_change_log('pull_request', null::text, $1::text, $2::integer::text, $3::timestamptz, $3::timestamptz)`,
 			pr.repo, pr.number, pr.mergedAt); err != nil {
 			return err
@@ -260,16 +261,38 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 
 func pullRequestShipJoin(alias string) string {
 	return `left join lateral (
-			select d.id as ship_deploy, d.run_id as ship_run, d.deployed_at as ship_at
-			from pull_request_deploys a join deploys d on d.id = a.deploy_id
-			where a.repo = lower(` + alias + `.repo) and a.number = ` + alias + `.number
+			select d.id as ship_deploy, d.run_id as ship_run, d.deployed_at as ship_at, d.repo as ship_repo
+			from deploys d
+			where d.id = ` + alias + `.deploy_id
 		) ship on true`
 }
 
+// The first deploy of each repository is found by walking the programs of deploys_newest, which searches the bare
+// columns. A policy keeps Postgres from searching deploys_repository_deployed for a request, since lower() is not
+// leakproof, and each pull request would then read every deploy. Rows may still spell one repository in several cases.
 const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 	merged_at >= (
-		select min(earliest.deployed_at) from deploys earliest
-		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
+		with recursive programs (repo, program) as (
+			(select d.repo, d.program from deploys d order by d.repo, d.program limit 1)
+			union all
+			select following.repo, following.program
+			from programs
+			cross join lateral (
+				select d.repo, d.program from deploys d
+				where (d.repo, d.program) > (programs.repo, programs.program)
+				order by d.repo, d.program limit 1
+			) following
+		), first_deploys as materialized (
+			select lower(programs.repo) as repo, min(earliest.deployed_at) as deployed_at
+			from programs
+			cross join lateral (
+				select d.deployed_at from deploys d
+				where d.repo = programs.repo and d.program = programs.program
+				order by d.deployed_at limit 1
+			) earliest
+			group by lower(programs.repo)
+		)
+		select first_deploys.deployed_at from first_deploys where first_deploys.repo = lower(ship.ship_repo)
 	) as ship_lead_timed`
 
 func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {

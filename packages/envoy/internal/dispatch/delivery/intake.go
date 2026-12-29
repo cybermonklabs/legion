@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -239,7 +240,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	case "review", "merge_group":
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
-		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
+		return false, in.applyGitHubAuthority(ctx, envelope)
 	default:
 		return false, in.applyWindow(ctx, envelope, payload, fields)
 	}
@@ -474,6 +475,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if isDeadlock(err) {
+		notStored = true
+		in.logDeadlockHandBack(msg, err, envelope.SourceEventID)
+		return
+	}
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
 		return
@@ -549,6 +555,51 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 		return
 	}
 	in.tuning.log.Warn("dispatch delivery: a GitHub authority event was not applied; handing the envelope back",
+		"subject", msg.Subject, "delivery_guid", guid, "delivery", delivered,
+		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
+}
+
+const sqlStateDeadlockDetected = "40P01"
+
+func isDeadlock(err error) bool {
+	return hasSQLState(err, sqlStateDeadlockDetected)
+}
+
+func hasSQLState(err error, code string) bool {
+	if err == nil {
+		return false
+	}
+	if pgErr, ok := err.(*pgconn.PgError); ok {
+		return pgErr != nil && pgErr.Code == code
+	}
+	if as, ok := err.(interface{ As(any) bool }); ok {
+		var pgErr *pgconn.PgError
+		if as.As(&pgErr) && pgErr != nil && pgErr.Code == code {
+			return true
+		}
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasSQLState(wrapped.Unwrap(), code)
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			if hasSQLState(child, code) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (in *Intake) logDeadlockHandBack(msg *natsgo.Msg, err error, guid string) {
+	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	if delivered > in.tuning.headWriteMaxDeliveries {
+		in.tuning.log.Error("dispatch delivery: an event hit a PostgreSQL deadlock past the head-write delivery cap; handing the envelope back, still holding an in-flight slot",
+			"subject", msg.Subject, "delivery_guid", guid, "deliveries", delivered,
+			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
+		return
+	}
+	in.tuning.log.Warn("dispatch delivery: an event hit a PostgreSQL deadlock; handing the envelope back",
 		"subject", msg.Subject, "delivery_guid", guid, "delivery", delivered,
 		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 }

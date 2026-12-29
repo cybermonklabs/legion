@@ -275,7 +275,9 @@ type Member struct {
 }
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
-// project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
+// project it sees, sorted. EveryProject is whether those were every project when they were read. Only
+// the read that answers Sees sets it: nothing that builds a viewer or adds a project to one does, and
+// false grants nothing. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
 // sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project,
@@ -291,6 +293,7 @@ type Viewer struct {
 	Open            bool
 	All             bool
 	Sees            []string
+	EveryProject    bool
 	AnyPrivate      bool
 	Lists           []string
 	HeldTo          string
@@ -2037,15 +2040,16 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 // owner's history, and a session that follows the owner's topic is sent it.
 const RoleUndeliveredEventType = "role.undelivered"
 
-// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
-// (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
-// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
+// SystemMessage is an issue message written by a Dispatch system actor under an id chosen by its
+// writer. Reusing ID writes no second message. UndeliveredRole and UndeliveredEventIDs identify
+// every stored note whose source protection the message copies, including events counted but not
+// linked in Body. Both source fields are empty for a message that copies no undelivered notes.
 type SystemMessage struct {
-	ID       string
-	IssueKey string
-	Body     string
+	ID                  string
+	IssueKey            string
+	Body                string
+	UndeliveredRole     string
+	UndeliveredEventIDs []int64
 }
 
 // The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).
@@ -4482,12 +4486,13 @@ type ArtifactReferences struct {
 // and tuple store holds for it (graphstore.NodeStates; graphstore.VisibilityProject or
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
-// Every answer of this build carries both, but a server of the release before answers the same
-// reads without them during a roll, so the OpenAPI document marks them optional (`omitempty`,
-// which drops neither from a node of this build, every node holding both) and a reader takes a
-// node that carries neither as live and project.
-// A fact Dispatch never recorded is empty: MadeBy and ChangedBy are then `[]`, never null, and
-// MadeAt, ChangedAt, Parent and ParentVersion null; State and Visibility always hold a value.
+// A person that a link names (store.PersonLinkKinds) to a reader who does not see that person's node
+// carries Kind and ID alone, so neither State nor Visibility. Every other node of this build carries
+// both, but a server of the release before answers the same reads without them during a roll. The
+// OpenAPI document therefore marks them optional (`omitempty`), and a reader takes a node that
+// carries neither as live and project.
+// A fact that Dispatch never recorded, or that the reader does not see, is empty: MadeBy and
+// ChangedBy are then `[]`, never null, and MadeAt, ChangedAt, Parent and ParentVersion null.
 //
 // A block node (kind `block`, id `<document ref_key>#<block id>`) also carries BlockID, its
 // document's reference as Document, and ChangedVersion, the document version in which its text

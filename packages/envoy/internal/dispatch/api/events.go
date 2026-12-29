@@ -50,8 +50,8 @@ const workflowRecordProjectSQL = `(case when e.issue_key is null then
 	(select named.project_key from (select e.payload->>'issue' as key offset 0) asked join issues named on named.key = asked.key)
 	else i.project_key end)`
 
-func workflowRecordVisibilitySQL(parameter string) string {
-	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
+func workflowRecordVisibilitySQL(argument string) string {
+	return `with record_visibility as materialized (select ` + argument + ` as arg) `
 }
 
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
@@ -74,7 +74,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	projected := viewerHidesRows(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
-	if !atCut && !limited {
+	if !atCut {
 		page, arguments, err := eventPage(r.Context(), issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -378,7 +378,7 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 		return "", "", nil, err
 	}
 	args = append(arguments, credential)
-	return workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args))), ` and ` + workflowRecordVisibleSQL, args, nil
+	return workflowRecordVisibilitySQL(access.ResolveArgumentSQL("$" + strconv.Itoa(len(args)))), ` and ` + workflowRecordVisibleSQL, args, nil
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {

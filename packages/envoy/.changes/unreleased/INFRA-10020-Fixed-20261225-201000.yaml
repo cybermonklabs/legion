@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Once a project is private, a caller who cannot see it no longer finds it through references, delivery records or repeated writes.
+  A list or a count of references leaves out an item that its reader cannot see, and shows no text copied from it.
+  A limited member can read the references, block links, priorities and lenses of the projects they see, where they got `403 RESTRICTED_MEMBER`.
+  The deploys, runs and merge-queue records of a repository that only hidden projects use are left out, and so are those of a pull request that a hidden issue links.
+  A GitHub read through Dispatch answers for such a repository as for one that the App is not installed on.
+  A deploy post answers `409 DEPLOY_NOT_NEWEST` for such a repository, and for a program with a deploy that the caller cannot see. The configured recorder is exempt.
+  An issue whose production check passed on a hidden deploy can still be closed, and the answer holds no field of that deploy.
+  A caller who does not see every project gets no `last_event_at` from `GET /api/v2/settings/delivery`, and a fixed text in place of `last_error`.
+  A `check.state_changed` event leaves out the pull requests that its reader cannot see.
+  A repeat of a keyed deploy, lens, finding, risk, constraint or pointer gives back the saved answer only while the caller sees what that answer names.
+  A repeat of a keyed `PATCH /api/v2/me/marks/agent/{id}` answers `404` where the caller can no longer read a message that the mark counted, and `409 KEY_COMMITTED` where the mark was made while no project was private.
+
+  Dispatch now prunes the delivery change log also where no delivery settings are saved.
+  Before you start the paused key fill, wait until the oldest row of `delivery_changes` is less than 25 hours old, as the store's README says. A server without a GitHub App key prunes nothing, so there the wait does not end.
+time: 2026-12-25T20:10:00Z
+custom:
+  Issue: INFRA-10020

@@ -39,7 +39,10 @@ const pullRequestLinksEnd = `) l
 
 const pullRequestURLPattern = refs.PullRequestURLPattern
 
-const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.repo) and h.number = l.number`
+// linkedHeadJoin finds a head by its number, which each repository has once, and only then compares the repository: a
+// policy keeps lower(repo) out of a request's search.
+const linkedHeadJoin = `join lateral (select stored.* from pull_request_heads stored where stored.number = l.number offset 0) h
+			on lower(h.repo) = lower(l.repo)`
 
 // LinkedPullRequest is one pull request an issue's external links name in a repository the
 // issue does not resolve to (linkedPullRequestTerms).
@@ -79,7 +82,7 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 // that has held both commits as heads, the first by repository and number where several have.
 // An empty repository means no such pull request is stored.
 func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
-	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &SharedCommits{From: from, To: to})
 	if err != nil {
 		return "", err
 	}
@@ -87,6 +90,28 @@ func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Quer
 		return "", nil
 	}
 	return heads[0].Repo, nil
+}
+
+// SharedPullRequestItem is SharedPullRequestHeadRepo's pull request where q's viewer may read it,
+// chosen in the statement that reads it, with the targets that a copy of it requires. q carries
+// the raw viewer; the targets stay required even when no private project exists.
+func (a *Attributor) SharedPullRequestItem(ctx context.Context, q store.Queryer, issue, from, to string) (head AttributedHead, targets []string, found bool, err error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &SharedCommits{From: from, To: to, Targets: &targets})
+	if err != nil || len(heads) == 0 {
+		return AttributedHead{}, nil, false, err
+	}
+	return heads[0], targets, true, nil
+}
+
+// PullRequestWordsGone reports whether GitHub's last answer was that it does not give the words of pull. Dispatch asks
+// again, up to a day later, and a whole read takes the answer back. q reads as the tables' owner.
+func PullRequestWordsGone(ctx context.Context, q store.Queryer, pull PullRequestKey) (bool, error) {
+	var gone bool
+	if err := q.QueryRow(ctx, `select exists (select from pull_request_items
+		where repo = $1 and number = $2 and item_claims_gone_since is not null)`, refs.RepoKey(pull.Repo), pull.Number).Scan(&gone); err != nil {
+		return false, fmt.Errorf("read whether GitHub gives the words of %s#%d: %w", pull.Repo, pull.Number, err)
+	}
+	return gone, nil
 }
 
 func headAttributedQuery() string {

@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// writtenRowValue is a value in an index condition that comes from the written row: one of its columns, a subquery on
+// it, or a column of a list that the row holds.
 var writtenRowValue = regexp.MustCompile(`(?:\(\$1\)|\b[a-z_][a-z0-9_]*)\."?([a-z_]+)"?|\(InitPlan \d+\)`)
 
 // searchesEachRepository is whether plan searches the key of delivery_runs by the run alone. The key starts with the
@@ -25,6 +27,9 @@ func searchesEachRepository(t *testing.T, plan json.RawMessage) bool {
 	})
 }
 
+// unsearchedStampReads plans each read of a source by the stamp of child, as the stamp reads it, and describes those
+// that no index serves with a value of the written row. A repository alone names one row of repo_projects, and one of
+// projects, whose key a change of the delivery log holds in the same column. It names most rows of any other table.
 func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowSecurityList, child string) (planned int, problems []string) {
 	t.Helper()
 	sources, err := classes.stampSourcePlan(child)
@@ -39,7 +44,7 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 			continue
 		}
 		broad := []string{"repo"}
-		if source.Table == "repo_projects" {
+		if source.Table == "repo_projects" || source.Table == "projects" {
 			broad = nil
 		}
 		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, broad...) {
@@ -49,11 +54,19 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 	return len(sources), problems
 }
 
+// plantRepositoryRows gives the planner a reason to prefer an index on a number, a run or a commit to one on the
+// repository alone, or on the repository that a head is read through: on an empty table, both cost the same. The commits
+// of the items lie in many repositories, because with one PostgreSQL skips over the repository and searches one index
+// where the stamp has two.
 func plantRepositoryRows(t *testing.T, database *Store) {
 	t.Helper()
 	for _, planted := range []struct{ table, rows string }{
-		{"pull_request_heads", `(repo, number, head_sha, state) select 'acme/planted', n, md5(n::text), 'open'`},
+		{"pull_request_heads", `(repo, number, head_sha, state, read_via) select 'acme/planted', n, md5(n::text), 'open', 'acme/fork'`},
 		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
+		{"pull_request_items", `(repo, number) select 'acme/planted', n`},
+		{"pull_request_item_heads", `(repo, number, head_sha, head_ref, read_via) select 'acme/planted-' || n % 200, n, md5(n::text), 'work', 'acme/fork'`},
+		{"merge_bot_stagings", `(repo, id, group_id, base_sha, members, commits, ended_at)
+			select 'acme/planted', md5(n::text)::uuid, md5(n::text)::uuid, '', '[]', '[]', now()`},
 		{"delivery_pull_requests", `(repo, number, title, url, author) select 'acme/planted', n, '', '', ''`},
 		{"delivery_runs", `(repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 			select 'acme/planted', n, 'deploy', md5(n::text), now(), now(), ''`},
@@ -66,8 +79,7 @@ func plantRepositoryRows(t *testing.T, database *Store) {
 }
 
 // The edges of a table that no migration has given its keys yet are judged too, so that the migration which does so
-// finds them ready. The planted rows give the planner a reason to prefer an index on a number, a run or a commit to one
-// on the repository alone, which names most rows of a table.
+// finds them ready.
 func TestEveryStampFindsItsSourcesByAnIndex(t *testing.T) {
 	t.Parallel()
 	classes := maps.Clone(RowSecurityClasses)

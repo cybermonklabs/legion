@@ -125,6 +125,8 @@ func IssuesNamingBlocker(target string) string {
 			from public.dispatch_issue_blocker_event_keys((` + target + `)::text, ` + Through + `) found))`
 }
 
+// issueLinksShadow takes the blockers from the issue's own event, which a reader of the issue sees whole. The policy on
+// issue_links judges both ends of a link, so the shadow leaves out a blocker whose issue the reader may not see.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
@@ -139,7 +141,9 @@ func issueLinksShadow(cut string) string {
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
 		and l.target_key = b.target_key and l.created_at <= ` + cut + `
 	left join public.issue_links current_keys on current_keys.issue_key = i.key
-		and current_keys.kind = 'blocked_by' and current_keys.target_key = b.target_key`
+		and current_keys.kind = 'blocked_by' and current_keys.target_key = b.target_key
+	where not (select public.dispatch_request_role()) or (select public.dispatch_viewer_sees_every_project())
+		or exists (select from public.issues blocker where blocker.key = b.target_key)`
 }
 
 func issueExternalLinksShadow(cut string) string {

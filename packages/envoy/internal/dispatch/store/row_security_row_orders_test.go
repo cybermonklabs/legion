@@ -43,8 +43,8 @@ var statementOrders = map[string][]string{
 }
 
 // TestARestampTakesRowsInTheOrderOfTheServersStatements: a table whose rows a statement of the server locks in an order,
-// and that takes its keys from another table, is restamped in the same order, or the registry says why the two meet in
-// one row at most.
+// and that takes its keys from another table, is restamped in the same order, or the registry says why the two need
+// no order.
 func TestARestampTakesRowsInTheOrderOfTheServersStatements(t *testing.T) {
 	t.Parallel()
 	passes := func(parent, child string) bool {

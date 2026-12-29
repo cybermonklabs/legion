@@ -220,12 +220,16 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 
 func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		cross join lateral (select r.from_id::uuid as id offset 0) citing
-		join artifacts a on a.id = citing.id
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text
+		from (
+			select r.from_id, r.from_id::uuid as artifact_id, r.excerpt_block_id, r.excerpt_text
+			from refs r
+			where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
+			  and r.excerpt_text is not null and r.excerpt_version is not null
+			offset 0
+		) r
+		join artifacts a on a.id = r.artifact_id
+		where not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		  and `+citingDocumentNotOwedWhole+`
 		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
 		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
@@ -403,7 +407,30 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 	})
 }
 
-const staleExcerptsBatch = 100
+// LockReferenceTargets locks the documents and what their references name, as a save does before it writes a reference. The
+// transaction already holds the documents' owner locks, so no save adds a reference that is not locked here. A batch passes
+// all of its documents in one call, since one call alone takes its locks in one order.
+func LockReferenceTargets(ctx context.Context, tx pgx.Tx, documents ...string) error {
+	rows, err := tx.Query(ctx, `
+		select from_id, to_kind, to_id from refs where from_kind = 'artifact' and from_id = any($1::text[])
+	`, documents)
+	if err != nil {
+		return fmt.Errorf("read what the references of %d documents name: %w", len(documents), err)
+	}
+	var inputs store.GraphSourceLockInputs
+	var document string
+	var target Target
+	if _, err := pgx.ForEachRow(rows, []any{&document, &target.Kind, &target.ID}, func() error {
+		appendReferenceSourceLock(&inputs, "artifact", document, target)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read what the references of %d documents name: %w", len(documents), err)
+	}
+	return store.LockGraphSources(ctx, tx, store.OwnerWritesTextReferences, inputs)
+}
+
+// staleExcerptsBatch keeps a batch short: a save of any of its documents waits until the batch commits.
+const staleExcerptsBatch = 25
 
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"
 
@@ -529,6 +556,9 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 		return nil, 0, nil
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, 0, err
+	}
+	if err := LockReferenceTargets(ctx, tx, documents...); err != nil {
 		return nil, 0, err
 	}
 	if locked != nil {

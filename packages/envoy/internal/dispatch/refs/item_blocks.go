@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -829,6 +830,12 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 // the item for the mark of the replies naming those blocks, which the batch sends after every
 // other statement (queueReplyListsRaise).
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
+	var inputs store.GraphSourceLockInputs
+	if err := i.AppendSourceLocks(&inputs); err != nil {
+		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(b, store.OwnerWritesTextReferences, inputs)
 	i.queueStateLock(b)
 	if i.changed {
 		i.queueBlocks(b)
@@ -1371,9 +1378,51 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 	return blockPairs(nodes, located, nil)
 }
 
+// AppendSourceLocks includes this item's source and all old, new, retained and excerpt-moved targets.
+func (i ItemIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	if i.firstIndexing && len(i.pairs) == 0 {
+		return nil
+	}
+	source, err := uuid.Parse(i.itemID)
+	if err != nil {
+		return fmt.Errorf("lock references of %s %q: %w", i.kind, i.itemID, err)
+	}
+	if _, err := i.kind.tables(); err != nil {
+		return err
+	}
+	add := func(target Target) {
+		switch i.kind {
+		case ItemAsk:
+			inputs.AskIDs = append(inputs.AskIDs, source)
+			inputs.AskToKinds = append(inputs.AskToKinds, target.Kind)
+			inputs.AskToIDs = append(inputs.AskToIDs, target.ID)
+		case ItemComment:
+			inputs.CommentIDs = append(inputs.CommentIDs, source)
+			inputs.CommentToKinds = append(inputs.CommentToKinds, target.Kind)
+			inputs.CommentToIDs = append(inputs.CommentToIDs, target.ID)
+		case ItemMessage:
+			inputs.MessageIDs = append(inputs.MessageIDs, source)
+			inputs.MessageToKinds = append(inputs.MessageToKinds, target.Kind)
+			inputs.MessageToIDs = append(inputs.MessageToIDs, target.ID)
+		}
+	}
+	add(Target{})
+	for _, pair := range i.pairs {
+		add(pair.target)
+	}
+	for _, link := range i.index.held {
+		add(link.target)
+	}
+	for _, target := range i.moved {
+		add(target)
+	}
+	return nil
+}
+
 // queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
 // hold, matching on the columns of their key: the delete of the links the body dropped and the
-// insert of the ones it holds. A link that survives keeps its created_at and source_seq; a new
+// insert of the ones that do not stand yet (unheldReference says why the others are left out, and
+// why both compare with `not in`). A link that survives keeps its created_at and source_seq; a new
 // one takes `at`, or at the item's first indexing the item's own refs row for that target's
 // created_at and source_seq, when one exists. At the first indexing the item holds no block
 // mention, so nothing is deleted. The targets the two statements move are already known
@@ -1390,13 +1439,19 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	if i.firstIndexing && len(pairs) == 0 {
 		return
 	}
+	var inputs store.GraphSourceLockInputs
+	if err := i.AppendSourceLocks(&inputs); err != nil {
+		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(b, store.OwnerWritesTextReferences, inputs)
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
 		if !i.firstIndexing {
 			b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			delete from `+tables.refs+` r
-			where r.`+tables.item+` = $1::uuid and not exists (
-				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+			where r.`+tables.item+` = $1::uuid and (r.block_id, r.kind, r.to_kind, r.to_id) not in (
+				select p.block_id, p.kind, p.to_kind, p.to_id
+				from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id))
 		`, itemID, blockIDs, kinds, toKinds, toIDs)
 		}
 		if len(pairs) == 0 {
@@ -1409,6 +1464,9 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 		left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text
 		                and r.to_kind = p.to_kind and r.to_id = p.to_id
+		where (p.block_id, p.kind, p.to_kind, p.to_id) not in (
+			select standing.block_id, standing.kind, standing.to_kind, standing.to_id
+			from `+tables.refs+` standing where standing.`+tables.item+` = $1::uuid)
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 	})

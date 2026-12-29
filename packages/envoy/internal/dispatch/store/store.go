@@ -313,7 +313,8 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310:
+		20261222175303, 20261222175305, 20261222175310,
+		20261225233023, 20261225233024:
 		return true
 	}
 	return false
@@ -753,7 +754,7 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 const keyUnlock = "select pg_advisory_unlock($1)"
 
 func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
+	err := duty.FreeSessionLockThenReset(conn, resetToNewSession, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -763,6 +764,15 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
 			"key", key, "error", err)
 	}
+}
+
+// resetToNewSession records the default statement_timeout again, since discard all clears it and the pool's
+// connect hook runs only once for each connection.
+func resetToNewSession(ctx context.Context, conn *pgx.Conn) error {
+	if err := pgmigrate.ResetSession(ctx, conn); err != nil {
+		return err
+	}
+	return recordDefaultStatementTimeout(ctx, conn.PgConn())
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
@@ -954,6 +964,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
+		// A new session would read the catalog again for the next file.
+		if err == nil {
+			unlockSessionKey(pooled, key, keyName)
+			return
+		}
 		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}

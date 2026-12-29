@@ -106,6 +106,7 @@ func newCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
+	deps.SocketAccessClock = clocktest.Held()
 	served := register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}

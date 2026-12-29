@@ -94,8 +94,14 @@ func (h *deliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
 	}
 	g.sent = verdict
 	frame := g.freshnessFrameLocked(verdict)
-	for conn := range g.conns {
-		conn.Send(frame)
+	for _, subs := range g.conns {
+		for _, sub := range subs {
+			if callerIsRestricted(sub.caller) {
+				continue
+			}
+			h.sendForViewer(sub, frame)
+			break
+		}
 	}
 }
 

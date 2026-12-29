@@ -8,4 +8,3 @@ alter function public.dispatch_search_items_policy() parallel unsafe;
 alter function public.session_title_readable(text, jsonb) parallel unsafe;
 alter function public.dispatch_project_hidden_private(text, text[]) parallel unsafe;
 alter function public.dispatch_search_sees_every_project() parallel unsafe;
-alter function public.dispatch_projects_cover_all(text[]) parallel unsafe;

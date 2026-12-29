@@ -162,7 +162,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}, specEvent), specFence),
 			caused(docsStep{
 				name: "the keeper's node, the move and the Keep", order: docsNodeStep,
-				hold: holdDocsNewNode, at: "with graph_nodes_written as (",
+				hold: holdDocsNewNode, at: "with graph_sources_locked as materialized (",
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}, {"graph_tuples", docsRowExclusiveMode}},
 			}, specEvent),
 			{

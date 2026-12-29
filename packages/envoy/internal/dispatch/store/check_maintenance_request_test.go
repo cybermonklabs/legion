@@ -4,10 +4,8 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"slices"
 	"testing"
-	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -280,29 +278,20 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
 	t.Parallel()
 	const (
-		relationshipKeys = 20261225191957
-		maintenance      = 20261226000600
-		workflow         = "merge_window_workflow_rows()"
+		ownerTriggers = 20261225191957
+		maintenance   = 20261226000600
+		workflow      = "merge_window_workflow_rows()"
 	)
-	const relationshipFile = "20261225191957_merge_relationship_keys.up.sql"
 	for _, test := range []struct {
 		name   string
 		joined bool
 	}{
-		{name: "without merge relationship keys"},
-		{name: "with merge relationship keys", joined: true},
+		{name: "without the owner-run triggers"},
+		{name: "with the owner-run triggers", joined: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			database := openMigratedTestStore(t, migrationBefore(t, relationshipKeys))
-			set := migrationsThrough(t, maintenance)
-			if _, found := set["migrations/"+relationshipFile]; !found {
-				body, err := os.ReadFile("testdata/" + relationshipFile)
-				if err != nil {
-					t.Fatal(err)
-				}
-				set["migrations/"+relationshipFile] = &fstest.MapFile{Data: body}
-			}
-			directory, err := fs.Sub(set, "migrations")
+			database := openMigratedTestStore(t, migrationBefore(t, ownerTriggers))
+			directory, err := fs.Sub(migrationsThrough(t, maintenance), "migrations")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +303,7 @@ func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
 				}
 			}
 			if test.joined {
-				apply(relationshipKeys)
+				apply(ownerTriggers)
 			}
 			before := readCheckMaintenanceAccess(t, database.Pool)
 			if before[workflow].private() != test.joined {

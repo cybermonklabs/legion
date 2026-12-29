@@ -838,6 +838,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"read": "'ci_reconcile'", "cause": "'seed cause'"},
 		},
 	},
+	"github_repository_observations": {
+		meets: "github_repository_observations_source_check and observation_shape keep delivery pairs separate from REST query evidence; observation_times orders each fact's first and last reads",
+		rows: []map[string]string{
+			{"source": "'github_delivery'", "source_key": "'seed-delivery'", "repository_id": "3130",
+				"repository": "'example/new'", "previous_repository": "'example/old'", "queried_repository": "''",
+				"action": "'renamed'", "visibility": "''",
+				"observed_at": "'2026-01-01 00:00:00+00'", "last_observed_at": "'2026-01-01 00:00:00+00'"},
+			{"source": "'repository_authority_rest'", "source_key": "'seed-rest'", "repository_id": "3131",
+				"repository": "''", "previous_repository": "''", "queried_repository": "'example/query'",
+				"action": "''", "visibility": "'PUBLIC'",
+				"observed_at": "'2026-01-02 00:00:00+00'", "last_observed_at": "'2026-01-03 00:00:00+00'"},
+		},
+	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plans": {
 		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
@@ -905,7 +918,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-
+	"merge_bot_marks": {
+		meets: "merge_bot_marks_kind_check and judgement/claim checks, each marker kind with its own fields",
+		rows: []map[string]string{
+			{"repo": "'seed-merge-mark'", "kind": "'judgement'", "judgement": "1", "claimed_at": "null", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+			{"repo": "'seed-merge-mark'", "kind": "'outcome'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+			{"repo": "'seed-merge-mark'", "kind": "'staging'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "'2026-01-02 00:00:00+00'", "half_cursor_id": "'00000000-0000-4000-8000-000000000001'", "half_cursor_ordinal": "1"},
+			{"repo": "'seed-merge-mark'", "kind": "'tree'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+		},
+	},
 	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
 
@@ -931,6 +952,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
 		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
+	"merge_bot_queue_reads.entries": {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
+	"merge_window_queues.entries":   {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",
@@ -954,8 +977,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"message_deliveries.state": {meets: "message_deliveries_state_check", literal: "'sent'"},
 	"messages": {
-		meets: "messages_issue_or_target, an issue's message and a target's",
-		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
+		meets: "messages_issue_or_target, an issue's message and a target's; the live stamp takes an undelivered role only with its noted events, so neither row names one",
+		rows: []map[string]string{
+			{"undelivered_role": "null", "undelivered_event_ids": "null"},
+			{"target": "'seed-target'", "undelivered_role": "null", "undelivered_event_ids": "null"},
+		},
 	},
 	"message_send_request_keys": {
 		meets: "the stamp requires a present message without a foreign key",
@@ -975,6 +1001,25 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"outbox_role_copy_expiries": {
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
+	},
+	"outbox_role_undelivered_notes": {
+		meets: "the live stamp keeps a note on its source event's issue; outbox_role_undelivered_notes_check, notes not yet posted",
+		rows: []map[string]string{
+			{
+				"event_id":    "(select id from events where issue_key is not null order by id limit 1)",
+				"issue_key":   "(select issue_key from events where issue_key is not null order by id limit 1)",
+				"artifact_id": "null",
+				"message_id":  "null",
+				"posted_at":   "null",
+			},
+			{
+				"event_id":    "(select id from events where issue_key is not null order by id desc limit 1)",
+				"issue_key":   "(select issue_key from events where issue_key is not null order by id desc limit 1)",
+				"artifact_id": "null",
+				"message_id":  "null",
+				"posted_at":   "null",
+			},
+		},
 	},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
@@ -1112,6 +1157,52 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"writing_check_events.outcome": {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
+	"graph_nodes.kind":             {meets: "a person node with no missing projected parent", literal: "'person'"},
+	"graph_nodes.supertag":         {meets: "the person node's kind", literal: "'person'"},
+	"graph_nodes.visibility":       {meets: "graph node visibility", literal: "'project'"},
+	"graph_nodes.state":            {meets: "graph node state", literal: "'live'"},
+	"graph_nodes.made_by":          {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"graph_nodes.project_key":      {meets: "a person node has no semantic project", literal: "null"},
+	"graph_tuples.from_kind":       {meets: "an existing source node", literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.from_id":         {meets: "an existing source node", literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_kind":         {meets: "an existing target node", literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_id":           {meets: "an existing target node", literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.kind":            {meets: "a live reference relation", literal: "'mentions'"},
+	"graph_tuples.who":             {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_nodes.kind":          {meets: "a workflow step before placement", literal: "'step'"},
+	"workflow_nodes.supertag":      {meets: "the workflow step's kind", literal: "'step'"},
+	"workflow_nodes.visibility":    {meets: "workflow node visibility", literal: "'project'"},
+	"workflow_nodes.state":         {meets: "workflow node state", literal: "'live'"},
+	"workflow_nodes.made_by":       {meets: "the unplaced workflow node's owner", literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_tuples.from_kind":    {meets: "an existing workflow source", literal: "'step'"},
+	"workflow_tuples.from_id":      {meets: "an existing workflow source", literal: "(select id from workflow_nodes order by kind, id limit 1)"},
+	"workflow_tuples.to_kind":      {meets: "a workflow attribute", literal: "'value'"},
+	"workflow_tuples.to_id":        {meets: "a workflow role value", literal: "'implementer'"},
+	"workflow_tuples.kind":         {meets: "a workflow role attribute", literal: "'role'"},
+	"workflow_tuples.who":          {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_nodes.kind":          {meets: "a strategic priority", literal: "'priority'"},
+	"priority_nodes.supertag":      {meets: "the priority node's kind", literal: "'priority'"},
+	"priority_nodes.visibility":    {meets: "priority node visibility", literal: "'project'"},
+	"priority_nodes.state":         {meets: "priority node state", literal: "'live'"},
+	"priority_nodes.made_by":       {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_tuples.from_kind":    {meets: "an existing priority", literal: "'priority'"},
+	"priority_tuples.from_id":      {meets: "a priority before or after the node stamp is installed", literal: "coalesce((select id from priority_nodes order by id limit 1), 'seed-priority')"},
+	"priority_tuples.to_kind":      {meets: "a priority attribute", literal: "'value'"},
+	"priority_tuples.to_id":        {meets: "a priority title", literal: "'Seed priority title'"},
+	"priority_tuples.kind":         {meets: "a priority title attribute", literal: "'title'"},
+	"priority_tuples.who":          {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"refs.from_kind":               {meets: "a projected reference source", literal: "'comment'"},
+	"refs.from_id":                 {meets: "an existing projected reference source", literal: "(select id::text from comments order by id limit 1)"},
+	"refs.to_kind":                 {meets: "a projected reference target", literal: "'issue'"},
+	"refs.to_id":                   {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"block_refs.to_kind":           {meets: "a projected reference target", literal: "'issue'"},
+	"block_refs.to_id":             {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"ask_block_refs.to_kind":       {meets: "a projected reference target", literal: "'issue'"},
+	"ask_block_refs.to_id":         {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"comment_block_refs.to_kind":   {meets: "a projected reference target", literal: "'issue'"},
+	"comment_block_refs.to_id":     {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"message_block_refs.to_kind":   {meets: "a projected reference target", literal: "'issue'"},
+	"message_block_refs.to_id":     {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
 }
 
 type seedTable struct {

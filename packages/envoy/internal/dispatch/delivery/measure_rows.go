@@ -75,21 +75,21 @@ func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettin
 	return ApplyRows{from: from, Runs: runs, Jobs: jobs}, nil
 }
 
-func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
+func ReadWindowRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
 	var rows MergedRows
 	var window Deploys
-	err := poolguard.ReadSideBySide(ctx,
+	err := readAll(ctx, q,
 		func(ctx context.Context) (err error) {
-			rows.PullRequests, err = ListPullRequestsInWindow(ctx, pool, from, to)
+			rows.PullRequests, err = ListPullRequestsInWindow(ctx, q, from, to)
 			return err
 		},
 		func(ctx context.Context) error {
-			applies, started, err := readWindowRuns(ctx, pool, settings, from, to, failedJobs, deploys)
+			applies, started, err := readWindowRuns(ctx, q, settings, from, to, failedJobs, deploys)
 			rows.ApplyRuns, rows.ApplyJobs = applies.Runs, applies.Jobs
 			if err != nil || !deploys {
 				return err
 			}
-			window, err = deploysOf(ctx, pool, settings, from, started)
+			window, err = deploysOf(ctx, q, settings, from, started)
 			return err
 		})
 	if err != nil {
@@ -98,26 +98,26 @@ func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySett
 	return rows, window, nil
 }
 
-func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (applies, started RunsWithJobs, err error) {
+func readWindowRuns(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (applies, started RunsWithJobs, err error) {
 	production := settings.Production()
-	listed, err := listWindowRuns(ctx, pool, settings.DeployRepo, production, from, to, deploys)
+	listed, err := listWindowRuns(ctx, q, settings.DeployRepo, production, from, to, deploys)
 	if err != nil {
 		return RunsWithJobs{}, RunsWithJobs{}, err
 	}
 	names := production.JudgedJobNames()
 	var named, failed map[int64][]DeliveryRunJob
 	reads := []func(ctx context.Context) error{func(ctx context.Context) (err error) {
-		named, err = ListRunJobsForRuns(ctx, pool, settings.DeployRepo, listed.ids, names)
+		named, err = ListRunJobsForRuns(ctx, q, settings.DeployRepo, listed.ids, names)
 		return err
 	}}
 	if failedJobs {
 		applyIDs := runIDsOf(listed.apply)
 		reads = append(reads, func(ctx context.Context) (err error) {
-			failed, err = listRunJobsFailedForRuns(ctx, pool, settings.DeployRepo, applyIDs, names)
+			failed, err = listRunJobsFailedForRuns(ctx, q, settings.DeployRepo, applyIDs, names)
 			return err
 		})
 	}
-	if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
+	if err := readAll(ctx, q, reads...); err != nil {
 		return RunsWithJobs{}, RunsWithJobs{}, err
 	}
 	return RunsWithJobs{Runs: listed.apply, Jobs: namedAndFailedJobs(listed.apply, named, failed)},
@@ -211,7 +211,7 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 	}
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		`+earlierPullRequests("$1", "$2", "$3")+`
+		`+earlierPullRequests("$1", "$2", "$2", "$3")+`
 		order by merged_at, (repo || '#' || number) collate "C"
 		limit $4
 	`, settings.DeployRepo, runIDs, from, maxPullRequestsPerWindow)
@@ -221,15 +221,26 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 	return deploys, nil
 }
 
-func earlierPullRequests(repo, runIDs, before string) string {
-	return `from (
-			select a.number as shipped, deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
+// earlierPullRequests reads the pull requests that runIDs shipped. everyRunID holds the runs of the whole statement.
+//
+// The offset makes Postgres look up the pull requests of each deploy. It has no statistics of lower(repo), so it expects
+// few pull requests of one repository, and could look up the deploy of every pull request instead.
+func earlierPullRequests(repo, runIDs, everyRunID, before string) string {
+	shippedBy := func(runIDs string) string {
+		return `from (
+			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at, deploy.repo as ship_repo
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
-			join pull_request_deploys a on a.deploy_id = deploy.id and a.repo = lower(` + repo + `)
 		) ship
-		join delivery_pull_requests on lower(repo) = lower(` + repo + `) and number = ship.shipped
-		where merged_at < ` + before
+		cross join lateral (
+			select ` + PullRequestColumns + `
+			from delivery_pull_requests where deploy_id = ship.ship_deploy offset 0
+		) delivery_pull_requests
+		where lower(repo) = lower(` + repo + `)`
+	}
+	return shippedBy(runIDs) + ` and merged_at < ` + before + `
+			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number",
+		"select distinct repo, number "+shippedBy(everyRunID)) + `)`
 }
 
 func collectBoundedPullRequests(rows pgx.Rows, windows int, refusal func(window int) *RefusedWindow) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
@@ -388,6 +399,9 @@ func listPullRequestsInWindows(ctx context.Context, q store.Queryer, from, to []
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
 			from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
 			where merged_at >= d.from_at and merged_at < d.to_at
+				and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number",
+		`select listed.repo, listed.number from unnest($1::timestamptz[], $2::timestamptz[]) as w(from_at, to_at)
+			join delivery_pull_requests listed on listed.merged_at >= w.from_at and listed.merged_at < w.to_at`)+`)
 			limit $3
 		) p
 		order by d.i, p.merged_at, (p.repo || '#' || p.number) collate "C"
@@ -635,7 +649,7 @@ func listEarlierPullRequests(ctx context.Context, q store.Queryer, repo string, 
 		from unnest($2::timestamptz[]) with ordinality as d(before_at, i)
 		cross join lateral (
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-			`+earlierPullRequests("$1", "array(select r.run_id from unnest($3::bigint[], $4::bigint[]) as r(i, run_id) where r.i = d.i)", "d.before_at")+`
+			`+earlierPullRequests("$1", "array(select r.run_id from unnest($3::bigint[], $4::bigint[]) as r(i, run_id) where r.i = d.i)", "$4", "d.before_at")+`
 			limit $5
 		) p
 		order by d.i, p.merged_at, (p.repo || '#' || p.number) collate "C"

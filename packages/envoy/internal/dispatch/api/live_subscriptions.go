@@ -198,7 +198,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 			readerEpoch = s.socketAccess.Epoch()
 			caller = socket.caller
 			var viewer model.Viewer
-			viewer, err = s.viewerOf(ctx, caller)
+			viewer, err = s.resolveSocketViewer(ctx, caller)
 			caller.Viewer = &viewer
 		} else {
 			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)

@@ -21,7 +21,6 @@ func TestATypedNameOfAHiddenIssueReadsAsOneOfNoIssue(t *testing.T) {
 		rig.seedReader(t, reader)
 		readers = append(readers, reader.login)
 	}
-	limited := followerReaders[1].login
 	const title = "A title that stays hidden"
 	issue := rig.issue(t, brokerTestProject, "Visible issue", nil)
 	hidden := rig.issue(t, privateTestProject, title, nil)
@@ -135,18 +134,14 @@ func TestATypedNameOfAHiddenIssueReadsAsOneOfNoIssue(t *testing.T) {
 				return "/api/" + version + "/reference-targets?ref=" + url.QueryEscape("dispatch://"+key)
 			}
 			for _, login := range readers {
-				status := http.StatusOK
-				if login == limited {
-					status = http.StatusForbidden
-				}
-				named := answer(login, at(hidden), status)
+				named := read(login, at(hidden))
 				if login == brokerTestPerson {
 					if !strings.Contains(named.Body.String(), title) {
 						t.Errorf("a member gets no title for the link on %s, so the others' answers prove nothing: %s", version, named.Body)
 					}
 					continue
 				}
-				if differences := answerDifferences(named, answer(login, at(missing), status), asHidden); len(differences) > 0 {
+				if differences := answerDifferences(named, read(login, at(missing)), asHidden); len(differences) > 0 {
 					t.Errorf("%s gets a link to a hidden issue on %s apart from one to no issue: %s", login, version, strings.Join(differences, "; "))
 				}
 			}

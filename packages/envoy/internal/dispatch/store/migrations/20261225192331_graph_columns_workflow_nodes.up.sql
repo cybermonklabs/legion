@@ -1,0 +1,3 @@
+-- workflow_nodes stores the projects and the owner of both its ends.
+set local lock_timeout = '3s';
+alter table "public"."workflow_nodes" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "writer_project" text, add column if not exists "writer_person" text, add column if not exists "writer_recorded" boolean, add column if not exists "writer_decides" boolean, add column if not exists "writer_project_known" boolean, add column if not exists "writer_origin" text, add column if not exists "recipient_project" text;

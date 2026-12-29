@@ -115,9 +115,9 @@ func publicRoomKeepsExistingReadPace(t *testing.T, state publicState) {
 	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, documentSocket: true, clock: clock, credentialCheck: time.Second}, nil)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { delivered <- struct{}{} })
-	notices.run(t)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	document := createIssueDocument(t, rig.handler, issue, "notes", "# Notes\n")
+	notices.run(t)
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	before := len(recorder.Statements())
@@ -206,14 +206,15 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	database = tracePublicSocketStore(t, database, gate)
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
+	// The clock stands still: a refresh of the access while the writer is held has the subscription wait for that writer.
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
-	notices.run(t)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
+	notices.run(t)
 	client := rig.dialBuild(t, "dev", asUser("bob@example.com"))
 	subscribeEvents(t, client, "events", nil)
 	socket := rig.sockets(t, 1)[0]
@@ -265,14 +266,15 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	database := storetest.Open(t)
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
+	// The clock stands still: a refresh of the access while the writer is held has the subscription wait for that writer.
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
-	notices.run(t)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
+	notices.run(t)
 	since := eventHead(t, database)
 	seedEvents(t, database, issue, maxLiveReplay, 0)
 	client := rig.dialBuild(t, "dev", asUser("bob"))

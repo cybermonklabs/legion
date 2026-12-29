@@ -43,7 +43,25 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
+	stored, err := l.storedKeysSQL(name)
+	if err != nil {
+		return "", err
+	}
+	body.WriteString(stored)
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
+	left := l.leftToFill(name)
+	if left != "" && !table.TargetOnly {
+		// Each update of a row that lacks its source rule alone runs this trigger. Where it names a column that the stamp
+		// reads, the other trigger has run before it.
+		body.WriteString("if tg_name = 'zz_row_security_stamp_unfilled' and not (" + l.unfilledKeys(name, "old") + ") and " + left + " then\n  return new;\nend if;\n")
+	}
+	if left != "" && table.TargetOnly {
+		body.WriteString("if " + left + " then\n")
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "  new.%[1]s := old.%[1]s;\n", column)
+		}
+		body.WriteString("  return new;\nend if;\n")
+	}
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
 	}
@@ -51,8 +69,12 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sessions != "" {
-		body.WriteString("t := new;\n" + sessions)
+	values, err := l.stampValueSteps(name)
+	if err != nil {
+		return "", err
+	}
+	if locks := sessions + values; locks != "" {
+		body.WriteString("t := new;\n" + locks)
 	}
 	body.WriteString(l.markerSteps(name))
 	owner := ""
@@ -81,6 +103,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	body.WriteString("t := new;\n")
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
+	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	capture := ""
 	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
@@ -121,6 +144,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
+	if table.SourceRuleFor != "" {
+		for _, field := range []string{table.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"} {
+			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
+		}
+	}
 	if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
 		body.WriteString(fresh)
 	} else {
@@ -132,15 +160,29 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.Writer && !table.TargetOnly {
 		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n")
 	}
+	if left != "" && !table.TargetOnly {
+		// A row with a home of its own still follows what moves that home.
+		body.WriteString("if " + left + " then\n  new.source_rule_required := null;\n  new.words_unread := null;\nend if;\n")
+	}
 	body.WriteString("return new;\n")
 	reads, err := cache.readSQL(guardParent)
 	if err != nil {
 		return "", err
 	}
+	plain, err := cache.plainStampSQL()
+	if err != nil {
+		return "", err
+	}
+	// The full way sets up some hundred variables, so it is a block of its own, which a row of the short way never enters.
+	opened, closed := "", ""
+	if plain != "" {
+		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
+	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
+	fullWay := renderedBody.Len()
 	written := body.String()
 	renderedBody.WriteString(written[:scalarAt])
 	renderedBody.WriteString("t := new;\n")
@@ -151,11 +193,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	rendered := renderedBody.String()
 	body.Reset()
 	body.WriteString(rendered)
-	columns, err := columnsRead(rendered[strings.Index(rendered, "\nbegin\n"):], "t", "new", "old")
+	columns, err := columnsRead(plain+rendered[fullWay:], "t", "new", "old")
 	if err != nil {
 		return "", fmt.Errorf("stamp %s: %w", name, err)
 	}
-	body.WriteString("end\n$$;\n")
+	body.WriteString("end" + closed + "\n$$;\n")
 	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name)
 	if table.TargetOnly {
 		for _, source := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
@@ -184,6 +226,46 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 }
 
 func (l RowSecurityList) unfilledRow(name, row string) string {
+	unfilled := l.unfilledKeys(name, row)
+	switch table := l[name]; {
+	case table.SourceRuleFor != "":
+		unfilled = "(" + unfilled + ") or " + l.lacksSourceRule(name, func(column string) string { return row + "." + column })
+	case table.SourceRule:
+		unfilled = "(" + unfilled + ") or " + row + ".source_rule_required is null or " + row + ".words_unread is null"
+	}
+	return unfilled
+}
+
+// storedKeysSQL gives a new row the complete keys of the row that is stored under its primary key. The insert then updates
+// that row, or leaves it, and the update stamps it where it changes what its keys come from. The lock is a statement of
+// its own, so that the read after it sees what a transaction that held the row left. Where that transaction deleted the
+// row, the new one is stored and needs keys of its own. Under repeatable read the lock could fail an insert that has
+// nothing to do, so there the stamp works the keys out.
+func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
+	table := l[name]
+	if len(table.Upserted) == 0 {
+		return "", nil
+	}
+	if !table.TargetOnly {
+		return "", fmt.Errorf("row security: %s is Upserted and keeps more than its targets, which the stored row alone does not decide", name)
+	}
+	same := make([]string, len(table.Upserted))
+	for index, column := range table.Upserted {
+		same[index] = "held." + column + " = new." + column
+	}
+	row := "public." + name + " held where " + strings.Join(same, " and ")
+	var from, into []string
+	for _, column := range rowSecurityStoredColumns(l, name) {
+		from, into = append(from, "held."+column.Name), append(into, "new."+column.Name)
+	}
+	return "if tg_op = 'INSERT' and current_setting('transaction_isolation') = 'read committed' then\n  perform 1 from " + row +
+		" for key share;\n  if found then\n    select " + strings.Join(from, ", ") + " into " + strings.Join(into, ", ") + " from " + row +
+		" and not (" + l.unfilledRow(name, "held") + ")\n      and array_position(held." + table.TargetColumn() +
+		", null) is null and array_position(held.copied_project_keys, null) is null;\n    if found then return new; end if;\n  end if;\nend if;\n", nil
+}
+
+// unfilledKeys is whether a row lacks what the rows that name it take their own targets from.
+func (l RowSecurityList) unfilledKeys(name, row string) string {
 	table := l[name]
 	if table.TargetOnly {
 		return row + "." + table.TargetColumn() + " is null"

@@ -362,7 +362,7 @@ func (s *server) openAsk(
 	var followed graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
+		followed, err = follow.Queue(r.Context(), b, graphstore.NoEvent)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -862,9 +862,6 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				and (($1 <> '' and a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found)))
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
-			-- The issues of the scope's asks that are open as the listing below tests it, by their
-			-- row and their node (askOpenOf), which the priority walk climbs from once for the
-			-- whole answer.
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
 		), `+refs.IssuePriorityTerms+`, active as (
@@ -1207,8 +1204,7 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		with answer_events as materialized (
 			select e.id, e.payload, e.actor
 			from events e
-			where e.type = 'ask.answered'
-			  and e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
+			where e.type = 'ask.answered' and ` + inboxsql.EventsOfAsks(`$1::text[]`) + `
 		)
 		select distinct on (` + answerEventKey + `) ` + columns + `
 		from answer_events e

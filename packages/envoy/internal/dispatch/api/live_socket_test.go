@@ -21,8 +21,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -309,7 +311,12 @@ func (c *socketClient) arrivalOf(heartbeats bool) <-chan socketArrival {
 
 func (c *socketClient) snapshot(t *testing.T, sub string) DeliveryLiveSnapshot {
 	t.Helper()
-	frame := c.next(t, "the snapshot of "+sub)
+	what := "the snapshot of " + sub
+	arrived := firstAnswer(t, what, c.arrival())
+	if arrived.ended {
+		t.Fatalf("the socket ended (%v) waiting for %s", arrived.err, what)
+	}
+	frame := decodeSocketFrame(t, arrived.data)
 	snapshot, ok := frame.(DeliveryLiveSnapshot)
 	if !ok || snapshot.Sub != sub {
 		t.Fatalf("frame = %+v, want the snapshot of %s", frame, sub)
@@ -703,6 +710,29 @@ func TestAnUnauthenticatedUpgradeIsRefused(t *testing.T) {
 	}
 	if open := rig.served.liveSockets.all(); len(open) != 0 {
 		t.Fatalf("%d sockets open after refused upgrades", len(open))
+	}
+}
+
+// The delivery hub reads each view as its subscriber, and it never answers a subscriber that carries no credential, so
+// no such caller may hold a socket. GET /ws/live is no row of the table that
+// TestTheGateRefusesACallerThatCarriesNoCredential walks.
+func TestAnUpgradeWhoseCallerCarriesNoCredentialIsRefused(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	upgrade := func(caller model.Actor) (bool, *httptest.ResponseRecorder) {
+		admitted := false
+		handler := served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { admitted = true })
+		decided := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{actor: caller})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequestWithContext(decided, http.MethodGet, "/ws/live?web_build=dev", nil))
+		return admitted, response
+	}
+	if admitted, response := upgrade(model.BrowserActor("alice")); !admitted {
+		t.Fatalf("alice's own upgrade was answered %d %s, want it admitted", response.Code, response.Body.String())
+	}
+	admitted, response := upgrade(model.Actor{Kind: "user", ID: "alice"})
+	if admitted || response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), apicode.NoIdentity.Name()) {
+		t.Fatalf("the upgrade of a caller with no credential: admitted=%t, status=%d body=%s, want 401 %s", admitted, response.Code, response.Body.String(), apicode.NoIdentity.Name())
 	}
 }
 

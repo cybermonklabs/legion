@@ -480,6 +480,7 @@ func TestTheKeyFillMarksTheRowItMakes(t *testing.T) {
 	database := openBeforeHistoricalSessions(t)
 	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "wrote", "project": "HISTP"})
 	applyHistoricalSessions(t, database)
+	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	wantHistoricalSession(t, database, "wrote", "no row")
 	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()[:1]); err != nil {
 		t.Fatalf("fill the sessions of the stored events: %v", err)

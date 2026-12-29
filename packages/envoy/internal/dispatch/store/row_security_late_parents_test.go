@@ -97,6 +97,12 @@ var judgedEdges = []judgedEdge{
 		why:      "the server writes a document's node from the stored document, and a foreign key holds the project of a document",
 	},
 	{
+		children: []string{"graph_tuples"},
+		parents:  []string{"projects"},
+		on:       "t.who",
+		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
+	},
+	{
 		children: []string{"graph_tuples", "refs"},
 		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
 		on:       "t.from_id",
@@ -164,11 +170,12 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classes := graphPropagationClasses()
+	classes := cloneRowSecurityClasses(RowSecurityClasses)
 	for name, table := range classes {
 		table.FixedKeys = ""
 		classes[name] = table
 	}
+	judgedEdges := slices.Concat(judgedEdges, judgedRepositoryEdges)
 	needed := make([][]string, len(judgedEdges))
 	for _, child := range activePropagationTables(classes) {
 		for _, parent := range slices.Sorted(maps.Keys(classes)) {

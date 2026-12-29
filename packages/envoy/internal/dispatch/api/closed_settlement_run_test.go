@@ -197,7 +197,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 			t.Errorf("the node %s holds a changed_by_run tuple to run %s, want only %s's, the close's own write", node, run.ID, issueNode)
 		}
 	}
-	readers := runDocumentRig{handler: handler, database: database, issue: issue.Key, run: run.ID}
+	readers := runDocumentRig{handler: handler, database: database, issue: issue.Key, run: run.ID, author: runDocumentAuthor}
 	if read, want := readers.intoRun(t, "after the close"), []string{graphstore.TupleChangedByRun + " " + issueNode}; !slices.Equal(read, want) {
 		t.Errorf("alice's ?to= of run %s lists %v, want %v, the close's own write of the issue alone", run.ID, read, want)
 	}

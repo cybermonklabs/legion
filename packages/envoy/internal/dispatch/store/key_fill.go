@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,20 +25,38 @@ type keyFill struct {
 	over      string
 	statement string
 	progress  string
+	run       func(context.Context, pgx.Tx, string, string) (int64, error)
 	firstUses string
 	places    string
+	// unsourced is the condition over row t that its key_fills row counts in unsourced. Empty counts nothing.
+	unsourced string
 	around    aroundBatch
+	// last says that the fill waits while any table is left out. A stamp drops a restriction whose source is gone, so a
+	// source that is widened before every row that names it holds its copies loses that restriction for good.
+	last bool
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
 
-func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
+func rowSecurityKeyFills() []keyFill {
+	fills := RowSecurityClasses.keyFills()
+	retain, repair := joinedRowSecurityKeyFills(fills)
+	last := slices.Concat(retain, liveRowSecurityKeyFills(fills), repair)
+	for index := range last {
+		last[index].last = true
+	}
+	// The rows that wait for the walk of their source rule stay without it until then, and the graph's tuples take days.
+	tuples := len(fills) - 1
+	return slices.Concat(fills[:tuples], sourceRuleKeyFills(fills), fills[tuples:], last)
+}
 
 func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents})
+	// A new item stamps every event that names it, unless the fill of the events has not begun.
+	fills = append(fills, repositoryItemKeyFills()...)
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)
 	add = func(name string) {
@@ -50,12 +69,12 @@ func (l RowSecurityList) keyFills() []keyFill {
 			return l.changeStamps(source, name) && slices.Contains(l.takesKeysFrom(source), name)
 		}
 		for _, parent := range table.edges() {
-			if parent.Copy && !later(parent.Table) {
+			if parent.Copy && !later(parent.Table) && !undeliveredSource(name, parent) {
 				add(parent.Table)
 			}
 		}
 		for _, parent := range table.edges() {
-			if !later(parent.Table) {
+			if !later(parent.Table) && !undeliveredSource(name, parent) {
 				add(parent.Table)
 			}
 		}
@@ -68,6 +87,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 				update public.` + name + ` set maker_key = maker_key
 				where ctid >= $1::tid and ctid < $2::tid and (maker_key is null or filter_project_keys is null) returning 1
 			) select count(*) from changed`
+		}
+		if slices.Contains(sourcedLinks, name) {
+			fill.unsourced = table.keepsOwnMarker()
 		}
 		fills = append(fills, fill)
 	}
@@ -85,6 +107,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 
 const filledLast = "graph_tuples"
 
+// sourcedLinks are the links that hold a marker of their own while their source is not found.
+var sourcedLinks = []string{"graph_tuples", "priority_tuples", "refs"}
+
 const (
 	keyFillBlocks             = int64(64)
 	keyFillRows               = int64(64)
@@ -92,8 +117,14 @@ const (
 	keyFillProgressEvery      = time.Minute
 	keyFillSettings           = `set local lock_timeout = '500ms'; set local statement_timeout = '5s'; set local plan_cache_mode = force_custom_plan`
 	keyFillTransactionSetting = `select set_config('transaction_timeout',
-		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true)`
-	keyFillRoomToGrow  = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 2`
+		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true),
+		set_config('dispatch.key_fill_bounded', clock_timestamp()::text, true)`
+	// keyFillBounded is the time since transaction_timeout was set, which is when PostgreSQL starts to count it. The plan of
+	// a batch is made before that.
+	keyFillBounded = `(clock_timestamp() - coalesce(nullif(current_setting('dispatch.key_fill_bounded', true), '')::timestamptz,
+		transaction_timestamp()))`
+	keyFillStatement   = "dispatch_key_fill"
+	keyFillRoomToGrow  = `select ` + keyFillBounded + ` < current_setting('transaction_timeout')::interval / 2`
 	keyFillTable       = "dispatch.key_fill"
 	keyFillLockSetting = `select set_config('lock_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
@@ -104,8 +135,7 @@ const (
 	// nothing, so that the limit never rounds to 0, which is no limit.
 	keyFillStatementSetting = `select case when remaining >= 10
 		then set_config('statement_timeout', floor(remaining * 0.9)::bigint::text, true) is not null else false end
-		from (select 1000 * extract(epoch from current_setting('transaction_timeout')::interval
-			- (clock_timestamp() - transaction_timestamp())) as remaining) held`
+		from (select 1000 * extract(epoch from current_setting('transaction_timeout')::interval - ` + keyFillBounded + `) as remaining) held`
 )
 
 var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
@@ -200,7 +230,13 @@ const keyFillMarkSeen = `select not exists (
 // counts and completed blocks in key_fills. A later call repeats any partly filled block.
 // A table is done after a walk over all its blocks finds no row left to fill.
 func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
-	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
+	if err := s.SettleItemClaimMarks(ctx, ""); err != nil {
+		return err
+	}
+	if err := s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		return err
+	}
+	return s.SettleItemClaimMarks(ctx, "")
 }
 
 // RowSecurityOwedTables returns the sorted canonical table names whose rows are unfinished repairs of stored keys.
@@ -250,7 +286,7 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 	var failed []error
 	held := map[string]bool{}
 	for _, fill := range fills {
-		if held[fill.table] {
+		if held[fill.table] || fill.last && len(held) != 0 {
 			continue
 		}
 		err := s.fillTable(ctx, log, classes, fill)
@@ -308,7 +344,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var follow followerStatements
 	var followed bool
-	if fill.statement == "" && fill.places == "" {
+	if fill.statement == "" && fill.run == nil && fill.places == "" {
 		var err error
 		if follow, followed, err = classes.followers(fill.table); err != nil {
 			return err
@@ -324,6 +360,15 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		return err
 	}
 	said := s.clk().Now()
+	var unsourced func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
+	if fill.unsourced != "" {
+		count := `select count(*) from ` + pgx.Identifier{"public", fill.over}.Sanitize() + ` t
+			where t.ctid >= $1::tid and t.ctid < $2::tid and (` + fill.unsourced + `)`
+		unsourced = func(ctx context.Context, tx pgx.Tx, first, past string) (found int64, err error) {
+			err = tx.QueryRow(ctx, count, first, past).Scan(&found)
+			return found, err
+		}
+	}
 	var peek func(context.Context, pgx.Tx) (blockPlace, error)
 	var prepare func(context.Context, pgx.Tx, string, string) error
 	if fill.firstUses != "" {
@@ -347,44 +392,47 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		}
 	}
+	statement := cmp.Or(fill.statement, fill.places)
+	if followed {
+		statement = follow.walk
+	}
 	if err := s.walkBlocks(ctx, blockWalk{
-		over:    fill.over,
-		peek:    peek,
-		prepare: prepare,
-		around:  fill.around,
+		over:      fill.over,
+		peek:      peek,
+		prepare:   prepare,
+		around:    fill.around,
+		statement: statement,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
-			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
-				Scan(&place.next, &place.stale, &place.done, &place.filled)
+			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled, coalesce(unsourced, 0) from key_fills where table_name = $1 for update`, progress).
+				Scan(&place.next, &place.stale, &place.done, &place.filled, &place.unsourced)
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
+			if fill.run != nil {
+				return fill.run(ctx, tx, first, past)
+			}
 			if fill.places != "" {
-				if err := prepareBounded(ctx, tx, fill.places); err != nil {
-					return 0, err
-				}
 				var candidates []string
-				err = tx.QueryRow(ctx, fill.places, first, past).Scan(&candidates)
+				err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&candidates)
 				return placing.take(candidates), err
 			}
-			statement := fill.statement
-			if followed {
-				statement = follow.walk
-			}
-			if err := prepareBounded(ctx, tx, statement); err != nil {
-				return 0, err
-			}
 			if !followed {
-				err = tx.QueryRow(ctx, statement, first, past).Scan(&stale)
+				err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&stale)
 				return stale, err
 			}
 			passed = past
-			err = tx.QueryRow(ctx, statement, first, past).Scan(&stale, &changed)
+			err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&stale, &changed)
 			return stale, err
 		},
+		unsourced: unsourced,
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
+			var counted *int64
+			if unsourced != nil {
+				counted = &reached.unsourced
+			}
 			if _, err := tx.Exec(ctx, `
-				update key_fills set next_block = $2, stale = $3, filled = $4, done_at = case when $5 then now() end where table_name = $1`,
-				progress, reached.next, reached.stale, reached.filled, reached.done); err != nil {
+				update key_fills set next_block = $2, stale = $3, filled = $4, done_at = case when $5 then now() end, unsourced = $6 where table_name = $1`,
+				progress, reached.next, reached.stale, reached.filled, reached.done, counted); err != nil {
 				return err
 			}
 			if now := s.clk().Now(); reached.done || now.Sub(said) >= keyFillProgressEvery {
@@ -402,6 +450,11 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
 		},
 		settings: "; " + keyFillTableSetting(fill.table),
+		committed: func(reached blockPlace) {
+			if reached.done && unsourced != nil {
+				log.Info("dispatch: the key fill leaves links without their source", "table", fill.table, "links", reached.unsourced)
+			}
+		},
 	}); err != nil {
 		return err
 	}
@@ -418,24 +471,17 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 	}
 	var own string
 	done, err := attempt(ctx, func() (bool, error) {
-		var marked, finished bool
-		if err := s.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = $1 and started_at is not null),
-			exists (select from key_fills where table_name = $2 and done_at is not null)`, fill.table, progress).Scan(&marked, &finished); err != nil {
+		var finished bool
+		if err := s.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = $1 and started_at is not null)
+			and exists (select from key_fills where table_name = $2 and done_at is not null)`, fill.table, progress).Scan(&finished); err != nil {
 			return false, progressRowGone(ErrKeyFillsGone, err)
 		}
-		if marked && finished {
+		if finished {
 			return true, nil
 		}
-		if !marked {
-			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) values ($1, now())
-				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, fill.table); err != nil {
-				return false, progressRowGone(ErrKeyFillsGone, err)
-			}
-		}
-		if progress != fill.table {
-			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name) values ($1) on conflict (table_name) do nothing`, progress); err != nil {
-				return false, progressRowGone(ErrKeyFillsGone, err)
-			}
+		if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select distinct name, now() from unnest(array[$1, $2]::text[]) name
+			on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, fill.table, progress); err != nil {
+			return false, progressRowGone(ErrKeyFillsGone, err)
 		}
 		return false, s.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&own)
 	})
@@ -457,8 +503,8 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 }
 
 type blockPlace struct {
-	next, stale, filled int64
-	done                bool
+	next, stale, filled, unsourced int64
+	done                           bool
 }
 
 type blockStep struct {
@@ -529,19 +575,66 @@ func (step *blockStep) grow() {
 }
 
 type blockWalk struct {
-	over      string
-	peek      func(context.Context, pgx.Tx) (blockPlace, error)
-	prepare   func(ctx context.Context, tx pgx.Tx, first, past string) error
-	around    aroundBatch
-	load      func(context.Context, pgx.Tx) (blockPlace, error)
+	over    string
+	peek    func(context.Context, pgx.Tx) (blockPlace, error)
+	prepare func(ctx context.Context, tx pgx.Tx, first, past string) error
+	around  aroundBatch
+	load    func(context.Context, pgx.Tx) (blockPlace, error)
+	// statement is what run runs under the name keyFillStatement. A run without one sends its own statements, and they are
+	// planned inside the bound.
+	statement string
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
+	unsourced func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
 	committed func(blockPlace)
 	after     func(context.Context) error
 	settings  string
 }
 
+// plan makes the plan that each run on the connection uses, by a run over no row. PostgreSQL drops a kept plan where
+// ANALYZE or a change of the schema has made it old, and this run then makes the new one. A source that grows without an
+// ANALYZE leaves the old one, so a batch that runs out of time drops the statement.
+func (walk blockWalk) plan(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
+		return err
+	}
+	kept := tx.Conn().PgConn().CustomData()
+	if kept[keyFillStatement] != walk.statement {
+		if err := dropFillStatement(ctx, tx.Conn()); err != nil {
+			return err
+		}
+	}
+	// The connection answers for a statement that it holds already without asking the server.
+	if _, err := tx.Prepare(ctx, keyFillStatement, walk.statement); err != nil {
+		return err
+	}
+	kept[keyFillStatement] = walk.statement
+	_, err := walk.run(ctx, tx, "(0,0)", "(0,0)")
+	return err
+}
+
+func dropFillStatement(ctx context.Context, conn *pgx.Conn) error {
+	kept := conn.PgConn().CustomData()
+	if kept[keyFillStatement] == nil {
+		return nil
+	}
+	delete(kept, keyFillStatement)
+	return conn.Deallocate(ctx, keyFillStatement)
+}
+
+// dropFillStatements drops what a walk leaves on the connections of the pool. The batches of one walk can run on several.
+func (s *Store) dropFillStatements(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	for _, conn := range s.Pool.AcquireAllIdle(ctx) {
+		_ = dropFillStatement(ctx, conn.Conn())
+		conn.Release()
+	}
+}
+
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
+	defer s.dropFillStatements(ctx)
 	step, tries := blockStep{blocks: keyFillBlocks}, rowTries{}
 	for {
 		done, err := s.walkAttempt(ctx, walk, &step)
@@ -574,7 +667,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	}
 }
 
-func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {
+func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) (_ bool, err error) {
 	began := time.Now()
 	defer func() { step.ran = time.Since(began) }()
 	ctx = poolguard.WithTransactionTracking(ctx)
@@ -583,6 +676,11 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	defer func() {
+		if ranOutOfTime(ctx, err) {
+			_ = dropFillStatement(ctx, tx.Conn())
+		}
+	}()
 	if _, err := tx.Exec(ctx, keyFillSettings+walk.settings); err != nil {
 		return false, err
 	}
@@ -591,6 +689,20 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	}
 	if _, err := tx.Exec(ctx, keyFillLockSetting); err != nil {
 		return false, err
+	}
+	var blocks int64
+	var leaf bool
+	if err := tx.QueryRow(ctx, `select pg_relation_size(c.oid) / current_setting('block_size')::bigint,
+		c.relkind = 'r' and not exists (select from pg_inherits i where i.inhparent = c.oid)
+		from pg_class c where c.oid = ('public.' || $1)::regclass`, walk.over).Scan(&blocks, &leaf); err != nil {
+		return false, err
+	}
+	if walk.statement != "" && (blocks > 0 || !leaf) {
+		// To plan the statement of a table with many sources can take longer than the bound allows for a batch of any
+		// size. It locks no row, and the bound is there for the locks.
+		if err := walk.plan(ctx, tx); err != nil {
+			return false, err
+		}
 	}
 	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
 		return false, err
@@ -620,13 +732,6 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	if walk.prepare != nil && place != prepared {
 		return false, errKeyFillFirstUseHeld
 	}
-	var blocks int64
-	var leaf bool
-	if err := tx.QueryRow(ctx, `select pg_relation_size(c.oid) / current_setting('block_size')::bigint,
-		c.relkind = 'r' and not exists (select from pg_inherits i where i.inhparent = c.oid)
-		from pg_class c where c.oid = ('public.' || $1)::regclass`, walk.over).Scan(&blocks, &leaf); err != nil {
-		return false, err
-	}
 	if walk.prepare == nil {
 		span, err = step.span(ctx, tx, walk.over, place)
 		if err != nil {
@@ -644,10 +749,25 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		}
 		place.stale += stale
 		place.filled += stale
+		// A process that stops inside a block takes that block again, so a block is counted once it is whole.
+		if walk.unsourced != nil && span.row == 0 {
+			if err := boundStatement(ctx, tx); err != nil {
+				return false, err
+			}
+			found, err := walk.unsourced(ctx, tx, fmt.Sprintf("(%d,0)", place.next), span.past)
+			if err != nil {
+				return false, err
+			}
+			place.unsourced += found
+		}
 	}
 	place.next = span.next
 	if span.row == 0 && place.next >= blocks {
-		place = blockPlace{filled: place.filled, done: place.stale == 0}
+		done := place.stale == 0
+		if !done {
+			place.unsourced = 0
+		}
+		place = blockPlace{filled: place.filled, unsourced: place.unsourced, done: done}
 	}
 	if walk.save != nil {
 		if err := walk.save(ctx, tx, place); err != nil {

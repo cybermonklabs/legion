@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -167,6 +168,12 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockDecisionHeads(ctx, tx, repo, numbers, ids); err != nil {
+		return err
+	}
+	if err := lockDecisionEvents(ctx, tx, repo, ids); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `with next_decision as (
 			select n.*, n.verdict <> coalesce(p.verdict, 'free') as verdict_changed,
 				(p.peer_read_until is not null or n.peer_read_until is not null) and
@@ -193,7 +200,11 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 			d.verdict,true,d.holders::jsonb,d.mergeable,d.peer_read_until
 		from next_decision d where d.peer_changed and not exists (
 			select 1 from filled f where f.number=d.number and f.head=d.head and f.changed)
+		order by d.number
 		on conflict do nothing`, repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil, now, input, ids); err != nil {
+		return err
+	}
+	if err := lockDecisionRows(ctx, tx, repo); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
@@ -202,6 +213,7 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable, peer_read_until)
 		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable, d.peer_read_until
 		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[]) as d (number, head, verdict, holders, mergeable, peer_read_until)
+		order by d.number
 		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders,
 			mergeable = excluded.mergeable, peer_read_until = excluded.peer_read_until
 		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable, merge_window_decisions.peer_read_until)
@@ -218,12 +230,53 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 }
 
 func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo string, ids []int64, now time.Time) error {
-	_, err := lease.Exec(ctx, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
+	tx, err := lease.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockFillDecisionHeads(ctx, tx, repo, ids); err != nil {
+		return err
+	}
+	if err := lockDecisionEvents(ctx, tx, repo, ids); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
 			holders = coalesce(d.holders, '[]'::jsonb), mergeable = coalesce(d.mergeable, ''), peer_read_until = d.peer_read_until
 		from merge_window_events x
 		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number and d.head = x.head
-		where e.id = x.id and x.repo = $1 and x.id = any($2::bigint[]) and x.decided_at is null`, repo, ids, now)
-	return err
+		where e.id = x.id and x.repo = $1 and x.id = any($2::bigint[]) and x.decided_at is null`, repo, ids, now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func lockDecisionHeads(ctx context.Context, tx pgx.Tx, repo string, numbers []int32, ids []int64) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from pull_request_heads p
+		where lower(p.repo) = lower($1) and p.number in (
+			select unnest($2::int[])
+			union select number from merge_window_decisions where repo = $1
+			union select number from merge_window_events where repo = $1 and id = any($3::bigint[]))
+		order by p.repo, p.number for key share of p`, repo, numbers, ids)
+}
+
+func lockFillDecisionHeads(ctx context.Context, tx pgx.Tx, repo string, ids []int64) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from pull_request_heads p
+		where lower(p.repo) = lower($1) and exists (
+			select 1 from merge_window_events e
+			where e.repo = $1 and e.id = any($2::bigint[]) and e.number = p.number)
+		order by p.repo, p.number for key share of p`, repo, ids)
+}
+
+func lockDecisionEvents(ctx context.Context, tx pgx.Tx, repo string, ids []int64) error {
+	return store.ExecLockWait(ctx, tx, `select id from merge_window_events
+		where repo = $1 and id = any($2::bigint[]) and decided_at is null
+		order by id for update`, repo, ids)
+}
+
+func lockDecisionRows(ctx context.Context, tx pgx.Tx, repo string) error {
+	return store.ExecLockWait(ctx, tx, `select number from merge_window_decisions
+		where repo = $1 order by number for update`, repo)
 }
 
 func RunJournalPrune(ctx context.Context, pool *store.Pool, log *slog.Logger) {
@@ -242,14 +295,22 @@ func RunJournalPrune(ctx context.Context, pool *store.Pool, log *slog.Logger) {
 }
 
 func PruneJournal(ctx context.Context, pool *store.Pool, now time.Time) error {
-	if _, err := pool.Exec(ctx, `delete from merge_window_events where event_at < $1`, now.Add(-journalLife)); err != nil {
+	if _, err := pool.Exec(ctx, `delete from merge_window_events
+		where id in (select id from merge_window_events where event_at < $1 order by id for update skip locked)`,
+		now.Add(-journalLife)); err != nil {
 		return err
 	}
-	if _, err := pool.Exec(ctx, `delete from merge_window_dispatch_changes where changed_at < $1`, now.Add(-dispatchChangeLife)); err != nil {
+	if _, err := pool.Exec(ctx, `delete from merge_window_dispatch_changes
+		where id in (select id from merge_window_dispatch_changes where changed_at < $1 order by id for update skip locked)`,
+		now.Add(-dispatchChangeLife)); err != nil {
 		return err
 	}
-	_, err := pool.Exec(ctx, `delete from merge_window_label_writes w where w.written_at < $1 and (not `+countedLabelWrite("w")+`
-		or exists (select from merge_window_label_writes l where l.repo = w.repo and l.number = w.number and l.id > w.id and `+countedLabelWrite("l")+`))`,
+	_, err := pool.Exec(ctx, `delete from merge_window_label_writes
+		where id in (select w.id from merge_window_label_writes w
+			where w.written_at < $1 and (not `+countedLabelWrite("w")+`
+				or exists (select from merge_window_label_writes l
+					where l.repo = w.repo and l.number = w.number and l.id > w.id and `+countedLabelWrite("l")+`))
+			order by w.id for update of w skip locked)`,
 		now.Add(-labelWriteLife))
 	return err
 }

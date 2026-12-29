@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -125,14 +126,14 @@ func TestMain(m *testing.M) {
 			strings.Join(refused, "\n\t"))
 		code = max(code, 1)
 	}
-	if late := snapshotsOnceBegan(); len(late) > 0 {
-		fmt.Fprintf(os.Stderr, "FAIL: reads of this run opened a snapshot after they had begun to answer, where a change of their caller's grants can no longer start them again:\n\t%s\n",
-			strings.Join(late, "\n\t"))
-		code = max(code, 1)
-	}
 	if lost := askedWithNoReader(); len(lost) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: this run built answers with no reader (viewerFrom), so a lost reader would read as one who sees nothing:\n\t%s\n",
 			strings.Join(lost, "\n\t"))
+		code = max(code, 1)
+	}
+	if late := snapshotsOnceBegan(); len(late) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: reads of this run opened a snapshot after they had begun to answer, where a change of their caller's grants can no longer start them again:\n\t%s\n",
+			strings.Join(late, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -274,6 +275,7 @@ type testServerOptions struct {
 	liveSocketAge                func() time.Duration
 	liveSocketClock              clock.Clock
 	liveSocketPingClock          clock.Clock
+	socketAccessClock            clock.Clock
 	goingStreamPollClock         clock.Clock
 	bodyDrainClock               clock.Clock
 	liveKinds                    map[string]liveKind
@@ -308,6 +310,7 @@ type testServerOptions struct {
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
 	notices                      *pglisten.Hub
+	privacyAnswer                *privacyanswer.Guard
 	outboxPublisher              outbox.Publisher
 	ciRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
@@ -316,7 +319,7 @@ type testServerOptions struct {
 	questionMapHooks             *questionMapReadHooks
 	graphExcerptLogs             *slog.Logger
 	ciRecord                     *ciRecordRig
-	ciEvidence                   cievents.Reader
+	ciEvidence                   cievents.HeadsReader
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
@@ -606,6 +609,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
+	deps.SocketAccessClock = options.socketAccessClock
+	if _, moved := options.clock.(interface{ Set(time.Time) }); moved && deps.SocketAccessClock == nil {
+		deps.SocketAccessClock = clocktest.Held()
+	}
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
 	test, isTest := t.(*testing.T)
@@ -615,6 +622,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
+	deps.PrivacyAnswer = options.privacyAnswer
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}

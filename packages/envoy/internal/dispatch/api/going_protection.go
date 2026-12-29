@@ -138,6 +138,10 @@ func (p *goingCopyProtection) existingProjects(ctx context.Context, q store.Quer
 	}); err != nil {
 		return nil, fmt.Errorf("find the projects of a run's copy: %w", err)
 	}
+	// No project has the reserved key of what only a reader of every project may read.
+	if slices.Contains(p.projects, store.EveryProjectTarget) {
+		projects = append(projects, store.EveryProjectTarget)
+	}
 	return projects, nil
 }
 

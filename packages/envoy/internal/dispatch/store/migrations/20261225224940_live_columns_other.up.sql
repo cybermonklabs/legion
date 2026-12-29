@@ -1,0 +1,3 @@
+-- The notes of undelivered notices store what they took from their sources.
+set local lock_timeout = '3s';
+alter table "public"."outbox_role_undelivered_notes" add column if not exists "project_key" text, add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
