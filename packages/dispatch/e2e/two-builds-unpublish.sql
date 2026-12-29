@@ -3,6 +3,7 @@ begin;
 delete from public.dashboard_build_assets;
 delete from public.dashboard_assets;
 delete from public.dashboard_builds;
+delete from public.schema_migrations where version = (select max(version) from public.schema_migrations);
 commit;
 do $$
 declare
