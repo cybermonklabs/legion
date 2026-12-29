@@ -84,8 +84,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The execution image supplies the dynamic loader and shared libraries.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
-  It includes `go mod download all` at the root, in the worker image's workspace, in each module and in each module of `TIDY_MODULES_OUTSIDE_WORK` (`bazel/go/tidy_modules.bzl`: `packages/envoy/alerts/check`), modules outside `go.work`, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
-  The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
+  It includes `go mod download all` at the root, in the worker image's workspace, in each workspace module and in each module of `TIDY_MODULES_OUTSIDE_WORK` (`bazel/go/tidy_modules.bzl`), plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
+  The skeleton takes `.go` files, including tests, and `go.mod` files, including nested module boundaries, from the workspace sources and every module in `TIDY_MODULES_OUTSIDE_WORK`.
   The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum` or a module of `TIDY_MODULES_OUTSIDE_WORK`.
   Pull-request CI runs this medium test separately when the affected-target selection includes it.
@@ -93,9 +93,13 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A target names one source for Go modules.
   `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the checksum test's and the proxy's input files before any action runs, so the contents of a `go.mod` cannot choose them.
   `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.
-  It reads each `go.mod` of `//:tree` outside `go.work` and outside a `testdata` directory with `go mod edit -json`, and prints it with the class it derives and the `replace` lines it derives that class from.
+  The workspace packages repository rule records the Git index's `go.mod` paths before analysis, and the test fails if Bazel omits a tracked manifest outside `testdata`.
+  The test normalizes repository-relative paths and checks that every `go.work` member has a supplied manifest, including members under `testdata`.
+  It reads each supplied `go.mod` outside `go.work` and outside `testdata` with `go mod edit -json`, and prints its class and the `replace` lines that determine it.
   A module that replaces a module with a local directory must be in the list, because a change to that directory can change what `go mod tidy` writes for it; a module in the list must have such a `replace`.
   It also fails on a listed module with no `go.mod`, a module listed twice, a module of `go.work` in the list, and when it finds no `go.mod`.
+  `//bazel/go:check_go_modules_listed_test` exercises an excluded tracked manifest and alternate workspace path spellings.
+  `//bazel/go:check_go_work_sum_held_module_test` runs the checksum check offline on a held module outside the three workspace source trees and verifies that tidy keeps the requirement used by its source.
 
 - `go_legion_release` gives listings a kept module cache through `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`).
   The wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the declared cache, so a listing fails without a fetch if a module is absent.

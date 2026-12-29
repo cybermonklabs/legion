@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+all_files()
+
+filegroup(
+    name = "module_files",
+    srcs = [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["//bazel/go:__pkg__"],
+)
