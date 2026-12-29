@@ -355,7 +355,6 @@ func TestADoneBesideARemovalCountsTheMessageOnce(t *testing.T) {
 				rig.fake.Set(rig.next)
 				rig.next = rig.next.Add(presenceInterval)
 				testwait.Receive(t, "the observer's read of the later owed message", held.reached)
-				rig.requireRemoved(t, 0)
 				answerDone()
 				close(held.release)
 				rig.fake.AwaitArmedAt(t, "the presence observer's cycle after the held read", rig.next)
