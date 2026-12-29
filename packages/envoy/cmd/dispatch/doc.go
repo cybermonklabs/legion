@@ -408,6 +408,8 @@
 // reply or an existing hold is not a refusal.
 // Each refusal also writes a github_quota_refusal record, and a 401 or a non-rate 403 a
 // github_quota_non_rate_refusal record of its kind, without contents, when its headers arrived.
+// Both name status, the HTTP status GitHub answered with (a GraphQL refusal's is 200), as an
+// integer, so a 429 and a 403 of the one class unclassified stay apart.
 // github_quota_inspection_gap records response identity and time when the body the rule needed is
 // not GitHub's envelope decoded whole: cut off, past the inspection limit, in an encoding the
 // reader does not read, empty, or not a JSON object with a message or named errors (403, 429) or
