@@ -391,7 +391,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
   The durable need not be subscribed: a holder waiting out an old build must be ready so the roll can retire that build.
   An unanswered start read keeps the process live and unready.
   The answer carries any reported failure in `error`, `receive_failing_ms` and `missing_buckets`, without a `role`.
-  An unadmitted fresh selection answers `503 not_ready`, with `bucket`, `key`, `reason` and `cutover`.
+  An unadmitted fresh selection answers `503 not_ready`, with `bucket`, `key`, `reason` and `cutover`; one that the listener cannot read answers `503 starting`, with the error once `/v1` is open.
   An identity token issuer it has not read yet keeps it nowhere: the pod becomes ready, reads the issuer in the background, and answers that issuer's tokens `503` with `Retry-After: 1` and the code `identity_unchecked` until it has read it (`refuseIdentityToken`), a check made in `apiAuth` before any route runs.
   Every answer, `starting` included, carries `oidc` and `google`: `false` until the listener has read that issuer, `true` after, `null` for a pair not configured; they never decide the status (`issuer_health.go`).
   The start's cache warm-up waits are bounded at 30 s each and can open `/v1` with an incomplete interest or session copy.
@@ -584,7 +584,8 @@ After dropping its new subscription and reading again after 250 ms, the holder r
 If the move is still refused, it receives on the durable's existing subject and logs a WARN.
 
 After a replaced connection or reconnect in place, the holder checks the durable before correcting its policy.
-Another policy or another deliver subject ends its subscription, and it waits again under the same lease term.
+Another policy, or a push binding on another subject, ends its subscription, and it waits again under the same lease term.
+After a reconnect in place, another deliver subject does so too when nothing is bound to it; after a replaced connection, the pod binds that subject and its term goes on.
 A durable bound on this pod's subject under this build's policy can be its own dead connection, so the pod subscribes beside it at once.
 Without a reconnect, another policy is a failed bind attempt of an old build: the holder corrects it at its next self-health check, up to 30 s later, without ending its subscription.
 Until then the durable has the old build's 60 s ack wait.
