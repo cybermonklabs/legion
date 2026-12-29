@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -71,9 +73,24 @@ func TestPodLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
 	legion := filepath.Join(workerbin.LauncherDir(probe.Dir), "legion")
 	gh := testbin.GH(t)
 	spec := workerSpec(t)
+	mounted := filepath.Join(probe.Dir, "mounts")
+	scratch := filepath.Join(mounted, "scratch")
+	checkDir := filepath.Join(scratch, "leak-check")
+	if err := os.MkdirAll(checkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	leakguardtest.Write(t, checkDir, leakguardtest.Passes)
+	leakguardtest.Companions(t, checkDir, leakguardtest.Program)
+	digest, err := leakguard.Manifest("", func(name string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(checkDir, name))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Pod.ServiceAccount = "fixture-worker"
 		o.AgentSecrets = &AgentSecrets{URL: testbin.GitHubLaunchBroker, Audience: "agent-secrets", TokenExpiry: time.Hour, GitHubRoleSessions: true}
+		o.LeakCheckSetting.ManifestSHA256 = digest
 		o.Tools.Legion, o.Tools.GH, o.Tools.AgentSecrets = legion, gh, probe.AgentSecrets
 	}))
 	loc := g.spawn(spec)
@@ -81,7 +98,6 @@ func TestPodLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
 		t.Fatal("the launched role's locator does not record its configured Cipher route")
 	}
 	start := lastStart(t, g, spec.Claim)
-	mounted := filepath.Join(probe.Dir, "mounts")
 	keys, tokens, owners := filepath.Join(mounted, "keys"), filepath.Join(mounted, "tokens"), filepath.Join(mounted, "owners")
 	for _, dir := range []string{keys, tokens, owners} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -113,7 +129,7 @@ func TestPodLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
 	argv, env := replaySandboxRole(t, start, probe.Dir, start.Argv[0], probe.Addr, probe.Script,
 		AgentSecretsTokenDir, tokens, AgentSecretsKeyDir, keys, GHConfigDir, owners,
 		StateDir, filepath.Join(mounted, "state"),
-		scratchRoot, filepath.Join(mounted, "scratch"),
+		scratchRoot, scratch,
 		goBuildCache, filepath.Join(mounted, "go", "build"), goModCache, filepath.Join(mounted, "go", "mod"))
 	probe.Check(t, argv, env, spec.BootToken, "", shimwire.GitHubCipherEnabled)
 }

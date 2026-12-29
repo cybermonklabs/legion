@@ -329,6 +329,7 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
