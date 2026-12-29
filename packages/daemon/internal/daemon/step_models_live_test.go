@@ -1897,7 +1897,7 @@ func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
 	if ended == nil {
 		return time.Time{}, false
 	}
-	return stop.asked.Add(-time.Second), true
+	return *ended, true
 }
 
 func (r *stepModelsLive) awaitStopEnded() {
