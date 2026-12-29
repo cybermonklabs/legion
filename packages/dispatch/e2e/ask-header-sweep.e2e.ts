@@ -202,10 +202,24 @@ async function frameHead(card: Locator, issueKey: string, what: string): Promise
   return READING_VIEW_HEAD;
 }
 
-async function cardHoldsNarrow(card: Locator, issueKey: string, what: string): Promise<void> {
+async function cardHoldsNarrow(
+  card: Locator,
+  issueKey: string,
+  what: string,
+  state: "answered" | "open" = "open"
+): Promise<void> {
+  const head = card.locator("[data-ask-card-head]").first();
+  await expect(
+    head.locator("[data-ask-head-priority]"),
+    `${what}: the head's priority`
+  ).toBeVisible();
+  const drawn = await frameHead(card, issueKey, what);
+  const fields = Object.entries(drawn.fields).filter(
+    ([name]) => state === "open" || name !== "urgency"
+  );
   await holdsAt(
-    card.locator("[data-ask-card-head]").first(),
-    await frameHead(card, issueKey, what),
+    head,
+    { ...drawn, fields: Object.fromEntries(fields) },
     NARROW_WIDTHS,
     `${what}'s head`
   );
@@ -289,12 +303,13 @@ test("the Inbox card's narrow header holds its layout, whoever's turn it is and 
     await page.goto(DONE);
     const card = await pressChangeAnswer(page, answered.id);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
-    await holdsAt(
-      card.locator("[data-ask-header]").first(),
-      CARD_HEADER,
-      NARROW_WIDTHS,
-      "the Inbox card, answered, while the answer changes"
-    );
+    const what = "the Inbox card, answered, while the answer changes";
+    await cardHoldsNarrow(card, issue.key, what, "answered");
+    const live = card
+      .locator("[data-ask-byline] [data-byline-name]")
+      .getByRole("link", { exact: true, name: planner.title });
+    await expect(live, `${what}: the byline's live link`).toBeVisible();
+    await expect(live).toHaveAttribute("href", /^\/agents\/[^/]+\/live$/);
   } finally {
     await alice.close();
   }
