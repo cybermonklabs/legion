@@ -19,6 +19,9 @@ Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the depl
 A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
 A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
 `legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
+Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): cybermonklabs/legion#13801 (`993265ea`) makes a create take its project's rank lock before its project-owner locks.
+Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
+PostgreSQL then aborts one request with `40P01`, and that request answers 500.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
@@ -51,6 +54,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
+  A client also remembers the holds that it learns, to stop a call that waits for its turn, but a hold that the ledger took must end with its row: the call's own read of the ledger decides those.
   An installation's primary GraphQL points are separate from its REST budget and other installations' points; secondary limits can hold REST and GraphQL together.
   Keep installation tokens in process memory: a shared token would not increase GitHub's budget and would put live credentials in Postgres and its backups.
 
@@ -99,7 +103,7 @@ Room sync takes membership from the named listener connections, not `server_proc
 - **Edits.**
   Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
   A compaction or a snapshot, which moves neither, notifies nothing.
-  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
+  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch, or closes the room where the stored history was replaced.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
@@ -167,7 +171,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
-  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
+  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
@@ -295,10 +299,19 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
   From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`).
 
-- **Board moves between equal neighbours.**
+- **Board moves that give other issues new ranks** (between equal neighbours, or where too few ranks fit below the next rank).
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
+  Take the renumber key alone, without waiting, in a move that gives other issues new ranks, and take it shared in every other write of a board rank (an issue create, a move that renumbers nothing, a restored rank), so that no write of any project takes a rank inside the run such a move reads and rewrites.
+  When the try fails, the move rolls back, waits 20 to 40 milliseconds with no lock request, and tries again. A queued request for the key would stop every other write of a board rank until the key is free.
+  Such a move has 5 seconds from the time its first try reads that it must give other issues new ranks.
+  Until a try starts its commit, the end of the 5 seconds stops each wait and statement of the try (the waits for owner locks, rows and a project's rank key, and the pause between tries), and the try rolls back.
+  Just before the commit, the try sets `lock_timeout` to the time that is left, so each lock wait in the commit, such as the wait of a deferred trigger for the priority members' lock, stops after that time, and the commit fails and writes nothing.
+  In each case the move answers 409 `RANK_CONTENDED` with nothing changed.
+  Only an error that PostgreSQL itself answers to the commit is such a refusal: where the answer to the commit is lost, the commit may have written, and the move answers as any write whose commit has no known outcome.
+  A move that gives no other issue a new rank has no such limit.
+  A build that changes these keys registers a higher rank lock order (`processes.RankLockOrder`); its renumbering moves answer 409 `RANK_CONTENDED` while a process of a lower order serves.
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
@@ -332,6 +345,7 @@ A protection in the server's code, such as a generation, a hold or a lock, works
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
 
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts
