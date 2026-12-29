@@ -79,12 +79,12 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			}
 		}, "growth_bytes_per_hour"},
 		{"a hub growth beside -dry-run", func(c *testCampaign) { c.start = append(c.start, "-dry-run") }, "-hub-growth"},
-		{"no degraded causes", func(c *testCampaign) { c.start = dropFlags(c.start, "-degraded-causes") }, "-degraded-causes"},
-		{"degraded causes beside -dry-run", func(c *testCampaign) {
+		{"no alone dry-run half", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-alone") }, "-dry-run-alone"},
+		{"dry-run halves beside -dry-run", func(c *testCampaign) {
 			c.start = append(dropFlags(c.start, "-hub-growth", "-recall-dry-run"), "-dry-run")
-		}, "-degraded-causes"},
+		}, "-dry-run-alone"},
 		{"degraded causes of more answers than the route's", func(c *testCampaign) {
-			testDegradedCauses(t, filepath.Dir(c.start[slices.Index(c.start, "-degraded-causes")+1]), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
+			testDegradedCauses(t, filepath.Dir(argAfter(c.start, "-dry-run-alone")), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
 		}, testDegradedRoute},
 		{"a ruling on degraded causes at the start", func(c *testCampaign) {
 			c.start = append(c.start, "-degraded-ruling", "dispatch://example/comment/degraded")
@@ -140,7 +140,7 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		{"a head whose store writes no leg's drop", func(c *testCampaign) {
 			c.tools.migrations = map[string]string{campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer;\n"}
 		}, "cross_project_dropped, cross_project_drop_reason"},
-		{"a room too small for one least store", func(c *testCampaign) { c.cluster.storage = 400 << 30 }, "ep-32-cache's first run's least store takes"},
+		{"a room too small for one least store", func(c *testCampaign) { c.cluster.storage = 400 << 30 }, "prod-32's first run's least store takes"},
 		{"a quota of fewer claims than one hub beside the records claim", func(c *testCampaign) { c.cluster.claims = 3 }, "leaves the campaign 2 claims"},
 		{"a given time whose attempt and rerun do not fit an instance's life", func(c *testCampaign) {
 			c.start[slices.Index(c.start, "-recall-time")+1] = "16h"

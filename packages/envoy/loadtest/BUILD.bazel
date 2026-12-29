@@ -766,6 +766,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
 # gazelle:exclude roster_authors_test.go
 # gazelle:exclude session_traffic_test.go
 # gazelle:exclude listed_read_failures_test.go
@@ -2165,7 +2166,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
-    data = ["run.go"],  # keep
+    data = [
+        "run.go",
+        "testdata/run-minutes/warmup.json",
+    ],  # keep
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/metrics",
