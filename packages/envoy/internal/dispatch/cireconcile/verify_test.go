@@ -1764,42 +1764,109 @@ func TestAGivenUpReadRequestLeavesANewerRequestOfItsHeadToBeRead(t *testing.T) {
 // A read request whose token GitHub refuses before the head read starts, as when the App's
 // installation is gone from the repository (its lookup answers 404, githubapp.ErrNoInstallation), is
 // kept: no read served the due it stands for. Once the installation is back, with no new request and
-// no new event of the head, the next verify pass past the backoff reads the head and answers it.
+// no new event of the head, the next verify pass past the backoff reads the head and answers it. The
+// control row grants the token: its first pass reads the head and deletes the request, which the
+// checks of a kept request would fail on.
 func TestAReadRequestWhoseTokenGitHubRefusedIsReadOnceTheAppIsBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refused bool
+	}{
+		{name: "GitHub refuses the token, then the App is back", refused: true},
+		{name: "GitHub grants the token", refused: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			pull := head(79)
+			h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+			h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-30T05:33:00Z")))
+			installation := "/repos/" + gitHubRepository + "/installation"
+			if tc.refused {
+				h.github.answerStatus(installation, http.StatusNotFound)
+			}
+			h.writeReadRequest(pull)
+			from := len(h.github.received())
+
+			h.verifyPass()
+			if !tc.refused {
+				if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 1 {
+					t.Fatalf("the verify pass with a granted token read the head %d times, want once:\n%s", len(asked), h.logs.String())
+				}
+				if listed := h.readRequests(); len(listed) != 0 {
+					t.Fatalf("the read requests after the read with a granted token are %+v, want none", listed)
+				}
+				return
+			}
+			if asked := h.github.sincePath(from, installation); len(asked) == 0 {
+				t.Fatalf("the verify pass did not look up the repository's installation, so GitHub refused it no token:\n%s", h.logs.String())
+			}
+			if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 0 {
+				t.Fatalf("the verify pass read the head %d times with no token, want none", len(asked))
+			}
+			if h.logged("ci verify gave up a read request") {
+				t.Fatalf("the read request whose token GitHub refused was given up:\n%s", h.logs.String())
+			}
+			if listed := h.readRequests(); len(listed) != 1 {
+				t.Fatalf("the read requests after the refused token are %+v, want the one kept", listed)
+			}
+
+			h.github.answerStatus(installation, 0)
+			advance(verifyRetryMax)
+			h.verifyPass()
+			if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 1 {
+				t.Fatalf("the verify pass once the App was back read the head %d times, want once:\n%s", len(asked), h.logs.String())
+			}
+			if listed := h.readRequests(); len(listed) != 0 {
+				t.Fatalf("the read request is still in the bucket after the head was read: %+v", listed)
+			}
+		})
+	}
+}
+
+// A read request whose token GitHub keeps refusing has no cap of tries: the verify loop looks the
+// repository's installation up again on its backoff, 1, 3, 7 and 15 minutes after the first lookup
+// and every 8 minutes from then (verifyRetryAfter), one App-scope lookup each. It gives nothing up and
+// keeps the request; only the head closing or moving, or the request expiring with the bucket's
+// records after 7 days, ends the lookups, about 1,263 of them. A refused lookup is not cached
+// (githubapp's ttlCache keeps only an answer), so each held head of the repository pays its own.
+func TestARefusedTokenIsLookedUpAgainOnTheBackoffWithNoCap(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
-	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	pull := head(79)
-	h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
-	h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-30T05:33:00Z")))
 	installation := "/repos/" + gitHubRepository + "/installation"
 	h.github.answerStatus(installation, http.StatusNotFound)
-	h.writeReadRequest(pull)
-	from := len(h.github.received())
-
-	h.verifyPass()
-	if asked := h.github.sincePath(from, installation); len(asked) == 0 {
-		t.Fatalf("the verify pass did not look up the repository's installation, so GitHub refused it no token:\n%s", h.logs.String())
+	pulls := []fakePull{head(96), head(97)}
+	for _, pull := range pulls {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+		h.writeReadRequest(pull)
 	}
-	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 0 {
-		t.Fatalf("the verify pass read the head %d times with no token, want none", len(asked))
+	from := len(h.github.received())
+	var lookups []string
+	for minute := 0; minute <= 63; minute++ {
+		before := len(h.github.sincePath(from, installation))
+		h.verifyPass()
+		if sent := len(h.github.sincePath(from, installation)) - before; sent > 0 {
+			lookups = append(lookups, fmt.Sprintf("%d:%d", minute, sent))
+		}
+		advance(time.Minute)
+	}
+	if got, want := strings.Join(lookups, " "), "0:2 1:2 3:2 7:2 15:2 23:2 31:2 39:2 47:2 55:2 63:2"; got != want {
+		t.Fatalf("the installation lookups of two held heads by minute (minute:lookups) are %s, want %s:\n%s", got, want, h.logs.String())
+	}
+	for _, pull := range pulls {
+		if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 0 {
+			t.Fatalf("the verify loop read head %d %d times with no token, want none", pull.number, len(asked))
+		}
 	}
 	if h.logged("ci verify gave up a read request") {
-		t.Fatalf("the read request whose token GitHub refused was given up:\n%s", h.logs.String())
+		t.Fatalf("a read request whose token GitHub kept refusing was given up:\n%s", h.logs.String())
 	}
-	if listed := h.readRequests(); len(listed) != 1 {
-		t.Fatalf("the read requests after the refused token are %+v, want the one kept", listed)
-	}
-
-	h.github.answerStatus(installation, 0)
-	advance(verifyRetryMax)
-	h.verifyPass()
-	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 1 {
-		t.Fatalf("the verify pass once the App was back read the head %d times, want once:\n%s", len(asked), h.logs.String())
-	}
-	if listed := h.readRequests(); len(listed) != 0 {
-		t.Fatalf("the read request is still in the bucket after the head was read: %+v", listed)
+	if listed := h.readRequests(); len(listed) != len(pulls) {
+		t.Fatalf("the read requests after an hour of refused tokens are %+v, want both kept", listed)
 	}
 }
 
