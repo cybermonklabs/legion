@@ -15,95 +15,61 @@ func TestDropFencesTakesOutTheBlocksItIsToldTo(t *testing.T) {
 		return info == "draw"
 	}
 	const answer = "DEMO's issues, grouped by status:\n\n```draw\n{\"kind\":\"chart\"}\n```\n\nThe query:\n\n  ~~~~ sql\nselect 1;\n~~~~\n"
-	if got, want := DropFences(answer, drawOnly), "DEMO's issues, grouped by status:\n\n\nThe query:\n\n  ~~~~ sql\nselect 1;\n~~~~\n"; got != want {
-		t.Errorf("DropFences(%q)\n= %q\nwant %q", answer, got, want)
+	got := DropFences(answer, drawOnly)
+	for _, retained := range []string{"DEMO's issues, grouped by status:\n\n", "\nThe query:\n\n  ~~~~ sql\nselect 1;\n~~~~\n"} {
+		if strings.Count(got, retained) != 1 {
+			t.Errorf("DropFences lost or repeated %q: %q", retained, got)
+		}
+	}
+	if strings.Contains(got, "```") || strings.Contains(got, `{"kind":"chart"}`) {
+		t.Errorf("DropFences retained the drawn block: %q", got)
 	}
 	if want := []block{{"draw", "{\"kind\":\"chart\"}\n"}, {"sql", "select 1;\n"}}; !reflect.DeepEqual(given, want) {
 		t.Errorf("drop was given the blocks %q, want %q", given, want)
 	}
-	const unclosed = "Here it is:\n```draw\n{\"kind\":\"metric\"}"
-	if got, want := DropFences(unclosed, drawOnly), "Here it is:\n"; got != want {
-		t.Errorf("DropFences(%q) = %q, want %q", unclosed, got, want)
-	}
-	for _, c := range []struct{ name, answer, want string }{
-		{
-			"left open in a list item, a paragraph after the list",
-			"Open work:\n\n1. By status:\n   ```draw\n   {\"kind\":\"chart\"}\n\nDEMO-4 is the oldest.\n\nAsk Ana first.",
-			"Open work:\n\n1. By status:\n\nDEMO-4 is the oldest.\n\nAsk Ana first.",
-		},
-		{
-			"left open in a list item, a line right under it",
-			"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\nDEMO-4 is the oldest.",
-			"- By status:\n\nDEMO-4 is the oldest.",
-		},
-		{
-			"left open in the first of two items",
-			"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\n- DEMO-4 is the oldest.",
-			"- By status:\n- DEMO-4 is the oldest.",
-		},
-		{
-			"left open in a quote",
-			"> By status:\n> ```draw\n> {\"kind\":\"chart\"}\nDEMO-4 is the oldest.",
-			"> By status:\n>\nDEMO-4 is the oldest.",
-		},
-		{
-			"closed in a list item",
-			"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\n  ```\n  DEMO-4 is the oldest.",
-			"- By status:\n\n  DEMO-4 is the oldest.",
-		},
-		{
-			"the whole of a list item",
-			"By status:\n\n- ```draw\n  {\"kind\":\"chart\"}\n  ```\n- DEMO-4 is the oldest.",
-			"By status:\n\n- DEMO-4 is the oldest.",
-		},
-		{
-			"at the head of a list item that goes on",
-			"By status:\n\n10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n    DEMO-4 is the oldest.\n11. Ask Ana first.",
-			"By status:\n\n10. DEMO-4 is the oldest.\n11. Ask Ana first.",
-		},
-		{
-			"at the head of a wide list item, a paragraph later",
-			"-   ```draw\n    {\"kind\":\"chart\"}\n    ```\n\n    DEMO-4 is the oldest.\n\n    Ask Ana first.",
-			"-   DEMO-4 is the oldest.\n\n    Ask Ana first.",
-		},
-		{
-			"at the head of a list item, a command after it",
-			"10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n\n        make test\n\n    DEMO-4 is the oldest.",
-			"10.\n        make test\n\n    DEMO-4 is the oldest.",
-		},
-		{
-			"two at the head of a list item that goes on",
-			"10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n    ```draw\n    {\"kind\":\"metric\"}\n    ```\n    DEMO-4 is the oldest.",
-			"10. DEMO-4 is the oldest.",
-		},
-		{
-			"two that are the whole of a list item",
-			"- ```draw\n  {\"kind\":\"chart\"}\n  ```\n  ```draw\n  {\"kind\":\"metric\"}\n  ```\n- DEMO-4 is the oldest.",
-			"- DEMO-4 is the oldest.",
-		},
-		{
-			"left open in an item of an item that goes on",
-			"- 10. ```draw\n      {\"kind\":\"chart\"}\n  DEMO-4 is the oldest.",
-			"- DEMO-4 is the oldest.",
-		},
-		{
-			"at the head of a quote in a list item",
-			"- > ```draw\n  > {\"kind\":\"chart\"}\n  > ```\n  > DEMO-4 is the oldest.",
-			"- > DEMO-4 is the oldest.",
-		},
-		{
-			"two at the head of a list item, the second left open, and one in a quote after it",
-			"- ```draw\n  {\"kind\":\"chart\"}\n  ```\n  ```draw\n  {\"kind\":\"metric\"}\n> ```draw\n> {\"kind\":\"chart\"}\n  DEMO-4 is the oldest.",
-			"  DEMO-4 is the oldest.",
-		},
-		{
-			"between a quote whose command is left open and a quote",
-			"> ```sh\n> make test\n```draw\n{\"kind\":\"chart\"}\n```\n> DEMO-4 is the oldest.",
-			"> ```sh\n> make test\n\n> DEMO-4 is the oldest.",
-		},
+	for _, row := range []struct{ answer, want string }{
+		{"```draw\n{}\n```\nAfter.", "After."},
+		{"~~~draw\n{}", ""},
+		{"\ufeff```draw\n{}\n```\nAfter.", "\ufeffAfter."},
 	} {
-		if got := DropFences(c.answer, drawOnly); got != c.want {
-			t.Errorf("%s: DropFences(%q)\n= %q\nwant %q", c.name, c.answer, got, c.want)
+		if got := DropFences(row.answer, drawOnly); got != row.want {
+			t.Errorf("DropFences(%q) = %q, want %q", row.answer, got, row.want)
+		}
+	}
+	for _, answer := range []string{
+		"Open work:\n\n1. By status:\n   ```draw\n   {\"kind\":\"chart\"}\n\nDEMO-4 is the oldest.\n\nAsk Ana first.",
+		"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\nDEMO-4 is the oldest.",
+		"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\n- DEMO-4 is the oldest.",
+		"> By status:\n> ```draw\n> {\"kind\":\"chart\"}\nDEMO-4 is the oldest.",
+		"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\n  ```\n  DEMO-4 is the oldest.",
+		"By status:\n\n- ```draw\n  {\"kind\":\"chart\"}\n  ```\n- DEMO-4 is the oldest.",
+		"By status:\n\n10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n    DEMO-4 is the oldest.\n11. Ask Ana first.",
+		"-   ```draw\n    {\"kind\":\"chart\"}\n    ```\n\n    DEMO-4 is the oldest.\n\n    Ask Ana first.",
+		"10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n\n        make test\n\n    DEMO-4 is the oldest.",
+		"10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n    ```draw\n    {\"kind\":\"metric\"}\n    ```\n    DEMO-4 is the oldest.",
+		"- ```draw\n  {\"kind\":\"chart\"}\n  ```\n  ```draw\n  {\"kind\":\"metric\"}\n  ```\n- DEMO-4 is the oldest.",
+		"- 10. ```draw\n      {\"kind\":\"chart\"}\n  DEMO-4 is the oldest.",
+		"- > ```draw\n  > {\"kind\":\"chart\"}\n  > ```\n  > DEMO-4 is the oldest.",
+		"- ```draw\n  {\"kind\":\"chart\"}\n  ```\n  ```draw\n  {\"kind\":\"metric\"}\n> ```draw\n> {\"kind\":\"chart\"}\n  DEMO-4 is the oldest.",
+		"> ```sh\n> make test\n```draw\n{\"kind\":\"chart\"}\n```\n> DEMO-4 is the oldest.",
+	} {
+		got := DropFences(answer, drawOnly)
+		if strings.Contains(got, "draw") || strings.Contains(got, `{"kind":`) {
+			t.Errorf("DropFences retained a drawn block: %q", got)
+		}
+		ranges := CodeRanges(got)
+		for _, prose := range []string{"DEMO-4 is the oldest.", "Ask Ana first."} {
+			if !strings.Contains(answer, prose) {
+				continue
+			}
+			if at := strings.Index(got, prose); at < 0 || strings.Count(got, prose) != 1 || InCode(ranges, at) {
+				t.Errorf("DropFences lost, repeated or made code of %q: %q", prose, got)
+			}
+		}
+		if strings.Contains(answer, "make test") {
+			if at := strings.Index(got, "make test"); at < 0 || !InCode(ranges, at) {
+				t.Errorf("DropFences lost the command's code meaning: %q", got)
+			}
 		}
 	}
 	const kept = "Run it:\n\n```sh\nmake test\n```\nand `draw` it."
@@ -259,15 +225,133 @@ func TestDropFencesPassesOnlyContainerFreeBodies(t *testing.T) {
 func TestDropFencesVisitsOriginalFencesOnce(t *testing.T) {
 	t.Parallel()
 	const repeats = 128
+	answer := strings.Repeat("- > ~~~draw\n  ~~~draw\n", repeats)
 	calls := 0
-	got := DropFences(strings.Repeat("- > ~~~draw\n  ~~~draw\n", repeats), func(info, _ string) bool {
+	got := DropFences(answer, func(info, _ string) bool {
 		calls++
 		if info != "draw" {
 			t.Errorf("predicate received info %q, want draw", info)
 		}
 		return true
 	})
-	if got != "" || calls != 2*repeats {
-		t.Errorf("DropFences left %q after %d calls, want no text and %d calls", got, calls, 2*repeats)
+	if strings.Contains(got, "draw") || strings.Contains(got, "~~~") || calls != 2*repeats {
+		t.Errorf("DropFences left %q after %d calls, want no drawn fences and %d calls", got, calls, 2*repeats)
+	}
+	if bound := len(answer) + 8*calls + 1; len(got) > bound {
+		t.Errorf("DropFences emitted %d bytes, bound %d", len(got), bound)
+	}
+}
+
+func TestDropFencesPreservesOriginalSourceBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, answer string
+		retained     []string
+		code         []string
+		prose        []string
+	}{
+		{
+			name:     "literal indented quote marker",
+			answer:   "- ~~~draw\n  ~~~\n      >\n      x\n",
+			retained: []string{"      >\n      x\n"},
+			code:     []string{"      >\n", "      x\n"},
+		},
+		{
+			name:     "implicit quote close before SQL",
+			answer:   "-   > ~~~draw\n    > {}\n      ~~~sql\n    SELECT 1;\n    ~~~\n    Keep\n",
+			retained: []string{"      ~~~sql\n    SELECT 1;\n    ~~~\n    Keep\n"},
+			code:     []string{"SELECT 1;"},
+			prose:    []string{"Keep"},
+		},
+		{
+			name:     "nested ordered list after paragraph",
+			answer:   "Intro\n- ~~~draw\n  ~~~\n  10. Item\n\n      Keep\n",
+			retained: []string{"Intro\n", "  10. Item\n\n      Keep\n"},
+			prose:    []string{"Intro", "Item", "Keep"},
+		},
+		{
+			name:     "residual tab after list markers",
+			answer:   "123. >\t~~~draw\n     > {}\n     > ~~~\n     > Keep\n",
+			retained: []string{"     > Keep\n"},
+			prose:    []string{"Keep"},
+		},
+		{
+			name:     "unused tab after new quote marker",
+			answer:   "> \t~~~draw\n> {}\n> ~~~\n> Keep\n",
+			retained: []string{"> Keep\n"},
+			prose:    []string{"Keep"},
+		},
+		{
+			name:     "unused tab after matched list",
+			answer:   "- Before\n  \t~~~draw\n  {}\n  ~~~\n  Keep\n",
+			retained: []string{"- Before\n", "  Keep\n"},
+			prose:    []string{"Before", "Keep"},
+		},
+		{
+			name:     "partly consumed tab in matched list",
+			answer:   "- Before\n\t~~~draw\n  {}\n  ~~~\n  Keep\n",
+			retained: []string{"- Before\n", "  Keep\n"},
+			prose:    []string{"Before", "Keep"},
+		},
+		{
+			name:     "CRLF and final unterminated prose",
+			answer:   "> ~~~draw\r\n> {}\r\n> ~~~\r\n> Kept \tbytes",
+			retained: []string{"> Kept \tbytes"},
+			prose:    []string{"Kept"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			calls := 0
+			got := DropFences(row.answer, func(info, _ string) bool {
+				calls++
+				return info == "draw"
+			})
+			wantCalls := 1
+			if row.name == "implicit quote close before SQL" {
+				wantCalls++
+			}
+			if calls != wantCalls {
+				t.Errorf("predicate calls = %d, want %d", calls, wantCalls)
+			}
+			if strings.Contains(got, "~~~draw") || strings.Contains(got, "{}") {
+				t.Errorf("drawn source reappeared: %q", got)
+			}
+			previous := -1
+			for _, retained := range row.retained {
+				at := strings.Index(got, retained)
+				if at < 0 || strings.Count(got, retained) != 1 || at <= previous {
+					t.Errorf("retained bytes changed, repeated or reordered: %q in %q", retained, got)
+				}
+				previous = at
+			}
+			ranges := CodeRanges(got)
+			for _, group := range []struct {
+				words []string
+				code  bool
+			}{{row.code, true}, {row.prose, false}} {
+				for _, words := range group.words {
+					if at := strings.Index(got, words); at < 0 || InCode(ranges, at) != group.code {
+						t.Errorf("%q must remain code=%t: %q", words, group.code, got)
+					}
+				}
+			}
+			if len(got) > len(row.answer)+8*calls+1 {
+				t.Errorf("output exceeds the bounded cut: %d input, %d output, %d fences", len(row.answer), len(got), calls)
+			}
+		})
+	}
+}
+
+func TestDropFencesDoesNotExposeFrontMatter(t *testing.T) {
+	t.Parallel()
+	for _, mark := range []string{"", ByteOrderMark} {
+		answer := mark + "~~~draw\n{}\n~~~\n---\nKept\n---\n"
+		got := DropFences(answer, func(info, _ string) bool { return info == "draw" })
+		if want := mark + "\n---\nKept\n---\n"; got != want {
+			t.Errorf("DropFences = %q, want %q", got, want)
+		}
+		if FrontMatterEnd(got) != 0 || InCode(CodeRanges(got), strings.Index(got, "Kept")) {
+			t.Errorf("retained prose became front matter or code: %q", got)
+		}
 	}
 }

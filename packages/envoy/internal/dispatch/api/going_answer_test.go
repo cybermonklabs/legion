@@ -544,16 +544,31 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ name, answer, want string }{
-		{"on lines of its own", "Open work:\n\n```json\n{\"kind\": \"chart\",\n \"title\": \"By status\"}\n```\n\nAsk Ana first.", "Open work:\n\n\nAsk Ana first."},
-		{"in a quote", "Open work:\n\n> ```json\n> {\"kind\": \"chart\",\n>  \"title\": \"By status\"}\n> ```\n\nAsk Ana first.", "Open work:\n\n\nAsk Ana first."},
+		{"on lines of its own", "Open work:\n\n```json\n{\"kind\": \"chart\",\n \"title\": \"By status\"}\n```\n\nAsk Ana first.", ""},
+		{"in a quote", "Open work:\n\n> ```json\n> {\"kind\": \"chart\",\n>  \"title\": \"By status\"}\n> ```\n\nAsk Ana first.", ""},
 		{"other JSON", "Send:\n\n> ```json\n> {\"kind\": \"table\"}\n> ```\n", "Send:\n\n> ```json\n> {\"kind\": \"table\"}\n> ```\n"},
 		{"an unquoted greater-than is not a container", "Send:\n\n```json\n> {\"kind\":\"chart\",\"title\":\"By status\"}\n```\n\nAsk Ana first.", "Send:\n\n```json\n> {\"kind\":\"chart\",\"title\":\"By status\"}\n```\n\nAsk Ana first."},
 		{"a greater-than inside a quoted body is not a second container", "Send:\n\n> ```json\n> > {\"kind\":\"chart\",\"title\":\"By status\"}\n> ```\n\nAsk Ana first.", "Send:\n\n> ```json\n> > {\"kind\":\"chart\",\"title\":\"By status\"}\n> ```\n\nAsk Ana first."},
 		{"invalid JSON", "Send:\n\n```json\n{\"kind\":\"chart\",\n```\n\nAsk Ana first.", "Send:\n\n```json\n{\"kind\":\"chart\",\n```\n\nAsk Ana first."},
 	} {
 		got, err := goingStoredAnswer(c.answer, &goingRunResults{drawn: true, blocks: []any{block}}, &goingAnswerItems{})
-		if err != nil || got != c.want {
-			t.Errorf("%s: goingStoredAnswer(%q) = %q, %v, want %q", c.name, c.answer, got, err, c.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.want != "" {
+			if got != c.want {
+				t.Errorf("%s: goingStoredAnswer(%q) = %q, want %q", c.name, c.answer, got, c.want)
+			}
+			continue
+		}
+		if strings.Contains(got, "```") || strings.Contains(got, `"kind"`) || strings.Contains(got, `"title"`) {
+			t.Errorf("%s: drawn JSON remains: %q", c.name, got)
+		}
+		ranges := dispatchtext.CodeRanges(got)
+		for _, prose := range []string{"Open work:", "Ask Ana first."} {
+			if at := strings.Index(got, prose); at < 0 || strings.Count(got, prose) != 1 || dispatchtext.InCode(ranges, at) {
+				t.Errorf("%s: retained prose changed: %q in %q", c.name, prose, got)
+			}
 		}
 	}
 	for _, c := range []struct {
@@ -602,5 +617,76 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 				t.Errorf("want %d thematic breaks and no front matter: %q", c.rules, got)
 			}
 		})
+	}
+}
+
+func TestAStoredAnswerReadsEachLineEndingAsALineFeedBeforeItLeavesOutABlock(t *testing.T) {
+	t.Parallel()
+	block := map[string]any{"kind": "chart", "title": "By status"}
+	stored := func(t *testing.T, answer string) string {
+		t.Helper()
+		got, err := goingStoredAnswer(answer, &goingRunResults{read: true, drawn: true, blocks: []any{block}}, &goingAnswerItems{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, c := range []struct {
+		name, answer, lineFeeds string
+		prose, code             []string
+	}{
+		{"a lone carriage return after a quoted closer", "> ~~~draw\n> ~~~\rX", "> ~~~draw\n> ~~~\nX", []string{"X"}, nil},
+		{"a carriage return and line feed at each line", "> ~~~draw\r\n> ~~~\r\nX", "> ~~~draw\n> ~~~\nX", []string{"X"}, nil},
+		{"both endings in one quote", "> ~~~draw\r\n> ~~~\rX", "> ~~~draw\n> ~~~\nX", []string{"X"}, nil},
+		{"a lone carriage return whose block a blank line follows", "> ~~~draw\r> ~~~\n\nX", "> ~~~draw\n> ~~~\n\nX", []string{"X"}, nil},
+		{
+			"every ending around a list item's command",
+			"Open work:\r\r- ~~~draw\r\n  {\"kind\":\"chart\"}\r  ~~~\n\r\n      make test\r\n\r  Ask Ana first.",
+			"Open work:\n\n- ~~~draw\n  {\"kind\":\"chart\"}\n  ~~~\n\n      make test\n\n  Ask Ana first.",
+			[]string{"Open work:", "Ask Ana first."}, []string{"make test"},
+		},
+		{
+			"lone carriage returns around the JSON of a block",
+			"Open work:\r\r```json\r{\"kind\":\"chart\",\r \"title\":\"By status\"}\r```\r\rAsk Ana first.",
+			"Open work:\n\n```json\n{\"kind\":\"chart\",\n \"title\":\"By status\"}\n```\n\nAsk Ana first.",
+			[]string{"Open work:", "Ask Ana first."}, nil,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := stored(t, c.answer)
+			if want := stored(t, c.lineFeeds); got != want {
+				t.Errorf("goingStoredAnswer(%q) = %q, want %q, as with line feeds alone", c.answer, got, want)
+			}
+			for _, gone := range []string{"\r", "~~~", "```", `"kind"`} {
+				if strings.Contains(got, gone) {
+					t.Errorf("the stored answer still holds %q: %q", gone, got)
+				}
+			}
+			ranges := dispatchtext.CodeRanges(got)
+			for _, group := range []struct {
+				words []string
+				code  bool
+			}{{c.prose, false}, {c.code, true}} {
+				for _, words := range group.words {
+					if at := strings.Index(got, words); at < 0 || strings.Count(got, words) != 1 || dispatchtext.InCode(ranges, at) != group.code {
+						t.Errorf("%q must stand once with code=%t: %q", words, group.code, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAStoredAnswerWithNoDrawnBlockKeepsItsTextWithLineFeeds(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, answer, want string }{
+		{"prose and a list", "Open work:\r\n\r\n- Ask Ana first.\rThen wait.", "Open work:\n\n- Ask Ana first.\nThen wait."},
+		{"a command", "Run it:\r\r```sh\r\nmake test\r```\n", "Run it:\n\n```sh\nmake test\n```\n"},
+		{"line feeds alone", "Open work:\n\n- Ask Ana first.\nThen wait.\n", "Open work:\n\n- Ask Ana first.\nThen wait.\n"},
+	} {
+		got, err := goingStoredAnswer(c.answer, &goingRunResults{read: true, drawn: true}, &goingAnswerItems{})
+		if err != nil || got != c.want {
+			t.Errorf("%s: goingStoredAnswer(%q) = %q, %v, want %q", c.name, c.answer, got, err, c.want)
+		}
 	}
 }

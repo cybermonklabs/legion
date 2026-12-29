@@ -21,8 +21,6 @@ type container struct {
 	nest     int
 	quotes   int
 	last     childKind
-	id       int
-	list     int
 }
 
 type childKind uint8
@@ -143,7 +141,6 @@ func InCode(ranges []CodeRange, offset int) bool {
 
 type blockReader struct {
 	stack          []container
-	containers     int
 	last           childKind
 	paragraph      bool
 	table          ParagraphTable
@@ -161,7 +158,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 	return readBlocks(body, from, unclosed, nil)
 }
 
-func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
+func readBlocks(body string, from int, unclosed bool, cut *fenceCut) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
 	var reader blockReader
 	leaf := noLeaf
 	start, last := 0, 0
@@ -174,9 +171,10 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 
 	for at := from; at < len(body); {
 		end, next := lineBounds(body, at)
+		nothingOpen := len(reader.stack) == 0 && !reader.paragraph && leaf != indentedLeaf
 		reader.before, reader.row = reader.row, readRow(body, at, end)
 		line := lineCursor{body: body, end: end, at: at}
-		matched, sameList := reader.match(&line, trace)
+		matched, sameList := reader.match(&line)
 		open := matched == len(reader.stack)
 		width, indent, column := line.indent()
 
@@ -184,20 +182,21 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 		case fencedLeaf:
 			if open {
 				closes := width <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth)
-				trace.fenced(at, line.at, next, body[line.at:next], closes)
 				if closes {
+					cut.close(next)
 					blocks = append(blocks, CodeRange{Start: start, End: next, Block: true})
 					leaf = noLeaf
+				} else {
+					cut.content(body[line.at:next])
 				}
 				at = next
 				continue
 			}
-			trace.endFence()
+			cut.close(at)
 			blocks = append(blocks, CodeRange{Start: start, End: at, Block: true})
 			leaf = noLeaf
 		case htmlLeaf:
 			if open {
-				trace.keep(at, line.at, next, &reader, leaf)
 				if ClosesHTMLBlock(html, body[line.at:end]) {
 					blocks = append(blocks, CodeRange{Start: start, End: next})
 					leaf = noLeaf
@@ -210,13 +209,11 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 		case indentedLeaf:
 			if open {
 				if indent >= end {
-					trace.keep(at, line.at, next, &reader, leaf)
 					reader.code.since = max(reader.code.since, reader.row)
 					at = next
 					continue
 				}
 				if width >= 4 {
-					trace.keep(at, line.at, next, &reader, leaf)
 					reader.code.since = blankRow
 					last, at = next, next
 					continue
@@ -225,11 +222,6 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 			blocks = append(blocks, CodeRange{Start: start, End: last, Block: true})
 			leaf = noLeaf
 		}
-
-		trace.begin(tracedLine{
-			start: at, next: next, words: indent, marks: line.at, width: width,
-			interrupts: open && reader.paragraph && !sameList, first: matched > 0 && reader.stack[matched-1].empty,
-		})
 
 		depth := matched
 		around := 0
@@ -259,7 +251,6 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 				reader.open(depth, quoteChild, container{quote: true, nest: around})
 				depth++
 				line.takeQuoteMarker(indent, column)
-				trace.open(&reader, indent+1, line.at, 0)
 				continues = false
 				width, indent, column = line.indent()
 				continue
@@ -282,7 +273,6 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 				line.moveTo(past)
 				continues = false
 				width, indent, column = line.indent()
-				trace.open(&reader, past, indent, 0)
 				continue
 			}
 			if _, _, ok := ParseDirectiveOpen(body[indent:end], nil); ok {
@@ -292,7 +282,6 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 				alone = true
 				reader.open(depth, otherChild, container{colons: ColonRun(body[indent:end]), offset: width, nest: around + 1})
 				depth++
-				trace.open(&reader, end, end, 0)
 				line.moveTo(end)
 				width, indent, _ = line.indent()
 				break
@@ -302,9 +291,9 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 			if !ok || held || !sibling && !marker.interrupts && reader.refusesList(matched, depth, open) {
 				break
 			}
-			nest, list := around+2, 0
+			nest := around + 2
 			if sibling {
-				nest, list = reader.stack[depth].nest, reader.stack[depth].list
+				nest = reader.stack[depth].nest
 			} else if nest > maxBlockNesting {
 				break
 			}
@@ -316,14 +305,13 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 				spacing = 1
 			}
 			reader.open(depth, listChild, container{
-				offset: line.column - outer + spacing, listType: body[marker.end-1], empty: marker.empty, nest: nest, list: list,
+				offset: line.column - outer + spacing, listType: body[marker.end-1], empty: marker.empty, nest: nest,
 			})
 			reader.emptyThenBlank = false
 			depth++
 			if !marker.empty {
 				line.skip(spacing)
 			}
-			trace.open(&reader, marker.end, line.at, spacing-1)
 			continues = false
 			width, indent, column = line.indent()
 		}
@@ -344,7 +332,7 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 			switch {
 			case ok:
 				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, run
-				trace.fence(strings.Trim(body[indent+run:end], " \t"))
+				cut.open(&line, at, end, next, strings.Trim(body[indent+run:end], " \t"), nothingOpen && depth == 0)
 			case isATXHeading(body, indent, end):
 				ends, heading = true, true
 			case html != NoHTMLBlock:
@@ -393,7 +381,6 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 			reader.table.Read(row, !lazy, open)
 		}
 		reader.paragraph = prose
-		trace.finish(prose, &reader, leaf)
 		at = next
 	}
 
@@ -401,7 +388,7 @@ func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks
 	case htmlLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
 	case fencedLeaf:
-		trace.endFence()
+		cut.close(len(body))
 		blocks = append(blocks, CodeRange{Start: start, End: len(body), Block: true})
 	case indentedLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: last, Block: true})
@@ -464,22 +451,11 @@ func (r *blockReader) hold(depth int, child childKind) {
 func (r *blockReader) open(depth int, child childKind, opened container) {
 	r.stack = r.stack[:depth]
 	r.hold(depth, child)
-	r.containers++
-	opened.id, opened.quotes = r.containers, r.quotesWithin(depth)
-	if opened.list == 0 {
-		opened.list = opened.id
-	}
+	opened.quotes = r.quotesWithin(depth)
 	if opened.quote {
 		opened.quotes++
 	}
 	r.stack = append(r.stack, opened)
-}
-
-func (r *blockReader) innermost() int {
-	if len(r.stack) == 0 {
-		return 0
-	}
-	return r.stack[len(r.stack)-1].id
 }
 
 func (r *blockReader) quotesWithin(depth int) int {
@@ -502,7 +478,7 @@ func (r *blockReader) refusesList(matched, depth int, open bool) bool {
 	return r.code.since == blankRow || depth == matched && r.code.since == quoteRow
 }
 
-func (r *blockReader) match(line *lineCursor, trace *blockTrace) (matched int, sameList bool) {
+func (r *blockReader) match(line *lineCursor) (matched int, sameList bool) {
 	for matched < len(r.stack) {
 		open := &r.stack[matched]
 		width, at, column := line.indent()
@@ -556,7 +532,6 @@ func (r *blockReader) match(line *lineCursor, trace *blockTrace) (matched int, s
 				return matched, true
 			}
 			line.skip(min(width, open.offset))
-			trace.indented(open.id, line.at)
 		}
 		matched++
 	}
