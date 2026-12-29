@@ -293,11 +293,12 @@ Grant no column that holds a credential, a key, a token or its hash, and name it
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
+The meaning-vector grant names `comment_bits`, `document_bits` and `text_repeat`, the repeat queue, the residency tables and the stale-sweep cursor.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts`, `20261227104800_dispatch_reader_run_report_columns` and `20261228233500_dispatch_reader_meaning_vector_columns` among them, and no grants Job runs after them.
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
-A rollback that runs the down file of `20261221080933`, `20261222230001`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
+A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
@@ -686,15 +687,14 @@ An owner gets one second of a pass, and more only while no other owner waits.
 A batch that finds a writer on the key ends the turn of an owner that this pass has not begun, and an owner that it has begun is tried again after 20 ms.
 An entry that is gone means that another server has finished the owner, and counts as done.
 An error of one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
-An entry that is not finished goes to the end of the queue with a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
-The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
+An entry that is not finished goes to the end of the queue with new `queued_at` and `seen_at`, so only a repair held up by an older transaction can trigger the stalled-repair warning.
+The function `meaning_vectors_repair_owner(text, text)` stays unchanged for servers of the previous release, which call it once and delete the queue row.
 The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.
+It claims only entries whose `seen_at` precedes the oldest such transaction's start.
 Its wait for older transactions leaves out a `VACUUM`, a concurrent index build and each session whose application name begins with `store.MaintenanceApplicationPrefix`, because these write no vectors and can run for hours.
 Give that prefix to no session that writes vectors.
-
-An owner repair copies at most `meaningVectorOwnerRepairWindows` windows a call and keeps its queue row until a call has copied the rest, because 100 inserts into a large graph took 1.75 to 1.82 s of the 5 s that its statement has.
-A repair that has windows left, or that failed, goes behind the repairs queued after it, so that one owner does not take every pass's time.
-Keep `meaning_vectors_repair_owner(text, text)` copying the whole owner in one call, because the release before calls it and then deletes the queue row, whatever was copied.
+The down file of `20261222230001` removes the hiding helpers and restores the earlier owner lookup after the down files of its hiding-trigger migrations have removed their callers.
+It changes neither the owner-repair queue's columns nor the previous release's repair function.
 
 To run the first fill:
 
