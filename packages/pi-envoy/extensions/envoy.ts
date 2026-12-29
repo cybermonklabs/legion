@@ -239,6 +239,7 @@ import {
 	type DispatchMessageCardDetails,
 	modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
 	liveContext,
@@ -414,6 +415,9 @@ import {
 } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
+import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
+import { SubagentTranscripts } from "../src/subagent-transcripts";
+import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
 	STOP_WITHDRAWN_ENTRY,
 	type StopWithdrawn,
@@ -6809,43 +6813,51 @@ function installAgentStream(
 	};
 	later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
-	const agentStreamWork = new SessionWork({
-		publish: (plan, subagents) => {
-			const session = vars.sessionID;
-			if (session === "") return;
-			const ring = agentStreamOf(session);
-			ring.setPlan(agentStreamFramesSubject(session), plan);
-			ring.setSubagents(agentStreamFramesSubject(session), subagents);
-		},
-		sessionFile: () =>
-			vars.activeSessionContext?.sessionManager.getSessionFile(),
-		failed: (action, error) =>
-			logger.warn(
-				action === "read"
-					? "envoy: could not read the session's to-do list for the agent stream"
-					: "envoy: could not publish the agent stream's to-do list and subagents",
-				{ error: messageFor(error), sessionID: vars.sessionID },
-			),
-	});
-	later.agentStreamWork = agentStreamWork;
-	const rereadPlanSoon = (context: SessionContext): void => {
-		const session = context.sessionManager.getSessionId();
-		context.setTimeout(() => {
-			if (!sessionOpen(session)) return;
-			agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
-		}, PLAN_REREAD_MS);
-	};
-	later.rereadPlanSoon = rereadPlanSoon;
-	const subagentEvents = [
-		pi.events?.on(SUBAGENT_LIFECYCLE, (data) =>
-			agentStreamWork.lifecycle(data),
-		),
-		pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
-	];
-	const stopAgentStreamWork = (): void => {
-		agentStreamWork.stop();
-		for (const off of subagentEvents) off?.();
-	};
+  const agentStreamChildren = new AgentStreamChildren();
+  const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
+  const subagentTranscripts = new SubagentTranscripts({
+    sessionFile,
+    storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
+  });
+  const agentStreamWork = new SessionWork({
+    publish: (plan, subagents) => {
+      const session = vars.sessionID;
+      if (session === "") return;
+      const ring = agentStreamOf(session);
+      ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.setSubagents(agentStreamFramesSubject(session), subagents);
+    },
+    sessionFile,
+    failed: (action, error) =>
+      logger.warn(
+        action === "read"
+          ? "envoy: could not read the session's to-do list for the agent stream"
+          : "envoy: could not publish the agent stream's to-do list and subagents",
+        { error: messageFor(error), sessionID: vars.sessionID }
+      ),
+    transcriptCursor: (file) => agentStreamChildren.cursor(file, subagentTranscripts.source(file)),
+    cleared: () => {
+      agentStreamChildren.clear();
+      subagentTranscripts.clear();
+    },
+  });
+  later.agentStreamWork = agentStreamWork;
+  const rereadPlanSoon = (context: SessionContext): void => {
+    const session = context.sessionManager.getSessionId();
+    context.setTimeout(() => {
+      if (!sessionOpen(session)) return;
+      agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
+    }, PLAN_REREAD_MS);
+  };
+  later.rereadPlanSoon = rereadPlanSoon;
+  const subagentEvents = [
+    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
+    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
+  ];
+  const stopAgentStreamWork = (): void => {
+    agentStreamWork.stop();
+    for (const off of subagentEvents) off?.();
+  };
 
 	const CONTEXT_FRAME_INTERVAL_MS =
 		Number(process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS ?? "") || 2_000;
@@ -6927,47 +6939,49 @@ function installAgentStream(
 		agentStreamContextRefreshedAt = -Infinity;
 	};
 
-	const answerAgentStreamHistory = async (
-		subscription: InboundSubscription,
-		session: string,
-		transport: SessionInbound,
-		before: string,
-		reply: string,
-	): Promise<void> => {
-		const context = vars.activeSessionContext;
-		const ring = agentStreams.get(session);
-		const branch = restoredAgentStreams.get(session);
-		if (
-			context?.sessionManager.getBranch === undefined ||
-			ring === undefined ||
-			branch === undefined
-		) {
-			return;
-		}
-		const current = (): boolean => {
-			if (
-				vars.shuttingDown ||
-				vars.agentStreamControl !== subscription ||
-				vars.agentStreamControlSession !== session ||
-				natsConnectionReplaced({ vars, transport }) ||
-				transport.isClosed() ||
-				vars.activeSessionContext !== context ||
-				!sessionOpen(session) ||
-				agentStreams.get(session) !== ring ||
-				restoredAgentStreams.get(session) !== branch ||
-				!ring.watched
-			) {
-				return false;
-			}
-			const decision = transcriptBranchDecision(context.sessionManager, branch);
-			return decision === undefined || decision.kind === "continued";
-		};
-		if (!current()) return;
-		const answer = await ring.history(session, before);
-		if (answer !== undefined && current()) {
-			transport.publish(reply, codec.encode(JSON.stringify(answer)));
-		}
-	};
+  const answerAgentStreamHistory = async (
+    subscription: InboundSubscription,
+    session: string,
+    transport: SessionInbound,
+    before: string,
+    reply: string
+  ): Promise<void> => {
+    const context = vars.activeSessionContext;
+    const ring = agentStreams.get(session);
+    const branch = restoredAgentStreams.get(session);
+    if (
+      context?.sessionManager.getBranch === undefined ||
+      ring === undefined ||
+      branch === undefined
+    ) {
+      return;
+    }
+    const current = (): boolean => {
+      if (
+        vars.shuttingDown ||
+        vars.agentStreamControl !== subscription ||
+        vars.agentStreamControlSession !== session ||
+        natsConnectionReplaced({ vars, transport }) ||
+        transport.isClosed() ||
+        vars.activeSessionContext !== context ||
+        !sessionOpen(session) ||
+        agentStreams.get(session) !== ring ||
+        restoredAgentStreams.get(session) !== branch ||
+        !ring.watched
+      ) {
+        return false;
+      }
+      const decision = transcriptBranchDecision(context.sessionManager, branch);
+      return decision === undefined || decision.kind === "continued";
+    };
+    if (!current()) return;
+    const answer = agentStreamChildren.owns(before)
+      ? await agentStreamChildren.history(session, before)
+      : await ring.history(session, before);
+    if (answer !== undefined && current()) {
+      transport.publish(reply, codec.encode(JSON.stringify(answer)));
+    }
+  };
 
 	const publishAgentStreamTurn = (session: string, turnId?: string): void => {
 		if (vars.shuttingDown || session === "" || liveViewOff({ vars })) return;
