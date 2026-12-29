@@ -67,6 +67,20 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-private-names-terms.test.sh",
     data = [
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/check-private-names-test-lib.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_private_names_terms_pr_text_test",
+    size = "small",
+    src = ".github/scripts/check-private-names-terms-pr-text.test.sh",
+    data = [
         ".github/scripts/check-pr-text.sh",
         ".github/scripts/check-pr-title.sh",
         ".github/scripts/check-private-names.sh",
@@ -195,25 +209,37 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "ci_build_and_test_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "ci_build_and_test_test",
-    ],
-    data = [
-        ".github/scripts/ci-build-and-test.sh",
-        ".github/scripts/ci-failed-targets.py",
-        ".github/scripts/ci-oom-kills.sh",
-        ".github/scripts/ci_build_and_test_test.py",
-        ".github/scripts/testdata/bazel-cold-test-start.jsonl",
-        ".github/workflows/ci.yaml",
-    ],
-    tags = ["block-network"],
-    tools = ["pyyaml"],
-)
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_build_and_test_test." + case,
+        ],
+        data = [
+            ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-failed-targets.py",
+            ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-required.py",
+            ".github/scripts/ci_build_and_test_test.py",
+            ".github/scripts/testdata/bazel-cold-test-start.jsonl",
+            ".github/workflows/ci.yaml",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, case in [
+        ("ci_build_and_test_test", "RecorderTest"),
+        ("ci_package_results_test", "PackageResultsTest"),
+        ("ci_package_steps_test", "PackagePartsStepTest"),
+    ]
+]
 
 # keep
 harness_test(
@@ -372,68 +398,51 @@ tool_harness_test(
     tools = ["git"],
 )
 
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_text_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-text.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
+# A test of its own for each part: the test inventory refuses a rise of a test's shard_count, since
+# each shard gets the whole time limit.
+_PR_TEXT_PARTS = {
+    "history": [
+        "commits",
+        "targets",
+        "roots",
+        "settings",
     ],
-    parts = "--parts",
-    shard_count = 3,
-    tools = [
-        "git",
-        "jq",
+    "lists": [
+        "pages",
+        "counts",
+        "retries",
     ],
-)
+    "text": [
+        "titles",
+        "edits",
+        "conversation",
+    ],
+}
 
 # keep
-tool_harness_test(
-    name = "check_private_names_pr_history_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-history.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    parts = "--parts",
-    shard_count = 4,
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_lists_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-lists.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    parts = "--parts",
-    shard_count = 3,
-    tools = [
-        "git",
-        "jq",
-    ],
-)
+[
+    tool_harness_test(
+        name = "check_private_names_pr_%s_%s_test" % (script, part),
+        size = "small",
+        src = ".github/scripts/check-private-names-pr-%s.test.sh" % script,
+        args = [part],
+        data = [
+            ".github/scripts/check-pr-text.sh",
+            ".github/scripts/check-pr-title.sh",
+            ".github/scripts/check-private-names.sh",
+            ".github/scripts/check-private-names-test-lib.sh",
+            ".github/scripts/gh-read.sh",
+            "//bazel/sh:test-lib.sh",
+        ],
+        env = {"PR_TEXT_DECLARED_PARTS": " ".join(parts)},
+        tools = [
+            "git",
+            "jq",
+        ],
+    )
+    for script, parts in _PR_TEXT_PARTS.items()
+    for part in parts
+]
 
 # keep
 tool_harness_test(
@@ -518,6 +527,39 @@ tool_harness_test(
     ]),
     tags = ["block-network"],
     tools = ["pyyaml"],
+)
+
+# keep
+harness_test(
+    name = "disk_cache_flags_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "disk_cache_flags_test",
+    ],
+    data = [
+        ".github/scripts/disk_cache_flags_test.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/disk-cache.yaml",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "disk_cache_prune_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "disk_cache_prune_test",
+    ],
+    data = [
+        ".github/scripts/disk-cache-prune.py",
+        ".github/scripts/disk_cache_prune_test.py",
+    ],
+    tags = ["block-network"],
 )
 
 # keep
