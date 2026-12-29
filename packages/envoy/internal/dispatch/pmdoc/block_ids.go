@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -65,6 +66,38 @@ func EnsureBlockIDs(tree *Node) bool {
 	return EnsureBlockIDsCount(tree) > 0
 }
 
+// WithBlockIDs repairs block ids without changing nodes shared with another tree.
+func WithBlockIDs(tree *Node) *Node {
+	return withBlockIDs(tree, make(map[string]struct{}))
+}
+
+func withBlockIDs(node *Node, seen map[string]struct{}) *Node {
+	if node == nil {
+		return nil
+	}
+	out := node
+	if id := blockIDToStamp(node, seen, mintBlockID); id != "" {
+		copied := *node
+		copied.Attrs = copied.Attrs.withID(id)
+		out = &copied
+	}
+	copiedChildren := false
+	for index, child := range node.Children {
+		if next := withBlockIDs(child, seen); next != child {
+			if out == node {
+				copied := *node
+				out = &copied
+			}
+			if !copiedChildren {
+				out.Children = slices.Clone(node.Children)
+				copiedChildren = true
+			}
+			out.Children[index] = next
+		}
+	}
+	return out
+}
+
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
@@ -125,28 +158,32 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) {
-			return true
+		if id := blockIDToStamp(node, seen, mint); id != "" {
+			node.Attrs = node.Attrs.withID(id)
+			stamped++
 		}
-		if id, ok := storedBlockID(node); ok {
-			if _, duplicate := seen[id]; !duplicate {
-				seen[id] = struct{}{}
-				return true
-			}
-		}
-		var id string
-		for {
-			id = mint()
-			if _, duplicate := seen[id]; !duplicate && id != "" {
-				break
-			}
-		}
-		node.Attrs = node.Attrs.withID(id)
-		seen[id] = struct{}{}
-		stamped++
 		return true
 	})
 	return stamped
+}
+
+func blockIDToStamp(node *Node, seen map[string]struct{}, mint func() string) string {
+	if node.Type == "doc" || isInlineNodeType(node.Type) {
+		return ""
+	}
+	if id, ok := storedBlockID(node); ok {
+		if _, duplicate := seen[id]; !duplicate {
+			seen[id] = struct{}{}
+			return ""
+		}
+	}
+	for {
+		id := mint()
+		if _, duplicate := seen[id]; !duplicate && id != "" {
+			seen[id] = struct{}{}
+			return id
+		}
+	}
 }
 
 func storedBlockID(node *Node) (string, bool) {

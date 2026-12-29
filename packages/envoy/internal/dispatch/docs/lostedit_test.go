@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -496,13 +497,14 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	}
 }
 
-func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
+func TestABatchKeepsShiftedItemsWhileAConcurrentDeletionLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		ops     []model.EditOp
 		deletes string
-		gone    string
+		kept    string
+		stored  string
 	}{
 		{
 			name: "an insert above the edited paragraph",
@@ -511,7 +513,8 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 				{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
 			},
 			deletes: "Bravo paragraph.",
-			gone:    "Alpha paragraph.",
+			kept:    "Alpha paragraph.",
+			stored:  "Zero paragraph.\n\nAlpha paragraph.\n\nCharlie paragraph edited.\n",
 		},
 		{
 			name: "a delete above the edited paragraph",
@@ -520,7 +523,8 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 				{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
 			},
 			deletes: "Alpha paragraph.",
-			gone:    "Bravo paragraph.",
+			kept:    "Bravo paragraph.",
+			stored:  "Bravo paragraph.\n\nCharlie paragraph edited.\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -530,28 +534,53 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("load the document's room: %v", err)
 			}
+			if versions := specVersions(t, service.store, artifactID); versions != 1 {
+				t.Fatalf("the fixture has %d versions, want only its seeded version", versions)
+			}
+			kept := ""
+			for _, block := range liveTree(t, service, artifactID).Children {
+				if blockOwnText(block) == test.kept {
+					kept = block.ID()
+					break
+				}
+			}
+			if kept == "" {
+				t.Fatalf("the fixture has no kept paragraph %q", test.kept)
+			}
+			items := lossTextItems(t, service.srv.GetDoc(artifactID), kept)
+			if len(items) == 0 {
+				t.Fatal("the kept paragraph has no character identities to preserve")
+			}
 			edit := startEditInFlight(t, service, artifactID, test.ops...)
 			edit.browserWrites(t, withoutTopLevelBlock(test.deletes))
-
-			_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
-			var lost *ErrEditLost
-			if !errors.As(err, &lost) {
-				t.Fatalf("snapshot = %v, want the batch refused: its own update rewrote %q, and the browser's deletion took it", err, test.gone)
+			version, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+			if err != nil || !version.Wrote {
+				t.Fatalf("snapshot = %+v, error %v; want the batch to write one version", version, err)
 			}
-			if len(lost.Ops) == 0 {
-				t.Fatalf("refusal names no operation: %v", lost)
+			if err := edit.ledger.Commit(context.Background()); err != nil {
+				t.Fatalf("commit the batch: %v", err)
 			}
-
-			edit.ledger.Discard()
-			if err := edit.tx.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll back: %v", err)
+			waitForLandedAppends(t, service, artifactID)
+			if lost, known := edit.ledger.LostOps(artifactID); !known || len(lost) != 0 {
+				t.Fatalf("lost operations = %v, known=%t; want an empty loss verdict", lost, known)
+			}
+			if versions := specVersions(t, service.store, artifactID); versions != 2 {
+				t.Fatalf("the batch left %d versions, want exactly one new version after the seeded one", versions)
+			}
+			stored, err := service.storedTree(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the stored document: %v", err)
+			}
+			markdown, err := documentMarkdown(stored)
+			if err != nil || markdown != test.stored {
+				t.Fatalf("stored document = %q, error %v; want %q", markdown, err, test.stored)
 			}
 			live, err := service.Text(context.Background(), artifactID)
-			if err != nil {
-				t.Fatalf("read live document: %v", err)
+			if err != nil || !strings.Contains(live, test.kept) {
+				t.Fatalf("live document = %q, error %v; want %q still in it", live, err, test.kept)
 			}
-			if !strings.Contains(live, test.gone) {
-				t.Fatalf("live document = %q, want %q still in it", live, test.gone)
+			if after := lossTextItems(t, service.srv.GetDoc(artifactID), kept); !reflect.DeepEqual(after, items) {
+				t.Fatalf("the batch changed kept character identities: before %v, after %v", items, after)
 			}
 		})
 	}
@@ -584,5 +613,146 @@ func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 				t.Fatalf("verdict = %v, want nothing lost", lost)
 			}
 		})
+	}
+}
+
+func lossTextItems(t *testing.T, doc *crdt.Doc, blockID string) map[crdt.ClientID][]pmdoc.ClockRun {
+	t.Helper()
+	copy := newDocumentCopy()
+	defer copy.Destroy()
+	if err := crdt.ApplyUpdateV1(copy, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	items := map[crdt.ClientID][]pmdoc.ClockRun{}
+	for client := range copy.StateVector() {
+		runs, err := pmdoc.AuthoredTextRuns(copy.GetXmlFragment(fragmentName), client, 0, map[string]struct{}{blockID: {}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs[blockID]) > 0 {
+			items[client] = runs[blockID]
+		}
+	}
+	return items
+}
+
+func TestABatchAnswersForTheTextItsIncrementalAndWholeUpdatesActuallyWrite(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"incremental", "whole update"} {
+		for _, test := range []struct {
+			name      string
+			ops       []model.EditOp
+			protected string
+		}{
+			{
+				name: "an insert above the edited paragraph",
+				ops: []model.EditOp{
+					{Op: "insert", Before: "start", Markdown: "Zero paragraph.\n"},
+					{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
+				},
+				protected: "Alpha paragraph.",
+			},
+			{
+				name: "a delete above the edited paragraph",
+				ops: []model.EditOp{
+					{Op: "delete", Find: "Alpha paragraph."},
+					{Op: "replace", Find: "Charlie paragraph.", With: "Charlie paragraph edited."},
+				},
+				protected: "Bravo paragraph.",
+			},
+		} {
+			t.Run(path+"/"+test.name, func(t *testing.T) {
+				service, artifactID := newTestService(t)
+				service.settle = time.Hour
+				whole := path == "whole update"
+				markdown := "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n"
+				if whole {
+					markdown += "\n```\nDiscard this block.\n```\n"
+				}
+				seedServiceText(t, service, artifactID, markdown)
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatal(err)
+				}
+				ops := append([]model.EditOp(nil), test.ops...)
+				if whole {
+					tail := liveTree(t, service, artifactID).Children[3].ID()
+					if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+						element := doc.GetXmlFragment(fragmentName).Children()[3].(*crdt.YXmlElement)
+						text := element.Children()[0].(*crdt.YXmlText)
+						transact(func(txn *crdt.Transaction) { text.InsertEmbed(txn, 0, "embedded ", nil) })
+					}); err != nil {
+						t.Fatal(err)
+					}
+					ops = append([]model.EditOp{{Op: "delete", Block: tail}}, ops...)
+				}
+				var protected, collateral string
+				for _, block := range liveTree(t, service, artifactID).Children {
+					if blockOwnText(block) == test.protected {
+						protected = block.ID()
+					}
+					if blockOwnText(block) == "Bravo paragraph." {
+						collateral = block.ID()
+					}
+				}
+				if protected == "" || collateral == "" {
+					t.Fatal("the fixture did not identify its protected and collateral paragraphs")
+				}
+				live := service.srv.GetDoc(artifactID)
+				items := lossTextItems(t, live, protected)
+				versions := specVersions(t, service.store, artifactID)
+				edit := startEditInFlight(t, service, artifactID, ops...)
+				write := joinedLiveWrite(edit.ctx, artifactID)
+				if whole && (write.loss == nil || len(write.loss.inserted[collateral]) == 0) {
+					t.Fatal("the whole-update fallback did not record the text it authored in passing")
+				}
+				if !whole {
+					copy := newDocumentCopy()
+					defer copy.Destroy()
+					if err := crdt.ApplyUpdateV1(copy, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
+						t.Fatal(err)
+					}
+					for _, update := range write.updates {
+						if err := crdt.ApplyUpdateV1(copy, update, nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if after := lossTextItems(t, copy, protected); !reflect.DeepEqual(after, items) {
+						t.Fatalf("the incremental update rewrote untouched characters: before %v, after %v", items, after)
+					}
+				}
+				if whole {
+					index := 2
+					if test.protected == "Bravo paragraph." {
+						index = 0
+					}
+					fragment := live.GetXmlFragment(fragmentName)
+					live.Transact(func(txn *crdt.Transaction) { fragment.Delete(txn, index, 1) })
+				} else {
+					edit.browserWrites(t, withoutTopLevelBlock("Charlie paragraph."))
+				}
+				_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+				var lost *ErrEditLost
+				if !errors.As(err, &lost) {
+					t.Fatalf("snapshot = %v, want the batch's authored text refused as lost", err)
+				}
+				if len(lost.Ops) == 0 {
+					t.Fatalf("refusal names no operation: %v", lost)
+				}
+				edit.ledger.Discard()
+				if err := edit.tx.Rollback(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if after := specVersions(t, service.store, artifactID); after != versions {
+					t.Fatalf("the refused batch left %d versions, want %d", after, versions)
+				}
+				text, err := service.Text(context.Background(), artifactID)
+				if err != nil || !strings.Contains(text, test.protected) {
+					t.Fatalf("live document = %q, error %v; want %q still in it", text, err, test.protected)
+				}
+				if after := lossTextItems(t, live, protected); !reflect.DeepEqual(after, items) {
+					t.Fatalf("the refused batch changed protected characters: before %v, after %v", items, after)
+				}
+			})
+		}
 	}
 }

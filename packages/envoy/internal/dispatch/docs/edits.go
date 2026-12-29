@@ -1738,7 +1738,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
 	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.of)
-	pmdoc.EnsureBlockIDs(batch.tree)
+	batch.tree = pmdoc.WithBlockIDs(batch.tree)
 	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
 	}

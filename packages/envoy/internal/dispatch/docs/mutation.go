@@ -1804,7 +1804,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
 			return documentMarkdown(tree)
-		}, func() (*crdt.Doc, error) { return s.writeStateDocument(joinedLiveWrite(ctx, artifactID)) }, err)
+		}, func() (*crdt.Doc, error) { return s.prevalidationDocument(ctx, joinedLiveWrite(ctx, artifactID)) }, err)
 	}
 	return snapshots, nil
 }

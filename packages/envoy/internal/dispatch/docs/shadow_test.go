@@ -66,10 +66,9 @@ func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T
 	}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	service.afterForkRead = onFirst(artifactID, func() {
+	onFirstSpeculation(t, service, func() {
 		editAsPeer(t, service, artifactID, retypeBlockID("Second.", "bob-retyped-second"))
 	})
-	defer func() { service.afterForkRead = nil }()
 	var released atomic.Int64
 	service.beforeFlushMeasure = func(room string) {
 		if room != artifactID {
@@ -112,12 +111,17 @@ func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T
 func TestAShadowIsFreedOnceTheRoomHasStoredWhatItMeasures(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
+	service.addConnection(artifactID, 1, storedOrderBob)
+	defer service.removeConnection(artifactID, 1)
 	var installed bool
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		installed = residentShadow(service, artifactID) != nil
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 	})
 	defer func() { service.afterLiveCommit = nil }()
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
+	if _, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent); err != nil {
+		t.Fatalf("agent's replacement: %v", err)
+	}
 	if !installed {
 		t.Fatal("the write's commit left its room no shadow")
 	}
@@ -131,22 +135,41 @@ func TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
 	closeDocumentRoom(t, service, artifactID)
+	defer service.removeConnection(artifactID, 1)
 	opened := false
 	service.afterForkRead = func(room string) {
 		if room != artifactID || opened || service.srv.GetDoc(artifactID) != nil {
 			return
 		}
 		opened = true
-		editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Errorf("open the document's room under the write: %v", err)
+		}
+		service.addConnection(artifactID, 1, storedOrderBob)
 	}
 	defer func() { service.afterForkRead = nil }()
+	var installed bool
+	service.afterLiveCommit = onFirst(artifactID, func() {
+		installed = residentShadow(service, artifactID) != nil
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	})
+	defer func() { service.afterLiveCommit = nil }()
 	if _, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent); err != nil {
 		t.Fatalf("agent's replacement: %v", err)
 	}
 	if !opened {
 		t.Fatal("the write found a room at its read, so it was not cold")
 	}
+	if !installed {
+		t.Fatal("the write's commit left the room that loaded under it no shadow, so nothing here is tested")
+	}
 	assertStoredOrder(t, service, artifactID)
+	if changes := storedContentChanges(t, service.store, artifactID); changes[len(changes)-1] {
+		t.Errorf("Bob's update, which changes nothing on the write's prefix, is stored as a content change: the stored classes are %v", changes)
+	}
+	if authors := pendingAuthorRows(t, service.store, artifactID); slices.Contains(authors, storedOrderBob) {
+		t.Errorf("the document's pending authors are %v, want Bob uncredited: his update changes nothing on the write's prefix", authors)
+	}
 	if residentShadow(service, artifactID) != nil {
 		t.Fatal("a shadow is still resident after the room stored every update it measures")
 	}

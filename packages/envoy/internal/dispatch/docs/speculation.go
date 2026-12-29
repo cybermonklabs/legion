@@ -173,10 +173,14 @@ func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt
 	if err := apply("the read point's parked work", write.parked); err != nil {
 		return nil, err
 	}
+	client := doc.ClientID()
 	if err := applyWriteUpdates(doc, write.updates, write.replayed); err != nil {
 		return nil, fmt.Errorf("%w: rebuild a live write's stored state: %w", ErrServiceUnavailable, err)
 	}
-	write.clientID = doc.ClientID()
+	if write.replayed > 0 {
+		client = doc.ClientID()
+	}
+	write.clientID = client
 	write.storedState = doc
 	return doc, nil
 }
@@ -536,6 +540,34 @@ func sharedAnyUpdates(answers []roomAnswer) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) prevalidationDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	if write.opened {
+		return s.writeStateDocument(write)
+	}
+	live, err := s.residentRoom(ctx, write.artifactID)
+	if err != nil {
+		return nil, err
+	}
+	if live != nil {
+		state := newDocumentCopy()
+		if err := crdt.ApplyUpdateV1(state, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
+			return nil, fmt.Errorf("copy a document to judge placement retries: %w", err)
+		}
+		return state, nil
+	}
+	loaded, err := s.persistence.LoadDocument(ctx, write.artifactID)
+	if err != nil {
+		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: load a document to judge placement retries: %w", ErrServiceUnavailable, err)
+	}
+	if loaded.Doc == nil {
+		return newDocumentCopy(), nil
+	}
+	return loaded.Doc, nil
 }
 
 func (s *Service) writeStateDocument(write *liveWrite) (*crdt.Doc, error) {

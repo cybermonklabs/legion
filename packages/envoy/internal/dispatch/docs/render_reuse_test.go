@@ -343,9 +343,7 @@ func (sh *renderShadow) forkRead() {
 		sh.mu.Unlock()
 		return
 	}
-	pointRead := write.pointRead
 	copied, copyErr := sh.service.writeStateDocument(write)
-	write.pointRead = pointRead
 	if copyErr != nil {
 		sh.failf("read the state the write's operations left: %v", copyErr)
 		sh.mu.Unlock()
