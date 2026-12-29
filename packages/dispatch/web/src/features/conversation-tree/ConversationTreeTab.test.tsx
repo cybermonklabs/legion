@@ -329,7 +329,7 @@ test("a comment on a document's text shows the quoted words on one line above it
         ? {
             ...node,
             on: {
-              document: `dispatch://${KEY}/notes-md`,
+              document: `dispatch://${KEY}/artifact/notes-md`,
               quote: "The map stays quiet.",
               slug: "notes-md",
             },

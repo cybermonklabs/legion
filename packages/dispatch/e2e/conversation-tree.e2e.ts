@@ -4,7 +4,6 @@
  *  conversation read of it; Accept, Edit, Reject and their undo are node-operations writes the
  *  server stores, and the next read and a reload show what it stored */
 
-import type { Route } from "@playwright/test";
 import {
   answerAsk,
   baseUrl,
@@ -516,6 +515,39 @@ test("tree-phone: at a phone width Accept, Edit and Reject stand on one line ins
 
 const UNWRITTEN_CURSOR = "a-cursor-the-server-never-wrote";
 
+interface PlantedCursors {
+  readonly cursors: string[];
+  readonly refusals: number[];
+  unwritten: number;
+}
+
+async function plantCursors(page: Page, key: string): Promise<PlantedCursors> {
+  const planted: PlantedCursors = { cursors: [], refusals: [], unwritten: 0 };
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v2/issues/${key}/tree` &&
+      url.searchParams.get("view") === "conversation",
+    async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get("cursor");
+      planted.cursors.push(cursor ?? "first");
+      if (cursor !== null || planted.unwritten === 0) {
+        await route.continue();
+        return;
+      }
+      planted.unwritten -= 1;
+      const response = await route.fetch();
+      const answer = await response.json();
+      await route.fulfill({ json: { ...answer, cursor: UNWRITTEN_CURSOR }, response });
+    }
+  );
+  page.on("response", (response) => {
+    if (new URL(response.url()).searchParams.get("cursor") === UNWRITTEN_CURSOR) {
+      planted.refusals.push(response.status());
+    }
+  });
+  return planted;
+}
+
 // SLOW(>=2s): a seeded issue, reads whose first page names a cursor the server refuses, and a Retry.
 test("tree-cursor: a cursor the server refuses reads the tree again from the first page, with no error shown and no row moved; refusals past the limit show the error with Retry", async ({
   browser,
@@ -523,40 +555,15 @@ test("tree-cursor: a cursor the server refuses reads the tree again from the fir
 }) => {
   await page.setViewportSize(DESK);
   const seeded = await seedTree();
-  const cursors: string[] = [];
-  let unwritten = 0;
-  const reads = (url: URL) =>
-    url.pathname === `/api/v2/issues/${seeded.key}/tree` &&
-    url.searchParams.get("view") === "conversation";
-  const answerRead = async (route: Route) => {
-    {
-      const cursor = new URL(route.request().url()).searchParams.get("cursor");
-      cursors.push(cursor ?? "first");
-      if (cursor !== null || unwritten === 0) {
-        await route.continue();
-        return;
-      }
-      unwritten -= 1;
-      const response = await route.fetch();
-      const answer = await response.json();
-      await route.fulfill({ json: { ...answer, cursor: UNWRITTEN_CURSOR }, response });
-    }
-  };
-  await page.route(reads, answerRead);
-  const refusals: number[] = [];
-  page.on("response", (response) => {
-    if (new URL(response.url()).searchParams.get("cursor") === UNWRITTEN_CURSOR) {
-      refusals.push(response.status());
-    }
-  });
+  const held = await plantCursors(page, seeded.key);
   await openTree(page, seeded);
 
   await watchRows(page);
-  const before = cursors.length;
-  unwritten = 1;
+  const before = held.cursors.length;
+  held.unwritten = 1;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect.poll(() => cursors.slice(before)).toEqual(["first", UNWRITTEN_CURSOR, "first"]);
-  expect(refusals, "the server refuses the cursor").toEqual([400]);
+  await expect.poll(() => held.cursors.slice(before)).toEqual(["first", UNWRITTEN_CURSOR, "first"]);
+  expect(held.refusals, "the server refuses the cursor").toEqual([400]);
   await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
   await expectNothingMoved(page, "a read whose cursor the server refused");
   await expect(page.getByText("The tree could not be read.")).toHaveCount(0);
@@ -565,15 +572,15 @@ test("tree-cursor: a cursor the server refuses reads the tree again from the fir
   try {
     const fresh = await context.newPage();
     await fresh.setViewportSize(DESK);
-    await fresh.route(reads, answerRead);
-    const start = cursors.length;
-    unwritten = 4;
+    const empty = await plantCursors(fresh, seeded.key);
+    empty.unwritten = 4;
     await fresh.goto(`/issues/${seeded.key}/tree`);
     const failed = fresh.getByText("The tree could not be read.");
     await expect(failed).toBeVisible();
-    expect(cursors.slice(start), "four reads, each refused at its cursor").toEqual(
+    expect(empty.cursors, "four reads, each refused at its cursor, and no read after them").toEqual(
       Array.from({ length: 4 }, () => ["first", UNWRITTEN_CURSOR]).flat()
     );
+    expect(empty.refusals).toEqual([400, 400, 400, 400]);
     await expect(fresh.locator("[data-tree-row]")).toHaveCount(0);
     await fresh.getByRole("button", { exact: true, name: "Retry" }).click();
     await expect(fresh.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);

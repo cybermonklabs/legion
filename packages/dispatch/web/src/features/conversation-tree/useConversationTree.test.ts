@@ -3,7 +3,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { ApiError, api } from "../../api/client";
 import type { ConversationPage } from "./conversation-wire";
 import { samplePage } from "./tree-fixtures";
-import { CURSOR_RESTARTS, readWholeTree } from "./useConversationTree";
+import { CURSOR_RESTARTS, readWholeTree, treeRetry } from "./useConversationTree";
 
 let restore: (() => void) | undefined;
 
@@ -62,4 +62,9 @@ test("a refusal of the first page is answered at once", async () => {
     status: 400,
   });
   expect(cursors).toEqual([null]);
+});
+
+test("the query client does not read the tree again after a refused query, and still retries a busy server", () => {
+  expect(treeRetry(0, refused())).toBe(false);
+  expect(treeRetry(0, new ApiError(503, { code: "DATABASE_BUSY" }))).toBe(true);
 });

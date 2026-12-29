@@ -7,7 +7,7 @@ import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { referenceHref } from "../refs/routes";
+import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isProposalKind, type TreeRow as Row, type RowKind } from "./assemble";
@@ -29,9 +29,8 @@ export interface ServedRow {
 }
 
 function DocumentQuote({ on }: { readonly on: NodePlace }): ReactNode {
-  const key = /^dispatch:\/\/([^/]+)\//.exec(on.document)?.[1];
-  const href =
-    key === undefined ? undefined : referenceHref({ key, kind: "artifact", slug: on.slug });
+  const route = parseDispatchReference(on.document);
+  const href = route === undefined ? undefined : referenceHref(route);
   return (
     <span
       className={`mb-1 flex min-w-0 items-baseline gap-2 border-l-2 pl-2 text-xs ${quoteAccentBorder} ${quoteBodyText}`}
