@@ -230,7 +230,8 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	}
 	c.tuning.log.Info("dispatch ci intake: took the hold", "durable", c.durable)
 	if err := c.ensureCIDurable(ctx); err != nil {
-		c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
+		c.tuning.log.Error("dispatch ci intake: bind the durable", "lane", ciLaneName(c.stream), "durable", c.durable,
+			"stream", c.stream, "reason", ciBindReason(err), "error", err.Error())
 		c.releaseNow(hold)
 		return nil
 	}
@@ -281,7 +282,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	}
 	position, err := readCIPosition(ctx, c.pool, c.positionKey, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errCIPositionRead, err)
 	}
 	if position.stored && position.epoch == stream.Epoch && stream.LastSeq >= position.fetchedSeq {
 		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
@@ -306,6 +307,12 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		}
 		return c.bindCIDurableConfig(ctx, state, want)
 	}
+	start, atStoredPosition := max(stream.FirstSeq, 1), want.DeliverPolicy == nats.DeliverByStartSequencePolicy
+	if atStoredPosition {
+		start = want.OptStartSeq
+	}
+	c.tuning.log.Info(ciDurableMade, "lane", ciLaneName(c.stream), "durable", c.durable, "stream", c.stream,
+		"start_seq", start, "at_stored_position", atStoredPosition, "reason", ciRecreateReasons[ciDurableMade])
 	return nil
 }
 
@@ -314,7 +321,7 @@ func requireCIFilter(got nats.ConsumerConfig, want string) error {
 		got.FilterSubject == "" && len(got.FilterSubjects) == 1 && got.FilterSubjects[0] == want {
 		return nil
 	}
-	return fmt.Errorf("the CI durable has filters %q and %v, want only %q", got.FilterSubject, got.FilterSubjects, want)
+	return fmt.Errorf("%w: it has filters %q and %v, want only %q", errCIFilterMismatch, got.FilterSubject, got.FilterSubjects, want)
 }
 
 func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumerState, want nats.ConsumerConfig) error {
