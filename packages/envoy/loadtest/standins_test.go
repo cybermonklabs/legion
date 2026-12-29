@@ -201,9 +201,11 @@ func TestAStandInCountsACallItsCallerLeftAsAbandoned(t *testing.T) {
 		got := standInServedAt(t, server)
 		return got, maps.Equal(got, want)
 	})
-	if got := strings.Count(logged.String(), "its caller left before an answer was written"); got != 3 {
-		t.Errorf("the log names %d abandoned calls, want 3:\n%s", got, logged.String())
-	}
+	// A call is counted before its line is written.
+	testwait.Until(t, "the log to name the three abandoned calls", func() (string, bool) {
+		lines := logged.String()
+		return lines, strings.Count(lines, "its caller left before an answer was written") == 3
+	})
 }
 
 // TestAStandInRefusesATimeOfNothing: a fallback of no time is refused by every stand-in that runs
