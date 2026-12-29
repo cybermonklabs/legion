@@ -1,0 +1,34 @@
+kind: Changed
+body: >-
+  A merge of an issue's pull request into the issue's own join branch (`legion/<KEY>.join`, or a
+  task's branch of it with `.join`) is no longer the issue's merge: the change is not on the
+  issue's base, since nothing Legion records merges a join branch into its task's branch again
+  unless that task's join row runs again (a retry, a repair or a later join). The issue stays in
+  `merging`, the open pull requests of its other tasks stay open, and the architect is told in
+  `pr-merged-into-base` not to end the issue for it, since its change is on no base of the issue.
+  The notice of a merge into another issue's join branch says the same, in place of the words that
+  end a root or a child. Before, a merge into the issue's own join branch moved the issue to
+  `verifying` and closed the other tasks' pull requests with `Merged in #<n>.`. A done child's
+  production check that waits on the branch of another task of its parent is carried by the merge
+  of the parent's task that merges into the default branch only where GitHub's compare shows the
+  head of that pull request holding the merge commit on which the wait stands, whether the pull
+  request was merged or squashed; any other answer, or a read that fails, opens no check on that
+  merge, tells the child's architect in `pr-merged-into-base` that it is not shown to hold the
+  change, and leaves the wait standing, so a later merge of that task's branch can still carry it.
+  An answer decides nothing where the child is no longer closed as done or its wait has moved
+  since the read was queued. A later return of the child to done can ask the read again, and
+  another such answer tells the architect again. A child that leaves the
+  workflow at a status other than done drops its queued read, and a read that runs for a child not
+  closed as done reads nothing of GitHub. A done after the backlog asks the read again. A person's
+  triage that keeps a
+  closed child closed after a request for new work carries the child's waits again, as its close
+  did: a merge made under the request that carries the change to the default branch opens the
+  check, and a read that still waits to run is not asked a second time. A wait that stands on the
+  parent's branch, or a branch of one of its tasks, through that branch's merge into its own join
+  is carried by that branch's later merge into the default branch also where the child closes, or
+  returns to done, after that merge; the merge into the join alone opens no check. A rollback past
+  this release deletes the project's queued `stacked_carry_read` rows first
+  (docs/rollbacks/sections/rolling-back-the-release-that-reads-whether-a-stacked-change-reached-the-default-branch.md).
+time: 2026-12-20T19:40:13Z
+custom:
+    Issue: pr11337

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The tests of the sign-in renewer no longer fail with ENROLLMENT_NOT_LIVE on a machine that stands still for two seconds. Their broker stores a lease of an hour and answers each renewal with three seconds.
+time: 2026-12-28T10:00:00.000000Z
+custom:
+  Issue: INFRA-8088

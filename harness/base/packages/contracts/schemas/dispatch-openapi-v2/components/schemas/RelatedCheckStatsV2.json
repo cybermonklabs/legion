@@ -1,0 +1,105 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "by_outcome": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "by_reason": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "by_search": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "by_source_kind": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "completed": {
+      "type": "integer"
+    },
+    "from": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "keyword_ms": {
+      "$ref": "#/components/schemas/RelatedCheckTiming"
+    },
+    "other_project_offers": {
+      "type": "integer"
+    },
+    "project": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "skipped_for_time": {
+      "type": "integer"
+    },
+    "source_kind": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "to": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    },
+    "total_ms": {
+      "$ref": "#/components/schemas/RelatedCheckTiming"
+    }
+  },
+  "required": [
+    "project",
+    "source_kind",
+    "from",
+    "to",
+    "total",
+    "by_source_kind",
+    "by_outcome",
+    "by_search",
+    "by_reason",
+    "completed",
+    "skipped_for_time",
+    "other_project_offers",
+    "keyword_ms",
+    "total_ms"
+  ],
+  "type": "object"
+}

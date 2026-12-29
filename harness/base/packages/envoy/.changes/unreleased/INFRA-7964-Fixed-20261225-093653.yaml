@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `merge-bot-check required-set` and `merge-bot-check writer` pass a ruleset bypass list only when
+  it holds exactly one entry: the repository Admin role (`RepositoryRole` 5) in `bypass_mode`
+  `always`. The Admin entry in mode `always` no longer fails. An empty list and the Admin entry in
+  mode `pull_request` now fail. A second entry, or any other actor, id or mode, still fails, and a
+  missing or null list still gives UNKNOWN.
+time: 2026-12-25T09:36:53Z
+custom:
+  Issue: INFRA-7964

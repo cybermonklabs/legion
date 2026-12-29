@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "text_sha256": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id",
+    "text_sha256"
+  ],
+  "type": "object"
+}
