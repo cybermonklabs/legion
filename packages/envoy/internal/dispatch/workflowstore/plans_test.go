@@ -827,13 +827,6 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 		}
 		return want
 	}
-	ratedPlan := writePlan(ratedIssue,
-		PlanTask{ID: "research", Role: "researcher"},
-		PlanTask{ID: "second-retro", Role: "retro"},
-		PlanTask{ID: "first-retro", Role: "retro"},
-	)
-	unratedPlan := writePlan(unratedIssue, PlanTask{ID: "retro", Role: "retro"})
-
 	readWorkflow := func(q store.Queryer, issue string) *TaskWorkflow {
 		t.Helper()
 		workflow, err := ReadTaskWorkflow(ctx, q, issue)
@@ -843,7 +836,7 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 		return workflow
 	}
 	team := uuid.NewString()
-	recordAttempt := func(issue, task string, started time.Time, launchEnd, acceptedAt *time.Time, facts report.Facts) string {
+	launchAttempt := func(issue, task string, started time.Time) RunLaunch {
 		t.Helper()
 		workflow := readWorkflow(tx, issue)
 		slot, _ := workflow.MatchTask(task)
@@ -873,6 +866,12 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 		if _, err := workflow.ConfirmTaskLaunch(ctx, tx, workflow.Attempt(id), launch, nil, false); err != nil {
 			t.Fatalf("confirm %s/%s attempt %s: %v", issue, task, id, err)
 		}
+		return launch
+	}
+	recordAttempt := func(issue, task string, started time.Time, launchEnd, acceptedAt *time.Time, facts report.Facts) string {
+		t.Helper()
+		launch := launchAttempt(issue, task, started)
+		id := launch.Run
 		launch, err := ReadTaskLaunch(ctx, tx, issue, id, launch.Number)
 		if err != nil {
 			t.Fatalf("read confirmed launch of %s/%s attempt %s: %v", issue, task, id, err)
@@ -913,6 +912,29 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 		}
 		return id
 	}
+	planner := launchAttempt(ratedIssue, PlanningTaskKey, minute(-1))
+	ratedPlan := writePlan(ratedIssue,
+		PlanTask{ID: "research", Role: "researcher"},
+		PlanTask{ID: "second-retro", Role: "retro"},
+		PlanTask{ID: "first-retro", Role: "retro"},
+	)
+	unratedPlan := writePlan(unratedIssue,
+		PlanTask{ID: "relaunching", Role: "researcher"},
+		PlanTask{ID: "started", Role: "researcher"},
+		PlanTask{ID: "retro", Role: "retro"},
+	)
+	prior := launchAttempt(unratedIssue, "relaunching", minute(31))
+	if err := RetireRunLaunch(ctx, tx, unratedIssue, prior.Run, prior.Number, ""); err != nil {
+		t.Fatalf("retire first launch of %s: %v", prior.Run, err)
+	}
+	relaunch := prior
+	relaunch.Number, relaunch.Session, relaunch.BindingID = 2, "", uuid.NewString()
+	workflow := readWorkflow(tx, unratedIssue)
+	if _, err := workflow.ConfirmTaskLaunch(ctx, tx, workflow.Attempt(relaunch.Run), relaunch, nil, false); err != nil {
+		t.Fatalf("reserve replacement launch of %s: %v", relaunch.Run, err)
+	}
+	started := launchAttempt(unratedIssue, "started", minute(32))
+
 	failed := recordAttempt(ratedIssue, "research", minute(1), new(minute(4)), nil, report.Facts{Summary: "The evidence was incomplete.", Verdict: "fail"})
 	retried := recordAttempt(ratedIssue, "research", minute(6), new(minute(8)), nil, report.Facts{Summary: "Checked the missing evidence.", Verdict: "pass"})
 	first := report.Facts{Summary: "Reviewed the first result.", Rating: new(4), RatingReason: new("The scope matched the evidence.")}
@@ -935,10 +957,20 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	}
 
 	rated, unrated := readWorkflow(pool, ratedIssue), readWorkflow(pool, unratedIssue)
-	if rated.Open || unrated.Open || len(rated.Attempts) != 4 || len(unrated.Attempts) != 1 {
+	if rated.Open || unrated.Open || len(rated.Attempts) != 5 || len(unrated.Attempts) != 3 {
 		t.Fatalf("native fixture: rated issue open=%t with %d attempts, unrated issue open=%t with %d attempts",
 			rated.Open, len(rated.Attempts), unrated.Open, len(unrated.Attempts))
 	}
+	if attempt := rated.Attempt(planner.Run); attempt == nil || attempt.PlanID != "" ||
+		attempt.LatestLaunch() == nil || attempt.LatestLaunch().Session != planner.Session {
+		t.Fatalf("want a confirmed pre-plan planner attempt, got %+v", attempt)
+	}
+	if attempt := unrated.Attempt(relaunch.Run); attempt == nil || attempt.Report != nil || len(attempt.Launches) != 2 ||
+		attempt.Launches[0].Session != prior.Session || !attempt.Launches[0].Retired ||
+		attempt.Launches[1].Number != 2 || attempt.Launches[1].Session != "" {
+		t.Fatalf("want a retired start and an unconfirmed replacement on the same attempt, got %+v", attempt)
+	}
+	renderedStarts := make(map[string]*time.Time)
 	renderedEnds := make(map[string]*time.Time)
 	for _, issue := range []string{ratedIssue, unratedIssue} {
 		steps, err := IssueNativeSteps(ctx, pool, issue, nil, func(string) bool { return false })
@@ -947,7 +979,17 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 		}
 		for _, step := range steps {
 			renderedEnds[step.ID] = step.EndedAt
+			renderedStarts[step.ID] = step.StartedAt
 		}
+	}
+	if _, visible := renderedStarts[planner.Run]; visible {
+		t.Errorf("issue read included pre-plan planner %s", planner.Run)
+	}
+	if _, visible := renderedStarts[relaunch.Run]; visible {
+		t.Errorf("issue read included attempt %s with an unconfirmed replacement launch", relaunch.Run)
+	}
+	if at := renderedStarts[started.Run]; at == nil || !at.Equal(minute(32)) {
+		t.Errorf("issue read start of confirmed attempt %s without a report is %v, want %s", started.Run, at, minute(32))
 	}
 	for _, want := range []struct {
 		workflow       *TaskWorkflow
@@ -991,7 +1033,7 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	}
 	for i, want := range []IssuePlan{
 		{Issue: unratedIssue, Title: "Title of " + unratedIssue, ClosedAt: unratedClosed, Plan: &unratedPlan,
-			StartedAt: new(minute(33)), EndedAt: &unratedAccepted},
+			StartedAt: new(minute(32)), EndedAt: &unratedAccepted},
 		{Issue: ratedIssue, Title: "Title of " + ratedIssue, ClosedAt: ratedClosed, Plan: &ratedPlan,
 			StartedAt: new(minute(1)), EndedAt: &secondAccepted, FailedSteps: 1, Ratings: []Rating{
 				{Rating: 4, Reason: "The scope matched the evidence.", StepID: firstRetro, EndedAt: new(minute(17))},
