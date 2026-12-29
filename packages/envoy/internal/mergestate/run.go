@@ -142,6 +142,7 @@ func (r *Reader) woken() <-chan struct{} {
 // past next. A write that is there when next comes gives the same answer and no wait, whichever of the
 // two the select takes first.
 func (r *Reader) waitFor(ctx context.Context, next time.Time, woken <-chan struct{}) bool {
+	woken = nil
 	timer := time.NewTimer(next.Sub(r.now()))
 	defer timer.Stop()
 	select {
