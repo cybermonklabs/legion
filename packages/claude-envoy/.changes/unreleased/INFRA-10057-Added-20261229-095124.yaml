@@ -1,0 +1,5 @@
+kind: Added
+body: A person's direct post that Dispatch accepted as the session's turn is reported written once the session's own record holds its row, Claude Code's transcript or Codex's rollout, so a post no session wrote is not shown as delivered. The receipt is kept across a restart until Dispatch has it.
+time: 2026-12-29T09:51:24Z
+custom:
+  Issue: INFRA-10057

@@ -31,6 +31,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
   A message that comes again is written only where the conversation in the transcript does not hold it: Claude Code can save a waiting row as it exits, and a row of a turn that it took back can stand in the file outside the conversation.
 
+- A person's direct post that Dispatch accepted with a write receipt pending is reported written only once the session's own record holds its user row: Codex's rollout, as the rollout follower reads it, or the conversation in Claude Code's transcript.
+  A take, a queue run or a hook's take is no receipt, since the host can hold a post it never writes.
+  Each router asks for a receipt with the same test that picks its command branch, so a post whose body starts with `/` runs as a command, asks for no receipt and is written nowhere.
+  `src/write-receipts.ts` keeps each promise under `turns/<session>.promised/` from the accept until Dispatch has the receipt or refuses it for good, so a restart sends the receipt of a row written while the session was down.
+  Only the four refusals that end an attempt's receipt drop a promise; any other failure keeps it and sends it again on its own, and only the session being served sends its own receipts.
+  An accept answered without a write receipt, as a Dispatch older than receipts answers, keeps no promise.
+
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
   The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.
