@@ -17,15 +17,33 @@ import (
 
 type slowSecondRead struct {
 	pgx.Tx
-	reads int
-	wait  func(ctx context.Context)
+	reads         int
+	before, after func(ctx context.Context)
+}
+
+type lastRowRead struct {
+	pgx.Rows
+	after func()
+}
+
+func (rows *lastRowRead) Next() bool {
+	if rows.Rows.Next() {
+		return true
+	}
+	rows.after()
+	return false
 }
 
 func (tx *slowSecondRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if tx.reads++; tx.reads == 2 {
-		tx.wait(ctx)
+	tx.reads++
+	if tx.reads == 2 && tx.before != nil {
+		tx.before(ctx)
 	}
-	return tx.Tx.Query(ctx, sql, args...)
+	rows, err := tx.Tx.Query(ctx, sql, args...)
+	if err == nil && tx.reads == 2 && tx.after != nil {
+		return &lastRowRead{Rows: rows, after: func() { tx.after(ctx) }}, nil
+	}
+	return rows, err
 }
 
 const appendIdleBound = time.Second
@@ -56,9 +74,9 @@ func newReplacedHistoryAppend(t *testing.T) replacedHistoryAppend {
 	return replacedHistoryAppend{tx: tx, room: artifactID, read: read}
 }
 
-func (a replacedHistoryAppend) gate(t *testing.T, ctx context.Context, update []byte, wait func(ctx context.Context)) (latest int64, admitted int, replaced bool, err error) {
+func (a replacedHistoryAppend) gate(t *testing.T, ctx context.Context, update []byte, slow *slowSecondRead) (latest int64, admitted int, replaced bool, err error) {
 	t.Helper()
-	slow := &slowSecondRead{Tx: a.tx, wait: wait}
+	slow.Tx = a.tx
 	if _, err := a.tx.Exec(ctx, `set local idle_in_transaction_session_timeout = `+strconv.FormatInt(appendIdleBound.Milliseconds(), 10)); err != nil {
 		t.Fatal(err)
 	}
@@ -84,9 +102,9 @@ func (a replacedHistoryAppend) requireIdleBoundBack(t *testing.T, when string) {
 func TestAnAppendOnAReplacedHistoryOutlastsTheIdleBoundWhileItReadsTheStoredDocument(t *testing.T) {
 	t.Parallel()
 	replacing := newReplacedHistoryAppend(t)
-	latest, admitted, replaced, err := replacing.gate(t, context.Background(), emptyUpdateV1, func(context.Context) {
+	latest, admitted, replaced, err := replacing.gate(t, context.Background(), emptyUpdateV1, &slowSecondRead{before: func(context.Context) {
 		testwait.Span(t, 2*appendIdleBound, "the wait is the decoding that the append's transaction sits idle for")
-	})
+	}})
 	if err != nil || latest != replacing.read.latest || admitted != 1 || !replaced {
 		t.Fatalf("the append gate = (latest %d, admitted %d, replaced %t, error %v) after its transaction sat idle for %s, want (%d, 1, true, nil)",
 			latest, admitted, replaced, err, 2*appendIdleBound, replacing.read.latest)
@@ -101,19 +119,29 @@ func TestAnAppendRefusedOnAReplacedHistoryLeavesItsTransactionTheIdleBoundItHad(
 	replacing := newReplacedHistoryAppend(t)
 
 	coldReadTimeout = 2 * appendIdleBound
-	_, _, _, err := replacing.gate(t, context.Background(), emptyUpdateV1, func(ctx context.Context) {
+	reachLimit := func(ctx context.Context) {
 		if _, limited := ctx.Deadline(); !limited {
 			t.Fatal("the append's read of the stored document has no limit of its own")
 		}
-		testwait.Receive(t, "the read's own limit to end it", ctx.Done())
-	})
-	if !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) || blamesDocument(err) {
-		t.Errorf("the append gate past the read's limit = %v, want ErrServiceUnavailable, not the deadline of the read, and nothing against the document", err)
+		testwait.Receive(t, "the read's own limit to end", ctx.Done())
 	}
-	replacing.requireIdleBoundBack(t, "after a read that its limit ended")
+	for _, late := range []struct {
+		when string
+		read *slowSecondRead
+	}{
+		{"before its last statement", &slowSecondRead{before: reachLimit}},
+		{"after its last row", &slowSecondRead{after: reachLimit}},
+	} {
+		_, admitted, _, err := replacing.gate(t, context.Background(), emptyUpdateV1, late.read)
+		if admitted != 0 || !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) || blamesDocument(err) {
+			t.Errorf("the append gate whose read reached its limit %s admitted %d updates with %v, want none, and ErrServiceUnavailable that is not the deadline of the read and says nothing against the document",
+				late.when, admitted, err)
+		}
+		replacing.requireIdleBoundBack(t, "after a read that reached its limit "+late.when)
+	}
 	coldReadTimeout = usual
 
-	_, _, _, err = replacing.gate(t, context.Background(), parkedUpdate(305), func(context.Context) {})
+	_, _, _, err := replacing.gate(t, context.Background(), parkedUpdate(305), &slowSecondRead{})
 	if !errors.Is(err, ErrRoomBehindHead) {
 		t.Errorf("the append gate of an edit that the stored document cannot place = %v, want ErrRoomBehindHead", err)
 	}
@@ -121,7 +149,7 @@ func TestAnAppendRefusedOnAReplacedHistoryLeavesItsTransactionTheIdleBoundItHad(
 
 	canceled, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, _, _, err = replacing.gate(t, canceled, emptyUpdateV1, func(context.Context) { cancel() })
+	_, _, _, err = replacing.gate(t, canceled, emptyUpdateV1, &slowSecondRead{after: func(context.Context) { cancel() }})
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrServiceUnavailable) {
 		t.Errorf("the append gate whose caller left = %v, want the caller's cancellation", err)
 	}
