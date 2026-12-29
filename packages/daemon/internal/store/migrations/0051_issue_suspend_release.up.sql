@@ -7,6 +7,27 @@
 -- still queued, which leaves each row the close it already was; one written without it is
 -- untouched.
 --
+-- Rolling this migration's release back is not a matter of re-pinning the image. The previous
+-- release's boot census refuses an issue Sandbox that owns no volume claim template — the shape
+-- this release makes for every issue — reading it as the tree-volume layout, so its daemon
+-- crash-loops until the namespace holds none. Every issue Sandbox of the project is deleted before
+-- the earlier image is pinned (kubectl -n legion delete sandbox <name> for each, or a tree at a
+-- time by its legion.dev/tree label), which takes each pod and each pod's disk, so every issue's
+-- unpushed work is gone and the earlier release provisions its volumes afresh at the next launch.
+-- Push first; for an issue whose push you cannot confirm, carry its work out of the pod before the
+-- deletion, as 0033_tree_lifecycle.up.sql's step 2 describes (that release's pods have a container
+-- per role and no roles container, so exec into the implementer's, -c implementer). Against the
+-- rollback runbook docs/kubernetes/the-ways-back-a-rollback-runs.md: confirm each push in its step
+-- 1, with this release still running; delete the Sandboxes with every daemon stopped, after its
+-- step 2 and before its step 7 pins the earlier image; this migration asks for nothing in its step
+-- 6 that is not that deletion.
+--
+-- From a release that also carries the one roles container (daemon API contract 39, the move
+-- 0054_issue_pod_roles_container.up.sql records), take that rollback's push, daemon stop, locator
+-- rewrite with its schema_version row, and legion.yaml resources block first, since the release
+-- before this one refuses a roles locator and an issue resources entry as this one does; its
+-- Sandbox-template step is not needed, since every issue Sandbox is deleted here.
+--
 -- It carries no way back: it changes no column, and the database needs no restore to roll its
 -- release back.
 update outbox set payload = payload - 'release' where kind = 'issue_suspend' and payload ? 'release';
