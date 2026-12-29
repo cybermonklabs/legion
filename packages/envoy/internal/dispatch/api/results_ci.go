@@ -214,6 +214,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				}
 			}
 			sortCIHeads(p.heads)
+			ciFallbackRowLast(p.check, p.heads)
 		}
 		names[p.name] = struct{}{}
 		p.records = make([]delivery.NewestHead, len(p.heads))
@@ -961,6 +962,27 @@ func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
 
 func sortCIHeads(heads []delivery.NewestHead) {
 	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
+}
+
+// ciFallbackRowLast orders a head the bridge admitted under another repository's row (a parent's,
+// at a former head of its pull request) after every head of the commit's own repository there,
+// where check holds a CI-absent result at that commit. The read holds one answer for each
+// repository of a commit (atHead, which every subject of a read is keyed by), so the two rows at
+// one commit share it, and the answer the read keeps must be the one of the row whose record
+// verified the fallback, as on main, which named that head by its row and read its record. Without
+// this the pull request numbers decide it (sortCIHeads), and a current row numbered below the
+// parent's overwrites the verified answer (review of 0b0561a4, blocker 2).
+func ciFallbackRowLast(check *displaymodel.CheckBlock, heads []delivery.NewestHead) {
+	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int {
+		return ciFallbackRowRank(check, a) - ciFallbackRowRank(check, b)
+	})
+}
+
+func ciFallbackRowRank(check *displaymodel.CheckBlock, head delivery.NewestHead) int {
+	if !strings.EqualFold(head.Repo, head.CommitRepo()) && hasCIAbsenceAt(check, head.CommitRepo(), head.HeadSHA) {
+		return 1
+	}
+	return 0
 }
 
 type ciHeadSet struct {
