@@ -36,6 +36,7 @@ export function freshRecord(
     mailbox_id: state.mailboxes.id,
     log_id: current?.writtenLog ?? state.log.id,
     records_id: missing ? "" : state.records.id,
+    fanout_id: state.fanout.id,
     stated_records_id: missing ? "" : state.records.id,
     writtenAt: now,
     place: { seq: 0n, log_id: state.log.id, log_seq: 0n },
@@ -117,7 +118,7 @@ export function recoveryOf(
   const losses: readonly Loss[] = [
     ...(isNewMailbox ? [recovered(mailboxes.recovery, record.mailbox_id, now)] : []),
     ...(isNewLog ? [recovered(log.recovery, record.log_id, now)] : []),
-    ...(isNewRecords ? [unknownLoss(now)] : []),
+    ...(isNewRecords || record.fanout_id !== state.fanout.id ? [unknownLoss(now)] : []),
     ...entriesLost(entries, untold, now),
   ];
   return { record, isNewLog, isNewRecords, isNewMailbox, losses, untold };

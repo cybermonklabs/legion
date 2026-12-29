@@ -6,8 +6,9 @@ import {
 } from "@legion/contracts/envoy-native";
 import { Fanout } from "./fanout";
 import { Ledger } from "./ledger";
+import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
-import { RETAIN_MS } from "./recovery-view";
+import { restore, type StoreIds } from "./restore";
 import { stateText } from "./state-text";
 import { Transport } from "./transport";
 import type {
@@ -17,7 +18,6 @@ import type {
   Fault,
   Frame,
   LiveFault,
-  MailboxStore,
   Moment,
   ServiceState,
   TopicRule,
@@ -37,10 +37,17 @@ export class SessionService {
     this.#state =
       state === undefined
         ? {
-            log: { id: "log-1", last: 0n, lists: new Map(), messages: new Map() },
+            log: { id: "log-1", last: 0n, lists: new Map(), messages: new Map(), entries: [] },
             records: { id: "records-1", sessions: new Map(), lists: new Map() },
             mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
-            settings: { isAway: false, canWritePresence: true, canNoteGaps: true, pageSize: 100 },
+            fanout: { id: "fanout-1", place: { log_id: "log-1", log_seq: 0n }, rows: new Map() },
+            settings: {
+              isAway: false,
+              canWritePresence: true,
+              canNoteGaps: true,
+              isFanoutHeld: false,
+              pageSize: 100,
+            },
             connections: {},
             presences: new Map(),
             asked: [],
@@ -58,9 +65,12 @@ export class SessionService {
             writeSerial: 0,
           }
         : structuredClone(state);
-    this.#ledger = new Ledger(this.#state, clock);
-    this.#transport = new Transport(this.#ledger);
+    this.#ledger = new Ledger(this.#state, clock, (session, message) => {
+      const entry = this.#fanout.read(session, message);
+      if (entry !== undefined) this.#sendLive(session, entry);
+    });
     this.#fanout = new Fanout(this.#ledger);
+    this.#transport = new Transport(this.#ledger);
   }
 
   get settings() {
@@ -117,60 +127,25 @@ export class SessionService {
   }
 
   moment(): Moment {
-    const { log, records, mailboxes } = this.#state;
-    return structuredClone({ log, records, mailboxes });
+    const { log, records, mailboxes, fanout } = this.#state;
+    return structuredClone({ log, records, mailboxes, fanout });
   }
 
-  restore(
-    stores: Partial<Moment>,
-    ids: { readonly log?: string; readonly records?: string; readonly mailboxes?: string } = {},
-    through?: bigint
-  ): void {
-    if (
-      stores.mailboxes !== undefined &&
-      (ids.mailboxes === undefined || ids.mailboxes === this.#state.mailboxes.id)
-    )
-      throw new Error("a mailbox restore needs a new id");
-    if (stores.log !== undefined) {
-      const before = this.#state.log.id;
-      const nextId = ids.log ?? stores.log.id;
-      this.#state.log = structuredClone(stores.log);
-      this.#state.log.id = nextId;
-      if (nextId !== before) {
-        const at =
-          this.#state.log.last === 0n
-            ? this.clock.now() - RETAIN_MS
-            : (this.#state.log.lastAt ?? this.clock.now() - RETAIN_MS);
-        this.#state.log.recovery = { before, at };
-      }
-      if (this.#state.log.id !== stores.log.id) {
-        for (const entry of this.#state.log.lists.values())
-          entry.list = { ...entry.list, log_id: this.#state.log.id };
-        for (const [id, message] of this.#state.log.messages)
-          this.#state.log.messages.set(id, { ...message, log_id: this.#state.log.id });
-      }
-    }
-    if (stores.records !== undefined) {
-      this.#state.records = structuredClone(stores.records);
-      this.#state.records.id = ids.records ?? stores.records.id;
-    }
-    if (stores.mailboxes !== undefined) {
-      const before = this.#state.mailboxes.id;
-      this.#state.mailboxes = structuredClone(stores.mailboxes);
-      this.#state.mailboxes.id = ids.mailboxes ?? stores.mailboxes.id;
-      const cap = through ?? 0n;
-      this.#state.mailboxes.recovery = {
-        before,
-        through: cap,
-        at: this.#mailboxTime(this.#state.mailboxes, cap),
-      };
-    }
+  restore(stores: Partial<Moment>, ids: StoreIds = {}, through = 0n): void {
+    restore(this.#state, stores, ids, through, this.clock.now());
+    this.#ledger.readLog();
   }
 
   growLog(through: bigint): void {
     if (through < this.#state.log.last) throw new Error("the log only grows without a restore");
-    if (through > this.#state.log.last) this.#state.log.lastAt = this.clock.now();
-    this.#state.log.last = through;
+    if (through > this.#state.log.last) growLog(this.#state, this.clock.now(), through);
+    this.#ledger.readLog();
+  }
+
+  /** @internal A held fan-out reads no new log entry; release reads the queued entries in order. */
+  holdFanout(isHeld: boolean): void {
+    this.settings.isFanoutHeld = isHeld;
+    this.#ledger.readLog();
   }
 
   topic(topic: string, rule?: TopicRule): void {
@@ -185,10 +160,7 @@ export class SessionService {
   }
 
   store(session: string, message: StoredMessage) {
-    const entry = this.#fanout.store(session, message);
-    if (entry === undefined) return undefined;
-    this.#sendLive(session, entry);
-    return entry.seq;
+    return this.#fanout.store(session, message)?.seq;
   }
 
   copyAgain(session: string, id: string): void {
@@ -225,20 +197,6 @@ export class SessionService {
     } = {}
   ): SessionMailPageGap {
     return this.#ledger.note(session, options);
-  }
-
-  #mailboxTime(mailboxes: MailboxStore, through: bigint): number {
-    let best = 0n;
-    let at: number | undefined;
-    for (const entries of mailboxes.entries.values()) {
-      for (const entry of entries) {
-        if (entry.seq <= through && entry.seq > best) {
-          best = entry.seq;
-          at = entry.type === "copy" ? entry.storedAt : entry.first_at;
-        }
-      }
-    }
-    return at ?? this.clock.now() - RETAIN_MS;
   }
 
   list(session: string) {

@@ -61,6 +61,7 @@ export interface Settings {
   unavailable?: number;
   canWritePresence: boolean;
   canNoteGaps: boolean;
+  isFanoutHeld: boolean;
   pageSize: number;
   seesUpTo?: bigint;
 }
@@ -110,6 +111,9 @@ export interface GapEntry extends SessionPlace {
   readonly first_at: number;
 }
 export type Entry = CopyEntry | GapEntry;
+export type LogEntry =
+  | { readonly kind: "list"; readonly session: string; readonly entry: StoredList }
+  | { readonly kind: "message"; readonly session: string; readonly message: Message };
 export interface LogStore {
   id: string;
   last: bigint;
@@ -117,11 +121,13 @@ export interface LogStore {
   recovery?: { readonly before: string; readonly at: number };
   lists: Map<string, StoredList>;
   messages: Map<string, Message>;
+  entries: LogEntry[];
 }
 export interface SessionRecord {
   mailbox_id: string;
   log_id: string;
   records_id: string;
+  fanout_id: string;
   stated_records_id: string;
   writtenAt: number;
   place: SessionPlace;
@@ -154,10 +160,17 @@ export interface MailboxStore {
   entries: Map<string, Entry[]>;
   recovery?: { readonly before: string; readonly through: bigint; readonly at: number };
 }
+/** @internal What fan-out has read of the log: how far, and for each session the list by which it copies. */
+export interface FanoutStore {
+  id: string;
+  place: { readonly log_id: string; readonly log_seq: bigint };
+  rows: Map<string, StoredList>;
+}
 export interface Moment {
   readonly log: LogStore;
   readonly records: RecordStore;
   readonly mailboxes: MailboxStore;
+  readonly fanout: FanoutStore;
 }
 export interface Presence {
   readonly presence: EnvoyPresence;
@@ -193,6 +206,7 @@ export interface ServiceState extends Moment {
   log: LogStore;
   records: RecordStore;
   mailboxes: MailboxStore;
+  fanout: FanoutStore;
   settings: Settings;
   connections: Record<string, Connection>;
   presences: Map<string, Map<string, Presence>>;

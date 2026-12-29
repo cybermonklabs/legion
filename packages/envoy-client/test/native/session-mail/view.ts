@@ -1,4 +1,5 @@
-import type { SessionListChange } from "@legion/contracts/envoy-native";
+import type { SessionListChange, SessionMailGap } from "@legion/contracts/envoy-native";
+import { hasRoom, sameGap } from "./gaps";
 import { RETAIN_MS, type Recovery, recoveryOf } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
 
@@ -17,20 +18,32 @@ export interface InForce {
   readonly isCopyOlder: boolean;
 }
 
+/** @internal What the call that looks has brought: the list that it names, and the gaps that its receipt ends. */
+export interface Look {
+  readonly base?: ListNumber;
+  readonly ended?: readonly SessionMailGap[];
+}
+
 export interface ServiceView extends Recovery {
   readonly current?: StoredList;
   readonly isOutOfPlace: boolean;
-  /** @internal The highest number in the log that is known for this session: a list goes in only above it. */
+  /** @internal The highest number in the log that is known for this session: a list goes in only above it. One that fan-out's row
+   * or a base names above the standing list is in `wanted`. */
   readonly floor: bigint;
   /** @internal The log has not reached `floor`, so nothing goes in yet. */
   readonly isLogShort: boolean;
   readonly wanted: SessionRecord["whole_wanted"];
-  /** @internal A list that the log lacks waits for the whole one that is asked for, a minute at most. */
+  /** @internal The list in force has to go into the log anew: the log lacks it, or a later one is lost.
+   * It waits for the whole one that is asked for, a minute at most. */
   readonly isRepairDue: boolean;
-  /** @internal This look finds a list lost: the one that a base names, or the one that the log lacks. */
+  /** @internal This look finds a list lost: one that fan-out's row or a base names, or the one that the log lacks. */
   readonly isListLost: boolean;
+  /** @internal Fan-out copies by the list in force. */
+  readonly isRead: boolean;
   readonly toldList: SessionRecord["told_list"];
   readonly takenOff: ReadonlyMap<string, readonly string[]>;
+  /** @internal Another gap can go into the session's record. */
+  readonly canNote: boolean;
   readonly canSettle: boolean;
 }
 
@@ -80,12 +93,14 @@ export function serviceView(
   state: ServiceState,
   session: string,
   now: number,
-  base?: ListNumber
+  { base, ended = [] }: Look = {}
 ): ServiceView {
-  const { log, records, mailboxes, settings } = state;
+  const { log, records, fanout, settings } = state;
   const { current, isOutOfPlace, isCopyOlder } = listInForce(state, session, now);
   const recovery = recoveryOf(state, session, now, current);
   const { record, losses, isNewLog, isNewRecords, isNewMailbox } = recovery;
+  record.gaps = record.gaps.filter((gap) => !ended.some((saved) => sameGap(gap, saved)));
+  const row = fanout.rows.get(session);
   let wanted = record.whole_wanted;
   if (wanted !== undefined && wanted.log_id !== log.id)
     wanted = { log_id: log.id, every: true, since: wanted.since };
@@ -94,26 +109,25 @@ export function serviceView(
     (current === undefined && (isNewLog || isNewRecords || isNewMailbox))
   )
     wanted = { ...wanted, log_id: log.id, every: true, since: wanted?.since ?? now };
-  const named = highest(log.id, [base]);
-  const inForce = highest(log.id, [current?.list]);
-  const isBaseLost = named > inForce && named > (wanted?.above ?? 0n);
-  if (isBaseLost) wanted = { ...wanted, log_id: log.id, above: named, since: now };
-  let floor = highest(log.id, [
-    log.lists.get(session)?.list,
+  const named = highest(log.id, [base, row?.list]);
+  const standing = highest(log.id, [current?.list, log.lists.get(session)?.list]);
+  const isNamedLost = named > standing && named > (wanted?.above ?? 0n);
+  if (isNamedLost) wanted = { ...wanted, log_id: log.id, above: named, since: now };
+  const floor = highest(log.id, [
+    { log_id: fanout.place.log_id, list_seq: fanout.place.log_seq },
     records.lists.get(session)?.list,
     wanted && { log_id: wanted.log_id, list_seq: wanted.above },
   ]);
-  for (const { type, log_id, log_seq } of mailboxes.entries.get(session) ?? [])
-    if (type === "copy" && log_id === log.id && log_seq > floor) floor = log_seq;
   const isLogShort = log.last < floor;
-  const isWholeAwaited =
-    wanted?.above !== undefined && wanted.above > inForce && now - wanted.since < WHOLE_WAIT_MS;
+  const isLaterLost = wanted?.above !== undefined && wanted.above > standing;
+  const isWholeAwaited = isLaterLost && now - (wanted?.since ?? now) < WHOLE_WAIT_MS;
   const { told_list } = record;
   const isTold =
     told_list?.log_id === current?.list.log_id && told_list?.list_seq === current?.list.list_seq;
   const isListLost =
-    isBaseLost ||
+    isNamedLost ||
     (!isNewLog && ((isOutOfPlace && !isWholeAwaited && !isTold) || (isCopyOlder && !isNewRecords)));
+  const canNote = settings.canNoteGaps && hasRoom(record, state.mailboxes.id);
   return {
     ...recovery,
     current,
@@ -121,12 +135,19 @@ export function serviceView(
     floor,
     isLogShort,
     wanted,
-    isRepairDue: isOutOfPlace && !isWholeAwaited && !isLogShort,
+    isRepairDue: (isOutOfPlace || isLaterLost) && !isWholeAwaited && !isLogShort,
     isListLost,
+    isRead:
+      current !== undefined &&
+      !current.ended &&
+      row?.write_id === current.write_id &&
+      row.list.log_id === current.list.log_id &&
+      row.list.list_seq === current.list.list_seq,
     toldList:
       isOutOfPlace && (isTold || !isWholeAwaited) ? current && numberOf(current) : undefined,
     takenOff: current?.list.taken_off ?? new Map(),
-    canSettle: settings.canNoteGaps || (losses.length === 0 && !isListLost),
+    canNote,
+    canSettle: canNote || (losses.length === 0 && !isListLost),
   };
 }
 
