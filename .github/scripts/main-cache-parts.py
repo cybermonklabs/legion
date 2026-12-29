@@ -37,6 +37,7 @@ PARTS = {
     'server': ('packages/envoy/cmd/dispatch',),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')

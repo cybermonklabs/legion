@@ -986,7 +986,7 @@ func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 		comment := f.comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
 		f.publishOutbox(t)
 		topics := f.destinations(t, "comment.created", comment)
-		if !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") {
+		if !slices.Contains(topics, contracts.RoleSubject(contracts.NoProject, "reviewer")) {
 			t.Fatalf("the comment reached %v, want the role's topic", topics)
 		}
 		for _, topic := range topics {

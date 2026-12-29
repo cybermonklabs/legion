@@ -18,10 +18,13 @@ import (
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
 var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
+// graphWrite is what a record states about the store. batched are the deliveries that rest on a fast
+// batch's answer, which the record states only as it takes that answer (recordBatch).
 type graphWrite struct {
-	nodes  []graphstore.Node
-	tuples []graphstore.Tuple
-	claims []graphstore.Claim
+	nodes   []graphstore.Node
+	tuples  []graphstore.Tuple
+	batched []graphstore.Tuple
+	claims  []graphstore.Claim
 }
 
 // resolvedRole is a role of a batch as its resolution left it: the event that first routed to it
@@ -146,8 +149,13 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			// The tuple alone: this destination was reached over the bus, so no projected table
 			// holds it and the node is not this writer's to make (R19). The far end is an
 			// address, which R1 lets a tuple point at whether a node stands there yet or not.
-			if delivers {
-				write.tuples = append(write.tuples, deliveredTo(kind, id, toKind, toID, at, cause))
+			if !delivers {
+				continue
+			}
+			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.batched, subject) {
+				write.batched = append(write.batched, tuple)
+			} else {
+				write.tuples = append(write.tuples, tuple)
 			}
 		}
 		if reached, sent := mentionReached(event.event); sent {
@@ -225,10 +233,11 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 	write.nodes = slices.DeleteFunc(write.nodes, func(n graphstore.Node) bool {
 		return !graphstore.AddressFits(n.ID)
 	})
-	write.tuples = slices.DeleteFunc(write.tuples, func(t graphstore.Tuple) bool {
+	unfit := func(t graphstore.Tuple) bool {
 		return !graphstore.AddressFits(t.FromID) ||
 			(t.ToKind != graphstore.KindValue && !graphstore.AddressFits(t.ToID))
-	})
+	}
+	write.tuples, write.batched = slices.DeleteFunc(write.tuples, unfit), slices.DeleteFunc(write.batched, unfit)
 	write.claims = slices.DeleteFunc(write.claims, func(c graphstore.Claim) bool {
 		return !graphstore.AddressFits(c.FromID) || (c.ToID != "" && !graphstore.AddressFits(c.ToID))
 	})

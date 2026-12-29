@@ -22,7 +22,7 @@ import (
 
 const (
 	feedRole   = "legion-tt-controller"
-	feedTopic  = "notifications.role.legion-tt-controller"
+	feedTopic  = "notifications.role.TT.legion-tt-controller"
 	feedHolder = "ses_feed_controller"
 	feedText   = "Created TT-1: Test issue\nTT-1 now serves board"
 )
@@ -70,7 +70,7 @@ func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t 
 
 func requireFeedRecipient(t *testing.T, rig *roleRig, event model.Event, state, holder string) {
 	t.Helper()
-	answer, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+	answer, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 	if err != nil {
 		t.Fatalf("select the feed's write recipients: %v", err)
 	}
