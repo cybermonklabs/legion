@@ -1,6 +1,6 @@
 export type { HostAbiClientOptions } from "./client";
 export { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
-export { discoverSocketPath } from "./discover";
+export { discoverSocketPath, findHostAbiPointerFile } from "./discover";
 export { isDescendantOf, processExists, readPpid } from "./peer-check";
 export type { PeerCredentials } from "./peercred";
 export {

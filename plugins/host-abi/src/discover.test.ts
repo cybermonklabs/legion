@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { discoverSocketPath } from "./discover";
+import { discoverSocketPath, findHostAbiPointerFile } from "./discover";
 import { type HostAbiServer, startHostAbiServer } from "./server";
 import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "./types";
 
@@ -38,6 +38,36 @@ describe("discoverSocketPath", () => {
     const result = await discoverSocketPath();
     expect(result).toBe(server.socketPath);
     await server.stop();
+  });
+
+  test("rejects pointer file with leading-zero PID", async () => {
+    delete process.env.HOST_ABI_SOCKET;
+    delete process.env.HOST_ABI_POINTER_FILE;
+    const dir = mkdtempSync(join(tmpdir(), "discover-leadzero-"));
+    const server = await startHostAbiServer({
+      hostPid: process.pid,
+      socketDir: mkdtempSync(join(tmpdir(), "discover-leadzero-sock-")),
+    });
+    const badName = `host-abi.0${process.pid}.pointer`;
+    writeFileSync(join(dir, badName), server.socketPath);
+
+    const result = await findHostAbiPointerFile(dir);
+    expect(result).toBeUndefined();
+    await server.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("rejects pointer whose content is a regular file, not a socket", async () => {
+    delete process.env.HOST_ABI_SOCKET;
+    delete process.env.HOST_ABI_POINTER_FILE;
+    const dir = mkdtempSync(join(tmpdir(), "discover-notsock-"));
+    const regularFile = join(dir, "not-a-socket");
+    writeFileSync(regularFile, "");
+    writeFileSync(join(dir, hostAbiPointerFilename(process.pid)), regularFile);
+
+    const result = await findHostAbiPointerFile(dir);
+    expect(result).toBeUndefined();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   describe("two simultaneous hosts (Claude Code sessions)", () => {
@@ -120,7 +150,6 @@ describe("discoverSocketPath", () => {
       proc: ReturnType<typeof Bun.spawn>;
       info: { pid: number; session: string; socketPath: string };
       reader: ReadableStreamDefaultReader<Uint8Array>;
-      writer: WritableStreamDefaultWriter<Uint8Array>;
       buf: string;
     }
 
@@ -139,8 +168,8 @@ describe("discoverSocketPath", () => {
       }
     }
 
-    async function send(h: HostHandle, cmd: string): Promise<void> {
-      await h.writer.write(new TextEncoder().encode(`${cmd}\n`));
+    function send(h: HostHandle, cmd: string): void {
+      h.proc.stdin!.write(`${cmd}\n`);
     }
 
     async function spawnHost(dir: string): Promise<HostHandle> {
@@ -153,8 +182,7 @@ describe("discoverSocketPath", () => {
       const h: HostHandle = {
         proc,
         info: { pid: 0, session: "", socketPath: "" },
-        reader: (proc.stdout as ReadableStream<Uint8Array>).getReader(),
-        writer: (proc.stdin as WritableStream<Uint8Array>).getWriter(),
+        reader: proc.stdout.getReader(),
         buf: "",
       };
       h.info = JSON.parse(await readLine(h));
@@ -172,49 +200,54 @@ describe("discoverSocketPath", () => {
 
     afterAll(async () => {
       for (const h of [hostA, hostB]) {
-        if (h?.proc && !h.proc.killed) {
-          h.proc.kill();
-          await h.proc.exited;
-        }
+        if (h == null) continue;
+        try {
+          if (!h.proc.killed && h.proc.exitCode === null) {
+            h.proc.stdin!.write("stop\n");
+          }
+        } catch {}
+        await h.proc.exited;
       }
-      try {
-        rmSync(sharedDir, { recursive: true, force: true });
-      } catch {}
+      if (sharedDir) {
+        try {
+          rmSync(sharedDir, { recursive: true, force: true });
+        } catch {}
+      }
     });
 
     test("each host discovers only its own socket", async () => {
-      await send(hostA, "discover");
+      send(hostA, "discover");
       const resultA = JSON.parse(await readLine(hostA));
       expect(resultA.discovered).toBe(hostA.info.socketPath);
 
-      await send(hostB, "discover");
+      send(hostB, "discover");
       const resultB = JSON.parse(await readLine(hostB));
       expect(resultB.discovered).toBe(hostB.info.socketPath);
     });
 
     test("each host can connect through its own discovered socket", async () => {
-      await send(hostA, "connect");
+      send(hostA, "connect");
       const connA = JSON.parse(await readLine(hostA));
       expect(connA.connected).toBe(true);
       expect(connA.result.hostPid).toBe(hostA.info.pid);
 
-      await send(hostB, "connect");
+      send(hostB, "connect");
       const connB = JSON.parse(await readLine(hostB));
       expect(connB.connected).toBe(true);
       expect(connB.result.hostPid).toBe(hostB.info.pid);
     });
 
     test("after host A stops, host B still discovers and connects to its own socket", async () => {
-      await send(hostA, "stop");
+      send(hostA, "stop");
       const stopResult = JSON.parse(await readLine(hostA));
       expect(stopResult.stopped).toBe(true);
       await hostA.proc.exited;
 
-      await send(hostB, "discover");
+      send(hostB, "discover");
       const resultB = JSON.parse(await readLine(hostB));
       expect(resultB.discovered).toBe(hostB.info.socketPath);
 
-      await send(hostB, "connect");
+      send(hostB, "connect");
       const connB = JSON.parse(await readLine(hostB));
       expect(connB.connected).toBe(true);
       expect(connB.result.hostPid).toBe(hostB.info.pid);

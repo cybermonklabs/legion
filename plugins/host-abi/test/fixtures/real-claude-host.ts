@@ -107,7 +107,9 @@ process.stdin.on("end", async () => {
   mockApi.stop();
   hostProc.kill();
   await hostProc.exited;
-  try { rmSync(fixtureHome, { recursive: true, force: true }); } catch {}
+  try {
+    rmSync(fixtureHome, { recursive: true, force: true });
+  } catch {}
   resolve();
 });
 process.stdin.resume();

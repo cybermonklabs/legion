@@ -10,11 +10,18 @@ function parsePointerPid(filename: string): number | undefined {
     HOST_ABI_POINTER_PREFIX.length,
     filename.length - HOST_ABI_POINTER_SUFFIX.length
   );
-  const pid = Number(pidStr);
-  return Number.isFinite(pid) && pid > 0 ? pid : undefined;
+  if (!/^[1-9][0-9]*$/.test(pidStr)) return undefined;
+  return Number(pidStr);
 }
 
-async function findAncestorPointer(dir: string): Promise<string | undefined> {
+/**
+ * Find the validated pointer file for the ancestor host in a single directory.
+ *
+ * Scans `dir` for `host-abi.<pid>.pointer` files with a canonical PID that is
+ * an ancestor of this process, then checks that the pointer's content names a
+ * live Unix domain socket. Returns the pointer file path, not the socket path.
+ */
+export async function findHostAbiPointerFile(dir: string): Promise<string | undefined> {
   let entries: string[];
   try {
     entries = await readdir(dir);
@@ -25,8 +32,9 @@ async function findAncestorPointer(dir: string): Promise<string | undefined> {
     const pid = parsePointerPid(entry);
     if (pid === undefined) continue;
     if (!isDescendantOf(process.pid, pid)) continue;
-    const result = await readPointer(join(dir, entry));
-    if (result !== undefined) return result;
+    const pointerPath = join(dir, entry);
+    const socket = await readPointer(pointerPath);
+    if (socket !== undefined) return pointerPath;
   }
   return undefined;
 }
@@ -43,8 +51,8 @@ export async function discoverSocketPath(dataDir?: string): Promise<string | und
   const dir = dataDir ?? process.env["CLAUDE_PLUGIN_DATA"] ?? process.env["PLUGIN_DATA"];
   if (dir === undefined || dir === "") return undefined;
 
-  const sameDirResult = await findAncestorPointer(dir);
-  if (sameDirResult !== undefined) return sameDirResult;
+  const sameDirPointer = await findHostAbiPointerFile(dir);
+  if (sameDirPointer !== undefined) return readPointer(sameDirPointer);
 
   const parent = dirname(dir);
   let parentEntries: string[];
@@ -56,8 +64,8 @@ export async function discoverSocketPath(dataDir?: string): Promise<string | und
 
   for (const entry of parentEntries) {
     if (entry === "." || entry === "..") continue;
-    const result = await findAncestorPointer(join(parent, entry));
-    if (result !== undefined) return result;
+    const siblingPointer = await findHostAbiPointerFile(join(parent, entry));
+    if (siblingPointer !== undefined) return readPointer(siblingPointer);
   }
 
   return undefined;
@@ -67,7 +75,8 @@ async function readPointer(path: string): Promise<string | undefined> {
   try {
     const content = (await readFile(path, "utf8")).trim();
     if (content === "") return undefined;
-    await stat(content);
+    const info = await stat(content);
+    if (!info.isSocket()) return undefined;
     return content;
   } catch {
     return undefined;
