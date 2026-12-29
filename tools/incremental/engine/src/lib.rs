@@ -11,6 +11,7 @@ pub mod drive;
 pub mod engine;
 pub mod facts;
 pub mod file;
+pub mod foreseen;
 pub mod hidden;
 pub mod host;
 pub mod kit;

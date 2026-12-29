@@ -79,7 +79,7 @@ pub fn line(unit: &str, end: &End, from: &str) -> String {
         End::Ran(why, Some(word)) => format!("ran       {unit} ({word}): {}", because(why)),
         End::Failed(why, word) => format!("failed    {unit}: {word}; it ran, because {}", because(why)),
         End::CannotRun(why) => format!("no run    {unit}: {why}"),
-        End::Unplaced(word) => format!("failed    {unit}: {word}"),
+        End::Unplaced(unplaced) => format!("failed    {unit}: {unplaced}"),
     }
 }
 

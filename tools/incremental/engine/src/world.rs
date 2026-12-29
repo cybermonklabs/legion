@@ -4,6 +4,7 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
 use crate::apart::apart;
+use crate::foreseen::{Entry, Foreseen, Reach, listed_with};
 use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
@@ -74,6 +75,8 @@ pub struct World {
     hidden: OnceCell<Hidden>,
     /// The variables that hold no secret, as the host says.
     plain: Vec<String>,
+    /// What a status foresees at the places of outputs that a run would put back ([`World::foresee`]).
+    foreseen: RefCell<Foreseen>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -86,8 +89,8 @@ struct Looks {
     there: [HashMap<PathBuf, Look>; 2],
     /// Where each link leads.
     links: HashMap<PathBuf, Option<PathBuf>>,
-    /// The answers.
-    answers: HashMap<Question, Option<Answer>>,
+    /// The answers, each with how many outputs were foreseen to be put back when it was found ([`Foreseen::count`]).
+    answers: HashMap<Question, (Option<Answer>, u64)>,
 }
 
 /// What one look at a path found, with the time right before it.
@@ -338,6 +341,7 @@ impl World {
             stays: RefCell::default(),
             hidden: OnceCell::new(),
             plain: Vec::new(),
+            foreseen: RefCell::default(),
         }
     }
 
@@ -616,20 +620,39 @@ impl World {
     /// Today's answer, or `None` where the question is not one of these.
     pub fn answer(&self, question: &Question) -> Option<Answer> {
         let _span = Span::new(Class::Look);
-        if let Some(looks) = &*self.looks.borrow()
-            && let Some(kept) = looks.answers.get(question)
+        let count = self.foreseen.borrow().count;
+        let kept = self.looks.borrow().as_ref().and_then(|looks| looks.answers.get(question).cloned());
+        // An answer from before an output was foreseen to be put back holds where it is not about that output.
+        if let Some((kept, of)) = kept
+            && (of == count || !self.is_about_foreseen(question, of))
         {
+            if of != count
+                && let Some(looks) = &mut *self.looks.borrow_mut()
+                && let Some(one) = looks.answers.get_mut(question)
+            {
+                one.1 = count;
+            }
             self.answered_again.set(self.answered_again.get() + 1);
-            return kept.clone();
+            return kept;
         }
         let found = self.answer_now(question);
         if let Some(looks) = &mut *self.looks.borrow_mut() {
-            looks.answers.insert(question.clone(), found.clone());
+            looks.answers.insert(question.clone(), (found.clone(), count));
         }
         found
     }
 
     fn answer_now(&self, question: &Question) -> Option<Answer> {
+        if !self.foreseen.borrow().is_empty() {
+            match self.foreseen_answer(question) {
+                Overlay::Disk => {}
+                Overlay::Is(answer) => return Some(answer),
+                Overlay::Untold(unit) => {
+                    self.foreseen.borrow_mut().untell(question, unit.as_deref());
+                    return Some(Answer::Unknown);
+                }
+            }
+        }
         let found = match question {
             Question::File(path) => self.file(&self.place(path)),
             Question::Link(path) => link(&self.place(path)),
@@ -696,6 +719,192 @@ impl World {
         self.not_read.borrow().get(question).cloned()
     }
 
+    /// Foresees that `unit` puts back at the place `at` what `entries` say, each by its path below it: from now on until
+    /// [`World::forget_foreseen`], each answer about it is the one that the run finds after that. `false` where the place
+    /// is in, or goes through, another place that is foreseen, which this can't tell.
+    pub fn foresee(&self, at: &Path, unit: &str, entries: Vec<(PathBuf, Entry)>) -> bool {
+        let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else { return false };
+        let Reach::Disk(parent) = self.reach(parent, true) else { return false };
+        let at = parent.join(name);
+        if self.foreseen.borrow().root(&at).is_some() || self.foreseen.borrow().above(&at).next().is_some() {
+            return false;
+        }
+        self.foreseen.borrow_mut().add(at, unit, entries);
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            looks.number = self.next();
+        }
+        true
+    }
+
+    /// Foresees that the run makes this directory writable, as it puts back a file in it.
+    pub fn foresee_writable(&self, dir: PathBuf) {
+        self.foreseen.borrow_mut().writable.insert(dir);
+    }
+
+    /// The directories that the run is foreseen to make writable.
+    pub fn foreseen_writable(&self) -> BTreeSet<PathBuf> {
+        self.foreseen.borrow().writable.clone()
+    }
+
+    /// The unit whose output that is put back left the answer to this question untold, where one did.
+    pub fn untold(&self, question: &Question) -> Option<String> {
+        self.foreseen.borrow().untold.get(question).cloned()
+    }
+
+    /// Whether anything is foreseen to be put back now.
+    pub fn is_foreseeing(&self) -> bool {
+        !self.foreseen.borrow().is_empty()
+    }
+
+    /// The unit whose output, foreseen to be put back, the answer to this question rests on, where it does.
+    pub fn foreseen_by(&self, question: &Question) -> Option<String> {
+        match self.foreseen_answer(question) {
+            Overlay::Disk => None,
+            Overlay::Is(_) | Overlay::Untold(None) => Some(self.foreseen.borrow().any_unit().to_owned()),
+            Overlay::Untold(Some(unit)) => Some(unit),
+        }
+    }
+
+    /// Forgets all that was foreseen, and each answer that rested on it.
+    pub fn forget_foreseen(&self) {
+        if self.foreseen.borrow().is_empty() {
+            *self.foreseen.borrow_mut() = Foreseen::default();
+            return;
+        }
+        let looks = self.looks.borrow();
+        let kept: Vec<Question> = looks.iter().flat_map(|looks| looks.answers.keys().cloned()).collect();
+        drop(looks);
+        let about: Vec<Question> = kept.into_iter().filter(|question| self.is_about_foreseen(question, 0)).collect();
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            about.iter().for_each(|question| drop(looks.answers.remove(question)));
+            looks.answers.values_mut().for_each(|answer| answer.1 = 0);
+            looks.number = self.next();
+        }
+        *self.foreseen.borrow_mut() = Foreseen::default();
+    }
+
+    /// Whether the answer to this question may rest on what is foreseen to be put back. `_from` is the count of what was
+    /// foreseen when it was found; each place is looked at again, which is no more than a look at the disk that is kept.
+    fn is_about_foreseen(&self, question: &Question, _from: u64) -> bool {
+        !matches!(self.foreseen_answer(question), Overlay::Disk)
+    }
+
+    /// The answer to a question as the run finds it once the outputs that are foreseen to be put back are there.
+    fn foreseen_answer(&self, question: &Question) -> Overlay {
+        let (path, follow) = match question {
+            Question::File(path)
+            | Question::Dir(path)
+            | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
+            | Question::Tree(path) => (path, true),
+            Question::Link(path) => (path, false),
+            Question::Program(name) | Question::OnPath(name) => {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                for dir in std::env::split_paths(&path) {
+                    let reach = self.reach(&self.root().join(dir).join(name), true);
+                    let foreseen = self.foreseen.borrow();
+                    let is_disk = matches!(&reach, Reach::Disk(at) if foreseen.above(at).next().is_none());
+                    if !is_disk {
+                        return Overlay::Untold(foreseen.unit_of(&reach).map(str::to_owned));
+                    }
+                }
+                return Overlay::Disk;
+            }
+            _ => return Overlay::Disk,
+        };
+        let reach = self.reach(&self.place(path), follow);
+        let foreseen = self.foreseen.borrow();
+        let unit = || foreseen.unit_of(&reach).map(str::to_owned);
+        match &reach {
+            Reach::Untold => Overlay::Untold(None),
+            Reach::Below(root, names) => match foreseen.answer_below(question, root, names) {
+                Some(answer) => Overlay::Is(answer),
+                None => Overlay::Untold(unit()),
+            },
+            Reach::Disk(at) if foreseen.above(at).next().is_none() => Overlay::Disk,
+            // A directory on the way to an output that is put back, which the run makes where it is not there.
+            Reach::Disk(at) => match question {
+                Question::File(_) | Question::Link(_) if self.there(at, false).is_ok() => Overlay::Disk,
+                Question::File(_) | Question::Link(_) => Overlay::Is(Answer::Found("directory".to_owned())),
+                Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..) => {
+                    let without = match question {
+                        Question::DirWithout(_, without) | Question::OthersIn(_, without) => without.as_slice(),
+                        _ => &[],
+                    };
+                    let on_disk = match names(at) {
+                        Ok(entries) => entries
+                            .iter()
+                            .map(|entry| Ok((entry.file_name().into_vec(), kind(entry.file_type()?))))
+                            .collect::<io::Result<Vec<_>>>(),
+                        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+                        Err(error) => Err(error),
+                    };
+                    let Ok(on_disk) = on_disk else { return Overlay::Untold(unit()) };
+                    let put: Vec<_> = foreseen
+                        .above(at)
+                        .map(|(root, _, name)| {
+                            let is_in = root.parent() == Some(at.as_path());
+                            (name, if is_in { foreseen.kind_at(root) } else { "directory" })
+                        })
+                        .collect();
+                    Overlay::Is(listed_with(on_disk, &put, without))
+                }
+                _ => Overlay::Untold(unit()),
+            },
+        }
+    }
+
+    /// Where a path leads once the outputs that are foreseen to be put back are there, with a link at its end followed
+    /// where `follow` says so. Each link on the way is read as the disk has it now.
+    fn reach(&self, path: &Path, follow: bool) -> Reach {
+        let foreseen = self.foreseen.borrow();
+        let mut rest: std::collections::VecDeque<OsString> = parts(path).collect();
+        let (mut at, mut inside, mut links) = (PathBuf::from("/"), None::<(PathBuf, Vec<Vec<u8>>)>, LINKS);
+        while let Some(part) = rest.pop_front() {
+            if part == "/" {
+                (at, inside) = (PathBuf::from("/"), None);
+                continue;
+            }
+            if part == ".." {
+                if inside.is_some() {
+                    return Reach::Untold;
+                }
+                at.pop();
+                continue;
+            }
+            let next = at.join(&part);
+            if let Some((_, names)) = &mut inside {
+                names.push(part.into_vec());
+                at = next;
+                continue;
+            }
+            if foreseen.root(&next).is_some() {
+                (at, inside) = (next.clone(), Some((next, Vec::new())));
+                continue;
+            }
+            if foreseen.above(&next).next().is_some() || rest.is_empty() && !follow {
+                at = next;
+                continue;
+            }
+            match self.there(&next, false) {
+                Ok(there) if there.file_type().is_symlink() => {
+                    links -= 1;
+                    let Some(to) = self.read_link(&next).filter(|_| links > 0) else { return Reach::Untold };
+                    for part in parts(&to).collect::<Vec<_>>().into_iter().rev() {
+                        rest.push_front(part);
+                    }
+                }
+                Ok(_) => at = next,
+                // Nothing that is put back can be below what is not there.
+                Err(_) => return Reach::Disk(next),
+            }
+        }
+        match inside {
+            Some((root, names)) => Reach::Below(root, names),
+            None => Reach::Disk(at),
+        }
+    }
+
     /// Looks from now on after each directory on the way to what this question asks about, so that [`World::since`] can tell
     /// one that only got an entry from one that was away for a while.
     pub fn watch_way(&self, question: &Question, at: Moment) {
@@ -735,7 +944,8 @@ impl World {
         {
             return Since::Same;
         }
-        if moment.is_lost() {
+        // What is foreseen to be put back is not there yet: no answer to it stays for later, as a layer would.
+        if moment.is_lost() || !self.foreseen.borrow().is_empty() && self.is_about_foreseen(question, 0) {
             return Since::CannotTell;
         }
         let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same, puts: false };
@@ -1121,6 +1331,26 @@ fn names(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
     let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(fs::DirEntry::file_name);
     Ok(entries)
+}
+
+/// The parts of a path, each as a name, with `/` for the root and `..` for the directory above.
+fn parts(path: &Path) -> impl Iterator<Item = OsString> + '_ {
+    path.components().filter_map(|part| match part {
+        Component::RootDir => Some(OsString::from("/")),
+        Component::ParentDir => Some(OsString::from("..")),
+        Component::CurDir | Component::Prefix(_) => None,
+        Component::Normal(name) => Some(name.to_owned()),
+    })
+}
+
+/// How an answer is once the outputs that are foreseen to be put back are there.
+enum Overlay {
+    /// As the disk has it now.
+    Disk,
+    /// This one.
+    Is(Answer),
+    /// Nobody can tell, because of what this unit puts back, where that is known.
+    Untold(Option<String>),
 }
 
 fn dir(path: &Path, without: &[String]) -> io::Result<String> {

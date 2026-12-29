@@ -1,7 +1,7 @@
 //! The engine drives: it asks for the units, decides about each after what it needs, and runs those that it must.
 
-use crate::engine::{Engine, Heard};
-use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Use, Verdict, Why};
+use crate::engine::{Engine, Foresight, Heard};
+use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
 use crate::plan::Plan;
 use crate::store::Record;
 use crate::{Early, Error, Result};
@@ -22,9 +22,9 @@ pub enum End {
     Failed(Why, String),
     /// It could not run.
     CannotRun(String),
-    /// An earlier result held, and an output of it could not be put in its place: it has no result, and it did not run. The
-    /// text says which output, where, and why.
-    Unplaced(String),
+    /// An earlier result held, and an output of it could not be put in its place: it has no result, and it did not run. This
+    /// says which output, where, and why.
+    Unplaced(Unplaced),
 }
 
 impl End {
@@ -111,8 +111,8 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
 pub enum Now {
     /// Its result is still good and in its place. This one vouches for its record.
     Holds(Observer),
-    /// Its result is still good, and an output would be put back from the store, which has all of it.
-    Restores,
+    /// Its result is still good, and these outputs of it would be put back from the store, which has all of them.
+    Restores(Observer, Vec<String>),
     /// It would run.
     Runs(Why),
     /// Nobody can say before this unit, which it needs, is settled.
@@ -120,14 +120,22 @@ pub enum Now {
     /// Its record holds only on answers that rest on the load of the project, which only a run starts and compares
     /// ([`Engine::rests_on_the_load`]). A unit behind it waits.
     Unknown,
+    /// Its result is still good, and an output of it can not be put in its place: the run fails the unit, as with
+    /// [`End::Unplaced`].
+    Unplaced(Unplaced),
 }
 
 /// What is so of these units now, or of all where `wanted` is empty. Nothing is run and nothing is put back, so a unit
-/// behind one that has to run only waits: whether that one's outputs come out equal is not known. Nor is a unit known whose
-/// record rests on the load of the project, as no load starts.
+/// behind one that has to run only waits: whether that one's outputs come out equal is not known. A unit behind one whose
+/// outputs are put back is decided by what the run puts there, which the store has. Nor is a unit known whose record rests
+/// on the load of the project, as no load starts.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
     // Nothing runs here, so a look serves each decision until it returns.
-    engine.with_shared_looks(|engine| statuses(engine, wanted))
+    engine.with_shared_looks(|engine| {
+        let now = statuses(engine, wanted);
+        engine.forget_foreseen();
+        now
+    })
 }
 
 fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
@@ -135,27 +143,37 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
     let mut plan = Plan::default();
     list(engine, &mut plan, None, wanted)?;
     loop {
-        let all_hold = now.values().all(|one| matches!(one, Now::Holds(_)));
+        // As in the run, where nothing runs.
+        let all_hold = now.values().all(|one| matches!(one, Now::Holds(_) | Now::Restores(..)));
         let ready = plan.take(all_hold);
         if ready.is_empty() {
             now.extend(plan.waiting().map(|(unit, need)| (unit.to_owned(), Now::Waits(need.to_owned()))));
             return Ok(now);
         }
         for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
+            let mut settles = false;
+            // It rests on what an output that is put back holds, and nothing can say that before it is back.
+            let untold = engine.untold(&unit.unit);
             let is = match verdict {
+                _ if untold.is_some() => Now::Waits(untold.unwrap_or_default()),
                 Verdict::Keep { .. } | Verdict::Restore { .. } if engine.rests_on_the_load(&unit.unit) => Now::Unknown,
                 Verdict::Keep { observed_by, .. } => {
-                    engine.settle(&unit.unit);
+                    settles = true;
                     Now::Holds(observed_by)
                 }
-                // The run puts it back only where the store has it all, and runs the unit where not.
-                Verdict::Restore { outputs, .. } => match engine.why_not_restored(&unit.unit, &outputs)? {
-                    None => Now::Restores,
-                    Some(why) => Now::Runs(why),
+                Verdict::Restore { observed_by, outputs } => match engine.foresee(&unit.unit, &outputs)? {
+                    Foresight::Runs(why) => Now::Runs(why),
+                    Foresight::Unplaced(unplaced) => Now::Unplaced(unplaced),
+                    // A unit that makes others lists them from the disk, where its outputs are not back yet: those wait.
+                    Foresight::Restores(names, is_told) => {
+                        settles = is_told && !unit.makes;
+                        Now::Restores(observed_by, names)
+                    }
                 },
                 Verdict::Run(why) => Now::Runs(why),
             };
-            if matches!(is, Now::Holds(_)) {
+            if settles {
+                engine.settle(&unit.unit);
                 if unit.makes {
                     list(engine, &mut plan, Some(&unit.unit), wanted)?;
                 }
