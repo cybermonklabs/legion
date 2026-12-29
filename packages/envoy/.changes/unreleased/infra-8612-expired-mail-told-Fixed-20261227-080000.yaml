@@ -19,7 +19,7 @@ body: |-
   frame headers `Envoy-Gap-Stream-Id` and `Envoy-Gap-Stream-Seq`, and repeats it until the
   registration's `delivery.confirmed_gap` names it back. The name says nothing of the lost message,
   and no two notices of a session share one. A session whose known-session record
-  could not be read is told once too. A client that sends neither field is told once, as before.
+  could not be read is told twice at most. A client that sends neither field is told once, as before.
   A registration that comes while the server still makes the session's consumer is answered
   without a notice of these losses, and the notice follows once the consumer is made.
   In the first 72 hours after the upgrade, a session can be told once of a message stored before

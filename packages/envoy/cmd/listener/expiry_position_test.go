@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -387,6 +389,31 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			rig.ageOut(t, waits)
 			rig.requireLoss(t, "after a message that waited through the sleep expired unread", expiryReturn{}, waits)
 		})
+	}
+}
+
+// A machine can also sleep inside a cycle, after its listener has read the stream. The last message of that read is then
+// as old as the sleep was long.
+func TestTheListenersMarkIsNoLaterThanItsReadOfTheStream(t *testing.T) {
+	t.Parallel()
+	const slept = 50 * time.Hour
+	probe, fake := &bucketWriteProbe{}, clocktest.New(time.Now())
+	relay := expiryRelay(t)
+	relay.relays.clock = fake
+	rig := expiryRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	last := rig.store(t, rig.inbox())
+	fake.Set(time.Now().Add(walkedAge))
+	began := fake.Now()
+	var sleep sync.Once
+	probe.set(func() { probe.after = func(observedBucketWrite) { sleep.Do(func() { fake.Advance(slept) }) } })
+	_, err := rig.relays.moveExpiryPlace(testwait.Context(t), began)
+	probe.set(func() { probe.after = nil })
+	if fake.Now().Sub(began) < slept {
+		t.Fatalf("UNKNOWN: the walk wrote nothing (%v), so the machine did not sleep in it", err)
+	}
+	if young := rig.relays.expiryYoung(rig.streamID(t), expiryOld(fake.Now(), 72*time.Hour)); young != 0 {
+		t.Fatalf("the listener read the stream's last message at %d, and the machine slept for %s before the cycle ended: each message after %d counts as young, want no mark", last, slept, young)
 	}
 }
 

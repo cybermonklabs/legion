@@ -239,6 +239,28 @@ func TestThePositionOfASessionWithNoConsumerWaitsItsTurnAmongTheReadsByNumber(t 
 	}
 }
 
+func TestAReadHoldsTheOthersWhereTheServerMayStillWorkOnIt(t *testing.T) {
+	t.Parallel()
+	ended, end := context.WithCancel(context.Background())
+	end()
+	for _, row := range []struct {
+		name string
+		sent context.Context
+		err  error
+		want bool
+	}{
+		{"an answer", context.Background(), nil, false},
+		{"no answer in its time", ended, context.Canceled, true},
+		{"a connection that was lost after the request went out", context.Background(), &connectionLost{}, true},
+		{"one that was lost before", context.Background(), &connectionLost{unsent: true}, false},
+		{"a client that connects again", context.Background(), ErrReconnecting, false},
+	} {
+		if got := sentUnanswered(row.sent, row.err); got != row.want {
+			t.Errorf("%s holds the other reads: %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
 func TestAReadWhoseCallerLeftKeepsItsPlaceUntilTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	client, requests := readsInHand(t)

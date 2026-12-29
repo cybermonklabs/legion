@@ -1197,7 +1197,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The session's next registration or topic change replaces it, and a heartbeat that changes nothing does too (`session.Admission.Holds`).
   A clean stop replaces it only where the listener's copy still holds the session's row from before the damage (`KnownSessions.TouchWithin`).
   Nobody can know what the lost record named, so the write that replaces it saves no boundary for the session's topics and leaves the session owed one notice (`session.DamagedRecordStream`).
-  That one notice also stands for mail that the walk passed while it could not read the record, even where the mail expires after the notice.
+  Before that write a frame can tell the stream's front as well, so the session is told of a damaged record twice at most.
+  The notice also stands for mail that the walk passed while it could not read the record, even where the mail expires after the notice.
 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
@@ -1249,6 +1250,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   There a set stays open until later mail moves the position, which can end in a notice that is none, and never in a loss that nobody hears of.
   With one copy, the default of `ENVOY_NATS_REPLICAS`, a session can be told of such a loss with nothing lost where its last message was over 48 hours old when it answered it, or expired unread.
   In the first case it is told once, about a day later. In both it is told at most once more at each return after a stop, until it answers a new message.
+  The same holds after a young last message where the listener starts again within the minute after its answer, since the new relay does not know when that message was stored.
 
 - **What leaves the stream while a set is open:** where the front passes the set's place before a position has moved it, a message can have expired before it was handed out.
   No message names such a possible loss, so it is recorded under `after:` with the stream's identity, together with the time at which it is due.
@@ -1274,6 +1276,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **Notices with no loss behind them:** a session can be told once of a message whose `done` was lost before it was recorded, or came only after the message had left the stream.
   A session that catches up on old mail can be told of a possible loss that was none, as above.
+  So can one that stopped following a topic, where a message on it had been unread for over 48 hours by then and expires later.
 
 - **Two listeners in a rolling deploy:** two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
   Each judges by its own copy whether an answer has anything to write, and it brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
-	"unsafe"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -378,22 +378,6 @@ func TestAFrontGapWrittenAfterItsAnswerHoldsBackNoLaterLoss(t *testing.T) {
 	}
 }
 
-// afterSleep is noted as the clocks of a machine read it that slept for slept since: the wall clock went on, and the
-// monotonic one stood still.
-func afterSleep(t *testing.T, noted time.Time, slept time.Duration) time.Time {
-	t.Helper()
-	now := noted.Add(slept)
-	(*struct {
-		wall uint64
-		ext  int64
-		loc  *time.Location
-	})(unsafe.Pointer(&now)).ext -= int64(slept)
-	if now.Sub(noted) != 0 || now.Round(0).Sub(noted.Round(0)) != slept {
-		t.Fatalf("UNKNOWN: the clocks say %s and %s after a sleep of %s, want none and all of it", now.Sub(noted), now.Round(0).Sub(noted.Round(0)), slept)
-	}
-	return now
-}
-
 func TestThatASessionHasCaughtUpIsWrittenOnlyBesideTheServersTime(t *testing.T) {
 	t.Parallel()
 	server := time.Now()
@@ -407,7 +391,7 @@ func TestThatASessionHasCaughtUpIsWrittenOnlyBesideTheServersTime(t *testing.T) 
 		{"after a judgement that took a whole cycle", server.Add(40 * time.Second), positionAge, true},
 		{"after ten minutes", server.Add(10 * time.Minute), positionAge, true},
 		{"after more", server.Add(10*time.Minute + time.Second), positionAge, false},
-		{"after a night in which the machine slept", afterSleep(t, server, 10*time.Hour), positionAge, false},
+		{"after a night in which the machine slept", clocktest.AfterSleep(t, server, 10*time.Hour), positionAge, false},
 		{"by a clock that is ten minutes behind the server's", server.Add(-10 * time.Minute), positionAge, true},
 		{"by a clock that is further behind", server.Add(-10*time.Minute - time.Second), positionAge, false},
 		{"on a stream whose mail lives a third as long", server.Add(4 * time.Minute), positionAge / 3, false},

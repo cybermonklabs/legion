@@ -240,7 +240,7 @@ func (m *sessionRelays) moveExpiryPlace(ctx context.Context, now time.Time) (pla
 	}
 	if c.stream.StreamID != "" {
 		m.noteExpiryDeletions(c.stream)
-		m.noteExpiryLast(c.stream, m.clk().Now())
+		m.noteExpiryLast(c.stream, c.now)
 		m.noteExpiryFront(c.stream, c.now)
 	}
 	return c.walk, err

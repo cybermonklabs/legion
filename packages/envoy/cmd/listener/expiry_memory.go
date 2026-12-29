@@ -125,16 +125,19 @@ func expiryOld(now time.Time, maxAge time.Duration) time.Time {
 	return now.Add(-(maxAge/3*2 - maxAge/72))
 }
 
+// expiryMark holds at by the wall clock alone: the monotonic one stands still while the machine sleeps, and mail grows
+// old then.
 type expiryMark struct {
 	streamID string
 	last     uint64
 	at       time.Time
 }
 
-// noteExpiryLast keeps the stream's last sequence of up to half a max_age ago: each message after it is younger.
+// noteExpiryLast keeps the stream's last sequence of up to half a max_age ago: each message after it is younger. now is
+// no later than the read of stream.
 func (m *sessionRelays) noteExpiryLast(stream bus.ExpiryStreamState, now time.Time) {
 	m.expiry.maxAge.Store(int64(stream.MaxAge))
-	next := expiryMark{streamID: stream.StreamID, last: stream.Last, at: now}
+	next := expiryMark{streamID: stream.StreamID, last: stream.Last, at: now.Round(0)}
 	held := m.expiry.marks.Load()
 	switch {
 	case held == nil || held[1].streamID != stream.StreamID || !held[1].at.After(expiryOld(now, stream.MaxAge)) || held[1].at.After(now):

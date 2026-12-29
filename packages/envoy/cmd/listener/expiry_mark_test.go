@@ -4,7 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // markedStream stores a message every ten minutes from its first moment on.
@@ -12,6 +14,8 @@ type markedStream struct {
 	begun time.Time
 	id    string
 }
+
+const expiryMarkSession = "ses_expiry_mark"
 
 const (
 	markedMaxAge = 72 * time.Hour
@@ -73,6 +77,71 @@ func TestNoMessageAfterTheListenersMarkIsOld(t *testing.T) {
 				require(now, true)
 			}
 		})
+	}
+}
+
+func TestTheListenersMarkGrowsOldWhileTheMachineSleeps(t *testing.T) {
+	t.Parallel()
+	noted := time.Now()
+	stream := markedStream{begun: noted.Round(0).Add(-60 * time.Hour), id: "stream"}
+	relays := &sessionRelays{}
+	relays.noteExpiryLast(stream.state(noted.Round(0)), noted)
+	woken := clocktest.AfterSleep(t, noted, 50*time.Hour)
+	if young := relays.expiryYoung(stream.id, expiryOld(woken, markedMaxAge)); young != 0 {
+		t.Fatalf("after a sleep of 50 hours each message after %d still counts as young, and the next one is %s old", young, woken.Round(0).Sub(stream.storedAt(young+1)))
+	}
+	relays.noteExpiryLast(stream.state(woken.Round(0)), woken)
+	if young, last := relays.expiryYoung(stream.id, expiryOld(woken, markedMaxAge)), stream.last(woken.Round(0)); young != last {
+		t.Fatalf("after the first note since a sleep of 50 hours the mark is %d, want the stream's last message, %d", young, last)
+	}
+}
+
+func TestAMarkFromBeforeTheClockWasSetBackIsDropped(t *testing.T) {
+	t.Parallel()
+	const fast = 10 * time.Hour
+	stream := markedStream{begun: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), id: "stream"}
+	relays := &sessionRelays{}
+	now := stream.begun.Add(60 * time.Hour)
+	relays.noteExpiryLast(stream.state(now), now.Add(fast))
+	now = now.Add(time.Hour)
+	relays.noteExpiryLast(stream.state(now), now)
+	if young := relays.expiryYoung(stream.id, expiryOld(now, markedMaxAge)); young != stream.last(now) {
+		t.Fatalf("after a clock that was %s ahead was set right the mark is %d, want the last message at the right time, %d", fast, young, stream.last(now))
+	}
+}
+
+func TestARelayWithNoMailCountsAsStartedAfterOneCycle(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	record := &relayRecord{sessionID: expiryMarkSession, expiry: relayExpiry{startedAt: fake.Now()}}
+	relays := &sessionRelays{clock: fake, records: map[*relayRecord]struct{}{record: {}}}
+	fake.Advance(listenerPresenceInterval - time.Millisecond)
+	if started, relayed := relays.expiryStarted(expiryMarkSession); started || !relayed {
+		t.Fatalf("a relay that has taken nothing counts as started before one cycle: %t, and as running: %t, want only the second", started, relayed)
+	}
+	fake.Advance(time.Millisecond)
+	if started, _ := relays.expiryStarted(expiryMarkSession); !started {
+		t.Fatal("a relay with no mail does not count as started after one cycle, so no cycle asks where its session stands")
+	}
+}
+
+func TestAHeldAnswerCountsOnlyForTheMessageThatWasAnswered(t *testing.T) {
+	t.Parallel()
+	stored := time.Now()
+	run := &relayRun{sessionID: expiryMarkSession}
+	answered := &relayFrame{run: run, streamID: "stream", streamSeq: 7, storedAt: stored}
+	for _, row := range []struct {
+		name     string
+		storedAt time.Time
+		want     bool
+	}{
+		{"the same message again", stored, true},
+		{"another one that took its number", stored.Add(time.Second), false},
+	} {
+		relays := &sessionRelays{heldAnswers: map[string]map[session.ExpiryKey]*heldRelayAnswer{expiryMarkSession: {answered.expiryKey(): {frame: answered}}}}
+		if held := relays.answerHeld(&relayFrame{run: run, streamID: "stream", streamSeq: 7, storedAt: row.storedAt}); held != row.want {
+			t.Errorf("%s: the held answer counts for it: %t, want %t", row.name, held, row.want)
+		}
 	}
 }
 
