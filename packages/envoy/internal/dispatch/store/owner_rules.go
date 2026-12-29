@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,6 +23,9 @@ const OwnerReadsAccess OwnerRule = "resolve what a caller sees"
 var ErrOwnerRuleNotDeclared = errors.New("store: the route does not declare this owner rule")
 
 type ownerRulesKey struct{}
+
+var collected sync.Map
+
 type declaredRules struct {
 	route string
 	rules []OwnerRule
@@ -43,6 +48,12 @@ func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route strin
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {
+		return nil
+	}
+	if rule == OwnerRecordsIssueWrites || rule == OwnerReadsIssueEligibility {
+		if _, told := collected.LoadOrStore(declared.route+string(rule), true); !told {
+			fmt.Fprintf(os.Stderr, "\nCOLLECT|%s|%s\n", declared.route, rule)
+		}
 		return nil
 	}
 	if undeclaredRuleObserver != nil {
