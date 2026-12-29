@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -31,7 +32,7 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	if err := lockGoingWrites(ctx, tx, id); err != nil {
+	if err := awaitGoingWrites(ctx, tx, id); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -40,6 +41,15 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 		return nil, err
 	}
 	return tx, nil
+}
+
+func awaitGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
+	var held bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id).Scan(&held); err != nil || held {
+		return err
+	}
+	store.YieldTurnPlace(ctx)
+	return lockGoingWrites(ctx, tx, id)
 }
 
 func lockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
@@ -95,16 +105,30 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer leave()
+	ctx, end := store.WithTurnCall(ctx)
+	defer end()
 	for {
-		var busy time.Duration
-		answer, refusal := a.tryApprovedRow(ctx, request, admitted, &busy)
-		if busy == 0 {
+		var retry goingRetry
+		answer, refusal := a.tryApprovedRow(ctx, request, admitted, &retry)
+		if !retry.due {
 			return answer, refusal
 		}
-		if err := a.s.clock().Sleep(ctx, busy); err != nil {
+		if err := retry.wait(ctx, a.s.clock()); err != nil {
 			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
+}
+
+type goingRetry struct {
+	due   bool
+	pause time.Duration
+}
+
+func (r goingRetry) wait(ctx context.Context, clock clock.Clock) error {
+	if r.pause == 0 {
+		return ctx.Err()
+	}
+	return clock.Sleep(ctx, r.pause)
 }
 
 type rowsInOrder struct {
@@ -146,7 +170,7 @@ func (o *rowsInOrder) enter(ctx context.Context, run string) (leave func(), err 
 	}, nil
 }
 
-func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, busy *time.Duration) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, again *goingRetry) (agentwire.CallAnswer, *agentwire.Error) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *agentwire.Error) {
 		return none, goingAgentRefusal(agentwire.CodeWriteNotApproved, "%s", reason)
@@ -324,9 +348,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
-	answer, wait := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
-	if wait > 0 {
-		*busy = wait
+	answer, retry := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	if retry.due {
+		*again = retry
 		return none, nil
 	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
@@ -490,13 +514,13 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 	return approval, nil
 }
 
-func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) (agentwire.CallAnswer, time.Duration) {
+func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) (agentwire.CallAnswer, goingRetry) {
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
 	ctx = store.WithTurnWait(ctx, cmp.Or(s.goingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
-		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, 0
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, goingRetry{}
 	}
 	if len(call.Body) != 0 {
 		r.Header.Set("Content-Type", "application/json")
@@ -505,20 +529,24 @@ func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, cal
 	s.goingWrites.ServeHTTP(out, r)
 	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
 	if answer.Status != http.StatusTooManyRequests || goingAnswerCode(answer) != apicode.EditQueueFull.Name() {
-		return answer, 0
+		return answer, goingRetry{}
+	}
+	if store.KeepsTurnPlace(ctx) {
+		return answer, goingRetry{due: true}
 	}
 	seconds, _ := strconv.Atoi(out.header.Get("Retry-After"))
-	return answer, time.Duration(max(seconds, 1)) * time.Second
+	return answer, goingRetry{due: true, pause: time.Duration(max(seconds, 1)) * time.Second}
 }
 
 func (s *server) serveGoingReversal(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) (agentwire.CallAnswer, error) {
-	end := s.clock().Now().Add(goingCallTime)
+	ctx, end := store.WithTurnCall(ctx)
+	defer end()
 	for {
-		answer, busy := s.serveGoingWrite(ctx, caller, call, mutation)
-		if busy == 0 || s.clock().Now().Add(busy).After(end) {
+		answer, retry := s.serveGoingWrite(ctx, caller, call, mutation)
+		if !retry.due {
 			return answer, nil
 		}
-		if err := s.clock().Sleep(ctx, busy); err != nil {
+		if err := retry.wait(ctx, s.clock()); err != nil {
 			return answer, err
 		}
 	}
