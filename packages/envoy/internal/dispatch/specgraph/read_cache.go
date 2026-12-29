@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
 )
 
 var fileReads = fileReadCache{bound: fileReadsBound}

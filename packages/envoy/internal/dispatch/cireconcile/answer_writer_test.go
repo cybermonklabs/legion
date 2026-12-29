@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 type answerWriter struct {

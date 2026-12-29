@@ -95,9 +95,9 @@ ldflags="$ldflags_proj -X $tf_module/version.ProviderVersion=v$version -s -w"
 
 sdk_version() {
   local found
-  found=$(awk -v m="$sdk_module" '$1 == m { print $2 }' "$root/packages/envoy/infra/go.mod")
+  found=$(awk -v m="$sdk_module" '$1 == m { print $2 }' "$root/go.mod")
   [[ $found =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-    die "packages/envoy/infra/go.mod requires $sdk_module at '$found', not at one vX.Y.Z"
+    die "the root go.mod requires $sdk_module at '$found', not at one vX.Y.Z"
   printf '%s\n' "$found"
 }
 

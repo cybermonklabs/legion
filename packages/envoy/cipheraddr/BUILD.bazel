@@ -7,7 +7,7 @@ go_library(
         "brokeraddr.go",
         "placeholder.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cipheraddr",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cipheraddr",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/internal/redact"],
 )

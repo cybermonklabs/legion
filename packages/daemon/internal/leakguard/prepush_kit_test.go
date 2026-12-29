@@ -12,16 +12,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/envoy/testgo"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard/leakguardtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 )
 
 const (
@@ -261,7 +261,7 @@ func prepushFixture(t *testing.T) string {
 		}
 		prepushExecutable.path = filepath.Join(leakguard.PrepushHarnessDir, "legion")
 		command := exec.CommandContext(t.Context(), "go", "build", "-tags", "legion_prepush_fixture",
-			"-ldflags", leakguardtest.NoNetworkLinked, "-o", prepushExecutable.path, "github.com/sjawhar/legion/daemon/cmd/legion")
+			"-ldflags", leakguardtest.NoNetworkLinked, "-o", prepushExecutable.path, "github.com/cybermonklabs/legion/packages/daemon/cmd/legion")
 		command.Dir = testcheckout.Dir(t)
 		if _, err := testgo.Output(command); err != nil {
 			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w", err)

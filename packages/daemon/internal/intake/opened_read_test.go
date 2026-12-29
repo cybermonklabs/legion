@@ -3,8 +3,8 @@ package intake
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func TestAnOpenedReadCarriesTheBaseTheListAnswerNames(t *testing.T) {

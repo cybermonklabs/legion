@@ -11,20 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/lockwaittest"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	legionruntime "github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	legionruntime "github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stream"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 )
 
 func applicationDSN(t *testing.T, dsn, application string) string {

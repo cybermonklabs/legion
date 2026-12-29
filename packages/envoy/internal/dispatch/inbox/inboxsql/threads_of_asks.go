@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 )
 
 // CommentColumns is the comments select list scanComment reads, in scan order.

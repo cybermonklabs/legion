@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 var noServerStderr = regexp.MustCompile(`no server running|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)

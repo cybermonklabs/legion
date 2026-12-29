@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 const (

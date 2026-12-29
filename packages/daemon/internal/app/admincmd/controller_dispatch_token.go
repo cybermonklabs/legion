@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 )
 
 var controllerDispatchTradeWait = 60 * time.Second

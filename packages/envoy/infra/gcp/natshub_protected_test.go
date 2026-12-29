@@ -10,10 +10,10 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/nats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func protectedHubArgs() *ProtectedConsumersArgs {

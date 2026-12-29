@@ -2,7 +2,7 @@
  *  there, or a refusal naming the command and why its file cannot be named.
  *
  *  It reads each script as bash parses it, through tools/shelltree's typed JSON syntax tree
- *  (mvdan.cc/sh, pinned in tools/go.mod), so a source is a command in any command position:
+ *  (mvdan.cc/sh, pinned in the root go.mod), so a source is a command in any command position:
  *  after `;`, `&&` or `||`, in a branch, a loop, a block, a function or a command substitution,
  *  and behind `builtin` or `command`. Text inside quotes or a heredoc is not a command. It walks the scripts
  *  in the order the shell runs them, carrying what it knows each variable, each argument of the

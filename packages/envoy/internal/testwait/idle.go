@@ -5,7 +5,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	shared "github.com/sjawhar/envoy/testwait"
+	shared "github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 func Idle(t testing.TB, d time.Duration, why string) {

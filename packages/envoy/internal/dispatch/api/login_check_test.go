@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 func pressedAs(t *testing.T, handler http.Handler, method, target string, body any, caller string, pressed *string, key string) *httptest.ResponseRecorder {

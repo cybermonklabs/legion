@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/app/legiontest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
 )
 
 func TestStatusIssueRequiresTheOperatorTokenFile(t *testing.T) {

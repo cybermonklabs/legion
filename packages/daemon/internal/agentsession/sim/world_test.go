@@ -25,17 +25,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/executor"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/filetool"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/gateway"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func testLogger(t testing.TB) *slog.Logger {

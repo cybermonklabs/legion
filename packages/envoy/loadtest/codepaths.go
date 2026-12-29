@@ -31,7 +31,7 @@ var defaultOutageBucketsText string
 const outageBucketMinutes = 10
 
 const (
-	dispatchPkg     = "github.com/sjawhar/envoy/internal/dispatch/"
+	dispatchPkg     = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/"
 	apiPkg          = dispatchPkg + "api."
 	docsPkg         = dispatchPkg + "docs."
 	ygoWebsocketPkg = "github.com/reearth/ygo/provider/websocket."

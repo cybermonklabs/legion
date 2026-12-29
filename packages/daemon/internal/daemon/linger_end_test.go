@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 func endLinger(t *testing.T, pool *store.Pool, root string, await func(what string, cond func() bool)) {

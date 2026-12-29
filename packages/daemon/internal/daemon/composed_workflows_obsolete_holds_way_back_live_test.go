@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveProof, board *scratchDispatch, f obsoleteHoldsFixture, episode int64) {

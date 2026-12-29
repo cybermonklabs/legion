@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/roles"
 )
 
 // reserveLeaseCallers reserves count callers of the lease pool, each under a name of its own, and

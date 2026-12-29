@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 )
 
 //nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.

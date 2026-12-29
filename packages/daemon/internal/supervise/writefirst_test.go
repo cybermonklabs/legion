@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 type stopCounter struct {

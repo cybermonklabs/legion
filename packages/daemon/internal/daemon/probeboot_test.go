@@ -17,9 +17,9 @@ import (
 
 	"k8s.io/client-go/rest"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
 )
 
 func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32) {

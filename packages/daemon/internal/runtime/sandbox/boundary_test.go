@@ -33,13 +33,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 )
 
 const canaryToken = "ghs_canary_the_tree_must_never_read"
@@ -408,7 +408,7 @@ func buildLegion(t *testing.T) string {
 		return legion
 	}
 	legion := filepath.Join(t.TempDir(), "legion")
-	build := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion")
+	build := exec.Command("go", "build", "-o", legion, "github.com/cybermonklabs/legion/packages/daemon/cmd/legion")
 	build.Dir = testcheckout.Dir(t)
 	if _, err := testgo.Output(build); err != nil {
 		t.Fatalf("build the Go legion: %v", err)

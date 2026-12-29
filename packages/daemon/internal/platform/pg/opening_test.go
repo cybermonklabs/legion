@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type roundTrips struct {

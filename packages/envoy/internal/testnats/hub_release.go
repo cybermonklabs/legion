@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
-const envoyGoMod = "packages/envoy/go.mod"
+const goMod = "go.mod"
 
 var (
 	natsServerRequire = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nats-io/nats-server/v2\s+v(\S+)\s*$`)
@@ -31,20 +31,20 @@ func requireReplacedRelease(t testing.TB, server, rawURL string) {
 	announcedVersion, announcedCommit := serverAnnounces(t, rawURL)
 	if announcedVersion != version || announcedCommit != commit[:7] {
 		t.Fatalf("%s announces version %q and git_commit %q in its INFO; %s requires nats-server v%s and replaces it with the fork at %s",
-			server, announcedVersion, announcedCommit, envoyGoMod, version, commit)
+			server, announcedVersion, announcedCommit, goMod, version, commit)
 	}
 }
 
 func replacedRelease(t testing.TB) (version, commit string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), envoyGoMod))
+	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), goMod))
 	if err != nil {
-		t.Fatalf("read Envoy's go.mod: %v", err)
+		t.Fatalf("read the repository's go.mod: %v", err)
 	}
 	requires := natsServerRequire.FindAllSubmatch(data, -1)
 	replaces := natsServerReplace.FindAllSubmatch(data, -1)
 	if len(requires) != 1 || len(replaces) != 1 {
-		t.Fatalf("%s holds %d requires of nats-server and %d replaces of it by a pseudo-version; want one of each", envoyGoMod, len(requires), len(replaces))
+		t.Fatalf("%s holds %d requires of nats-server and %d replaces of it by a pseudo-version; want one of each", goMod, len(requires), len(replaces))
 	}
 	return string(requires[0][1]), string(replaces[0][1])
 }

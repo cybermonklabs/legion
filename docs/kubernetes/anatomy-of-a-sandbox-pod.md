@@ -618,7 +618,7 @@ It was proven live in an issue pod: two `go build ./...` at once against one emp
 — and the cache that race left rebuilt and tested clean.
 What those figures measure is one build:
 a cold `cd packages/daemon && go build ./...` into an empty pair
-— `packages/daemon` alone, one of the two modules `go.work` names, with nothing of `packages/envoy` built and no test run.
+— `packages/daemon` alone, with nothing of `packages/envoy` built and no test run.
 A second, separate run of it measured 752 MiB and 375 MiB in 114 s, exit 0.
 A role that runs tests leaves more: after `go test -count=1 ./...` over that same one module the pair holds 1.3 GiB of build cache and 931 MiB of module cache, measured in this issue's own container, and that after-tests pair is the one the sizing above does its arithmetic with, because roles run tests.
 Bun's install cache is one of the four the issue's roles share, and sharing it is what bun's own behaviour asks for:

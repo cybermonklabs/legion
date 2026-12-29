@@ -20,14 +20,14 @@ import (
 )
 
 const (
-	benchtimeImport       = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	genbytealgImport      = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
-	mergewindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	processestestImport   = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
-	refstestImport        = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
-	storetestImport       = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	telemetrytestImport   = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	xidwindowtestImport   = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	benchtimeImport       = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/benchtime"
+	genbytealgImport      = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/genbytealg"
+	mergewindowtestImport = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	processestestImport   = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes/processestest"
+	refstestImport        = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs/refstest"
+	storetestImport       = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	telemetrytestImport   = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/telemetrytest"
+	xidwindowtestImport   = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/xidwindowtest"
 )
 
 var testSupport = map[string]string{
@@ -167,14 +167,14 @@ func TestTheGuardSeparatesTestSupportFromItsProductionImporters(t *testing.T) {
 	for _, row := range []struct {
 		directory, importPath string
 	}{
-		{"dispatch/benchtime", "github.com/sjawhar/envoy/internal/dispatch/benchtime"},
-		{"dispatch/processes/processestest", "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"},
+		{"dispatch/benchtime", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/benchtime"},
+		{"dispatch/processes/processestest", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes/processestest"},
 	} {
 		t.Run(row.directory, func(t *testing.T) {
 			root := t.TempDir()
 			writeFile(t, filepath.Join(root, row.directory, "support.go"), `package support
 import "os"
-import _ "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+import _ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 var read = os.Getenv
 `)
 			for _, name := range []string{"", "support ", "_ ", ". "} {

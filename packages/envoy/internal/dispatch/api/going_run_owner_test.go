@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // a write made for the run (withinGoingRun) hold its owner to goingRunIsTheCallers, which asks the

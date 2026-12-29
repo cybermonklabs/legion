@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
 func main() { os.Exit(helper.Run(startRelease)) }

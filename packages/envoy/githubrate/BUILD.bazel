@@ -14,7 +14,7 @@ go_library(
         "refusal.go",
         "untagged.go",
     ],
-    importpath = "github.com/sjawhar/envoy/githubrate",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/githubrate",
     visibility = ["//visibility:public"],
 )
 

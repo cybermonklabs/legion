@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/sjawhar/envoy/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 const roleEnv = "CASE_CAP_REEXEC_ROLE"

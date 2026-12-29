@@ -17,12 +17,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/testnatsinprocess"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsinprocess"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 type collisionOrder struct {

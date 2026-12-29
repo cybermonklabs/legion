@@ -6,7 +6,7 @@ go_library(
         "budget.go",
         "githubreads.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubreads",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",

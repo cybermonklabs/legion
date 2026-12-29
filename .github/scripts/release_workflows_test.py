@@ -450,7 +450,7 @@ case $program in
     echo '"1.0.0"' ;;
   go)
     if [[ $* == *TestIntakeImageInventory* ]]; then
-      for path in go.mod go.sum intake_inventory_test.go internal/testimage; do [ -e "$2/$path" ]; done
+      for path in go.mod go.sum "$2/intake_inventory_test.go" "$2/internal/testimage"; do [ -e "$path" ]; done
       [ -s "${*: -1}" ]
       event judge intake "$(<.fixture-revision)"
       [ "${FIXTURE_JUDGE_FAILURE:-}" != intake ]
@@ -458,8 +458,6 @@ case $program in
     fi
     case " $* " in
       *' -deps '*) printf '%s/fixture-dependency/%s-%s\n' "$PWD" "$GOOS" "$GOARCH" ;;
-      *' -m '*) printf '%s/packages/envoy/infra/go.mod\n' "$PWD" ;;
-      *' env GOWORK '*) printf '%s/go.work\n' "$PWD" ;;
       *) exit 2 ;;
     esac ;;
   build.sh)
@@ -524,8 +522,6 @@ class ReleaseFixtures:
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
         (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION}))
-        (provider.parent / "go.mod").touch()
-        (self.seed / "repo/go.work").touch()
         (self.seed / "repo/.omp-pin").write_text("omp@1.2.3\n")
         for path, package, family in (
             ("repo/packages/pi-envoy", "pi-envoy", "pi_envoy"),
@@ -543,8 +539,8 @@ class ReleaseFixtures:
         repo = self.seed / "repo"
         for path in (
             ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
-            "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
-            "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
+            "go.mod", "go.sum", "packages/daemon/docker/worker.Dockerfile",
+            "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
         ):

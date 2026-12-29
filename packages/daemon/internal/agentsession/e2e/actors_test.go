@@ -8,11 +8,11 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func TestActorsAcceptance(t *testing.T) {

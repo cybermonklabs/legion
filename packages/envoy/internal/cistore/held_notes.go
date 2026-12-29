@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // RecordSuiteEventHeld folds what a workflow run says of its check suite, an observation that names

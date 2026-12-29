@@ -1,6 +1,6 @@
 package launcher
 
-import "github.com/sjawhar/legion/daemon/internal/leakguard"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 
 const VolumeRoot = "/legion"
 

@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 func TestParseTakesAnOriginWrittenAsABrowserWritesIt(t *testing.T) {

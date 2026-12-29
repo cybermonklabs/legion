@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const legiondModules = `
@@ -245,7 +245,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 					}
 					break
 				}
-				if p.ImportPath == "github.com/sjawhar/legion/daemon/cmd/legiond" {
+				if p.ImportPath == "github.com/cybermonklabs/legion/packages/daemon/cmd/legiond" {
 					imports = p.Imports
 				}
 				if p.Module != nil && p.Module.Version != "" {
@@ -256,7 +256,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 				t.Fatalf("go list: %v: %s", err, stderr.String())
 			}
 			slices.Sort(imports)
-			if !slices.Equal(imports, []string{"github.com/sjawhar/legion/daemon/internal/app", "os"}) {
+			if !slices.Equal(imports, []string{"github.com/cybermonklabs/legion/packages/daemon/internal/app", "os"}) {
 				t.Fatalf("legiond imports = %v", imports)
 			}
 			var got []string

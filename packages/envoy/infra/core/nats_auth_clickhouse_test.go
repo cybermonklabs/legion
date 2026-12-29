@@ -7,7 +7,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 func withClickHouseUser(t *testing.T, change func(*core.User)) core.Authorization {

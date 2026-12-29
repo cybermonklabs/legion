@@ -19,7 +19,7 @@ go_library(
         "agents-probe.mjs",
         "probe.mjs",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/daemon",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/daemon",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
@@ -400,7 +400,7 @@ go_tagged_inner(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
+    x_defs = {"github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 # keep

@@ -71,8 +71,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
 `DEADLINE: <package> <test> <seconds>s`, and the mutant is caught only when every named test
 fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
-the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
-infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
+the copy must equal the unpatched one again. A package under ./infra/ is built with no
+build tag; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest.
 
   --skip-database-mutants   choose not to run the requests-* mutants when
@@ -335,6 +335,7 @@ trap cleanup EXIT
 copy_envoy() {
 	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
 	mkdir -p "$dest/packages"
+	cp -- "$from/../../go.mod" "$from/../../go.sum" "$dest/"
 	if [[ "$with_lake" == true ]]; then
 		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
 	else
@@ -487,8 +488,6 @@ nats_build() {
 			>>"$log" 2>&1 </dev/null || return 1
 	fi
 	if [[ "$package" == ./infra/* ]]; then
-		module="$module/infra"
-		target="./${package#./infra/}"
 		tags=()
 	fi
 	(cd "$module" && GOWORK=off go test "${tags[@]}" -c -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubappjwt"
 )
 
 type keySigner struct {

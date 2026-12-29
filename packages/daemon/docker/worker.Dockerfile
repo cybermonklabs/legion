@@ -298,7 +298,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
@@ -309,19 +309,16 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
-COPY go.work go.work.sum ./
-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
-COPY tools/go.mod tools/go.sum tools/
-RUN go work edit -dropuse=./packages/envoy/infra
+COPY go.mod go.sum ./
+# Only packages/envoy/infra links Pulumi's modules, and this image holds no program built from it.
+# hadolint ignore=SC2046
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go mod download \
+    sh /tmp/retry-fetch.sh go mod download $(awk '$2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod) \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 
 FROM go-modules AS go-tools
-RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go build -o /out/ \
     github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 
 FROM go-modules AS go-source
@@ -333,7 +330,7 @@ WORKDIR /src/packages/daemon
 
 FROM go-source AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion ./cmd/legiond \
@@ -353,15 +350,15 @@ ARG PI_ENVOY_VERSION
 ARG LEGION_GO_TAGS=
 RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
-    && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
+    && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
-    && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
-    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
+    && daemon_flags="-X github.com/cybermonklabs/legion/packages/daemon/internal/app.revision=${LEGION_REVISION} -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
+    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/cybermonklabs/legion/packages/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/cybermonklabs/legion/packages/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
-    && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
 FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain

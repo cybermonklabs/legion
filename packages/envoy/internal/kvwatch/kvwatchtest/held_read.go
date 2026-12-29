@@ -3,8 +3,8 @@ package kvwatchtest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // FinishHeldRead ends the window of the read window holds, once the test has written in it, and

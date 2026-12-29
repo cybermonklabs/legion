@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 type bodyVector struct {

@@ -2,8 +2,8 @@
 
 Envoy is Legion's event transport over NATS JetStream: webhooks in, routing, and delivery to agent sessions.
 Envoy's Go packages live in this repository.
-The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, the Dispatch server and the secrets broker.
-The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
+`packages/envoy` holds the transport, the Dispatch server and the secrets broker.
+`packages/envoy/infra` holds the Pulumi components that deploy them.
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
 ## The programs that ship
@@ -36,11 +36,11 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 - `cmd/`: the programs above and the development, test and operator tools.
 
 - `internal/`: the implementation packages, some of which `infra/` imports.
-  Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them at the module's root (`ARCHITECTURE.md`, "Invariants").
+  Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them directly under `packages/envoy` (`ARCHITECTURE.md`, "Invariants").
 
 - `internal/contracts`, `listenerwire` and `internal/dispatch/pmdoc`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
 
-- `infra/`: the Pulumi components and the `envoy-infra` command, a Go module of its own with its own guide.
+- `infra/`: the Pulumi components and the `envoy-infra` command, with its own guide.
 
 - `docker/`: the Dockerfiles of the two images.
 
@@ -107,21 +107,21 @@ CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, and ov
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-Run the module's tests with `-tags testhooks`:
+Run the tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
 The untagged `go vet ./...` checks the build that production runs.
 
 A test split out of `<name>_test.go` because it uses a hook goes in `<name>_hooks_test.go`, under `//go:build testhooks` or the origin file's constraint `&& testhooks`.
 A file that uses a hook in most of its lines keeps its name under the tag instead, so that a change of it on `main` merges, and what the untagged build needs of it goes in a file named for what that holds.
 
-Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
+Bazel runs `go vet`'s passes beside each compile of a package (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:code_rules_vet` fails on `go vet`'s findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
 Bazel's Bun dependency install keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
 
-`./...` here does not build `infra/`, a Go module of its own that imports packages of this
-one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
-vet `infra/` too (`infra/README.md`, "Changing the module").
+`./...` here also reaches `infra/`, which imports packages of Envoy (`internal/bus` and
+`internal/contracts` among them) and takes other build tags (`infra/README.md`, "Changing the
+components").
 
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and `BROKER_TEST_DATABASE_URL` (the secrets broker).
 Without them most of those tests skip, and `go test` still prints `ok`.

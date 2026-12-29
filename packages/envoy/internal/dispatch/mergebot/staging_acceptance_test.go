@@ -3,8 +3,8 @@ package mergebot_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 func TestStagingCandidatesRequireOwnerAcceptance(t *testing.T) {

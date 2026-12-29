@@ -30,14 +30,17 @@ cp -- "${BASH_SOURCE[0]}" "$evidence/v1-evidence-build.sh"
 cp -- "$router" "$evidence/router.original.go"
 before=${source%%"$anchor"*}
 printf '%s\tdeps.Clock = v1EvidenceClock()\n%s%s\n' "$before" "$anchor" "$after" >"$router"
-cat >"$tree/$overlay_rel" <<'GO'
+# The tree's own go.mod names its packages: one at the root, or Envoy's in a commit from before.
+envoy_path=github.com/cybermonklabs/legion/packages/envoy
+[ ! -f "$tree/packages/envoy/go.mod" ] || envoy_path=github.com/sjawhar/envoy
+sed "s#@ENVOY@#$envoy_path#" >"$tree/$overlay_rel" <<'GO'
 package routes
 
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"@ENVOY@/clock"
+	"@ENVOY@/clock/clocktest"
 )
 
 var v1EvidenceNow string
@@ -70,7 +73,7 @@ git diff --no-index -- "$evidence/router.original.go" "$router" >"$evidence/rout
 build() {
   local at=$1 target=$2 label=$3
   local -a command=(env GOWORK=off go -C "$tree/packages/envoy" build -mod=readonly -tags testhooks
-    -ldflags "-X github.com/sjawhar/envoy/internal/dispatch/routes.v1EvidenceNow=$at" -o "$target" ./cmd/dispatch)
+    -ldflags "-X $envoy_path/internal/dispatch/routes.v1EvidenceNow=$at" -o "$target" ./cmd/dispatch)
   printf '%q ' "${command[@]}" >>"$evidence/commands.sh"
   printf '\n' >>"$evidence/commands.sh"
   "${command[@]}" 2>&1 | tee "$evidence/$label.build.log"

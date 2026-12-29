@@ -1270,7 +1270,7 @@ func pprofTops(dir, bin string) {
 var frameArgs = regexp.MustCompile(`\([^()]*\)$`)
 
 func goroutineSummary(step, dump string) string {
-	const pkg = "github.com/sjawhar/envoy/internal/dispatch/"
+	const pkg = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/"
 	acq, lock, other, states := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	total := 0
 	for block := range strings.SplitSeq(dump, "\n\n") {

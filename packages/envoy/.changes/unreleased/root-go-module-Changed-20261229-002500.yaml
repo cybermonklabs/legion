@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  Envoy's Go packages, its infrastructure components and the generated Go SDK of `envoy-infra` are
+  imported under `github.com/cybermonklabs/legion/packages/envoy`, in place of
+  `github.com/sjawhar/envoy`. A Go program that deploys Envoy imports
+  `github.com/cybermonklabs/legion/packages/envoy/infra/sdk/go/envoyinfra/host`, `.../envoyinfra/aws`
+  and `.../envoyinfra/gcp`, and requires the module `github.com/cybermonklabs/legion`.
+time: 2026-12-29T00:25:00Z
+custom:
+    Issue: root-go-module

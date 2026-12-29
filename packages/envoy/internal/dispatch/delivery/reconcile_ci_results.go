@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 )
 
 // CIResultsRepairCaller is the caller kind of every call to GitHub the CI-results repair makes

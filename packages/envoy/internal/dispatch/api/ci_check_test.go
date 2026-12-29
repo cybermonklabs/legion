@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
 )
 
 const (

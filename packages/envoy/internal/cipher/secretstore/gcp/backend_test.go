@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
 )
 
 // If this test fails because it is brittle, delete it.

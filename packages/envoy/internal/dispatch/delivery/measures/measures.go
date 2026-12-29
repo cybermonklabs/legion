@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 )
 
 const day = 24 * time.Hour

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
-	"github.com/sjawhar/envoy/internal/runnerlog"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes/notestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/runnerlog"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 func TestReadSetOverTestdata(t *testing.T) {

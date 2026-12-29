@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t *testing.T) {
@@ -155,7 +155,7 @@ func restartStateOf(id uint64) restartState {
 			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
 				continue
 			}
-			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/bus.(*Client).ensureConnWithContext(")
+			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*Client).ensureConnWithContext(")
 			break
 		}
 		return state

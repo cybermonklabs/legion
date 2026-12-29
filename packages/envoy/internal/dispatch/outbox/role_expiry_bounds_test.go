@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 )
 
 func TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps(t *testing.T) {

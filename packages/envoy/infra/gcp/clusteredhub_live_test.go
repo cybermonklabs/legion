@@ -33,22 +33,22 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/nats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 )
 
 var (
 	helmTool       = liveTool{binary: "helm", variable: "CLUSTERED_HUB_HELM", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
 	natsServerTool = liveTool{binary: "nats-server", variable: "CLUSTERED_HUB_NATS_SERVER", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
-	reloaderTool   = liveTool{binary: "nats-server-config-reloader", variable: "CLUSTERED_HUB_RELOADER", version: "v0.24.0", module: "tools/pinned/nats-server-config-reloader", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
+	reloaderTool   = liveTool{binary: "nats-server-config-reloader", variable: "CLUSTERED_HUB_RELOADER", version: "v0.24.0", module: ".", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
 	exporterTool   = liveTool{binary: "prometheus-nats-exporter", variable: "CLUSTERED_HUB_EXPORTER", version: "v0.20.2", fetch: "prometheus-nats-exporter"}
 )
 

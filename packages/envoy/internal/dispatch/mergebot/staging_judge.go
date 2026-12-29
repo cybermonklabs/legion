@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 type RunState string

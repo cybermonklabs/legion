@@ -1,12 +1,12 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds three of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server and the secrets broker.
+`packages/envoy` holds three of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server and the secrets broker.
 Agent sessions reach the first two through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
 `AGENTS.md` says how to work here, `docs/architecture.md` describes the transport and the listener's API, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary.
+The three share the repository's one Go module, which pins their dependency versions, and one image; the module is no component boundary.
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -21,7 +21,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
-  It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.
+  It sits outside `internal/`, where the daemon can import it, and it imports no other package of this repository.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
@@ -343,7 +343,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
 
-### The infrastructure module
+### The infrastructure components
 
 The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the separately released Pulumi components, their dependency rules and the `envoy-infra` command.
 
@@ -509,7 +509,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
-- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+- The daemon lies outside `packages/envoy`, so it cannot import `internal/`; a package it needs sits outside `internal/`, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
@@ -663,7 +663,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Component notes
 
-The notes in `.dispatch/architecture/` at the repository root that describe this module:
+The notes in `.dispatch/architecture/` at the repository root that describe `packages/envoy`:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
 

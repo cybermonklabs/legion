@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func EventCursorCheck(ctx context.Context, q store.Queryer, cursor int64) (maxID int64, cursorAt *time.Time, err error) {

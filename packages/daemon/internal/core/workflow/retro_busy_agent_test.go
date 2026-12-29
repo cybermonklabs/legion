@@ -3,7 +3,7 @@ package workflow_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
 )
 
 func TestARetroPlaceWaitsForItsOwnBusyAgent(t *testing.T) {

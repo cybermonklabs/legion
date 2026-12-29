@@ -27,6 +27,13 @@ func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error 
 	return os.WriteFile(filepath.Join(storeDir, "store.go"), []byte(body), 0o644)
 }
 
+func moveFixtureModuleToRoot(repo string) error {
+	if err := os.Remove(filepath.Join(repo, "packages", "envoy", "go.mod")); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module github.com/cybermonklabs/legion\n\ngo 1.27.3\n"), 0o644)
+}
+
 const fixtureModule = "module github.com/sjawhar/envoy\n\ngo 1.27.3\n"
 
 const fixtureStore = `package store

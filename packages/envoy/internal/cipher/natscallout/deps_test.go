@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 )
 
 // The grant packages, the layout's declaration and its reviewed data, this auth service and its
@@ -22,11 +22,11 @@ func TestTheGrantPackagesLinkNoNatsServer(t *testing.T) {
 	t.Parallel()
 	const server = "github.com/nats-io/nats-server/v2/server"
 	roots := map[string]string{
-		"../../../natsgrant":           "github.com/sjawhar/envoy/natsgrant",
-		"../../../natslayout":          "github.com/sjawhar/envoy/natslayout",
-		"../../../natslayout/reviewed": "github.com/sjawhar/envoy/natslayout/reviewed",
-		".":                            "github.com/sjawhar/envoy/internal/cipher/natscallout",
-		"../config":                    "github.com/sjawhar/envoy/internal/cipher/config",
+		"../../../natsgrant":           "github.com/cybermonklabs/legion/packages/envoy/natsgrant",
+		"../../../natslayout":          "github.com/cybermonklabs/legion/packages/envoy/natslayout",
+		"../../../natslayout/reviewed": "github.com/cybermonklabs/legion/packages/envoy/natslayout/reviewed",
+		".":                            "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout",
+		"../config":                    "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config",
 	}
 	dirs := make([]string, 0, len(roots))
 	for dir := range roots {

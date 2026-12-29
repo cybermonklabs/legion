@@ -8,7 +8,6 @@ out=$4
 who=$5
 mode=${6:-workspace}
 skeleton=${7:-}
-worker_drops=${8:-}
 case $mode in
 workspace | released | graph | sums) ;;
 *)
@@ -21,19 +20,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
 if [ "$mode" = graph ]; then
-  download_args=(all)
-  if [ -n "$skeleton" ]; then
-    mkdir "$work/pristine"
-    cp -RL "$skeleton/." "$work/pristine/"
-    chmod -R u+w "$work/pristine"
-    cp -R "$tree/." "$work/pristine/"
-    chmod -R u+w "$work/pristine"
-  fi
-  if [ -n "$worker_drops" ]; then
-    cp -R "$tree" "$work/worker"
-  fi
+  mkdir "$work/sources"
+  cp -RL "$skeleton/." "$work/sources/"
+  chmod -R u+w "$work/sources"
+  cp -R "$tree/." "$work/sources/"
+  chmod -R u+w "$work/sources"
 else
-  download_args=()
   module_files_of() {
     (cd "$tree" && find . -name node_modules -prune -o \( -name go.mod -o -name go.work -o -name go.sum -o -name go.work.sum \) -print0 |
       LC_ALL=C sort -z | xargs -0 -r sha256sum)
@@ -48,7 +40,15 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOO
   GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
 
 cd "$tree"
-if [ "$mode" = sums ]; then
+if [ "$mode" = graph ]; then
+  cd "$work/sources"
+  code=0
+  GOWORK=off GOCACHE="$work/gocache" "$go" mod tidy -diff > "$work/tidy.diff" || code=$?
+  if [ "$code" != 0 ] && [ ! -s "$work/tidy.diff" ]; then
+    echo "$who: go mod tidy -diff failed with no diff" >&2
+    exit 1
+  fi
+elif [ "$mode" = sums ]; then
   awk -v who="$who" 'NF && (NF != 3 || $1 ~ /^-/ || $2 !~ /^v/ || $3 !~ /^h1:/) {
     print who ": a sums file holds a line that is no go.sum line (<module> <version>[/go.mod] h1:<hash>): " $0 > "/dev/stderr"; bad = 1
   } END { exit bad }' "$work/sums" || exit 1
@@ -61,7 +61,7 @@ if [ "$mode" = sums ]; then
   (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json -- < "$work/mod-versions" > /dev/null)
 else
   if [ -f go.work ]; then
-    "$go" mod download "${download_args[@]}"
+    "$go" mod download
   fi
   if [ "$mode" = released ]; then
     "$go" list -m -f '{{.Dir}}' > "$work/modules"
@@ -69,36 +69,12 @@ else
     find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
   fi
   while IFS= read -r mod; do
-    (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
+    (cd "$mod" && GOWORK=off "$go" mod download)
   done < "$work/modules"
-  if [ -n "$worker_drops" ]; then
-    (
-      cd "$work/worker"
-      mapfile -t drops < "$worker_drops"
-      "$go" work edit "${drops[@]}"
-      "$go" mod download all
-    )
-  fi
 fi
 
 download=$GOMODCACHE/cache/download
-if [ "$mode" = graph ]; then
-  if [ -n "$skeleton" ]; then
-    cd "$work/pristine"
-    while IFS= read -r dir; do
-      [ -f "$dir/go.sum" ] || continue
-      code=0
-      (cd "$dir" && GOWORK=off GOCACHE="$work/gocache" "$go" mod tidy -diff) > "$work/tidy.diff" || code=$?
-      if [ "$code" != 0 ] && [ ! -s "$work/tidy.diff" ]; then
-        echo "$who: go mod tidy -diff in $dir failed with no diff" >&2
-        exit 1
-      fi
-    done < "$work/modules"
-    if [ -f go.work ]; then
-      GOCACHE="$work/gocache" "$go" work sync
-    fi
-  fi
-else
+if [ "$mode" != graph ]; then
   module_files_of > "$work/files-after"
   if ! diff "$work/files-before" "$work/files-after" >&2; then
     if [ "$mode" = workspace ]; then

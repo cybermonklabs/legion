@@ -7,5 +7,5 @@ import (
 )
 
 func TestReportsOnlyGoTestRun(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), Analyzer, "bypass", "github.com/sjawhar/envoy/testwait")
+	analysistest.Run(t, analysistest.TestData(), Analyzer, "bypass", "github.com/cybermonklabs/legion/packages/envoy/testwait")
 }

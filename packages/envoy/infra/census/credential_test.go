@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"

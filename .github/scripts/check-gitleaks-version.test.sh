@@ -25,10 +25,10 @@ fixture() {
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/packages/daemon"
+  mkdir -p "$root/.github/scripts"
   ln -s "$check_script" "$root/.github/scripts/check-gitleaks-version.sh"
-  cat > "$root/packages/daemon/go.mod" <<'MOD'
-module github.com/example/daemon
+  cat > "$root/go.mod" <<'MOD'
+module github.com/example/repository
 
 go 1.27.3
 
@@ -39,7 +39,7 @@ require (
 MOD
   cat > "$root/.github/scripts/release-push.sh" <<'SH'
 #!/usr/bin/env bash
-# The leak guard's engine: gitleaks, the version packages/daemon/go.mod holds (8.30.1).
+# The leak guard's engine: gitleaks, the version go.mod holds (8.30.1).
 leak_engine_url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
 leak_engine_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 SH
@@ -59,15 +59,15 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared" \
-  "$(contains "$out" "the release lane fetches gitleaks 8.30.1, the version packages/daemon/go.mod requires for the leak guard")"
+  "$(contains "$out" "the release lane fetches gitleaks 8.30.1, the version go.mod requires for the leak guard")"
 
 echo "case: the module pin moved and the release lane's did not"
 root=$(fixture module-moved)
-sed -i 's|gitleaks/v8 v8.30.1|gitleaks/v8 v8.31.0|' "$root/packages/daemon/go.mod"
+sed -i 's|gitleaks/v8 v8.30.1|gitleaks/v8 v8.31.0|' "$root/go.mod"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names both files, both versions and the fix" \
-  "$(contains "$out" "release-push.sh:3 fetches gitleaks 8.30.1, and packages/daemon/go.mod:7 requires gitleaks 8.31.0: move both to one version, with leak_engine_sha256 taken from that release's own gitleaks_8.31.0_checksums.txt")"
+  "$(contains "$out" "release-push.sh:3 fetches gitleaks 8.30.1, and go.mod:7 requires gitleaks 8.31.0: move both to one version, with leak_engine_sha256 taken from that release's own gitleaks_8.31.0_checksums.txt")"
 
 echo "case: the release lane's pin moved and the module's did not"
 root=$(fixture asset-moved)
@@ -75,7 +75,7 @@ sed -i 's|v8.30.1/gitleaks_8.30.1_linux_x64|v8.31.0/gitleaks_8.31.0_linux_x64|' 
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names both files, both versions and the fix" \
-  "$(contains "$out" "release-push.sh:3 fetches gitleaks 8.31.0, and packages/daemon/go.mod:7 requires gitleaks 8.30.1: move both to one version, with leak_engine_sha256 taken from that release's own gitleaks_8.30.1_checksums.txt")"
+  "$(contains "$out" "release-push.sh:3 fetches gitleaks 8.31.0, and go.mod:7 requires gitleaks 8.30.1: move both to one version, with leak_engine_sha256 taken from that release's own gitleaks_8.30.1_checksums.txt")"
 
 echo "case: an asset URL whose tag and file name are two versions"
 root=$(fixture asset-halves)
@@ -87,7 +87,7 @@ check "names both halves" \
 
 echo "case: a version that is no exact release"
 root=$(fixture module-floating)
-sed -i 's|gitleaks/v8 v8.30.1|gitleaks/v8 v8.30.1-0.20261101120000-abcdef123456|' "$root/packages/daemon/go.mod"
+sed -i 's|gitleaks/v8 v8.30.1|gitleaks/v8 v8.30.1-0.20261101120000-abcdef123456|' "$root/go.mod"
 run_check "$root"
 check "exits 1 for a module pseudo-version" "$(is "$status" 1)"
 check "names it" \
@@ -103,14 +103,14 @@ check "names it and the shape it wants" \
 
 echo "case: no pin, or two"
 root=$(fixture module-none)
-sed -i '/gitleaks\/v8/d' "$root/packages/daemon/go.mod"
+sed -i '/gitleaks\/v8/d' "$root/go.mod"
 run_check "$root"
 check "exits 1 with no module requirement" "$(is "$status" 1)"
 check "says how many" \
   "$(contains "$out" 'must require github.com/zricethezav/gitleaks/v8 exactly once, as vX.Y.Z; it does 0 times')"
 
 root=$(fixture module-twice)
-printf 'require github.com/zricethezav/gitleaks/v8 v8.30.1\n' >> "$root/packages/daemon/go.mod"
+printf 'require github.com/zricethezav/gitleaks/v8 v8.30.1\n' >> "$root/go.mod"
 run_check "$root"
 check "exits 1 with two module requirements" "$(is "$status" 1)"
 check "says how many" "$(contains "$out" 'it does 2 times')"
@@ -130,10 +130,10 @@ check "says how many" "$(contains "$out" 'it does 2 times')"
 
 echo "case: a file that is not there"
 root=$(fixture module-missing)
-rm "$root/packages/daemon/go.mod"
+rm "$root/go.mod"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names it, without a traceback" "$(contains "$out" 'packages/daemon/go.mod is missing')"
+check "names it, without a traceback" "$(contains "$out" 'go.mod is missing')"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 root=$(fixture asset-missing)

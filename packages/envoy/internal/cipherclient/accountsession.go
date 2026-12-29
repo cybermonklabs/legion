@@ -19,14 +19,14 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/ctxlock"
-	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/redirects"
-	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ctxlock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/googleidentity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
 )
 
 type AccountSessionConfig struct {

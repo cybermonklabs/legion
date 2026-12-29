@@ -20,7 +20,7 @@ readonly base_envoy="$1/packages/envoy"
 head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
 readonly head_envoy
 readonly probe=internal/dispatch/api/search_reads_corpus_test.go
-[[ -f "${base_envoy}/go.mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
+[[ -d "${base_envoy}/internal/dispatch/api" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
 command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"

@@ -19,7 +19,7 @@ go_library(
         "skill/references/presentation.md",
         "skill/references/terminology.md",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/writingcheck/plainwords",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

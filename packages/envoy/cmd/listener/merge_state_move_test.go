@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ghrename"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/mergestate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/ghrename"
-	"github.com/sjawhar/envoy/internal/mergestate"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 //nolint:paralleltest // consumer.Fetch holds a 100 ms quiet window for a repeated receipt after the move.

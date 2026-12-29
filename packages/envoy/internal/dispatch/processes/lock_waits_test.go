@@ -3,7 +3,7 @@ package processes
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // A registration and a renewal wait for the registry's lock past the role's default

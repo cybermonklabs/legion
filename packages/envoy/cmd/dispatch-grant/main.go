@@ -8,7 +8,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 const machineID = "dispatch"

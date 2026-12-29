@@ -57,9 +57,9 @@ the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packa
 the context's `.dockerignore`; and the release workflow.
 The Dockerfile probes the image before the final browser payload scan.
 Both must pass before the workflow publishes the image.
-The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
+The Go build inputs are the root `go.mod` and `go.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The build context leaves out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
-The image compiles these binaries at `go.work`'s Go version.
+The image compiles these binaries at the root `go.mod`'s Go version.
 Only the release and image workflows declare write scopes to publish or attest the image.
 
 The hosted build retries selected downloads without changing their integrity checks.

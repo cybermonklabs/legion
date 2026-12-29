@@ -3,8 +3,8 @@ package mergebot_test
 import (
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingChangedLowerHeadConsumesTheEmptyHalfAndMakesProgress(t *testing.T) {

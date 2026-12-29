@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrateevents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/safedeletehooks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/startup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

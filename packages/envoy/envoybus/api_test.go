@@ -163,7 +163,7 @@ func visitRoomGenDecl(t *testing.T, decl *ast.GenDecl, names *[]string, visit fu
 
 func rawRoomImport(importPath string) bool {
 	return strings.HasPrefix(importPath, "github.com/nats-io/") || strings.HasSuffix(importPath, "/jetstream") ||
-		strings.HasPrefix(importPath, "github.com/sjawhar/envoy/internal/")
+		strings.HasPrefix(importPath, "github.com/cybermonklabs/legion/packages/envoy/internal/")
 }
 
 func roomTypeName(expr ast.Expr) *ast.Ident {

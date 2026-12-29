@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/runner"
 )
 
 type archivedBaseFile struct {

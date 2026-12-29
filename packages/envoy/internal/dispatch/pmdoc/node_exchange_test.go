@@ -16,7 +16,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 var exchangeTestHeader = ExchangeHeader{Base: "tx-41", Document: "CORE-1/spec"}

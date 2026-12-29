@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	dispatchstore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 )
 
 // If this test fails because it is brittle, delete it.

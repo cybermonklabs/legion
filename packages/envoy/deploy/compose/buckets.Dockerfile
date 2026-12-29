@@ -4,6 +4,7 @@ FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325a
 ENV GOPROXY=https://proxy.golang.org|direct
 
 WORKDIR /src/packages/envoy/infra
+COPY go.mod go.sum /src/
 COPY packages/envoy /src/packages/envoy
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/envoy-infra ./cmd/envoy-infra

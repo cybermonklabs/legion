@@ -116,7 +116,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.list.outputs.count != '0'
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           # No module cache: each release's go.sum would save an entry of its own that nothing
@@ -131,10 +131,12 @@ jobs:
             commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
             echo "::group::$tag, commit $commit"
             git worktree add --quiet --detach "$tree" "$commit"
-            # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
+            # A release older than the renderer gets main's copy of it, beside the release's own natsgrant,
+            # which that release's Envoy module holds under a path of its own.
             if [ ! -f "$tree/$renderer/main.go" ]; then
               mkdir -p "$tree/$renderer"
-              cp "$renderer/main.go" "$tree/$renderer/main.go"
+              sed 's#"github.com/cybermonklabs/legion/packages/envoy/#"github.com/sjawhar/envoy/#' \
+                "$renderer/main.go" > "$tree/$renderer/main.go"
               echo "$tag holds no renderer: rendering with main's"
             fi
             mkdir -p "$RUNNER_TEMP/grants/$tag"

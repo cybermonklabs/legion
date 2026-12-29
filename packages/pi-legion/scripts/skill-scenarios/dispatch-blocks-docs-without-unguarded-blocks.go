@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 func skillScenariosCoverage(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, _ SkillScenariosTokens) ([]model.EditBlockPrecondition, error) {
 	return nil, requirePreconditionCoverage(start, ops, precondition, "")

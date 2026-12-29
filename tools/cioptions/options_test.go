@@ -92,7 +92,7 @@ var (
 	ciCommands    = map[string]*regexp.Regexp{
 		"build":      regexp.MustCompile(`(?s)\n +bazel build (.*?)\|\| status=\$\?`),
 		"test-build": regexp.MustCompile(`(?s)\n +ci_bazel_phase=test-build bazel build (.*?)\|\| status=\$\?`),
-		"guard":      regexp.MustCompile(`(?s)\n +bazel test ([^\n]*//bazel/go:check_go_work_sum.*?)\|\| status=\$\?`),
+		"guard":      regexp.MustCompile(`(?s)\n +bazel test ([^\n]*//bazel/go:check_go_mod_tidy.*?)\|\| status=\$\?`),
 		"test":       regexp.MustCompile(`(?s)\n +bazel test ([^\n]*"\$patterns".*?)\|\| status=\$\?`),
 	}
 	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
@@ -125,7 +125,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 				if name == "--config" {
 					configs[config] = append(configs[config], option{at, file, "config " + value})
 				}
-			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}" || text == "//bazel/go:check_go_work_sum"):
+			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}" || text == "//bazel/go:check_go_mod_tidy"):
 			case i > 0 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(text, "-"):
 			default:
 				unread = append(unread, fmt.Sprintf("%s: %s", file, text))

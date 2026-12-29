@@ -39,7 +39,7 @@ go_library(
         "scope.go",
         "tokens.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/natscallout",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
@@ -703,7 +703,7 @@ go_tagged_test(
     of = "natscallout_test",
     data = [
         ":hub_image_nats_server",
-        "//packages/envoy:go.mod",
+        "//:go.mod",
     ],
     deadline = 60,
     env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},

@@ -49,15 +49,15 @@ run_bootstrap() {
   err=$(cat "$work/stderr")
 }
 
-echo "case: old-layout and root-layout trees read the selected tree's version without Go"
+echo "case: old-layout and root-layout trees read selected default and commented metadata without Go"
 for layout in old root; do
   selected="$work/selected-$layout"
   mkdir -p "$selected/.github/actions/setup-bazel"
   cp "$repo_root/.github/actions/setup-bazel/go-version.sh" "$selected/.github/actions/setup-bazel/go-version.sh"
   if [ "$layout" = old ]; then
-    printf 'go 1.24.7\n\ntoolchain default\n' >"$selected/go.work"
+    printf 'go 1.24.7 // selected SDK\n\ntoolchain default // use the go line\n' >"$selected/go.work"
   else
-    printf 'module example.test/selected\n\ngo 1.24.7\n\ntoolchain default\n' >"$selected/go.mod"
+    printf 'module example.test/selected\n\ngo 1.24.7 // selected SDK\n\ntoolchain default // use the go line\n' >"$selected/go.mod"
   fi
   run_bootstrap "$selected"
   check "$layout layout: select_go_version exits 0" "$(is "$status" 0)"

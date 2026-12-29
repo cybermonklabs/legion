@@ -6,7 +6,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 )
 
 func TestARestrictedTokensExpiryIsHeldToItsDeadline(t *testing.T) {

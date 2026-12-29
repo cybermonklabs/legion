@@ -8,7 +8,7 @@ exports_files(
 go_library(
     name = "mergegroupcancel",
     srcs = ["decide.go"],
-    importpath = "github.com/sjawhar/envoy/mergegroupcancel",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/mergegroupcancel",
     visibility = ["//visibility:public"],
 )
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 )
 
 // The model gateway serves claude-opus-5-5 from two Anthropic organizations, and each keeps a

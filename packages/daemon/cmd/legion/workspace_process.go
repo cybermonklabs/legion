@@ -5,9 +5,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 type workspaceProcess struct {

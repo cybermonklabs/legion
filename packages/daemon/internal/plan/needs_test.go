@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 func needWord(id string) string { return "dispatch://ACME-1/artifact/plan-md#b-" + id }

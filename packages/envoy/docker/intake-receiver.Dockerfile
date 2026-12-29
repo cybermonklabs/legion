@@ -3,9 +3,10 @@ WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache git
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN go-third-party-notices.sh --install
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY go.mod go.sum ./
+WORKDIR /src/packages/envoy
 COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
 COPY packages/envoy/checknames/*.go ./checknames/
 COPY packages/envoy/cievidence/*.go ./cievidence/
@@ -62,7 +63,7 @@ ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
-    && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
       -o /out/envoy-intake-receiver ./cmd/intake-receiver
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3

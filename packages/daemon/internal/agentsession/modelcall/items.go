@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
 )
 
 // Anthropic's thinking blocks have no Open Responses core item, so they keep Anthropic's own

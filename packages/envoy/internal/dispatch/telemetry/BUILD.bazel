@@ -35,7 +35,7 @@ go_library(
         "run.go",
     ],
     embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

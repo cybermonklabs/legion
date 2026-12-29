@@ -4,7 +4,7 @@ hooked-binaries.sh), rather than inside the target's own timed run, where every 
 again.
 
 The action reaches no network: its modules come from @go_module_proxy, the declared
-GOPROXY=file:// tree of every module go.work's modules require. It builds without the race
+GOPROXY=file:// tree of every module the root go.mod requires. It builds without the race
 detector, which needs cgo and a C compiler the action does not declare, so only targets that run
 -norace take its binaries. It runs the host's tar and patch, which its key does not hold: each
 applies the declared files and patch, and nothing else, so the declared files are a sound key."""

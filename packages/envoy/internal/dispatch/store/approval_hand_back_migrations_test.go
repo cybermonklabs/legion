@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func waitForQueuedLock(t *testing.T, store *Store, key int64, relation, mode string) uint32 {

@@ -6,7 +6,7 @@ go_library(
         "authconf.go",
         "staticcensus.go",
     ],
-    importpath = "github.com/sjawhar/envoy/staticcensus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/staticcensus",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/natscred",

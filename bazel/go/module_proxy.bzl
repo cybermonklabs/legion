@@ -1,18 +1,18 @@
-"""go_module_proxy: the Go modules a workspace's module files or go.sum files name, as a GOPROXY=file:// tree.
+"""go_module_proxy: the Go modules that go.mod files or go.sum files name, as a GOPROXY=file:// tree.
 
-The workspace Go tool (bazel/tools/defs.bzl) reads this tree. Bazel keys it on the
-workspace and module files that name the modules, and on the Go SDK.
+The Go tool of a test (bazel/tools/defs.bzl) reads this tree. Bazel keys it on the
+module files that name the modules, and on the Go SDK.
 
 The workspace and graph proxies are build actions. A worker can reuse their output from
-the remote action cache instead of downloading the workspace during target analysis.
+the remote action cache instead of downloading the modules during target analysis.
 
-The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
+The action copies the srcs (each go.mod and go.sum) into a scratch tree at
 their workspace paths and runs module-proxy.sh over it, this repository's one Go
 module downloader, which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a
-release commit's tree as well. It runs, with the SDK rules_go selects for go.work, `go mod download`
-in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod (in a release
-commit's tree, each module go.work uses): the modules a build of the workspace reads, and those a
-build of one module alone reads. go verifies every module zip and go.mod it downloads against the
+release commit's tree as well. It runs, with the SDK rules_go selects for the root go.mod,
+`go mod download` in each directory holding a go.mod (in a release commit's tree that holds a
+go.work, in workspace mode at the root and in each module it uses).
+go verifies every module zip and go.mod it downloads against the
 go.sum entries of those files, or against sum.golang.org where they hold none. The downloader
 takes the sums as the tree held them before the download,
 fails where the download changed a go.mod, go.work or sums file, and fails where a module zip it
@@ -33,27 +33,25 @@ name the versions a move map's module_merge can read in its go mod tidy
 in that repository.
 When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
-graph: the tree of //bazel/go:check_go_work_sum, which reads every module of the root
-workspace's build list, the worker image's (worker_drops), and each module's own.
-The action runs `go mod download all` in each, so the tree also holds modules that
-provide no package. Sync and tidy also read go.mod files selected by package imports. The
-action takes skeleton, the workspace's Go files cut after their imports (go_import_skeleton),
-and runs those two commands there as the check runs them on the sources, keeping what they fetch.
+graph: the tree of //bazel/go:check_go_mod_tidy. The action takes skeleton, the root module's Go
+files cut after their imports (go_import_skeleton), runs `go mod tidy -diff` there as the check
+does, and keeps what that fetches: also modules that provide no package, and the go.mod files that
+the imports select.
 The skeleton, not the sources, is its input, so an edit below a file's imports leaves its key, and
-the tree, as they were. That check's verdict is whether a download adds a sum or a command changes
-a go.mod, so the action keeps what go downloads whether or not the checked-in sums pin it, and
-fails only where a command fails: go still verifies each zip and .mod against those sums, or
+the tree, as they were. That check's verdict is whether tidy changes go.mod or go.sum,
+so the action keeps what go downloads whether or not the checked-in sums pin it, and
+fails only where the command fails: go still verifies each zip and .mod against those sums, or
 against sum.golang.org where they hold none.
 
 go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs' .go
 files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
-packages end). //bazel/go:check_go_work_sum reads it in place of the sources too.
+packages end). //bazel/go:check_go_mod_tidy reads it in place of the sources too.
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
 the main repository's, which bazel/sh/harness.sh copies whole into each harness's own tree.
 
-pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
+pinned_go_module_proxy is for the module of a change base. Its repository rule acquires and verifies
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
 """
@@ -77,9 +75,8 @@ for pair in "$@"; do
   cp "$src" "$dest"
 done
 if [ -n "${GO_MODULE_PROXY_GRAPH:-}" ]; then
-  skeleton=${GO_MODULE_PROXY_SKELETON:+$PWD/$GO_MODULE_PROXY_SKELETON}
-  worker_drops=${GO_MODULE_PROXY_WORKER_DROPS:+$PWD/$GO_MODULE_PROXY_WORKER_DROPS}
-  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph "$skeleton" "$worker_drops"
+  skeleton=$PWD/$GO_MODULE_PROXY_SKELETON
+  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph "$skeleton"
 else
   bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy "$mode"
 fi
@@ -107,16 +104,13 @@ def _go_module_proxy_impl(ctx):
     if ctx.attr.graph:
         if ctx.attr.mode != "workspace":
             fail("go_module_proxy %s: graph takes mode workspace" % ctx.label)
+        if not ctx.file.skeleton:
+            fail("go_module_proxy %s: graph takes a skeleton" % ctx.label)
         env["GO_MODULE_PROXY_GRAPH"] = "1"
-        for src, key in [
-            (ctx.file.skeleton, "GO_MODULE_PROXY_SKELETON"),
-            (ctx.file.worker_drops, "GO_MODULE_PROXY_WORKER_DROPS"),
-        ]:
-            if src:
-                env[key] = src.path
-                graph_inputs.append(src)
-    elif ctx.file.skeleton or ctx.file.worker_drops:
-        fail("go_module_proxy %s: skeleton and worker_drops take graph = True" % ctx.label)
+        env["GO_MODULE_PROXY_SKELETON"] = ctx.file.skeleton.path
+        graph_inputs.append(ctx.file.skeleton)
+    elif ctx.file.skeleton:
+        fail("go_module_proxy %s: skeleton takes graph = True" % ctx.label)
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],
@@ -133,10 +127,9 @@ go_module_proxy = rule(
     implementation = _go_module_proxy_impl,
     attrs = {
         "mode": attr.string(default = "workspace", values = ["workspace", "sums"], doc = "module-proxy.sh's mode: workspace for this repository's own module files, sums for go.sum and go.work.sum files that name more than any go.mod among the srcs requires."),
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it. In sums mode, go.sum and go.work.sum files alone, at any path."),
-        "graph": attr.bool(doc = "The tree of a check that reads every module of each build list: `go mod download all`, and what go downloads is kept whether or not the srcs' sums pin it (the module docstring)."),
-        "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the modules' sources, where the action also runs go mod tidy -diff and go work sync (the module docstring)."),
-        "worker_drops": attr.label(allow_single_file = True, doc = "With graph, the worker image's workspace -dropuse flags, one per line."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "Each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it. In sums mode, go.sum and go.work.sum files alone, at any path."),
+        "graph": attr.bool(doc = "The tree of a check that runs go mod tidy: what go downloads is kept whether or not the srcs' sums pin it (the module docstring)."),
+        "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the module's sources, where the action runs go mod tidy -diff (the module docstring)."),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },
@@ -186,9 +179,6 @@ _PROXY_SRCS = {
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
     ],
-    "go_licenses": [
-        "@@//tools:pinned_go_licenses",
-    ],
     "graph": [
         "@@//:go_work",
     ],
@@ -205,7 +195,6 @@ go_module_proxy(
     srcs = {srcs},
     graph = {graph},
     skeleton = "@@//bazel/go:workspace_import_skeleton" if {graph} else None,
-    worker_drops = "@@//bazel/go:worker_workspace_drops" if {graph} else None,
     visibility = ["//visibility:public"],
 )
 """.format(
@@ -216,7 +205,7 @@ go_module_proxy(
 go_module_proxy_repository = repository_rule(
     implementation = _go_module_proxy_repository_impl,
     attrs = {
-        "kind": attr.string(mandatory = True, values = _PROXY_SRCS.keys(), doc = "Which source set the generated :proxy action reads; graph also gives it go_module_proxy's graph, skeleton and worker_drops."),
+        "kind": attr.string(mandatory = True, values = _PROXY_SRCS.keys(), doc = "Which source set the generated :proxy action reads; graph also gives it go_module_proxy's graph and skeleton."),
     },
     doc = "A repository whose target :proxy is the go_module_proxy of the named source set.",
 )
@@ -244,18 +233,16 @@ extract_go_module_proxy = rule(
 )
 
 def _pinned_go_module_proxy_impl(rctx):
-    if rctx.attr.base_state:
-        if rctx.attr.srcs or not rctx.attr.base_module:
-            fail("pinned_go_module_proxy: base_state takes base_module, not srcs")
-        state = rctx.path(rctx.attr.base_state)
-        kind = rctx.read(state).strip()
-        if kind not in ("base", "none", "unset"):
-            fail("pinned_go_module_proxy: unexpected comparison state %r" % kind)
-        srcs = [state.dirname.get_child("files").get_child(rctx.attr.base_module).get_child(name) for name in ("go.mod", "go.sum")] if kind == "base" else []
-    else:
-        if rctx.attr.base_module or sorted([src.name.split("/")[-1] for src in rctx.attr.srcs]) != ["go.mod", "go.sum"]:
-            fail("pinned_go_module_proxy: srcs must be one go.mod and its go.sum")
-        srcs = [rctx.path(src) for src in rctx.attr.srcs]
+    state = rctx.path(rctx.attr.base_state)
+    kind = rctx.read(state).strip()
+    if kind not in ("base", "none", "unset"):
+        fail("pinned_go_module_proxy: unexpected comparison state %r" % kind)
+    srcs = []
+    if kind == "base":
+        module = state.dirname.get_child("files")
+        if not module.get_child("go.mod").exists:
+            module = module.get_child(rctx.attr.base_module)
+        srcs = [module.get_child(name) for name in ("go.mod", "go.sum")]
 
     archiver = rctx.path(rctx.attr._archiver)
     environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
@@ -294,13 +281,12 @@ extract_go_module_proxy(
 pinned_go_module_proxy = repository_rule(
     implementation = _pinned_go_module_proxy_impl,
     attrs = {
-        "srcs": attr.label_list(allow_files = True, doc = "The source labels of one go.mod and its go.sum."),
-        "base_state": attr.label(allow_single_file = True, doc = "State file of a change_base repository, instead of srcs."),
-        "base_module": attr.string(doc = "Module directory below the change_base repository's files/; omitted where using srcs."),
+        "base_state": attr.label(allow_single_file = True, mandatory = True, doc = "State file of a change_base repository, whose files/ hold the base's module files."),
+        "base_module": attr.string(mandatory = True, doc = "The module's directory below files/ in a base that has no root go.mod."),
         "_archiver": attr.label(default = "//bazel:change-base-archive.sh", allow_single_file = True),
         "_downloader": attr.label(default = "//bazel/go:module-proxy.sh", allow_single_file = True),
         "_pinned": attr.label(default = "//bazel/tools:go-module-pinned.sh", allow_single_file = True),
         "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
     },
-    doc = "Acquire one module's verified Go proxy during repository loading; :proxy extracts it offline.",
+    doc = "Acquire the verified Go proxy of a change base's module during repository loading; :proxy extracts it offline.",
 )

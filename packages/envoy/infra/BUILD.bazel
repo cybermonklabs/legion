@@ -29,18 +29,6 @@ exports_files(
 )
 
 # keep
-exports_files(
-    [
-        "go.mod",
-        "go.sum",
-    ],
-    visibility = [
-        "//:__pkg__",
-        "//packages/envoy/infra/aws:__pkg__",
-    ],
-)
-
-# keep
 go_vet(
     name = "go_vet_live",
     variants = {"host": ["censusautomation,clickhouselive,gcpautomation,hubruletest,natslive"]},
@@ -85,7 +73,7 @@ go_binary(
     testonly = True,
     embed = ["//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra_lib"],
     x_defs = {
-        "github.com/sjawhar/envoy/infra/provider.downloadURL": _STAMPED_URL,
+        "github.com/cybermonklabs/legion/packages/envoy/infra/provider.downloadURL": _STAMPED_URL,
         "main.version": "1.2.3",
     },
 )

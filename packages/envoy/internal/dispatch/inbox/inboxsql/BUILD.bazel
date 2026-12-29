@@ -10,7 +10,7 @@ go_library(
         "threads.go",
         "threads_of_asks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/access",

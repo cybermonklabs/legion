@@ -23,7 +23,7 @@ Give exactly one of the two.
 The script makes a git worktree of each commit in a `mktemp -d` directory.
 In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daemon -race -count=<n> -run <regex>`.
 `LEGION_E2E_REPO_ROOT` names the Dispatch worktree, so `testbuild` builds every Envoy command that the tests start from the `packages/envoy` of that worktree (`RootEnv` in `packages/daemon/internal/testbuild/testbuild.go`).
-The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
+The daemon's test binary compiles against the `packages/envoy` of its own worktree.
 
 It needs git, go, python3, psql, curl, tar, sha256sum and a Docker that shares this machine's network, such as a rootful Docker on this Linux machine.
 It starts its own PostgreSQL from the pinned pgvector-textsearch image with a 1 GiB `/dev/shm`.

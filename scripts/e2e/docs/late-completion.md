@@ -140,7 +140,7 @@ The fixture seed also creates the initial project pause through the selected rel
 An OLD or R seed therefore pauses its native store without H's claim-row reader or H migrations; an H seed pauses an H-shaped store.
 The first selected daemon still loads that real pause before fresh launches, probes its own plugins, selects the declared launch plugins and ends the pause through its native operator HTTP resume route.
 
-Each daemon and helper build links its own stamp as `github.com/sjawhar/legion/daemon/internal/api.contractOrder`.
+Each daemon and helper build links its own stamp as `github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder`.
 The input manifest records the resolved commit, tree, stamp, source-derived `sourceContract`, observed binary `contract`, binary digest, `legion version` output and `legion version --contracts` entry map.
 The live constructor hashes and invokes the selected server, client and optional OLD executables, then checks their observed versions/maps against the input and separate source evidence.
 `build-identities/<server|client|old>/source-contracts.json` binds each generated entry/order map to its resolved source commit, tree, contract number and main basis.

@@ -13,13 +13,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 type stopRow struct {
@@ -795,7 +795,7 @@ var (
 
 func parkedCall(caller uint64, frames ...string) (string, bool) {
 	header := fmt.Sprintf("goroutine %d ", caller)
-	createdBy := fmt.Sprintf("\ncreated by github.com/sjawhar/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", caller)
+	createdBy := fmt.Sprintf("\ncreated by github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", caller)
 	var reading []string
 	for _, trace := range goroutinetest.Traces() {
 		switch {

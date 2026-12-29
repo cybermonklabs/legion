@@ -7,9 +7,9 @@ RUN case "$BUILDARCH:$TARGETARCH" in \
       amd64:amd64|arm64:arm64) apk add --no-cache git ;; \
       *) echo "loadtest requires a native linux/amd64 or linux/arm64 builder (builder: $BUILDARCH, target: $TARGETARCH)" >&2; exit 1 ;; \
     esac
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY packages/envoy/ ./
+COPY go.mod go.sum ./
+COPY packages/envoy packages/envoy
+WORKDIR /src/packages/envoy
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out \
     && CGO_ENABLED=0 go build -trimpath -o /out/loadgen ./loadtest \

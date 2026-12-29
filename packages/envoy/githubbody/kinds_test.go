@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/githubbody"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/githubbody"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 func recordedBody(t *testing.T, name string) ([]byte, map[string]any) {

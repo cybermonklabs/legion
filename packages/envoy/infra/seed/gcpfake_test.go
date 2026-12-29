@@ -25,7 +25,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/sjawhar/envoy/internal/testgrpc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testgrpc"
 )
 
 const (

@@ -3,7 +3,7 @@ package main
 import (
 	"io"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 func writeMountedPaths(args []string, stdout, stderr io.Writer) int {

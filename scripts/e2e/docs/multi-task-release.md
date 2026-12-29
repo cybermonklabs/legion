@@ -29,7 +29,7 @@ That document says what each of those inputs means, and this run reads them the 
 The run's work directory is under `TMPDIR` too, and the daemon's tmux server listens on a socket there, whose path holds at most 107 bytes:
 `prerequisites` refuses a `TMPDIR` too deep for it, naming the path, so give the run a short one.
 
-Postgres is a private cluster of the checkout's `packages/daemon/docker/legion-testpg`, on a socket in the run's work directory alone (with `psql`, which creates its `dispatch` database and reads the daemon's database there), and NATS is the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
+Postgres is a private cluster of the checkout's `packages/daemon/docker/legion-testpg`, on a socket in the run's work directory alone (with `psql`, which creates its `dispatch` database and reads the daemon's database there), and NATS is the nats-server the root `go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
 Neither is a container: a test must not publish a host port that Docker chooses.
 `prerequisites` refuses, by name, a host where `legion-testpg check` finds no PostgreSQL server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch.
 Without `PGBIN`, `legion-testpg` looks under `/usr/lib/postgresql`, where a Legion pod has PostgreSQL.

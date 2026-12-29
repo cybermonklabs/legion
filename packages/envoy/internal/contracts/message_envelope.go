@@ -1,6 +1,6 @@
 package contracts
 
-import "github.com/sjawhar/envoy/internal/id"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/id"
 
 type Message struct {
 	Source        string

@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7179
+//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch dispatch://INFRA-7179
 package redeliver
 
 import (
@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const pendingPrefix = "pending."

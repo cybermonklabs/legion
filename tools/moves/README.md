@@ -18,7 +18,7 @@ A map may also set `bazel_format: true` to run native Gazelle after its kind and
 
 ## Build `legion-carry`
 
-The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the root module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
 The image's `~/.bazeliskrc` sets `BAZELISK_HOME=/opt/bazelisk`, a root-owned directory that holds only the Bazel the image's own `.bazelversion` pins.
 A Bazel at another version, which a carried checkout's `.bazelversion` can name, is not there and cannot be downloaded there: set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
@@ -35,9 +35,9 @@ When you carry a branch of cybermonklabs/legion, build in a worktree of the fetc
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
-GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
+GOTOOLCHAIN=local go -C "$src" build -o "$(dirname "$bin")/" ./tools/moves/cmd/legion-carry \
+  github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 git worktree remove "$src"
 ```
 
@@ -46,32 +46,26 @@ Build in a clone of cybermonklabs/legion of its own, outside the carried checkou
 
 ```bash
 src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
-git -C "$src" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
-GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
+git -C "$src" sparse-checkout set --no-cone /tools/ /go.mod /go.sum
 bin="$HOME/.local/bin/legion-carry"
-GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
+GOTOOLCHAIN=local go -C "$src" build -o "$(dirname "$bin")/" ./tools/moves/cmd/legion-carry \
+  github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 rm -rf -- "$src"
 ```
 
-`GOWORK=off` excludes the root workspace from the build.
-Without it, `go mod download` fetches the modules of every workspace member.
-`tools/go.mod` replaces Envoy with `../packages/envoy`.
-Go needs `packages/envoy/go.mod` to load that module graph.
-The sparse checkout and archive include that file beside `tools/`.
-Building `legion-carry` needs no Envoy package source.
-
-`go mod download` checks external modules against `tools/go.sum`.
-The `GOPROXY=off` build then uses the module cache, so a dependency update cannot change a reviewed move.
-Go neither downloads the local Envoy replacement nor records it in `tools/go.sum`.
-The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; `tools/go.mod` pins the two buildtools commands with `tool` directives.
+The build downloads only the modules that the three programs link, and checks each against `go.sum`.
+`go mod download` would fetch every module of the repository.
+Go refuses a build that would change `go.mod`, so a dependency update cannot change a reviewed move.
+Building `legion-carry` needs no source outside `tools/`.
+The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; the root `go.mod` pins the two buildtools commands with `tool` directives, beside other tools that a carry does not need.
 The Go build makes no Gazelle binary.
 The source-build route also needs native Bazel on `PATH`: use the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel`.
 Put the directory that holds `$bin`, buildozer and buildifier on `PATH` before carrying a map with `bazel_format: true`.
 `bazel_format` uses the transformed checkout's own native Gazelle target and configuration.
 
 In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` and `packages/envoy/go.mod` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools packages/envoy/go.mod | tar -x -C "$src"`.
-Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `go.mod`, `go.sum` and `tools/` into `src` with `git --git-dir="$(jj git root)" archive origin/main go.mod go.sum tools | tar -x -C "$src"`.
+Set `bin="$src/legion-carry"` and run the Go command above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
@@ -308,7 +302,7 @@ A map copies all three into its registry directory beside `manifest.json` and a 
 ```
 
 `go run` builds each leading argument that ends in `.go`, so it builds `common.go` with the program, and `-local` and the table come before the shared path.
-Each of the three files starts with `//go:build ignore`: no package of the `tools` module builds the copies in a registry directory, and `go run` of the files still builds them.
+Each of the three files starts with `//go:build ignore`: no package builds the copies in a registry directory, and `go run` of the files still builds them.
 
 The table is a file of the registry directory with one line per start, `<part file name> <start declaration>`; blank lines and lines that start with `#` are left out.
 A start declaration is the name of a top-level func, type, const or var, or `T.M` for the method `M` of the type `T`; any name of a parenthesized `type` group names the whole group.
@@ -565,7 +559,7 @@ No standalone Gazelle binary or substitute repository configuration is used.
 Each carry runs Gazelle in a new scratch checkout and removes that checkout's output base afterwards.
 Each of its Bazel commands names that output base, beside the scratch checkout, with `--output_base` on its command line, which wins over a `startup --output_base` of any rc file, so the carry never removes another workspace's output base.
 A `common --disk_cache=<dir>` line in your own `~/.bazelrc`, not the checkout's, lets later carries reuse Gazelle's build instead of compiling it again.
-Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
+Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's root `go.mod` selects.
 A missing program is a `no-bazel-tool` refusal that names it.
 Heavy native Bazel work uses the deployment's CI/build route, not an issue pod.
 
@@ -805,7 +799,7 @@ Its Go module files are `go.work`, `go.work.sum` and the `go.mod` and `go.sum` o
 A file or a target of this repository that they come to need and the tree lacks fails `//tools/moves/registry:gazelle_cache`, with Bazel's error naming it; the repair is in `registry_head_files` of `tools/moves/registry/inputs.bzl`.
 It also holds an empty `BUILD.bazel` at each other package of the head, as `@legion_workspace_packages` (`bazel/go/workspace_packages_repository.bzl`) lists them, and at no other directory, so a macro of the root package that reads that list, such as `private_name_tests`, loads in the tree as it does in the head, and a glob stops at the head's package boundaries.
 The tree's `.bazelrc` is the head's with one more line, which lets a glob match nothing, since the tree lacks most of the files that the root package's globs match.
-On that tree a `bazel_format` map moves a package the test adds to the `tools` module, and the declared comparison regenerates the move's head with the tree's `//:gazelle`, with downloads off; the same comparison with git alone on `PATH` refuses the map with `no-bazel-tool`.
+On that tree a `bazel_format` map moves a package the test adds under `tools`, and the declared comparison regenerates the move's head with the tree's `//:gazelle`, with downloads off; the same comparison with git alone on `PATH` refuses the map with `no-bazel-tool`.
 `//tools/moves/registry:gazelle_cache`, a build action, builds the tree's `//:gazelle` once with that sealed Bazel and keeps its disk cache, and vendors the two repositories whose fetch compiles a program: hermetic_cc_toolchain's `zig_config`, its Zig launcher, and Gazelle's `bazel_gazelle_go_repository_tools`, the Go programs that its `go_repository` runs.
 Its `VENDOR.bazel` pins both, so the nested Bazel uses them as they are, and fails where one is missing.
 Each map's nested Bazel uses the two as the head built them, also for a merged-range entry with another tree: they only help to build `//:gazelle`, and the `//:gazelle` that writes the map's files comes from the entry's own tree.

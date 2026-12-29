@@ -70,24 +70,24 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `cc` makes the pinned Zig (`bazel/archives.MODULE.bazel`) the C compiler: `CC` is `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU (against glibc 2.28 on x86_64) with Zig's caches under `$TEST_TMPDIR/zig-cache`, and the tool sets `CGO_ENABLED=1`, unless the target also names `go_stdlib` without `go` or `go_module_graph`: the wrapper then sets `CGO_ENABLED=0`.
 
-- `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
+- `go` declares `//bazel/tools:go`, with the complete SDK selected by the root `go.mod`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
-  It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
-  Its modules come from `@go_module_proxy//:proxy` alone (`bazel/go/module_proxy.bzl`): the modules `go.work` and each module's `go.sum` name, downloaded and verified by go in a build action keyed on those files.
+  It also declares `//:go_work`, the root `go.mod` and `go.sum`, which its go reads; a target that runs it also declares its source inputs.
+  Its modules come from `@go_module_proxy//:proxy` alone (`bazel/go/module_proxy.bzl`): the modules the root `go.sum` names, downloaded and verified by go in a build action keyed on that file and `go.mod`.
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
   The declared go's caches are the test's own, so each run compiles what it builds from nothing, except the entries a `go_stdlib` or `go_stdlib_cgo` seed holds whose cache keys match.
 
-  The NATS configuration reloader and the Dispatch document comparison each build from one module.
-  `pinned_go_module_proxy` (`bazel/go/module_proxy.bzl`) acquires and verifies just that module's `go.mod` and `go.sum` dependencies during Bazel repository loading.
+  The Dispatch document comparison builds its base from the module files of that commit.
+  `pinned_go_module_proxy` (`bazel/go/module_proxy.bzl`) acquires and verifies the dependencies of one `go.mod` and its `go.sum` during Bazel repository loading.
   The build reads only the proxy extracted by the sandboxed action.
   That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
   The execution image supplies the dynamic loader and shared libraries.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
-  It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
+  It includes `go mod download` at the root, plus what `go mod tidy -diff` fetches over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
-  The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
-  `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  The proxy action and the tidy test declare the module files and the skeleton directly; unrelated tool repositories do not read them.
+  `bazel test //bazel/go:check_go_mod_tidy` checks whether `go mod tidy` would change the root `go.mod` or `go.sum`.
   Pull-request CI runs this medium test separately when the affected-target selection includes it.
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
@@ -128,8 +128,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   In each manifest entry without the metadata-only flag it zeroes the inode and modification time (the size stays), and it fails on a manifest it cannot parse, so the same key gives the same bytes in any exec root or output base; Zig hashes a file again when its stat differs from the entry's, and keeps the entry when the digest matches.
   The wrapper copies the Zig seed, links dereferenced and with `--reflink=auto`, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names, and makes the copy writable: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
 
-- `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
-  Use `bazel test --config=ci --build_tests_only --test_tag_filters=envoy-gofmt //packages/envoy/...` to run Envoy's formatting checks, including its infrastructure module.
+- `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK the root `go.mod` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
+  Use `bazel test --config=ci --build_tests_only --test_tag_filters=envoy-gofmt //packages/envoy/...` to run Envoy's formatting checks, those of `infra` included.
   Use `daemon-gofmt` with `//packages/daemon/...`, or `tools-gofmt` with `//tools/...`, for the other Go modules.
 
 - `patch` and `tar` declare Ubuntu 24.04's tools from `bazel/deb/patch.lock.json` and `bazel/deb/tar.lock.json`.
@@ -211,10 +211,10 @@ The test uses those imports to type-check both the checked-in workflow source an
 
 ## Go module proxy selection
 
-The four non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy`, `@go_module_proxy_served`, `@go_module_proxy_go_licenses` and `@go_module_proxy_graph`) take a finite source-set `kind` instead of main-repository target labels.
+The three non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy`, `@go_module_proxy_served` and `@go_module_proxy_graph`) take a finite source-set `kind` instead of main-repository target labels.
 Repository setup writes only their generated `BUILD.bazel` files, while each generated `go_module_proxy` action still declares the exact manifests, checksum files and graph inputs it reads.
 `pinned_go_module_proxy` keeps its source-label attributes because repository setup reads those files directly.
 
-Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
+Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
 That option queries each named proxy repository's targets directly and matches repositories by complete apparent or mapped canonical name, so manifest edits inside or outside `//:go_work` (including the NATS fixture module) reach their actual proxy consumers without fanning out across sibling root repositories.
 Other external repositories keep their existing hashing.

@@ -7,8 +7,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
-	"github.com/sjawhar/envoy/internal/junit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/runner"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/junit"
 )
 
 // objectRead is one object as storage answered for it. A read at another generation is a read of

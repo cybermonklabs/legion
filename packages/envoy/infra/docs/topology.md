@@ -71,7 +71,7 @@ an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `
 The `kind` is `stream`, `bucket` (key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
 
-`StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus` judges the static users of one stack's
+`StaticUserCensus` of `github.com/cybermonklabs/legion/packages/envoy/staticcensus` judges the static users of one stack's
 rendered `auth.conf`, and imports nothing of this module, so a caller needs no Pulumi.
 The caller also gives it a family table and the subjects the stack's streams capture.
 It judges each row of the table whose capture overlaps a captured subject, so a wider capture such as

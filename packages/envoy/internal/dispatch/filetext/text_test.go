@@ -8,7 +8,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/sjawhar/envoy/internal/dispatch/filetext"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/filetext"
 )
 
 // textCase is one file's bytes and what the text test answers for them: whether they are a text

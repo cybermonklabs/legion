@@ -3,7 +3,7 @@ package gcp_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 )
 
 func TestClusteredNatsHubRefusesANameThatIsNoDNS1035Label(t *testing.T) {

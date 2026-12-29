@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 var script = strings.Repeat("echo one line of a script\n", 12)

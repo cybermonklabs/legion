@@ -9,7 +9,7 @@ go_library(
         "prepush_fixture.go",  # keep
         "programbound.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/programbound",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/programbound",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

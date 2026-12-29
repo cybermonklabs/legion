@@ -6,7 +6,7 @@ go_library(
         "body.go",
         "rolegeneration.go",
     ],
-    importpath = "github.com/sjawhar/envoy/rolegeneration",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/rolegeneration",
     visibility = ["//visibility:public"],
     deps = [
         "@com_google_cloud_go_storage//:storage",

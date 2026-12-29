@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model/answercases"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model/answercases"
 )
 
 func TestAnAnswerReadsAsOneLineByTheSharedCases(t *testing.T) {

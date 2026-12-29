@@ -5,7 +5,7 @@ package api_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 )
 
 // TestV2RouteTour tours every composed /api/v2 route (v2RouteTour).

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/fencecases"
 )
 
 const fenceCaseAsk = ":::ask{#q1}"

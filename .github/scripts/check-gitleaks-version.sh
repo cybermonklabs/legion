@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The leak guard's detection engine is gitleaks, and this repository names its version twice.
-# packages/daemon/go.mod requires github.com/zricethezav/gitleaks/v8, the library
+# The root go.mod requires github.com/zricethezav/gitleaks/v8, the library
 # packages/daemon/internal/leakguard links and so the engine behind every call site the `legion`
 # binary reaches: a pod's pre-push hook, `legion gh`, `legion leak-check` and the daemon itself.
 # .github/scripts/release-push.sh names the same version in the release-asset URL it fetches
@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-GOMOD = Path("packages/daemon/go.mod")
+GOMOD = Path("go.mod")
 RELEASE = Path(".github/scripts/release-push.sh")
 # The shape leak_engine_url must take, written in parts rather than as one URL: a whole release
 # asset URL here would be a fetch to .github/scripts/check-ci-tools.sh, whose rule 3 reads every

@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type runtimeMutation struct{ File, Old, New string }
@@ -145,9 +145,9 @@ var runtimeControls = map[string]runtimeControl{
 	if state == RunRed {`},
 	}},
 	"green-group-for-agent-result": {"group-ci-and-results", "", "server", []runtimeMutation{
-		{"packages/envoy/internal/dispatch/api/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
+		{"packages/envoy/internal/dispatch/api/results_ci.go", `"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"`, `"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotstore"`},
 		{"packages/envoy/internal/dispatch/api/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != noCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
 		staged, found, err := mergebotstore.New(s.deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
 		if err != nil {

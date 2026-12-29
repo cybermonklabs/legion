@@ -1080,7 +1080,7 @@ It runs no `go` command.
 packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH
 ```
 
-`--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
+`--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/cybermonklabs/legion/packages/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox, with the pinned jq (`:pinned_jq`, in the check's data) first on `PATH`, as `backend-count-check.sh` does.
 `required-cases-check.sh`, the check of the API's issue-list targets, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
 To read a local run, write its report with `go test -tags testhooks -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
@@ -1125,14 +1125,10 @@ It copies nats-server's module at the version it runs out of the module cache, a
 hooks, which read that version's own fields, and the last-sequence reads and block helpers that
 `internal/lastseqfault` calls). It then runs
 `go test -tags odatrace,testhooks -race -v -run '^TestForcedOrder'` (`-tags odatrace` alone in the daemon module) with
-nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
-absolute `use` paths, so every other module version is the one CI's own build links, except a
-module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`);
-for a module with no workspace, on a copy of the
-module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
-directory, is refused.
-Replacements whose targets are module versions remain in the copied workspace.
-The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
+nats-server replaced by the copy, in a workspace of the build's own that uses the module, so every
+other module version is the one CI's own build links, except a module the hooked version requires at
+a later release (2.10.29 adds `go.uber.org/automaxprocs`).
+The module's own replacements stay in force.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
 A nats-server that `go.mod` replaces with a module version, as Envoy's does with its fork, is
 hooked as that version. It reads go's JSON with `jq`. Nothing else of nats-server
@@ -1184,11 +1180,10 @@ package fails unless one of those subtests ran; a path element is letters, digit
 hyphens. Any other value is refused.
 `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
 Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
-Go also writes a replaced module's path into the binary. The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
+Go also writes a replaced module's path into the binary. The build's `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
 The build actions of both rules (`forced_order_binaries`, `hooked_test_binaries`) start from a seed, `forced_order_seed` and `lastseqfault_seed` (`go_module_seed`, `bazel/go/module_seed.bzl`): a Go build cache that holds the standard library and the other modules' packages compiled with the action's flags, so an edit to a file of this repository compiles only this repository's packages and the hooked nats-server.
 Each action's log says how many cache entries came from the seed and how many it did not hold (`seedcache exec`), and an action that took none fails: its flags and the seed's then differ.
 The race builds of `forced_order_binaries` also compile C with Zig, which lies at another path on each run: the action calls it by name and leaves out debug information, C's and the binary's, since both the path given in `CC` and the paths in that information changed the bytes.
-A module with no workspace has no such name: Go reads a `go.mod`'s relative path from the module's own directory, so that build keeps the copy's absolute path and its binary differs each time.
 `-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
 Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
 
@@ -1196,7 +1191,7 @@ Each binary's output reaches the log as it comes, and a binary that ends with no
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
-Three forced-order targets of this module run prebuilt tests against the version the workspace links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_listener_test` those of `cmd/listener`, and `forced_order_dispatch_test` those of `cmd/dispatch` and `internal/dispatch/legion`.
+Three forced-order targets of this module run prebuilt tests against the version the module links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_listener_test` those of `cmd/listener`, and `forced_order_dispatch_test` those of `cmd/dispatch` and `internal/dispatch/legion`.
 The last two share one build (`forced_order_dispatch_binaries`), since both link Dispatch's server; the first reads none of Dispatch, so an edit there leaves its result cached.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
@@ -1412,8 +1407,7 @@ with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its firs
 exit; while another process holds it, the run exits 2 naming the lock, having built and removed
 nothing.
 
-A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
-`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
+A package under `./infra/` is built from the copy's `packages/envoy/infra`. Before
 `./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
 from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
 the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/routing"
 )
 
 func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {

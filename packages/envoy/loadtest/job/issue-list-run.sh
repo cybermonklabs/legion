@@ -898,10 +898,20 @@ fetch_commit() {
 }
 
 
+# envoy_paths <commit>: what a build of packages/envoy at the commit reads: the package tree, and the
+# root module files of a commit that has them.
+envoy_paths() {
+  echo packages/envoy
+  git -C "$src" ls-tree --name-only "$1" -- go.mod go.sum
+}
+
 export_base() {
+  local paths
   rm -rf -- "$1"
   mkdir -p -- "$1"
-  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
+  paths=$(envoy_paths "$base_commit") || fail "could not list the root of $base_commit"
+  # shellcheck disable=SC2086 # one path a word
+  git -C "$src" archive "$base_commit" $paths | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
 }
 
 
@@ -1244,7 +1254,7 @@ run_check_stream() {
 
 
 run_v1_same() {
-  local b h t v instant rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
+  local b h t v instant base_paths head_paths rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
   local evidence=$out/v1-evidence helper=$job_dir/v1-evidence-build.sh
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
@@ -1256,12 +1266,15 @@ run_v1_same() {
   b=$(mktemp -d "$work/v1base.XXXXXX")
   h=$(mktemp -d "$work/v1head.XXXXXX")
   mkdir -p -- "$evidence"
+  base_paths=$(envoy_paths "$base_commit") || fail "could not list the root of $base_commit"
+  head_paths=$(envoy_paths "$head_commit") || fail "could not list the root of $head_commit"
   {
-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$base_commit" "$b"
-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$head_commit" "$h"
+    printf 'git -C %q archive %q %s | tar -x -C %q\n' "$src" "$base_commit" "${base_paths//$'\n'/ }" "$b"
+    printf 'git -C %q archive %q %s | tar -x -C %q\n' "$src" "$head_commit" "${head_paths//$'\n'/ }" "$h"
   } >"$evidence/exports.sh"
   export_base "$b"
-  git -C "$src" archive "$head_commit" packages/envoy | tar -x -C "$h" || fail "could not export the head at $head_commit"
+  # shellcheck disable=SC2086 # one path a word
+  git -C "$src" archive "$head_commit" $head_paths | tar -x -C "$h" || fail "could not export the head at $head_commit"
   logged v1-base-build bash "$helper" "$b" "$base_commit" "$instant" "$evidence/base" "$b/envoy-dispatch" ||
     fail "the base evidence server did not build at $base_commit (v1-base-build.log)"
   logged v1-head-build bash "$helper" "$h" "$head_commit" "$instant" "$evidence/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" ||

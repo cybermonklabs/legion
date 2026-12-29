@@ -11,7 +11,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/strictjson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/strictjson"
 )
 
 type encodedReading struct {

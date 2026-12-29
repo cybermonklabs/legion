@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/core/daemon"
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
 )
 
 const (

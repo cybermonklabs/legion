@@ -10,7 +10,7 @@
  	"slices"
 +	"strings"
  
- 	"github.com/sjawhar/envoy/natsgrant"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
  )
 @@ -62,7 +63,7 @@
  }

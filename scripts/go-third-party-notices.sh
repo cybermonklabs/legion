@@ -17,7 +17,7 @@ EOF
   exit 1
 }
 
-module_dir="$(dirname "$0")/../tools/pinned/go-licenses"
+module_dir="$(dirname "$0")/.."
 if [ ! -f "$module_dir/go.mod" ]; then
   echo "go-third-party-notices: go-licenses is built from $module_dir, which holds no go.mod" >&2
   exit 1
@@ -108,9 +108,9 @@ embedded_license_dir() {
   fi
   printf '%s\n' "$dir"
 }
-ste_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
-chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
-multipart_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/api \
+ste_dir="$(embedded_license_dir github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
+chart_dir="$(embedded_license_dir github.com/cybermonklabs/legion/packages/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
+multipart_dir="$(embedded_license_dir github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api \
   'the discarded-upload multipart reader' artifact_upload_multipart_LICENSE)"
 
 {

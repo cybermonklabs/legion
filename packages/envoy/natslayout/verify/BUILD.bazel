@@ -7,7 +7,7 @@ go_library(
         "rules.go",
         "verify.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natslayout/verify",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natslayout/verify",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -32,7 +32,7 @@ go_test(
         "verify_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy:go.mod",  # keep
+        "//:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":verify"],

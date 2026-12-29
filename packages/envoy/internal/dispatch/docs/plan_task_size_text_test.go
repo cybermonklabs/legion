@@ -7,7 +7,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name string, value any) {

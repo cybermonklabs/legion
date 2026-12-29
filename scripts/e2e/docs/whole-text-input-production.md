@@ -51,7 +51,7 @@ An unmerged driver copied from an evidence attachment is not sufficient.
 
 - Install Bash, Git, Bun, `bunx`, Node, Go, Python 3, OpenSSL, `flock` and standard coreutils, including `cmp` and `tee`.
   Bun must match `.bun-version` at the requested commit.
-  Go must support `packages/envoy/go.mod` at that commit, with its toolchain available locally or downloadable.
+  Go must support the root `go.mod` at that commit, with its toolchain available locally or downloadable.
   The run needs network access for the public Git fetch, frozen Bun dependencies and uncached Go modules.
 
 - Install the requested commit's Playwright Chromium and its operating-system libraries before the run.

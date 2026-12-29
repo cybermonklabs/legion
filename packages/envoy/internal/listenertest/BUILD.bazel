@@ -9,7 +9,7 @@ go_library(
         "standin.go",
     ],
     data = ["//:bazel_pins"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/listenertest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/listenertest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

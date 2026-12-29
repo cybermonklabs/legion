@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/fixtureenv"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 func TestLoadReadsTheConsumerNamingMode(t *testing.T) {

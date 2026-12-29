@@ -6,7 +6,7 @@ workspace=${GITHUB_WORKSPACE:?checkout path}
 # Pulumi fills in the literal ${VERSION} in this URL when it downloads the plugin.
 plugin_url=$(.github/scripts/repo-paths.sh plugin_download_url)
 version_flags="-X main.version=$version"
-plugin_flags="$version_flags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$plugin_url'"
+plugin_flags="$version_flags -X 'github.com/cybermonklabs/legion/packages/envoy/infra/provider.downloadURL=$plugin_url'"
 declare -A checked_cli_notices=()
 
 time_phase() {

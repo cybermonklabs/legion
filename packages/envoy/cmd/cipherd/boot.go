@@ -8,7 +8,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 type brokerBoot struct {

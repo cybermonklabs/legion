@@ -1,4 +1,5 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
+load(":vet_roots.bzl", "vet_root")
 
 _LOCAL_GROUPS = {
     "all": ["all_files"],
@@ -17,13 +18,14 @@ def workspace_sources(name, kind = "all"):
     package = native.package_name()
     prefix = package + "/" if package else ""
     module = _MODULE_BY_PACKAGE[package]
+    root = vet_root(package)
     local_groups = _LOCAL_GROUPS[kind]
     native.filegroup(
         name = name,
         srcs = [
             "//%s:%s" % (child, group)
             for child, child_module in PACKAGES
-            if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module)
+            if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module and vet_root(child) == root)
             for group in local_groups
         ],
         visibility = ["//visibility:public"],

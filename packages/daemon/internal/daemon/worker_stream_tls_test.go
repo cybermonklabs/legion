@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/stream/transport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stream/transport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // A daemon started from its configuration with tls_cert_file and tls_key_file serves HTTPS

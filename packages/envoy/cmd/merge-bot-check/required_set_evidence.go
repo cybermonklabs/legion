@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cmd/merge-bot-check/internal/evidence"
 )
 
 func judgeEvidence(out *result, decide func()) bool {

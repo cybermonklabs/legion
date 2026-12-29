@@ -9,9 +9,9 @@
  
 -	"github.com/nats-io/nats-server/v2/server"
 -
- 	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/contracts"
- 	"github.com/sjawhar/envoy/listenerwire/native"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 @@ -981,7 +979,7 @@
  				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s overlaps %s", alias, jsAPI+">")
  			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":

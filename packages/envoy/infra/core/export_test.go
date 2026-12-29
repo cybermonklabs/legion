@@ -1,6 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/natslayout"
+import "github.com/cybermonklabs/legion/packages/envoy/natslayout"
 
 // The render's unexported steps, for the external tests: Render with the declaration's inputs from
 // a source a test gives, renderStep with inputs a test builds, renderLayout with a layout a test

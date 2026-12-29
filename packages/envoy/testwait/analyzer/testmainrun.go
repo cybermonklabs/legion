@@ -43,7 +43,7 @@ func run(pass *analysis.Pass) (any, error) {
 func allowedBody(pass *analysis.Pass) (token.Pos, token.Pos) {
 	var fileName, funcName string
 	switch pass.Pkg.Path() {
-	case "github.com/sjawhar/envoy/testwait":
+	case "github.com/cybermonklabs/legion/packages/envoy/testwait":
 		fileName, funcName = "run.go", "Run"
 	default:
 		return token.NoPos, token.NoPos

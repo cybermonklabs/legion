@@ -6,7 +6,7 @@ package testlimits
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against

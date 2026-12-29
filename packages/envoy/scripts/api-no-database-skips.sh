@@ -69,7 +69,7 @@ for line in match.group(1).splitlines():
         row = None
     if not isinstance(row, list) or len(row) != 3 or not all(isinstance(value, str) and value for value in row):
         unknown(f"invalid EXPECTED_SKIPS line: {line!r}")
-    if row[0] == "github.com/sjawhar/envoy/internal/dispatch/api":
+    if row[0] == "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api":
         allowed.add(row[1])
 expected = (allowed & selected) - excluded
 
@@ -103,9 +103,9 @@ if missing:
     unknown("EXPECTED_SKIPS names tests absent from the report: " + ", ".join(sorted(missing)))
 unexpected = skipped - allowed
 for name in sorted(unexpected):
-    print(f"SKIP github.com/sjawhar/envoy/internal/dispatch/api {name}")
+    print(f"SKIP github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api {name}")
 for name in sorted(failed):
-    print(f"FAIL github.com/sjawhar/envoy/internal/dispatch/api {name}", file=sys.stderr)
+    print(f"FAIL github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api {name}", file=sys.stderr)
 print(f"database_skips={len(unexpected)}")
 if unexpected or failed:
     sys.exit(1)

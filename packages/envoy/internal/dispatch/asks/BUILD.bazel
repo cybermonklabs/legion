@@ -9,7 +9,7 @@ go_library(
         "settle.go",
         "unsent.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/asks",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",

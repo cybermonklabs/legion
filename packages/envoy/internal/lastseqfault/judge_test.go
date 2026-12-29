@@ -11,8 +11,8 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // The judge passes a declared harm, a varying trial's kinds included, only where the record of its

@@ -9,10 +9,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func lateDropReport(t *testing.T, before func(*Client), opts ...ConnectOption) (client *Client, old <-chan struct{}, letGo func()) {
@@ -177,7 +177,7 @@ func waitsForTheDrain(id uint64) bool {
 	}
 	header, frame := lines[0], lines[1]
 	blocked := strings.Contains(header, "[select") || strings.Contains(header, "[chan receive")
-	return blocked && strings.HasPrefix(frame, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+	return blocked && strings.HasPrefix(frame, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*connLife).settle(")
 }
 
 // Control: a life taken before the drop is ended at the drop's report, however late the drain

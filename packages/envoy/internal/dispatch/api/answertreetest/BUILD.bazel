@@ -6,7 +6,7 @@ go_library(
         "answertreetest.go",
         "classes.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/answertreetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/answertreetest",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

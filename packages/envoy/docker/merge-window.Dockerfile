@@ -10,11 +10,12 @@ ARG GOSUMDB
 RUN case "$GOPROXY" in *direct*) apk add --no-cache git ;; esac
 
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
     GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY go.mod go.sum ./
+WORKDIR /src/packages/envoy
 COPY packages/envoy/cmd/merge-window ./cmd/merge-window
 COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
 COPY packages/envoy/internal/logging ./internal/logging

@@ -3,7 +3,7 @@ package core
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 type Permissions struct {

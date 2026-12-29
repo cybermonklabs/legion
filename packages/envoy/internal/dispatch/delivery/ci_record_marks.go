@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7401
+//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/bus dispatch://INFRA-7401
+//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/cistore dispatch://INFRA-7401
+//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch dispatch://INFRA-7401
 //envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7401
 //envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7401
 package delivery
@@ -18,11 +18,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 const ciRecordWatchHoldName = "dispatch-ci-record-watch"

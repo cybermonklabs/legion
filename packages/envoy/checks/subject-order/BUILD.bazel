@@ -41,7 +41,7 @@ all_files()
     ] + flags,
     data = [
         "depguard.yml",
-        "//packages/envoy:go.mod",
+        "//:go.mod",
         "//packages/envoy:go_tree",
     ],
     test = "//bazel/sh:checkout.sh",

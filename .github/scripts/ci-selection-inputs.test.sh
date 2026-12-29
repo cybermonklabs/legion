@@ -26,6 +26,8 @@ git -C "$work" config user.email test@example.com
 git -C "$work" config user.name test
 mkdir -p "$work/.github/workflows" "$work/.github/actions/setup-bazel" "$work/bazel/tools"
 printf 'module(name = "fixture")\n' > "$work/MODULE.bazel"
+printf 'module example.invalid/repo\n\ngo 1.27.3\n' > "$work/go.mod"
+printf 'unchanged\n' > "$work/unrelated.txt"
 printf 'name: docs-site.yaml\n' > "$work/.github/workflows/docs-site.yaml"
 for path in .github/workflows/{ci,main-cache}.yaml .github/actions/setup-bazel/action.yml; do
   cat "$script_dir/../../$path" > "$work/$path"
@@ -97,6 +99,26 @@ check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/wo
 
 echo "case: a change to a workflow that runs no Bazel test"
 check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
+
+echo "case: a change to the root go.mod"
+shared_after_module() {
+  printf 'module example.invalid/repo\n\n%b\n' "$1" > "$work/go.mod"
+  git -C "$work" commit -q -am "change root go.mod"
+  (cd "$work" && python3 -B "$script" shared "$base" HEAD)
+  git -C "$work" reset -q --hard "$base"
+}
+check "another Go version names go.mod" "$(is "$(shared_after_module 'go 1.27.4')" go.mod)"
+check "a toolchain line names go.mod" "$(is "$(shared_after_module 'go 1.27.3\n\ntoolchain go1.27.4')" go.mod)"
+check "a requirement names nothing" "$(is "$(shared_after_module 'go 1.27.3\n\nrequire example.invalid/dep v1.0.0')" "")"
+git -C "$work" rm -q go.mod
+git -C "$work" commit -q -m "a commit with no root go.mod"
+check "a base with no go.mod names it" "$(is "$(cd "$work" && python3 -B "$script" shared HEAD "$base")" go.mod)"
+git -C "$work" reset -q --hard "$base"
+
+echo "case: a change to a file that no test run reads"
+printf 'changed\n' > "$work/unrelated.txt"
+git -C "$work" commit -q -am "change unrelated file"
+check "names nothing" "$(is "$(cd "$work" && python3 -B "$script" shared "$base" HEAD)" "")"
 
 echo "case: tool pins that the job's own steps do not read"
 check "a comment names nothing" "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "")"

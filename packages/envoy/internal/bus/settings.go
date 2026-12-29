@@ -69,7 +69,7 @@ func ParseListenerRole(value string) (bool, error) {
 // session consumers' calls and no read of their selection bucket, as Dispatch's user
 // (natsgrant.Dispatch) holds none, so the listener sends none of them: every one would be refused,
 // and the hub and the listener would each log the refusal at ERROR. It lives here because the
-// listener's parse (internal/config) and envoy-infra's rendering (github.com/sjawhar/envoy/infra),
+// listener's parse (internal/config) and envoy-infra's rendering (github.com/cybermonklabs/legion/packages/envoy/infra),
 // which may not compile a listener package, name the same variable.
 const NoSessionConsumerGrantEnvVar = "ENVOY_NO_SESSION_CONSUMER_GRANT"
 

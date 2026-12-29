@@ -38,7 +38,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - <a name="the-listeners-sender-limit"></a>[Listener sender limits](docs/listener-tuning.md): set a rate and burst per session.
 - <a name="the-consumer-name-mode-and-the-writer-holds-update-rule"></a>[Writer hold and consumer names](docs/writer-hold.md): configure deployments for a writer hold; see also [hold recovery](#restoring-a-lost-hold-row) and [hold signing-key rotation](#rotating-the-hold-signing-key).
 - <a name="proving-a-move-with-a-preview"></a>[Adopting resources with Pulumi](docs/pulumi-adoption.md): read the preview before applying a move.
-- <a name="changing-the-module"></a>[Changing the module](docs/development.md): build and test the module and find the release inputs.
+- <a name="changing-the-module"></a>[Changing the components](docs/development.md): build and test the components and find the release inputs.
 
 ### Deployment references
 

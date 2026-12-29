@@ -58,12 +58,12 @@ ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache git
 
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN go-third-party-notices.sh --install
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY go.mod go.sum ./
 RUN go mod download
-COPY packages/envoy ./
-RUN cd infra && go work init . ..
+COPY packages/envoy packages/envoy
+WORKDIR /src/packages/envoy
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
@@ -83,7 +83,7 @@ ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
-    && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && build="-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
@@ -103,7 +103,7 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
 
 FROM build AS dispatchd-test
 ARG LEGION_COMMIT=
-RUN build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+RUN build="-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -tags testhooks -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/dispatchd-test ./cmd/dispatch \
     && mkdir -p /home/envoy/.local/share/dispatch

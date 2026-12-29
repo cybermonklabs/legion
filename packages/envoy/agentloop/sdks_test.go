@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/agentloop/anthropicsdk"
-	"github.com/sjawhar/envoy/agentloop/responsessdk"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop/anthropicsdk"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop/responsessdk"
 )
 
 func init() {
@@ -33,7 +33,7 @@ func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
 			f := newFixture(t, s, kind, 1)
 			result, err := Run(context.Background(), f.req)
 			if err == nil || !strings.Contains(err.Error(), "links no SDK for the "+string(kind)+" protocol") ||
-				!strings.Contains(err.Error(), "github.com/sjawhar/envoy/agentloop/protocols") {
+				!strings.Contains(err.Error(), "github.com/cybermonklabs/legion/packages/envoy/agentloop/protocols") {
 				t.Fatalf("Run answered %+v, %v; want the error naming %s and agentloop/protocols", result, err, kind)
 			}
 			if !reflect.DeepEqual(result, Result{}) {

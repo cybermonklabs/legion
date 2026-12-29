@@ -13,9 +13,9 @@ import (
 	pproperty "github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/infra/provider"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/provider"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 func schemaJSON(t *testing.T) string {
@@ -76,7 +76,7 @@ func servedSchema(t *testing.T) schema {
 func TestSchemaNamesTheReleaseDownloadURLAndTheGoImportPath(t *testing.T) {
 	s := servedSchema(t)
 	require.Equal(t, "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}", s.PluginDownloadURL)
-	require.Equal(t, "github.com/sjawhar/envoy/infra/sdk/go/envoyinfra", s.Language.Go.ImportBasePath)
+	require.Equal(t, "github.com/cybermonklabs/legion/packages/envoy/infra/sdk/go/envoyinfra", s.Language.Go.ImportBasePath)
 }
 
 // If this test fails because it is brittle, delete it.

@@ -26,11 +26,6 @@ workspace_sources(
     kind = "go_files",
 )
 
-workspace_sources(
-    name = "go_import_tree",
-    kind = "imports",
-)
-
 rig_binaries(
     name = "rig_test_binaries",
     testonly = True,
@@ -281,23 +276,6 @@ filegroup(
         "docker/tar/tar-check.sh",
     ] + glob(["docker/tar/patches/**"]),
     visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["go.mod"],
-    visibility = [
-        "//:__pkg__",
-        "//scripts:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    ["go.sum"],
-    visibility = [
-        "//:__pkg__",
-    ],
 )
 
 # keep

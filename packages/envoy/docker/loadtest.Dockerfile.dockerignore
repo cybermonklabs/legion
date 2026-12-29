@@ -1,4 +1,6 @@
 **
+!go.mod
+!go.sum
 !packages/envoy/**
 
 **/node_modules

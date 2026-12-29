@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
 )
 
 func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {

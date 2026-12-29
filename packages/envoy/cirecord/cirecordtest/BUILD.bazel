@@ -4,7 +4,7 @@ go_library(
     name = "cirecordtest",
     testonly = True,
     srcs = ["cirecordtest.go"],
-    importpath = "github.com/sjawhar/envoy/cirecord/cirecordtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cirecord/cirecordtest",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

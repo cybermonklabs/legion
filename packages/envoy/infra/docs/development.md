@@ -1,9 +1,9 @@
-# Changing the module
+# Changing the components
 
 [Envoy infrastructure](../README.md)
 
-Run Go commands from `packages/envoy/infra`. The root `go.work` includes this module, but
-`./...` from `packages/envoy` does not reach it. See the [module guide](../AGENTS.md).
+Run Go commands from `packages/envoy/infra`, where `./...` reaches these packages alone.
+See the [guide](../AGENTS.md).
 
 ```bash
 gofmt -l .

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 func TestFinalGeneratedHubTextIsAcceptedOnEveryRenderPath(t *testing.T) {

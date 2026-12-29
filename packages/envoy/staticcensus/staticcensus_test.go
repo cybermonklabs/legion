@@ -9,8 +9,8 @@ import (
 
 	"github.com/nats-io/nkeys"
 
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/staticcensus"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/staticcensus"
 )
 
 const (

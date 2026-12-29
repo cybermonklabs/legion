@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 func Env(home string) []string {

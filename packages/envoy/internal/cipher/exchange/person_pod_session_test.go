@@ -3,7 +3,7 @@ package exchange_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 )
 
 func TestPersonPodSessionNamesAreReserved(t *testing.T) {

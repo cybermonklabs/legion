@@ -1210,12 +1210,11 @@ this test decides is checked by a reviewer.
 - The module move, for every pin move to another NATS release, a rollback included. Envoy's tests
   run the nats-server release that production runs, a listed patched build counting as its base
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
-  well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
-  nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
+  well as forward. It edits the root `go.mod`'s nats-server and what `go mod tidy` then changes;
   `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
   it links. `TestTheHubImageAnnouncesTheReplacedRelease` holds `testnats.HubImage` to the version
-  and the commit of `packages/envoy/go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
-  holds the image that this repository builds to the `replace` of all three modules.
+  and the commit of the root `go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
+  holds the image that this repository builds to that `replace`.
   `TestTheHubHoldsTheAdmittedUsersCappedExpiry` holds the server in the `ci_nats_hub` pull to
   Envoy's `replace` too. All three fail without a `replace`, so a move to a stock release changes
   them too. No test holds `testnats.Image`

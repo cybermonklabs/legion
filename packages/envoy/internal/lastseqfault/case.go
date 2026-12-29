@@ -75,7 +75,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/asks"
 )
 
 // Fault is one of the three faults every case runs under, named as its subtest is.

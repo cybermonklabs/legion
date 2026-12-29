@@ -1,10 +1,6 @@
 *
-!packages/envoy/go.mod
-!packages/envoy/go.sum
-!packages/envoy/infra/go.mod
-!packages/envoy/infra/go.sum
-!packages/envoy/infra/go.work
-!packages/envoy/infra/go.work.sum
+!go.mod
+!go.sum
 !packages/envoy/**/*.go
 packages/envoy/**/*_test.go
 packages/envoy/**/testdata

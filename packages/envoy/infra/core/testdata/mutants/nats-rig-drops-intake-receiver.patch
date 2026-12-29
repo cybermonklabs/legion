@@ -6,11 +6,11 @@
 @@ -32,7 +32,6 @@
  	"github.com/stretchr/testify/require"
  
- 	"github.com/sjawhar/envoy/infra/core"
--	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/cipher/config"
- 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
- 	"github.com/sjawhar/envoy/internal/cmdtest"
+ 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 @@ -219,7 +218,6 @@
  	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
  	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},

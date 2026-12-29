@@ -12,7 +12,7 @@ go_library(
         "runtime.go",
         "sha256.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/genbytealg",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

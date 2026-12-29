@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/engine"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/engine"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 )
 
 func TestAValidPayloadAtTheBoundIsStoredExactly(t *testing.T) {

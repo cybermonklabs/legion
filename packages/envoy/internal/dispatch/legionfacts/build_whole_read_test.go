@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts/independent"
 )
 
 const otherBuild = "legion-envoy-v0.0.0-another-build"

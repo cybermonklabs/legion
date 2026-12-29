@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 func observation(status cievidence.RunStatus, conclusion cievidence.Conclusion) cievidence.CheckRun {

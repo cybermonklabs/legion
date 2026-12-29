@@ -403,7 +403,7 @@ forced_order_binaries(
         size = "small",
         args = [
             "packages/daemon",
-            "github.com/sjawhar/legion/daemon",
+            "github.com/cybermonklabs/legion/packages/daemon",
             "$(rootpath :forced_order_intake_binaries)",
             "$(rootpath //bazel/go:test2json)",
             "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
@@ -436,7 +436,7 @@ with_tools_test(
     size = "small",
     args = [
         "packages/envoy",
-        "github.com/sjawhar/envoy",
+        "github.com/cybermonklabs/legion/packages/envoy",
         "$(rootpath :forced_order_linked_binaries)",
         "$(rootpath //bazel/go:test2json)",
         "-",
@@ -463,7 +463,7 @@ with_tools_test(
         size = "small",
         args = [
             "packages/envoy",
-            "github.com/sjawhar/envoy",
+            "github.com/cybermonklabs/legion/packages/envoy",
             "$(rootpath :forced_order_dispatch_binaries)",
             "$(rootpath //bazel/go:test2json)",
             "-",
@@ -494,7 +494,7 @@ with_tools_test(
     size = "small",
     args = [
         "packages/envoy",
-        "github.com/sjawhar/envoy",
+        "github.com/cybermonklabs/legion/packages/envoy",
         "$(rootpath :forced_order_v2_10_29_binaries)",
         "$(rootpath //bazel/go:test2json)",
         "-",

@@ -6,8 +6,8 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 var delegationDaemonClaims = oauthwire.Claims{Session: oauthwire.LegionDaemonSessionPrefix + "ACME", Person: "ada@example.com",

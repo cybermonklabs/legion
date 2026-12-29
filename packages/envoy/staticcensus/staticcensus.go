@@ -3,7 +3,7 @@
 // (Reaches) and by the imports of their accounts.
 //
 // The package imports nothing of the infra module, so a program that requires only
-// github.com/sjawhar/envoy can call it.
+// github.com/cybermonklabs/legion/packages/envoy can call it.
 package staticcensus
 
 import (
@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // Family is a row of a family table: a subject the topology's streams capture, and the declared

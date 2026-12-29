@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 )
 
 func signedInWrite(t *testing.T, rig *signInRig, host, origin string, header http.Header) *httptest.ResponseRecorder {

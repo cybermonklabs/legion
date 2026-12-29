@@ -3,8 +3,8 @@ package natsauth_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 func TestChildrenLoseBothSeedVariables(t *testing.T) {

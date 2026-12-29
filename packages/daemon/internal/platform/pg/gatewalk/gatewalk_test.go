@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const (
-	module    = "github.com/sjawhar/legion/daemon"
+	module    = "github.com/cybermonklabs/legion/packages/daemon"
 	pgPath    = module + "/internal/platform/pg"
 	storePath = module + "/internal/store"
 	pgxPath   = "github.com/jackc/pgx/v5"
@@ -318,8 +318,8 @@ func TestTheRuleFindsEachWayPastTheLeaderGate(t *testing.T) {
 	t.Parallel()
 	const imports = `import (
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 `
 	for _, tc := range []struct {
@@ -330,11 +330,11 @@ func TestTheRuleFindsEachWayPastTheLeaderGate(t *testing.T) {
 			imports + `func f() { pg.Open(); store.Open(); store.NewPool() }`,
 			[]string{"internal/workflow: f uses pg.Open", "internal/workflow: f uses store.NewPool", "internal/workflow: f uses store.Open"}},
 		{"an opener under another import name", "internal/workflow",
-			`import db "github.com/sjawhar/legion/daemon/internal/store"
+			`import db "github.com/cybermonklabs/legion/packages/daemon/internal/store"
 func f() { db.OpenGated() }`,
 			[]string{"internal/workflow: f uses store.OpenGated"}},
 		{"a dot import", "internal/workflow",
-			`import . "github.com/sjawhar/legion/daemon/internal/store"
+			`import . "github.com/cybermonklabs/legion/packages/daemon/internal/store"
 func f() { OpenGated() }`,
 			[]string{"internal/workflow: a dot import hides the uses of " + storePath}},
 		{"an opener kept in a variable", "internal/workflow",

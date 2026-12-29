@@ -1,6 +1,6 @@
 # consumernames
 
-`github.com/sjawhar/envoy/consumernames` gives each JetStream consumer a physical name of its own at
+`github.com/cybermonklabs/legion/packages/envoy/consumernames` gives each JetStream consumer a physical name of its own at
 each creation, behind a logical name its readers know, so no consumer name is ever created twice.
 
 nats-server returns from a consumer delete while the old consumer's writer can still write its

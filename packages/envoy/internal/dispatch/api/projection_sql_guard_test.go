@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/eventidtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}

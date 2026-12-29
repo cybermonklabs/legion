@@ -26,7 +26,7 @@ awk '
     module = decode(substr(path, 1, at - 1))
     version = decode(substr(path, at + 4, length(path) - at - 7))
     if (!((module " " version) in pinned)) {
-      print "go-module-pinned: " module " " version " was downloaded, and no checked-in go.sum or go.work.sum holds its h1: line" > "/dev/stderr"
+      print "go-module-pinned: " module " " version " was downloaded, and no checked-in go.sum holds its h1: line" > "/dev/stderr"
       print
       bad = 1
     }

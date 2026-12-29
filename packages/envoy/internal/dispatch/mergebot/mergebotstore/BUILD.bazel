@@ -29,7 +29,7 @@ go_library(
         "tested_bases.go",
         "unknown_stagings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

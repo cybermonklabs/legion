@@ -11,7 +11,7 @@ import (
 	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 const digestGraph = `accounts {

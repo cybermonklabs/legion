@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/corerun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 func TestASubjectsApplyTimeNeverGoesBack(t *testing.T) {

@@ -72,7 +72,7 @@ on_exit_remove() {
   trap 'rm -rf "${exit_removes[@]}"' EXIT
 }
 
-# The leak guard's engine: gitleaks, the version packages/daemon/go.mod holds
+# The leak guard's engine: gitleaks, the version the root go.mod holds
 # for github.com/zricethezav/gitleaks/v8 (8.30.1), so the binary this script
 # runs and the library the daemon's leakguard links are one release. The
 # archive is pinned by the sha256 its own gitleaks_8.30.1_checksums.txt gives

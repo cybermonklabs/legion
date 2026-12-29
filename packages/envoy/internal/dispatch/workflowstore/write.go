@@ -15,17 +15,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	dispatchtext "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // The forms of a step's names. A task id is a plan's slug, `default` for an issue whose owner gave
 // no plan (contracts.StepTaskPattern, the form the Legion daemon's plan read holds a `plan_task`
-// block's id to as well, through github.com/sjawhar/envoy/steprecord); a role and a type are a
+// block's id to as well, through github.com/cybermonklabs/legion/packages/envoy/steprecord); a role and a type are a
 // word of lowercase letters, digits and hyphens (roleRule), and so is the role a plan's step names
 // before its key. The agent, the session and the model are printable ASCII with no space, at most
 // 128 characters (contracts.StepAgentTextPattern), since `dispatch steps` joins a record's fields

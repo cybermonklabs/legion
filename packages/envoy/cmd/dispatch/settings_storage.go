@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files"
 )
 
 const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"

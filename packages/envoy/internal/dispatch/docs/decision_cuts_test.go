@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/decisionread"
 )
 
 func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {

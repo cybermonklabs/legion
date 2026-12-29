@@ -1,6 +1,6 @@
 package proxy
 
-import "github.com/sjawhar/envoy/cipheraddr"
+import "github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 
 // proxyCaller holds the optional session, machine and invocation from the proxy user
 // (cipheraddr.AirlockProxyCaller). These self-asserted fields are only for logs: a

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testgo"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 )
 
 const (
-	agentSecretsModule          = "github.com/sjawhar/envoy"
+	agentSecretsModule          = "github.com/cybermonklabs/legion/packages/envoy"
 	agentSecretsInventoryHeader = "# Checked by TestTheAgentSecretsClientEnvironmentReadsAreListed."
 )
 
@@ -486,7 +486,7 @@ func probe() {
 
 	t.Run("client source matches the fixture", func(t *testing.T) {
 		const root = "../.."
-		form := `{{with .Module}}{{if and .Main (eq .Path "` + agentSecretsModule + `")}}{{$.ImportPath}}{{end}}{{end}}`
+		form := `{{with .Module}}{{if .Main}}{{$.ImportPath}}{{end}}{{end}}`
 		list := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", form, "./cmd/cipher")
 		list.Dir = root
 		out, err := testgo.Output(list)

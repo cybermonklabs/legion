@@ -1,6 +1,6 @@
 # Legion daemon architecture
 
-`packages/daemon` is the Go module `github.com/sjawhar/legion/daemon`: the Legion daemon and the `legion` CLI.
+`packages/daemon` holds the Legion daemon and the `legion` CLI, in the repository's one Go module, `github.com/cybermonklabs/legion`.
 The daemon is Legion's deterministic half: it hears Dispatch and GitHub events through Envoy, decides each issue's phase, supervises the agents, and holds the issue record and the credentials.
 Agents call its API through the Legion integration of their host: Oh My Pi, Claude Code, or Codex.
 Only a Codex implementer's bound parent thread can act on the daemon claim through its Legion tool.
@@ -442,7 +442,7 @@ A fact passes through one pipeline:
 
 ## Build and deploy
 
-`legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
+`legion` builds under the root `go.mod` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 

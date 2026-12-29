@@ -6,6 +6,6 @@ go_library(
         "doc.go",
         "frames.go",
     ],
-    importpath = "github.com/sjawhar/envoy/dispatchwire/live",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/live",
     visibility = ["//visibility:public"],
 )

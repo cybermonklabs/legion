@@ -9,12 +9,13 @@ shared prints each path changed between BASE and HEAD that shapes how every test
 while no target declares it, so a change to it must select every target: any *.bazelrc and the
 files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, MODULE.bazel,
 MODULE.bazel.lock and module includes (toolchain registration can change the compiler without
-changing a target's hash), go.work (the Go SDK version), the workflows that run the tests and
+changing a target's hash), the root go.mod (the Go SDK version), the workflows that run the tests and
 the files their steps read outside Bazel: the setup-bazel action, the CI tool pins' reader, the
 platform identity, the isolated test Docker, the staged change base, the selector helpers and the
 division of main's selection into parts. The CI tool pins count where a row that those steps fetch,
 or a key beside the row lists, differs: Bazel-diff follows the file itself to every target that
-holds it or uses a tool that a repository rule fetches by it.
+holds it or uses a tool that a repository rule fetches by it. The root go.mod counts where its go or
+toolchain line differs: Bazel-diff follows the modules it requires to the targets that use them.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -37,6 +38,7 @@ import yaml
 
 CI_TOOLS = '.github/ci-tools.yaml'
 CI_TOOLS_READER = '.github/scripts/ci-tools.sh'
+GO_MOD = 'go.mod'
 SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
@@ -47,7 +49,7 @@ SHARED_FILES = {
     'WORKSPACE',
     'WORKSPACE.bazel',
     'WORKSPACE.bzlmod',
-    'go.work',
+    GO_MOD,
     '.github/workflows/ci.yaml',
     '.github/workflows/main-cache.yaml',
     CI_TOOLS,
@@ -340,8 +342,19 @@ def ci_tools_step_pins(commit, names):
     return repr((manifest, [row for row in tools if row['name'] in names]))
 
 
+def go_versions(commit):
+    """The words of the root go.mod's go and toolchain lines, or None for a commit without one."""
+    text = read_config(commit, GO_MOD, optional=True)
+    if text is None:
+        return None
+    lines = [line.partition('//')[0].split() for line in text.splitlines()]
+    return [words for words in lines if words and words[0] in ('go', 'toolchain')]
+
+
 def shared(base, head):
     paths = changed(base, head)
+    if GO_MOD in paths and go_versions(base) == go_versions(head):
+        paths.remove(GO_MOD)
     if CI_TOOLS in paths:
         # A change to the files that name the rows selects every target by itself, so HEAD's do.
         names = ci_tools_step_rows(head)

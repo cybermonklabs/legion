@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
 )
 
 func versionedHelper(t *testing.T, signAnswer, versionAnswer string) string {

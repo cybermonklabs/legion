@@ -7,7 +7,7 @@ go_library(
         "frames.go",
         "omprpc.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/omprpc",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/omprpc",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",

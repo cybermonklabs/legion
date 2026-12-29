@@ -23,7 +23,7 @@ exports_files(
 go_library(
     name = "check_lib",
     srcs = ["check.go"],
-    importpath = "github.com/sjawhar/legion/bazel/casecap",
+    importpath = "github.com/cybermonklabs/legion/bazel/casecap",
     visibility = ["//visibility:private"],
 )
 

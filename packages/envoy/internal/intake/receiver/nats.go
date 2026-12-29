@@ -6,9 +6,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/bodies"
-	"github.com/sjawhar/envoy/internal/intake/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/bodies"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/stores"
 )
 
 type natsStore struct {

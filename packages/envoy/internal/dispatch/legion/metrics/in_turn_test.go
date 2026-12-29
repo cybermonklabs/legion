@@ -3,7 +3,7 @@ package metrics
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 func TestARoleIsInATurnByItsInTurnMarksAndByAnOlderDaemonsWorking(t *testing.T) {

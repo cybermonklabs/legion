@@ -10,7 +10,7 @@ go_library(
         "makers.go",
         "reader.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/auditreader",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/auditreader",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/jsaudit",

@@ -1,6 +1,6 @@
 package delivery
 
-import "github.com/sjawhar/envoy/oplimit"
+import "github.com/cybermonklabs/legion/packages/envoy/oplimit"
 
 var _ = oplimit.Declare(
 	oplimit.Count("attributionCandidateBound", attributionCandidateBound, "Maximum number of ranked issue candidates that pull request attribution reads for repository resolution."),

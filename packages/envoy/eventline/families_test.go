@@ -3,7 +3,7 @@ package eventline_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 // Each row of the family table takes the subjects under its prefix, in the old form and the

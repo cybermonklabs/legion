@@ -5,12 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 func TestVersionNamesTheStampedRelease(t *testing.T) {
 	stamped := cmdtest.BuildCommand(t, cmdtest.Command{Name: "stamped", Flags: []string{
-		"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-v9.9.9",
+		"-ldflags", "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.tag=legion-envoy-v9.9.9",
 	}})
 	local := cmdtest.Build(t, "agent-secrets-helper")
 

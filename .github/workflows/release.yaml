@@ -95,7 +95,7 @@ jobs:
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: packages/daemon/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -533,7 +533,7 @@ jobs:
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -550,7 +550,7 @@ jobs:
           GOARCH: ${{ matrix.arch }}
         run: |
           mkdir -p out
-          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
+          go build -buildvcs=false -ldflags "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=$SHA" \
             -o out/envoy-listener ./cmd/listener
           go version -m out/envoy-listener | grep -F -- "buildversion.commit=$SHA" >/dev/null
           ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
@@ -571,7 +571,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p out/merge-bot-check
-          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
+          go build -buildvcs=false -ldflags "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=$SHA" \
             -o out/merge-bot-check/merge-bot-check ./cmd/merge-bot-check
           go version -m out/merge-bot-check/merge-bot-check | grep -F -- "buildversion.commit=$SHA" >/dev/null
           for command in failed-targets executed-inputs; do
@@ -729,13 +729,13 @@ jobs:
           sparse-checkout: |
             /.github/ci-tools.yaml
             /.github/scripts/ci-tools.sh
-            /packages/envoy/go.mod
-            /packages/envoy/go.sum
+            /go.mod
+            /go.sum
             /packages/envoy/intake_inventory_test.go
             /packages/envoy/internal/testimage/
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: .release-workflow/packages/envoy/go.mod
+          go-version-file: .release-workflow/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -788,7 +788,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -835,7 +835,7 @@ jobs:
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: packages/envoy/infra/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false

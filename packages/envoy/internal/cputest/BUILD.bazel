@@ -7,7 +7,7 @@ go_library(
         "process_unix.go",
         "process_windows.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cputest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cputest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = select({
         "@rules_go//go/platform:aix": [

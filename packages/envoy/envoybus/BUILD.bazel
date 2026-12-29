@@ -9,7 +9,7 @@ go_library(
         "role_send_ids.go",
         "rooms.go",
     ],
-    importpath = "github.com/sjawhar/envoy/envoybus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/envoybus",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

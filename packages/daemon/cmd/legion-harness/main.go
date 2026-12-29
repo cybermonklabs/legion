@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/cli"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cli"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 var revision, release string

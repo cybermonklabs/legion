@@ -4,9 +4,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
 )
 
 //nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport).

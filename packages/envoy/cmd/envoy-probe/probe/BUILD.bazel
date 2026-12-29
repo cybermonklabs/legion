@@ -9,7 +9,7 @@ go_library(
         "series.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/envoy-probe/probe",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe/probe",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cipheraddr",

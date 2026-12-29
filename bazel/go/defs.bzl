@@ -697,8 +697,8 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     One GOOS=darwin GOARCH=arm64 go vet for each tag set go_build_tags.py reads
     off the module's own build constraints, run in the checkout by the host go (step_test), so its
     data are what that go reads: the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
-    (the root go.work and the module files it binds, which choose the toolchain and each module's
-    version) and the trees of the other modules this one imports through go.work. Each vet runs
+    (the root go.mod and go.sum, which choose the toolchain and each module's version) and the other
+    trees of the module that this one imports. Each vet runs
     cmd/vet through go-vet-tool.sh, which keeps the tag set out of the key go vet
     caches each package's vet under, so a package that two sets build alike is vetted once (that
     script says why). The loop is _vet_each_tag_set's.

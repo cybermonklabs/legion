@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/settingsfields"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )
 
 // BROKER_MEMORY_SECRETS_FILE: with BROKER_SECRETS_STORE=memory, the JSON file the broker reads the

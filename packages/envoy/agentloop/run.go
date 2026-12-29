@@ -21,7 +21,7 @@ import (
 	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 	"github.com/grafana/ai-sdk/schema"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const placeholderKey = "read-per-call"
@@ -156,7 +156,7 @@ func callable(model Model) error {
 		return err
 	}
 	if kind := model.Endpoint.Kind; !sdkLinked(kind) {
-		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/sjawhar/envoy/agentloop/protocols, which registers it", kind)
+		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/cybermonklabs/legion/packages/envoy/agentloop/protocols, which registers it", kind)
 	}
 	return nil
 }

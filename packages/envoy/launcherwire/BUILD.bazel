@@ -6,7 +6,7 @@ go_library(
         "launcher_generated.go",
         "read.go",
     ],
-    importpath = "github.com/sjawhar/envoy/launcherwire",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/launcherwire",
     visibility = ["//visibility:public"],
     deps = ["@com_github_coder_acp_go_sdk//:acp-go-sdk"],
 )

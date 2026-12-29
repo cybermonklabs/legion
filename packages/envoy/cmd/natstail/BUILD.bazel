@@ -6,7 +6,7 @@ go_library(
         "envoyjson.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/natstail",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/natstail",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus",

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
 )
 
 func startWrapper(ctx context.Context, name, usage string, args []string, stderr io.Writer) (status int, runs bool) {

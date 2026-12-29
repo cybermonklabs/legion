@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 // QueuePlaceUnread is whether pr's queue place was not read at Head: it may be in the merge queue

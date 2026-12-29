@@ -228,38 +228,16 @@ exports_files(
 
 go_import_skeleton(
     name = "workspace_import_skeleton",
-    srcs = [
-        "//packages/daemon:go_import_tree",
-        "//packages/envoy:go_import_tree",
-        "//tools:go_import_tree",
-    ],
+    srcs = ["//:go_import_tree"],
     visibility = ["//visibility:public"],
 )
 
-genrule(
-    name = "worker_workspace_drops",
-    srcs = ["//packages/daemon:docker/worker.Dockerfile"],
-    outs = ["worker-workspace-drops.txt"],
-    cmd = "$(location worker-workspace-drops.sh) $(location //packages/daemon:docker/worker.Dockerfile) > $@",
-    tools = ["worker-workspace-drops.sh"],
-    visibility = ["@go_module_proxy_graph//:__pkg__"],
-)
-
 tool_harness_test(
-    name = "check_go_work_sum",
+    name = "check_go_mod_tidy",
     size = "medium",
-    src = "check-go-work-sum.sh",
-    args = [
-        "$(rootpath :workspace_import_skeleton)",
-        "$(rootpath :worker_workspace_drops)",
-    ],
-    data = [
-        ":worker_workspace_drops",
-        ":workspace_import_skeleton",
-    ],
+    src = "check-go-mod-tidy.sh",
+    args = ["$(rootpath :workspace_import_skeleton)"],
+    data = [":workspace_import_skeleton"],
     tags = ["block-network"],
-    tools = [
-        "go_module_graph",
-        "jq",
-    ],
+    tools = ["go_module_graph"],
 )

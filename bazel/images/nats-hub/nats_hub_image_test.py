@@ -1,10 +1,9 @@
-"""The nats-hub image (//bazel/images/nats-hub) runs the nats-server fork's release the Go modules link.
+"""The nats-hub image (//bazel/images/nats-hub) runs the nats-server fork's release that the repository's Go code links.
 
 The test reads the image's OCI layout and the stock base's, with no Docker: it takes the file the
 image's entrypoint runs, /usr/local/bin/nats-server, from the image's layers, runs it on loopback,
 and holds the server's announced version and git commit to the release that
-packages/envoy/go.mod, packages/envoy/infra/go.mod and packages/daemon/go.mod replace nats-server
-with. The image keeps the base's entrypoint, command, user, environment and ports, so the hub's
+the root go.mod replaces nats-server with. The image keeps the base's entrypoint, command, user, environment and ports, so the hub's
 chart and the tests that start the stock image run it the same way.
 """
 
@@ -22,7 +21,6 @@ import urllib.request
 
 SERVER_PATH = "usr/local/bin/nats-server"
 MODULE = "github.com/nats-io/nats-server/v2"
-GO_MODS = ["packages/envoy/go.mod", "packages/envoy/infra/go.mod", "packages/daemon/go.mod"]
 RUN_FIELDS = ["Entrypoint", "Cmd", "User", "WorkingDir", "Env", "ExposedPorts", "Volumes", "StopSignal"]
 
 
@@ -85,21 +83,14 @@ class Layout:
 
 
 def replaced_release() -> tuple[str, str]:
-    """The version every module requires and the commit every module's replace pins, which
-    must agree across the three go.mod files."""
-    versions, commits = set(), set()
-    for go_mod in GO_MODS:
-        with open(runfile_of_main(go_mod), encoding="utf-8") as f:
-            text = f.read()
-        require = re.findall(rf"^\s*(?:require\s+)?{re.escape(MODULE)}\s+(v\S+)\s*$", text, re.MULTILINE)
-        replace = re.findall(rf"^replace\s+{re.escape(MODULE)}\s+=>\s+\S+\s+v\S+-([0-9a-f]{{12}})\s*$", text, re.MULTILINE)
-        if len(require) != 1 or len(replace) != 1:
-            raise AssertionError(f"{go_mod}: want one require and one pseudo-version replace of {MODULE}, got {require} and {replace}")
-        versions.add(require[0].removeprefix("v"))
-        commits.add(replace[0])
-    if len(versions) != 1 or len(commits) != 1:
-        raise AssertionError(f"{', '.join(GO_MODS)} disagree: versions {sorted(versions)}, replace commits {sorted(commits)}")
-    return versions.pop(), commits.pop()
+    """The version the root go.mod requires and the commit its replace pins."""
+    with open(runfile_of_main("go.mod"), encoding="utf-8") as f:
+        text = f.read()
+    require = re.findall(rf"^\s*(?:require\s+)?{re.escape(MODULE)}\s+(v\S+)\s*$", text, re.MULTILINE)
+    replace = re.findall(rf"^replace\s+{re.escape(MODULE)}\s+=>\s+\S+\s+v\S+-([0-9a-f]{{12}})\s*$", text, re.MULTILINE)
+    if len(require) != 1 or len(replace) != 1:
+        raise AssertionError(f"go.mod: want one require and one pseudo-version replace of {MODULE}, got {require} and {replace}")
+    return require[0].removeprefix("v"), replace[0]
 
 
 def runfile_of_main(path: str) -> str:
@@ -122,7 +113,7 @@ class NatsHubImageTest(unittest.TestCase):
         cls.server = os.path.join(cls.tmp, "nats-server")
         cls.entry = cls.image.extract(SERVER_PATH, cls.server)
 
-    def test_the_server_announces_the_release_the_modules_replace_nats_server_with(self):
+    def test_the_server_announces_the_release_go_mod_replaces_nats_server_with(self):
         version = subprocess.run([self.server, "--version"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(version, f"nats-server: v{self.version}")
         port, monitor = free_port(), free_port()
@@ -151,7 +142,7 @@ class NatsHubImageTest(unittest.TestCase):
         self.assertEqual(
             varz.get("git_commit"),
             self.commit[:7],
-            f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; the go.mod files replace "
+            f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; go.mod replaces "
             f"{MODULE} with the fork at {self.commit}",
         )
 

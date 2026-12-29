@@ -1,6 +1,6 @@
 # The rule of each alert on the listener's registration and consumer series and on the delivery
 # probe's series. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
-# each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
+# each production value; github.com/cybermonklabs/legion/packages/envoy/alertrules loads this file and renders it.
 # A change here commits its render, delivery.rules.rendered.yaml, in the same change
 # (TestTheCommittedRenderIsAFreshRender).
 rules:
