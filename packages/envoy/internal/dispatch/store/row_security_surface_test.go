@@ -177,6 +177,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		requireRowSecurityKeyCoverage(t, surface, allocated[surface], declared)
 		for _, declaration := range declared {
 			t.Run(surface+"/"+declaration.Name, func(t *testing.T) {
+				t.Parallel()
 				database := openTestStore(t)
 				fixtures := provider(t, database)
 				at := slices.IndexFunc(fixtures, func(fixture rowSecurityKeyCase) bool { return fixture.Name == declaration.Name })
