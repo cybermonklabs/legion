@@ -6,6 +6,7 @@ import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
 import { type RecordFacts, RecordTextError, recordFacts } from "./frontmatter.ts";
 import { asObject, field, listField, stringField } from "./json.ts";
 import type { GraphWorkItem } from "./listing.ts";
+import { itemProjectOf } from "./projects.ts";
 import {
   ctxErrorText,
   type DispatchGet,
@@ -201,8 +202,7 @@ export async function buildPacket(
   };
   const pointers = cap("cited threads", facts.pointers, MAX_THREADS);
   const githubRefs = cap("GitHub items", facts.github, MAX_GITHUB);
-  const firstRepo = /^([^/]+\/[^#]+)#/.exec(githubRefs[0] ?? "")?.[1]?.toLowerCase();
-  const itemProject = (firstRepo && deps.repoProjects.get(firstRepo)) || deps.recordsProject;
+  const itemProject = itemProjectOf(githubRefs, deps.repoProjects, deps.recordsProject);
   await writeFile(
     join(dir, "record.json"),
     `${JSON.stringify({ path: work.item, sha256: shown.sha256, frontmatter: shown.frontmatter, pointers }, null, 2)}\n`

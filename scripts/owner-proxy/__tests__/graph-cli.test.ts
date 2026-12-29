@@ -28,6 +28,8 @@ const writeArgs = [
   "--note",
   "n",
 ];
+const MADE = "https://dispatch.example/issues/REC-9";
+const REVERSE = "graph.ts reverse --path q/a.md --expect-sha256 x --entry e1 --status open";
 const unknownEntry = (over: Record<string, unknown> = {}) =>
   entry({ id: "e1", item: "q/a.md", state: "unknown", sha_expected: sha256Hex(AFTER), ...over });
 
@@ -213,6 +215,50 @@ test("settle-unknown confirms a write that landed and requeues one that did not"
   expect(lost).toMatchObject({ code: 0, json: { result: "requeued" } });
   expect(lost.appended[0]).toMatchObject({ id: "e1", state: "retry" });
   expect(lost.puts).toEqual([]);
+});
+
+test("settle-unknown keeps an entry whose act Dispatch already holds, so no second act is made", async () => {
+  const held = unknownEntry({
+    verdict: "hand_on",
+    act: { type: "hand_on", via: "issue", url: MADE, to: "legion", tracked_by: MADE },
+    reason: "Grace holds it.",
+  });
+  const lost = await cli(
+    ["settle-unknown", "--entry", "e1"],
+    fakeCtx({ "q/a.md": RECORD }, {}, { entries: [held] })
+  );
+  expect(lost).toMatchObject({ code: 0, json: { result: "requeued" } });
+  expect(lost.appended[0]).toMatchObject({
+    id: "e1",
+    state: "in_progress",
+    act: { url: MADE },
+    sha_expected: null,
+    reverse: null,
+  });
+});
+
+test("settle-unknown judges again an entry whose act Dispatch never confirmed", async () => {
+  const pending = unknownEntry({
+    revision: H,
+    sha_expected: H,
+    verdict: "hand_on",
+    act: { type: "hand_on", via: "issue", url: "", to: "legion", tracked_by: "" },
+    reason: "dispatch issue exited 0 and named nothing it made",
+  });
+  const r = await cli(
+    ["settle-unknown", "--entry", "e1"],
+    fakeCtx({ "q/a.md": RECORD }, {}, { entries: [pending] })
+  );
+  expect(r).toMatchObject({ code: 0, json: { result: "requeued" } });
+  expect(r.appended[0]).toMatchObject({ id: "e1", state: "retry" });
+});
+
+test("a write confirmed by settle-unknown keeps the reverse of that write", async () => {
+  const landed = await cli(
+    ["settle-unknown", "--entry", "e1"],
+    fakeCtx({ "q/a.md": AFTER }, {}, { entries: [unknownEntry({ reverse: REVERSE })] })
+  );
+  expect(landed.appended[0]).toMatchObject({ state: "final", reverse: REVERSE });
 });
 
 test("settle-unknown refuses an entry that is not unknown", async () => {

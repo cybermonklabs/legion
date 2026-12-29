@@ -35,7 +35,7 @@ const making = (run: string) => ["read", run, "in_progress", "write", "final"];
 
 interface Stub {
   begun?: boolean;
-  read?: { code?: number; sha256?: string; front?: unknown };
+  read?: { code?: number; sha256?: string; front?: unknown; github?: string[] };
   write?: { code: number; json: Record<string, unknown> };
   dispatch?: { code: number; stdout: string };
   dryRunAsks?: boolean;
@@ -70,6 +70,7 @@ async function perform(given: unknown, stub: Stub = {}) {
         entries.push(parseGraphEntry(e));
       },
       now: () => NOW,
+      repoProjects: new Map([["acme/app", "ACME"]]),
     },
     { dryRunAsks: stub.dryRunAsks ?? false }
   );
@@ -138,7 +139,7 @@ test.each([
     const { write } = await perform(act, { begun: true, read: { front: { tracked_by: [url] } } });
     expect(write).toEqual([...GUARD, "--tracked-by", url]);
     const { last } = await perform(act, { begun: true, read: { sha256: OTHER } });
-    expect(last).toMatchObject({ state: "retry", act });
+    expect(last).toMatchObject({ state: "in_progress", act });
   }
 );
 
@@ -165,19 +166,52 @@ test("dryRunAsks runs dispatch ask with --dry-run", async () => {
   expect(r.last).toMatchObject({ act: ASK, sha_after: null });
 });
 
-test.each([0, 1])("a failed dispatch issue, exit %d, gives a retry entry", async (code) => {
-  const r = await perform(HAND_ON, { dispatch: { code, stdout: "a near copy\n" } });
+test("a dispatch issue that exits non-zero gives a retry entry", async () => {
+  const r = await perform(HAND_ON, { dispatch: { code: 1, stdout: "a near copy\n" } });
   expect(r.order).toEqual(["read", "issue", "retry"]);
   expect(r.last.reason).toContain("a near copy");
 });
 
-test("exit 6 gives an unknown entry with sha_expected", async () => {
-  const { last } = await perform(LINK.act, { write: { code: 6, json: { sha_expected: OTHER } } });
-  expect(last).toMatchObject({ state: "unknown", sha_expected: OTHER });
+test("a dispatch issue that exits 0 and names nothing it made gives an unknown entry", async () => {
+  const r = await perform(HAND_ON, { dispatch: { code: 0, stdout: "a near copy\n" } });
+  expect(r.order).toEqual(["read", "issue", "unknown"]);
+  expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision });
+  expect(r.last.reason).toContain("a near copy");
+  expect(r.write).toEqual([]);
 });
 
-test.each([2, 3, 4, 5])("exit %d gives a retry entry that keeps the act's URL", async (code) => {
-  const { last } = await perform(HAND_ON, { write: { code, json: { findings: ["bad status"] } } });
-  expect(last).toMatchObject({ state: "retry", act: { url: MADE } });
-  expect(last.reason.includes("bad status")).toBe(code === 4);
+test("a hand_on issue goes in the project of the repository the record names", async () => {
+  const named = await perform(HAND_ON, { read: { github: ["acme/app#4"] } });
+  expect(named.dispatch.join(" ")).toContain("--project ACME");
+  const other = await perform(HAND_ON, { read: { github: ["acme/other#4"] } });
+  expect(other.dispatch.join(" ")).toContain("--project REC");
 });
+
+test("exit 6 gives an unknown entry with sha_expected and the reverse of that write", async () => {
+  const write = { code: 6, json: { sha_expected: OTHER, reverse: "graph.ts reverse --path q" } };
+  const { last } = await perform(LINK.act, { write });
+  expect(last).toMatchObject({
+    state: "unknown",
+    sha_expected: OTHER,
+    reverse: "graph.ts reverse --path q",
+  });
+});
+
+test.each([2, 3, 4, 5])(
+  "exit %d of the write of a made act keeps the act in an in_progress entry",
+  async (code) => {
+    const { last } = await perform(HAND_ON, {
+      write: { code, json: { findings: ["bad status"] } },
+    });
+    expect(last).toMatchObject({ state: "in_progress", act: { url: MADE }, verdict: "hand_on" });
+    expect(last.reason.includes("bad status")).toBe(code === 4);
+  }
+);
+
+test.each([2, 3, 4, 5])(
+  "exit %d of the write of an act Dispatch never saw gives a retry entry",
+  async (code) => {
+    const { last } = await perform(LINK.act, { write: { code, json: {} } });
+    expect(last).toMatchObject({ state: "retry", act: null, verdict: null });
+  }
+);

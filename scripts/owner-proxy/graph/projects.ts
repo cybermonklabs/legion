@@ -9,6 +9,15 @@ export interface ProjectMap {
 const PATH = "/api/v1/projects";
 const KEY = /^[A-Z][A-Z0-9]*$/;
 
+export function itemProjectOf(
+  githubRefs: readonly string[],
+  repoProjects: ReadonlyMap<string, string>,
+  recordsProject: string
+): string {
+  const firstRepo = /^([^/]+\/[^#]+)#/.exec(githubRefs[0] ?? "")?.[1]?.toLowerCase();
+  return (firstRepo && repoProjects.get(firstRepo)) || recordsProject;
+}
+
 export async function readProjectMap(get: DispatchGet): Promise<ProjectMap> {
   const body = await getOk(get, PATH);
   const rows: unknown = Array.isArray(body) ? body : field(body, "projects");

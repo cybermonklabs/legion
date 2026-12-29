@@ -164,6 +164,42 @@ test("the age alert clears once the latest readable wake no longer lists the ite
   ).toEqual([]);
 });
 
+test("an entry that holds an act Dispatch already took keeps its alert when the item leaves", () => {
+  const act = {
+    type: "hand_on",
+    via: "issue",
+    url: "https://dispatch.example/issues/ACME-9",
+    to: "legion",
+    tracked_by: "https://dispatch.example/issues/ACME-9",
+  } as const;
+  const held = [
+    entry({
+      id: "e1",
+      item: B,
+      state: "in_progress",
+      verdict: "hand_on",
+      act,
+      at: ago(25 * HOUR_MS),
+    }),
+  ];
+  const wake: WakeRecord = {
+    at: ago(HOUR_MS),
+    source: "graph_items",
+    ok: true,
+    owner: [],
+    waiting_on: [A],
+    items: 1,
+    listed: [],
+    running: 0,
+    waiting: 0,
+    dispatch_actor: null,
+  };
+  expect(verdictAgeAlerts(config(), held, [wake], NOW)).toHaveLength(1);
+  expect(
+    verdictAgeAlerts(config(), [entry({ id: "e2", item: B, at: ago(25 * HOUR_MS) })], [wake], NOW)
+  ).toEqual([]);
+});
+
 test("an in_progress entry stays out of the day's record unless it carries an act", () => {
   expect(inDayRecord(entry())).toBe(false);
   const act = {

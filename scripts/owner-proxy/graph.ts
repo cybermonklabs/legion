@@ -1,3 +1,4 @@
+import { actProgress } from "./graph/act.ts";
 import { ArgsError, type Flags, parseFlags, shellArg } from "./graph/args.ts";
 import { graphAskLine } from "./graph/ask-marker.ts";
 import type { GraphConfig, Mode } from "./graph/config.ts";
@@ -166,6 +167,7 @@ async function readCommand(argv: string[], deps: GraphCliDeps): Promise<number> 
 
 const CONFIRMED = "write confirmed by settle-unknown";
 const REQUEUED = "write did not land; the next wake judges the item again";
+const RESUMED = "write did not land; the next wake writes the act this entry holds again";
 
 async function settleCommand(argv: string[], deps: GraphCliDeps): Promise<number> {
   const id = parseFlags(argv, ["--entry"]).one("--entry");
@@ -176,13 +178,16 @@ async function settleCommand(argv: string[], deps: GraphCliDeps): Promise<number
   const shown = await showRecord(deps.run, last.item);
   if (!shown.ok)
     return answer({ result: "not_written", item: last.item }, EXIT.not_written as number);
-  const confirmed = shown.sha256 === last.sha_expected;
+  const progress = actProgress(last.act);
+  const confirmed = progress !== "pending" && shown.sha256 === last.sha_expected;
   await deps.appendEntry({
     ...last,
     at: deps.now().toISOString(),
-    state: confirmed ? "final" : "retry",
+    state: confirmed ? "final" : progress === "made" ? "in_progress" : "retry",
     sha_after: confirmed ? last.sha_expected : null,
-    reason: confirmed ? CONFIRMED : REQUEUED,
+    sha_expected: confirmed ? last.sha_expected : null,
+    reverse: confirmed ? last.reverse : null,
+    reason: confirmed ? CONFIRMED : progress === "made" ? RESUMED : REQUEUED,
   });
   return answer(
     { result: confirmed ? "confirmed" : "requeued", item: last.item, sha_now: shown.sha256 },

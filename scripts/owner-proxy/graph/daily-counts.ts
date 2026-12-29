@@ -97,7 +97,7 @@ export function verdictAgeAlerts(
   const alerts: VerdictAgeAlert[] = [];
   for (const latest of latestEntries(entries).values()) {
     if (HAS_VERDICT.includes(latest.state)) continue;
-    if (listed !== null && !listed.has(latest.item)) continue;
+    if (listed !== null && latest.act === null && !listed.has(latest.item)) continue;
     const since = entries
       .filter((e) => e.id === latest.id)
       .map((e) => e.at)

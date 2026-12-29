@@ -3,6 +3,7 @@ import type { GraphConfig } from "./config.ts";
 import { type GraphAct, type GraphEntry, parseJudgedAct } from "./entry.ts";
 import { stringField, stringsField } from "./json.ts";
 import type { GraphWorkItem } from "./listing.ts";
+import { itemProjectOf } from "./projects.ts";
 import { recordSlug } from "./record-doc.ts";
 
 export interface ActDeps {
@@ -10,9 +11,21 @@ export interface ActDeps {
   dispatch: (argv: string[], stdin?: string) => Promise<{ code: number; stdout: string }>;
   appendEntry: (entry: GraphEntry) => Promise<void>;
   now: () => Date;
+  repoProjects: ReadonlyMap<string, string>;
 }
 
 class ActRefused extends Error {}
+
+export type ActProgress = "none" | "made" | "pending";
+
+export function actProgress(act: GraphAct | null): ActProgress {
+  if (act === null) return "none";
+  if (act.type === "hand_on") return act.url === "" ? "pending" : "made";
+  if (act.type === "ask") return act.ask_id === null ? "pending" : "made";
+  return "none";
+}
+
+class ActUnconfirmed extends Error {}
 
 const ISSUE_KEY = /(?:\/issues\/|^dispatch:\/\/)([A-Z][A-Z0-9]*-\d+)(?![\w-])/;
 const CREATED = /^Created ([A-Z][A-Z0-9]*-\d+): .* → (\S*\1)(?=[;\s]|$)/m;
@@ -27,10 +40,13 @@ async function dispatched(
   made: RegExp
 ): Promise<string> {
   const { code, stdout } = await deps.dispatch(argv, stdin);
+  const said = stdout.trim().slice(0, MAX_SAID);
+  if (code !== 0) {
+    throw new ActRefused(`dispatch ${argv[0]} refused the act (exit ${code}): ${said}`);
+  }
   const found = made.exec(stdout);
-  if (code !== 0 || found === null) {
-    const said = stdout.trim().slice(0, MAX_SAID);
-    throw new ActRefused(`dispatch ${argv[0]} did not confirm the act (exit ${code}): ${said}`);
+  if (found === null) {
+    throw new ActUnconfirmed(`dispatch ${argv[0]} exited 0 and named nothing it made: ${said}`);
   }
   return found.at(-1) as string;
 }
@@ -39,6 +55,7 @@ async function handOn(
   act: Extract<GraphAct, { type: "hand_on" }>,
   answer: GraphEntry,
   item: GraphWorkItem,
+  project: string,
   config: GraphConfig,
   deps: ActDeps
 ): Promise<GraphAct> {
@@ -60,7 +77,7 @@ async function handOn(
   const holder = act.to === "legion" ? ["--label", "legion"] : ["--assignee", act.to];
   const url = await dispatched(
     deps,
-    ["issue", "--project", config.recordsProject, "--title", title, ...holder, "--spec-file", "-"],
+    ["issue", "--project", project, "--title", title, ...holder, "--spec-file", "-"],
     body,
     CREATED
   );
@@ -133,22 +150,39 @@ export async function performAct(
     await deps.appendEntry(entry);
     return entry;
   };
-  const retry = (reason: string) =>
-    record({ state: "retry", verdict: made?.type ?? null, act: made, reason });
+  const unfinished = (reason: string) =>
+    made === null
+      ? record({ state: "retry", verdict: null, act: null, reason })
+      : record({ state: "in_progress", verdict: made.type, act: made, reason });
 
   const read = await deps.graph(["read", "--path", item.item]);
-  if (read.code !== 0) return retry(`graph.ts read exited ${read.code}`);
+  if (read.code !== 0) return unfinished(`graph.ts read exited ${read.code}`);
   if (stringField(read.json, "sha256") !== item.revision) {
-    return retry("the record changed after it was listed");
+    return unfinished("the record changed after it was listed");
   }
 
   let act = judged;
   try {
-    if (judged.type === "hand_on") act = await handOn(judged, answer, item, config, deps);
+    const project = itemProjectOf(
+      stringsField(read.json, "github"),
+      deps.repoProjects,
+      config.recordsProject
+    );
+    if (judged.type === "hand_on") {
+      act = await handOn(judged, answer, item, project, config, deps);
+    }
     if (judged.type === "ask") act = await ask(judged, item, config, deps, options.dryRunAsks);
   } catch (error) {
+    if (error instanceof ActUnconfirmed) {
+      return record({
+        state: "unknown",
+        act: judged,
+        sha_expected: item.revision,
+        reason: `${error.message}; nothing was written, so look for the act in Dispatch before settle-unknown judges the item again`,
+      });
+    }
     if (!(error instanceof ActRefused)) throw error;
-    return retry(error.message);
+    return unfinished(error.message);
   }
   if (act !== judged) {
     made = act;
@@ -159,20 +193,26 @@ export async function performAct(
   if (change.length === 0) return record({ state: "final", act });
   const guard = ["--path", item.item, "--expect-sha256", item.revision, "--entry", item.entry_id];
   const { code, json } = await deps.graph(["write", ...guard, ...change]);
+  const reverse = stringField(json, "reverse") || null;
   switch (code) {
-    case 0: {
-      const reverse = stringField(json, "reverse") || null;
+    case 0:
       return record({ state: "final", act, sha_after: stringField(json, "sha_after"), reverse });
-    }
     case 3:
-      return retry("the record changed before the write");
+      return unfinished("the record changed before the write");
     case 4:
-      return retry(`the graph refused the write: ${stringsField(json, "findings").join("; ")}`);
+      return unfinished(
+        `the graph refused the write: ${stringsField(json, "findings").join("; ")}`
+      );
     case 5:
-      return retry("the write did not land");
+      return unfinished("the write did not land");
     case 6:
-      return record({ state: "unknown", act, sha_expected: stringField(json, "sha_expected") });
+      return record({
+        state: "unknown",
+        act,
+        sha_expected: stringField(json, "sha_expected"),
+        reverse,
+      });
     default:
-      return retry(`graph.ts write exited ${code}`);
+      return unfinished(`graph.ts write exited ${code}`);
   }
 }
