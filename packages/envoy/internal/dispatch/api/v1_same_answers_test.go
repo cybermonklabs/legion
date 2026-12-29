@@ -22,8 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -323,7 +325,7 @@ func seedV1LargeSample(t *testing.T, w *driveWorld) (string, map[string]string) 
 		if answer == nil {
 			t.Fatal("the corpus answer write returned no answer")
 		}
-		previous = new(timestampValue(answer.At))
+		previous = new(apiform.Timestamp(answer.At))
 	}
 	personal := &dismissedScaleShape{database: w.raw, issue: values["issue"]}
 	dismissedScaleCommentPairs(t, personal, "Comparison personal", v1CorpusSize, 2)
@@ -576,9 +578,9 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 					for _, trees := range []bool{false, true} {
 						request := credential.request(t, path)
 						if trees {
-							request.Header.Set(displayTreesHeader, "1")
+							request.Header.Set(texttrees.Header, "1")
 						} else {
-							request.Header.Del(displayTreesHeader)
+							request.Header.Del(texttrees.Header)
 						}
 						response := world.rig.serve(request)
 						checkV1AnswerStatus(t, route, drive, credential, path, cut, response)

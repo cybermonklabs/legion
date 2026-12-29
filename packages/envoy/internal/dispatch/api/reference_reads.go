@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -73,7 +74,7 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(query.Read) > referenceTargetsMax {
-		s.writeHandlerError(w, r, countExceededError(apicode.CapExceeded, "read", len(query.Read), referenceTargetsMax))
+		s.writeHandlerError(w, r, apiform.CountExceeded(apicode.CapExceeded, "read", len(query.Read), referenceTargetsMax))
 		return
 	}
 	if s.referenceReads == nil {

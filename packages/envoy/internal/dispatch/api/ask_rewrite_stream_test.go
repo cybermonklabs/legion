@@ -13,10 +13,13 @@ import (
 
 	"github.com/google/uuid"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+const askRewriteStopped = "the rewrite did not finish"
 
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 	rig.t.Helper()
@@ -314,7 +317,7 @@ func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 	if first := frame(); first != `draft {"body":"Ship the rev"}` {
 		t.Fatalf("the stream's first frame = %q, want the run's draft", first)
 	}
-	rig.ageHeartbeat(id, runHeartbeatLapse+time.Second)
+	rig.ageHeartbeat(id, askrows.RewriteHeartbeatLapse+time.Second)
 	if last := frame(); last != "end {}" {
 		t.Fatalf("the frame after the heartbeat lapsed = %q, want the end frame", last)
 	}
@@ -407,9 +410,15 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, intervalOf(back)).Scan(&startedAt, &heartbeatAt); err != nil {
 		t.Fatalf("date the run back past its bound: %v", err)
 	}
-	if got, want := stoppedAt(startedAt, heartbeatAt, askRewriteBound()), startedAt.Add(askRewriteBound()); !got.Equal(want) {
-		t.Fatalf("the run that started at %v, with the heartbeat %v the run before left, stopped at %v, want its bound's end %v",
-			startedAt, heartbeatAt, got, want)
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		update events set created_at = created_at - $2::interval where type = 'ask.edited' and payload->>'id' = $1`,
+		id, intervalOf(back)); err != nil {
+		t.Fatalf("date the finished run's edit back with the run: %v", err)
+	}
+	want := startedAt.Add(askRewriteBound())
+	if read := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.State != model.RewriteFailed || !read.At.Equal(want) {
+		t.Fatalf("the run that started at %v, with the heartbeat %v the run before left, reads %+v, want failed at its bound's end %v",
+			startedAt, heartbeatAt, read, want)
 	}
 	if again := rig.rewrite(id); !again.Started {
 		t.Fatalf("a press after the run's bound answered %+v, want a new run started", again)

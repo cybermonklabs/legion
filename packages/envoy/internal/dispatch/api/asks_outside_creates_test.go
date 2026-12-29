@@ -35,30 +35,6 @@ func TestAnEmptyQuestionOpensNoAsk(t *testing.T) {
 	}
 }
 
-type outsideRelated struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Href string `json:"href"`
-}
-
-type outsideAdvice struct {
-	IssueStatus             string `json:"issue_status"`
-	SessionWritesSinceHuman int    `json:"session_writes_since_human"`
-	YourOpenAsks            []struct {
-		ID       string `json:"id"`
-		Question string `json:"question"`
-	} `json:"your_open_asks"`
-	DeclinedAsks []struct {
-		ID       string `json:"id"`
-		Question string `json:"question"`
-		Note     string `json:"note"`
-	} `json:"declined_asks"`
-	Suggestions *struct {
-		Outcome string           `json:"outcome"`
-		Related []outsideRelated `json:"related"`
-	} `json:"suggestions"`
-}
-
 func TestAV2AskAnswersItsAdviceAndTheItemsLikeIt(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t, func(options *testServerOptions) { options.relatedBound = sharedWaitBound(t) })

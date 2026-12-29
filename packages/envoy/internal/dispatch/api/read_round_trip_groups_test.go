@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -135,7 +136,7 @@ func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, 1)
-	read := roundTripSeedRead[askRead](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := roundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
 	requireSeedCount(t, "long-ask replies", len(read.Replies), 1000)
 	requireSeedCount(t, "long-ask edits", len(read.Edits), 1000)
 	comments := roundTripSeedRead[commentRead](t, handler, at("/api/v1/comments/"+corpus.comment))
@@ -158,7 +159,7 @@ func TestTheSecondPartOfTheRoundTripCorpusHoldsItsAsksAtACut(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheThirdPartOfTheRoundTripCorpusHoldsItsAnswersAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, len(roundTripCorpusParts))
-	read := roundTripSeedRead[askRead](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := roundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
 	requireSeedCount(t, "long-ask answers", len(read.Answers), 1000)
 }
 

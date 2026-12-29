@@ -1,6 +1,7 @@
 package api
 
 import (
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,12 +20,12 @@ import (
 
 type questionMapSnapshotHarness struct {
 	srv   conditionalQuestionMapServer
-	hooks *questionMapReadHooks
+	hooks *refs.QuestionHooks
 }
 
 func newQuestionMapSnapshotHarness(t *testing.T) questionMapSnapshotHarness {
 	t.Helper()
-	hooks := &questionMapReadHooks{}
+	hooks := &refs.QuestionHooks{}
 	return questionMapSnapshotHarness{hooks: hooks, srv: newConditionalQuestionMapServer(t, testServerOptions{
 		questionBlocksCache: refs.NewQuestionBlocksCache(),
 		questionMapHooks:    hooks,
@@ -61,7 +62,7 @@ func requireAskListMap(t *testing.T, response *httptest.ResponseRecorder, want q
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
 	}
-	list := decodeBody[askListV2](t, response)
+	list := decodeBody[askroutes.AskListV2](t, response)
 	got := questionMapAnswer{Document: deref(list.Document)}
 	for _, row := range list.Items {
 		got.Questions = append(got.Questions, questionMapEntry{BlockID: row.QuestionBlockID, Ask: row.ID, Reference: row.Ref})
@@ -108,7 +109,7 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 		message := seedMapMessage(t, db, issue.Key)
 		read := func() *httptest.ResponseRecorder { return harness.askList(t, "alice", "message", message) }
 
-		paused := harness.pause(t, &harness.hooks.afterScope, read, func() {
+		paused := harness.pause(t, &harness.hooks.AfterScope, read, func() {
 			qmInsertVersion(t, db, spec, "# V2\n\n"+questionBlockText("q1", "Q1?")+"\n"+questionBlockText("q2", "Q2?"))
 		})
 		requireAskListMap(t, paused, qmIssueMap(spec, issue.Key, "q1", q1), "paused before the new version")
@@ -127,7 +128,7 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 			refKey := qmArtifactRefKey(t, db, spec)
 			read := func() *httptest.ResponseRecorder { return harness.askList(t, "bob", kind, sources[kind]) }
 
-			paused := harness.pause(t, &harness.hooks.afterScope, read, func() {
+			paused := harness.pause(t, &harness.hooks.AfterScope, read, func() {
 				qmSetNodeVisibility(t, db, graphstore.KindArtifact, refKey, graphstore.VisibilityAuthor, idPrefixAuthor)
 			})
 			requireAskListMap(t, paused, qmIssueMap(spec, issue.Key, "q1", q1), "paused before the reservation")
@@ -148,7 +149,7 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 		otherRoot := replyChain(t, db, issue.Key, other, 0)[0]
 		read := func() *httptest.ResponseRecorder { return harness.askList(t, "alice", "comment", reply) }
 
-		paused := harness.pause(t, &harness.hooks.afterScope, read, func() {
+		paused := harness.pause(t, &harness.hooks.AfterScope, read, func() {
 			seedExec(t, db, "the reply moved to the other document's thread",
 				`update comments set reply_to = $1::uuid where id = $2::uuid`, otherRoot, reply)
 		})
@@ -168,7 +169,7 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 		}
 		read := func() *httptest.ResponseRecorder { return harness.askList(t, "bob", "artifact", copied) }
 
-		paused := harness.pause(t, &harness.hooks.beforeCopy, read, func() {
+		paused := harness.pause(t, &harness.hooks.BeforeCopy, read, func() {
 			qmSetNodeVisibility(t, db, graphstore.KindAsk, source, graphstore.VisibilityAuthor, idPrefixAuthor)
 		})
 		requireAskListMap(t, paused, qmIssueMap(copied, issue.Key, "c1", source, "c2", source, "k1", own), "paused before the reservation")
@@ -184,7 +185,7 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 		read := func() *httptest.ResponseRecorder { return harness.askList(t, "alice", "comment", comment) }
 		rewritten := qmIssueMap(spec, issue.Key, "q1", q1, "q2", q2)
 
-		paused := harness.pause(t, &harness.hooks.afterScope, read, func() {
+		paused := harness.pause(t, &harness.hooks.AfterScope, read, func() {
 			seedExec(t, db, "the version rewritten at its number", `
 				update artifact_versions set markdown = $1 where artifact_id = $2::uuid and number = $3
 			`, "# V\n\n"+questionBlockText("q1", "Q1?")+"\n"+questionBlockText("q2", "Q2?"), spec, number)

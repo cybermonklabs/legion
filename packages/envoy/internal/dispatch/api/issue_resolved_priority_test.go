@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -493,7 +494,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 			t.Fatalf("GET /api/v1/asks/open: status=%d body=%s", response.Code, response.Body.String())
 		}
 		order := []string{}
-		for _, ask := range decodeBody[openAsksResponse](t, response).Asks {
+		for _, ask := range decodeBody[askroutes.OpenAsksResponse](t, response).Asks {
 			if ask.Owner.Issue == nil {
 				continue
 			}

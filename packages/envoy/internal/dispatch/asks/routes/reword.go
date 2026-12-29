@@ -1,0 +1,204 @@
+package routes
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+)
+
+// EditAskInput is what a change of an ask's words gives. A field that is nil stays.
+type EditAskInput struct {
+	Question    *string            `json:"question"`
+	Options     *[]model.AskOption `json:"options"`
+	Multiple    *bool              `json:"multiple"`
+	Urgency     *string            `json:"urgency"`
+	Actor       *model.Actor       `json:"actor"`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
+}
+
+func (input EditAskInput) empty() bool {
+	return input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil
+}
+
+// EditAskV2Input rewords an ask, or hands it to another person.
+type EditAskV2Input struct {
+	EditAskInput
+	AskedOf *string `json:"asked_of"`
+}
+
+// Edit rewords an ask on /api/v1.
+func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
+	var input EditAskInput
+	if !h.decode(w, r, &input) {
+		return
+	}
+	ask, ok := h.reword(w, r, input, nil)
+	if !ok {
+		return
+	}
+	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
+}
+
+// EditV2 rewords an ask or hands it on, on /api/v2.
+func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2Input) {
+	id, ok := h.readableAsk(w, r)
+	if !ok {
+		return
+	}
+	written := h.NewWritten(r)
+	switch {
+	case input.AskedOf != nil && !input.empty():
+		h.refuse(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+		return
+	case input.AskedOf != nil:
+		person, ok := h.personWithCredential(w, r)
+		if !ok {
+			return
+		}
+		if !h.handTo(w, r, person, id, *input.AskedOf, written.ReadBack) {
+			return
+		}
+	default:
+		if _, ok := h.reword(w, r, input.EditAskInput, written.ReadBack); !ok {
+			return
+		}
+	}
+	h.answerWritten(w, r, written)
+}
+
+func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInput, read asking.ReadBack) (asks.Ask, bool) {
+	if input.empty() {
+		h.refuse(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
+		return asks.Ask{}, false
+	}
+	edit := asking.Edit{Multiple: input.Multiple, Deletes: input.DeleteCount}
+	if input.Question != nil {
+		edit.Question = new(pmdoc.LineFeeds(*input.Question))
+	}
+	if input.Options != nil {
+		options := linedOptions(*input.Options)
+		edit.Options = &options
+	}
+	editor := asking.Editor{}
+	var ok bool
+	if editor.Who, ok = h.writer(w, r, input.Actor); !ok {
+		return asks.Ask{}, false
+	}
+	id, ok := h.askID(w, r)
+	if !ok {
+		return asks.Ask{}, false
+	}
+	if err := refuseEdit(&edit, input.Urgency); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return asks.Ask{}, false
+	}
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return asks.Ask{}, false
+	}
+	editor.HoldsPerson = caller.Credential.Holds(model.ScopePerson)
+	if caller.Credential.IsPerson() {
+		person, ok := h.personWithAgent(w, r, input.Actor)
+		if !ok {
+			return asks.Ask{}, false
+		}
+		editor.AsPerson = &person
+	}
+	if !h.mayRead(w, r) {
+		return asks.Ask{}, false
+	}
+	reworded, err := h.Asks.Reword(r.Context(), id, edit, editor, read)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return asks.Ask{}, false
+	}
+	ask, previous := reworded.Ask, reworded.Previous
+	h.Kit.Wrote(r.Context(), ask.ID, texttrees.AskWrittenTexts(
+		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options), reworded.Events...)
+	return ask, true
+}
+
+func refuseEdit(edit *asking.Edit, urgency *string) error {
+	if edit.Question != nil {
+		if err := asking.RefuseEmptyQuestion(*edit.Question); err != nil {
+			return err
+		}
+	}
+	if edit.Options != nil {
+		if err := refuseOptions(*edit.Options); err != nil {
+			return err
+		}
+	}
+	if urgency != nil {
+		named, err := askUrgency(*urgency)
+		if err != nil {
+			return err
+		}
+		edit.Urgency = &named
+	}
+	return nil
+}
+
+// AskAskedOfInput names the person whom an ask is handed to.
+type AskAskedOfInput struct {
+	AskedOf string `json:"asked_of" required:"true"`
+}
+
+// PutAskedOf hands an ask to another person on /api/v1.
+func (h *Routes) PutAskedOf(w http.ResponseWriter, r *http.Request) {
+	person, ok := h.person(w, r)
+	if !ok {
+		return
+	}
+	id, ok := h.askID(w, r)
+	if !ok {
+		return
+	}
+	var input AskAskedOfInput
+	if !h.decode(w, r, &input) {
+		return
+	}
+	var handed asks.Ask
+	if !h.handTo(w, r, person, id, input.AskedOf, readInto(&handed)) {
+		return
+	}
+	h.Kit.Answer(w, http.StatusOK, h.shaped(r, handed))
+}
+
+func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Actor, id, named string, read asking.ReadBack) bool {
+	if h.refusePersonPod(w, r, "handing the ask to another person") {
+		return false
+	}
+	if named == "" {
+		h.refuse(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
+		return false
+	}
+	login, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) })
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return false
+	}
+	if !h.mayRead(w, r) {
+		return false
+	}
+	written, err := h.Asks.HandTo(r.Context(), id, login, person, read)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return false
+	}
+	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	return true
+}
+
+func readInto(ask *asks.Ask) asking.ReadBack {
+	return func(ctx context.Context, written *asks.Reads, id string) (err error) {
+		*ask, err = written.AskUnchecked(ctx, id)
+		return err
+	}
+}

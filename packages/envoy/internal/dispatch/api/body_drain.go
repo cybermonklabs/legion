@@ -32,7 +32,7 @@ var (
 	errJSONTooLarge   = errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", maxJSONRequestBytes)
 )
 
-func uploadTooLarge(storage string) *apiError {
+func uploadTooLarge(storage string) *apicode.Refused {
 	if storage == "" {
 		return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue")
 	}
@@ -96,7 +96,7 @@ type drainingWriter struct {
 	version       apiVersion
 	body          *drainedBody
 	limit         int64
-	tooLarge      *apiError
+	tooLarge      *apicode.Refused
 	askedContinue bool
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
@@ -135,7 +135,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.code, 0, w.tooLarge.message)
+	writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.Code, 0, w.tooLarge.Message)
 	w.replaced = true
 }
 

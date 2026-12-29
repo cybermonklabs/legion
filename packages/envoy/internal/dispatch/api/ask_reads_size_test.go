@@ -13,11 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -42,7 +43,7 @@ func TestAskReadsAtProductionSize(t *testing.T) {
 			where type = 'ask.edited' group by payload->>'id'
 			union all
 			select 'answers', id, count(*) from (`+
-		answerEventsQuery(`e.payload->>'id' as id`, `events e`, `true`)+`
+		askrows.AnswerEvents(`e.payload->>'id' as id`, `events e`, `true`)+`
 			) answers group by id
 			union all
 			select 'backlinks', to_id, count(*) from graph_edges
@@ -78,11 +79,11 @@ func TestAskReadsAtProductionSize(t *testing.T) {
 		select id::text from (select 0 as cohort, id from heavy union all select 1, id from sampled) s
 		order by cohort, md5(id::text), id`)
 	const inboxSize = 158
-	open := b.ids("open Inbox asks", `select a.id::text `+inboxsql.AskReadFrom+`
-		where `+askStateCondition("open", true)+` order by md5(a.id::text), a.id limit $1`, inboxSize)
+	open := b.ids("open Inbox asks", `select a.id::text from `+askrows.Judged(askrows.ID, askrows.Open, askrows.IssueOpen)+` a
+		where a.open and a.issue_open order by md5(a.id::text), a.id limit $1`, inboxSize)
 	var project string
-	if err := b.conn.QueryRow(t.Context(), `select coalesce(i.project_key, ar.project_key) `+inboxsql.AskReadFrom+`
-		where `+askStateCondition("open", true)+` and coalesce(i.project_key, ar.project_key) is not null
+	if err := b.conn.QueryRow(t.Context(), `select a.project_key from `+askrows.Judged(askrows.Open, askrows.IssueOpen, askrows.ProjectKey)+` a
+		where a.open and a.issue_open and a.project_key is not null
 		group by 1 order by abs(count(*) - $1::bigint), 1 limit 1`, inboxSize).Scan(&project); err != nil {
 		t.Fatalf("find the Inbox project nearest %d open asks: %v", inboxSize, err)
 	}
@@ -134,59 +135,49 @@ func (b *readSize) ids(what, sql string, args ...any) []string {
 	return values
 }
 
-func (b *readSize) singleAsk(call askSizeCall) {
-	ctx := b.t.Context()
-	id := call.subject
-	ids := []string{id}
-	b.stage(call, "askRowStatement", askRowStatement(ctx), id, refs.VisibilityArg(call.who))
-	b.askCountsAndParts(call, ids)
-	sql := fmt.Sprintf(replyChainQuery, "ask_id")
-	b.stage(call, "replyChainQuery(ask_id)", sql, id)
-	b.stage(call, "askEditsAndRewriteStatement", askEditsAndRewriteStatement, id)
-	b.stage(call, "askAnswersStatement", askAnswersStatement(ctx), ids)
-	var followers pgx.Batch
-	asks.QueueFollowers(&followers, id, nil)
-	q := followers.QueuedQueries[0]
-	b.stage(call, "asks.FollowersQuery", q.SQL, q.Arguments...)
-	b.stage(call, "inboxsql.AskReaches", inboxsql.AskReaches, ids)
-	b.replySides(call, b.replyRows(sql, false, id))
+func (b *readSize) queued(call askSizeCall, names []string, queued []*pgx.QueuedQuery) {
+	b.t.Helper()
+	if len(queued) != len(names) {
+		b.t.Fatalf("%s queued %d statements, want %v", call.route, len(queued), names)
+	}
+	for index, q := range queued {
+		b.stage(call, names[index], q.SQL, q.Arguments...)
+	}
+}
 
-	call.route = v2AskRoute
-	read := askV2Read{order: "a.id", scopeFor: &call.who}
-	read.where("a.id = " + read.argument(id))
-	sql, args := askV2RowsQuery(read, nil)
-	b.stage(call, "askV2RowsQuery(by id)", sql, args...)
+func (b *readSize) singleAsk(call askSizeCall) {
+	ids := []string{call.subject}
+	b.queued(call, []string{"asks.One"}, queuedCase(b.t, b.t.Context(), asks.Reader{Who: call.who}, asks.One(call.subject)))
+	b.askDetails(call, ids)
+	b.askThreads(call, ids, true)
 }
 
 func (b *readSize) issueAskLists(call askSizeCall) {
-	key := call.subject
-	b.stage(call, "readerIssueAsksQueryAll", readerIssueAsksQueryAll, key, refs.VisibilityArg(call.who))
+	key, ctx, reader := call.subject, b.t.Context(), asks.Reader{Who: call.who}
+	b.queued(call, []string{"asks.OfIssue"}, queuedCase(b.t, ctx, reader, asks.OfIssue(key, asks.StateAll, nil)))
 	ids := b.ids("the issue's ask IDs", `select id::text from asks where issue_key = $1 order by created_at, id`, key)
 	b.askDetails(call, ids)
 	call.route = issueAsksRoute + "?thread=1"
-	b.listedAskThreads(call, ids, true)
+	b.askThreads(call, ids, true)
 
 	call.route = issueAsksRoute + "?thread=1&order=activity"
-	page, err := parseThreadPage(url.Values{"order": {"activity"}})
+	page, err := threadpage.Parse(url.Values{"order": {"activity"}})
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	b.stage(call, "askThreadPageQueryAll", askThreadPageQueryAll, page.args(key)...)
-	selected, err := selectThreads(b.t.Context(), b.conn, askThreadPageQueryAll, page.args(key)...)
+	b.stage(call, "asks.ThreadPageStatements", asks.ThreadPageStatements[asks.StateAll], page.Args(key)...)
+	selected, err := unsentAskServer().askReads().In(b.conn).ThreadPageUnchecked(ctx, key, asks.StateAll, *page)
 	if err != nil {
 		b.t.Fatalf("read activity page of %s: %v", key, err)
 	}
-	if ids := selected.ids(); len(ids) > 0 {
-		b.stage(call, "askThreadRowsQuery", askThreadRowsQuery, ids, refs.VisibilityArg(call.who))
+	if ids := selected.IDs(); len(ids) > 0 {
+		b.queued(call, []string{"asks.Picked"}, queuedCase(b.t, ctx, reader, asks.Picked(ids)))
 		b.askDetails(call, ids)
-		b.listedAskThreads(call, ids, true)
+		b.askThreads(call, ids, true)
 	}
 
 	call.route = v2IssueAsksRoute
 	b.stage(call, "issueHeldQuery", issueHeldQuery, key)
-	read := askV2Read{order: "a.created_at, a.id", scopeFor: &call.who}
-	read.where("a.issue_key = " + read.argument(key))
-	b.stage(call, "askV2Read.ownerCountQuery(issue)", read.ownerCountQuery(), read.arguments...)
 	_, fallback, _ := v2AskList.Limits()
 	for _, form := range []struct {
 		thread bool
@@ -196,26 +187,25 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 		if form.thread {
 			call.route += "?include=thread"
 		}
-		ids := b.v2AskPage(call, "issue", read, form.limit)
+		ids := b.askPage(call, "asks.OfIssue", asks.OfIssue(key, asks.StateAll, &asks.Page{Limit: form.limit}))
 		b.askDetails(call, ids)
 		if form.thread {
-			b.listedAskThreads(call, ids, true)
+			b.askThreads(call, ids, true)
 		}
 	}
 }
 
-func (b *readSize) v2AskPage(call askSizeCall, form string, read askV2Read, limit int) []string {
+func (b *readSize) askPage(call askSizeCall, name string, page asks.Case) []string {
 	b.t.Helper()
-	page := pageQuery{Limit: limit}
-	sql, args := askV2RowsQuery(read, &page)
-	b.stage(call, "askV2RowsQuery("+form+")", sql, args...)
-	rows, err := (&server{}).askV2Rows(b.t.Context(), b.conn, read, &page)
+	ctx, reader := b.t.Context(), asks.Reader{Who: call.who}
+	b.queued(call, []string{name + " count", name + " page"}, queuedCase(b.t, ctx, reader, page))
+	read, err := unsentAskServer().askReads().In(b.conn).Read(ctx, reader, page)
 	if err != nil {
-		b.t.Fatalf("read %s ask page of %s: %v", form, call.subject, err)
+		b.t.Fatalf("read the %s page of %s: %v", name, call.subject, err)
 	}
-	ids := make([]string, len(rows))
-	for i, row := range rows {
-		ids[i] = row.ID
+	ids := make([]string, len(read.Asks))
+	for i, ask := range read.Asks {
+		ids[i] = ask.ID
 	}
 	return ids
 }
@@ -224,39 +214,20 @@ func (b *readSize) askDetails(call askSizeCall, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
-	var batch pgx.Batch
-	events.QueueOpenedEventIDs(b.t.Context(), &batch, ids, nil)
-	q := batch.QueuedQueries[0]
-	b.stage(call, "openedEventIDsStatement", q.SQL, q.Arguments...)
-	b.askCountsAndParts(call, ids)
-	b.stage(call, "inboxsql.AskRewrites", inboxsql.AskRewrites, ids, intervalOf(askRewriteBound()))
+	b.queued(call, askBesideNames, queuedBeside(b.t, b.t.Context(), call.who, ids))
 }
 
-func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
-	var batch pgx.Batch
-	if err := refs.QueueAskBacklinkCounts(b.t.Context(), &batch, call.who, ids, nil); err != nil {
-		b.t.Fatal(err)
-	}
-	refs.QueueAskPartRows(&batch, ids)
-	read := slices.DeleteFunc(slices.Clone(batch.QueuedQueries), func(q *pgx.QueuedQuery) bool { return statementBoundName(q.SQL) != "" })
-	for i, name := range []string{"refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"} {
-		q := read[i]
-		b.stage(call, name, q.SQL, q.Arguments...)
-	}
-}
-
-func (b *readSize) listedAskThreads(call askSizeCall, ids []string, answers bool) {
+func (b *readSize) askThreads(call askSizeCall, ids []string, answers bool) {
 	if len(ids) == 0 {
 		return
 	}
-	ctx := b.t.Context()
-	b.stage(call, "inboxsql.AskReplyChains", inboxsql.AskReplyChains, ids)
-	b.stage(call, "inboxsql.AskEdits", inboxsql.AskEdits(ctx), ids)
-	b.stage(call, "inboxsql.AskFollowers", inboxsql.AskFollowers, ids)
-	b.stage(call, "inboxsql.AskReaches", inboxsql.AskReaches, ids)
-	if answers {
-		b.stage(call, "askAnswersStatement", askAnswersStatement(ctx), ids)
+	names, histories := askHistoryNames, queuedHistories(b.t.Context(), ids)
+	if !answers {
+		at := slices.Index(names, "asks.Answers")
+		names, histories = slices.Delete(slices.Clone(names), at, at+1), slices.Delete(histories, at, at+1)
 	}
+	b.queued(call, names, histories)
+	b.stage(call, "inboxsql.AskReplyChains", inboxsql.AskReplyChains, ids)
 	b.replySides(call, b.replyRows(inboxsql.AskReplyChains, true, ids))
 }
 
@@ -288,7 +259,7 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 	for i, reply := range replies {
 		ids[i] = reply.ID
 		if reply.RepliesToBlock != nil {
-			owner := replyBlockOwner(*reply.RepliesToBlock)
+			owner := refs.ReplyBlockOwner(*reply.RepliesToBlock)
 			blocks[owner] = append(blocks[owner], reply.ID)
 		}
 	}
@@ -320,15 +291,16 @@ func (b *readSize) credential(call askSizeCall) []byte {
 func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	login := model.CanonicalLogin(call.who.ID)
 	credential := b.credential(call)
-	b.stage(call, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "", "", string(credential), login, refs.VisibilityArg(call.who))
+	snoozes := asks.Reader{Who: call.who, Snoozes: login}
+	b.queued(call, []string{"asks.Waiting"}, queuedCase(b.t, b.t.Context(), snoozes, asks.Waiting(credential, call.subject, nil, false)))
 	if call.reader == "person" {
 		filtered := call
 		filtered.route += "?assignee=me"
-		b.stage(filtered, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "login", login, string(credential), login, refs.VisibilityArg(call.who))
+		b.queued(filtered, []string{"asks.Waiting"}, queuedCase(b.t, b.t.Context(), snoozes, asks.Waiting(credential, call.subject, &login, false)))
 	}
 	call.subject = fmt.Sprintf("%d sampled open asks", len(open))
 	b.askDetails(call, open)
-	b.listedAskThreads(call, open, false)
+	b.askThreads(call, open, false)
 	keys := b.ids("the open asks' issues",
 		`select distinct issue_key from asks where id = any($1::uuid[]) and issue_key is not null`, open)
 	var gates pgx.Batch
@@ -352,18 +324,15 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		}
 		call.route = v2AsksRoute + "?state=open&include=thread"
 		call.subject = "first page"
-		read := askV2Read{order: askListOrder(QuerySort{}), scopeFor: &call.who}
-		read.where(askStateCondition("open", true))
+		filter := asks.Filter{State: asks.StateOpen}
 		if mode == "me" {
 			call.route += "&waiting_on=me"
-			read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(call.who.ID))
+			filter.WaitsOn = &call.who.ID
 		}
-		read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
-		b.stage(call, "askSnapshotV2Query", askSnapshotV2Query)
-		b.stage(call, "askV2Read.countsQuery("+mode+")", read.countsQuery(), read.arguments...)
-		ids := b.v2AskPage(call, mode, read, includedPageDefault(v2AskList))
+		b.stage(call, "asks.SnapshotTime", asks.SnapshotTime)
+		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: includedPageDefault(v2AskList)}))
 		b.askDetails(call, ids)
-		b.listedAskThreads(call, ids, true)
+		b.askThreads(call, ids, true)
 	}
 }
 

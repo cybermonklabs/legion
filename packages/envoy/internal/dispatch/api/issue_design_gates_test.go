@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,7 +32,7 @@ func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, 
 	}](t, response)
 }
 
-func requireNoDesignGates(t *testing.T, superseded *supersededApproval, what string) {
+func requireNoDesignGates(t *testing.T, superseded *displaymodel.SupersededApproval, what string) {
 	t.Helper()
 	if len(superseded.DesignGates) != 0 {
 		t.Fatalf("%s reports design_gates %#v, want none", what, superseded.DesignGates)
@@ -206,7 +207,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := approveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
 		superseded := supersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the gate had not seen.", approved)
-		want := []supersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the write reopened that issue's spec gate", superseded.DesignGates, want)
 		}
@@ -228,7 +229,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := approveAdviceDocument(t, handler, owner.PrimaryArtifactID)
 
 		superseded := supersededByEdit(t, handler, owner.PrimaryArtifactID, "A sentence neither gate had seen.", approved)
-		want := []supersededApprovalGate{
+		want := []displaymodel.SupersededApprovalGate{
 			{Issue: owner.Key, Step: model.GatedStepSpec},
 			{Issue: other.Key, Step: model.GatedStepCriteria},
 		}
@@ -250,7 +251,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := approveAdviceDocument(t, handler, live.PrimaryArtifactID)
 
 		superseded := supersededByEdit(t, handler, live.PrimaryArtifactID, "A sentence the open gate had not seen.", approved)
-		want := []supersededApprovalGate{{Issue: live.Key, Step: model.GatedStepSpec}}
+		want := []displaymodel.SupersededApprovalGate{{Issue: live.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: a gate on a done issue holds no READY back", superseded.DesignGates, want)
 		}
@@ -268,7 +269,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 				approved := approveAdviceDocument(t, handler, document.PrimaryArtifactID)
 
 				superseded := supersededByEdit(t, handler, document.PrimaryArtifactID, "A sentence the parked gate had not seen.", approved)
-				want := []supersededApprovalGate{{Issue: parked.Key, Step: model.GatedStepSpec}}
+				want := []displaymodel.SupersededApprovalGate{{Issue: parked.Key, Step: model.GatedStepSpec}}
 				if !slices.Equal(superseded.DesignGates, want) {
 					t.Fatalf("design_gates = %#v, want %#v: a gate whose issue is in %s, not done, is live",
 						superseded.DesignGates, want, status)
@@ -313,7 +314,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := approveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
 		superseded := supersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the spec gate had not seen.", approved)
-		want := []supersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the criteria gate of a deployment that gates the spec alone holds no READY back",
 				superseded.DesignGates, want)
@@ -338,7 +339,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := approveAdviceDocument(t, handler, verification.Artifact.ID)
 
 		superseded := supersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
-		want := []supersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepCriteria}}
+		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepCriteria}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the write reopened the criteria gate that holds this tree",
 				superseded.DesignGates, want)
@@ -368,7 +369,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		}
 		approved := approveAdviceDocument(t, handler, verification.Artifact.ID)
 		superseded := supersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
-		want := []supersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepCriteria}}
+		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepCriteria}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the /api/v2 write said the criteria row holds this tree",
 				superseded.DesignGates, want)
@@ -417,7 +418,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 		approvedSpec := approveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 		superseded := supersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the spec gate had not seen.", approvedSpec)
-		want := []supersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the list names the spec of a row that says nothing of it",
 				superseded.DesignGates, want)
