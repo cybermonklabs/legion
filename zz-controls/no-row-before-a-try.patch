@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/recipients.go b/packages/envoy/internal/dispatch/outbox/recipients.go
+index 531f79b2bec..d3b913d034b 100644
+--- a/packages/envoy/internal/dispatch/outbox/recipients.go
++++ b/packages/envoy/internal/dispatch/outbox/recipients.go
+@@ -124,7 +124,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
+ 			continue
+ 		}
+ 		recorded := reachedAddressee(event.destinations, dest)
+-		if dest.role == "" && !recorded && !reachedAddressee(event.outcome.reached, dest) {
++		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
+ 			continue
+ 		}
+ 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/recipients.go b/packages/envoy/internal/dispatch/outbox/recipients.go
+index 531f79b2bec..e80998f3c41 100644
+--- a/packages/envoy/internal/dispatch/outbox/recipients.go
++++ b/packages/envoy/internal/dispatch/outbox/recipients.go
+@@ -89,7 +89,7 @@ func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
+ 		index := slices.IndexFunc(rows, func(row eventRecipient) bool {
+ 			return row.Kind == tried.Kind && row.Addressee == tried.Addressee
+ 		})
+-		if index < 0 {
++		if index < 0 || true {
+ 			rows = append(rows, tried)
+ 			continue
+ 		}

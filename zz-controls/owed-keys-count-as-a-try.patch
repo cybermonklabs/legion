@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/batch_read.go b/packages/envoy/internal/dispatch/outbox/batch_read.go
+index 3e269ab792d..a652f6cce43 100644
+--- a/packages/envoy/internal/dispatch/outbox/batch_read.go
++++ b/packages/envoy/internal/dispatch/outbox/batch_read.go
+@@ -121,6 +121,7 @@ const readBatchSQL = `
+ 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `, ` + roleTriedForSQL + `,
+ 	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
+ 	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb
++	           or coalesce(cardinality(e.owed_keys), 0) <> 0
+ 	from ranked r
+ 	cross join lateral (select * from events where id = r.id limit 1) e
+ 	left join issues i on i.key = e.issue_key
