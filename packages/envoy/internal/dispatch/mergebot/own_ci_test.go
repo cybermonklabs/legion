@@ -253,6 +253,13 @@ const ownCIStreamOptions = `{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine
 // The events Bazel writes for what it had not finished when something stopped it.
 const ownCIStreamInterrupted = `{"id":{"targetCompleted":{"label":"//packages/envoy:envoy"}},"aborted":{"reason":"USER_INTERRUPTED"}}`
 
+// ownCIGuardRecord is the ending record ci-failed-targets.py writes for the guard's invocation.
+func ownCIGuardRecord(exit int, termination string, failed ...string) []byte {
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":"test","termination":%q,`+
+		`"exit_code":%d,"event_file":"complete","events_read":true,"failed_targets":[%s]}`,
+		termination, exit, strings.Join(failed, ","))
+}
+
 const ownCIStartedGuard = `{"id":{"started":{}},"started":{"uuid":"guard","command":"test","startTimeMillis":"1798158300000"}}`
 
 func ownCIStartedBuild(millis string) string {
@@ -965,6 +972,29 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions,
 					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"NO_TESTS_FOUND","code":4}}}`),
 				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
+		// ci-build-and-test.sh records the guard wherever that phase started, so a guard that ended
+		// before it opened its stream leaves this record and no stream at all.
+		{name: "failed_guard_record_without_a_stream", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets-guard.json": ownCIGuardRecord(2, "exited", `{"label":"//bazel/go:check_go_work_sum"}`),
+				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"build.json":                   withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
+		{name: "guard_record_with_its_passed_stream", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets-guard.json": ownCIGuardRecord(0, "exited"),
+				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"go-work-sum-bep.json": withLines(nil, ownCIStartedGuard, ownCIStreamOptions,
+					`{"id":{"testSummary":{"label":"//bazel/go:check_go_work_sum"}},"testSummary":{"overallStatus":"PASSED"}}`,
+					ownCIBuildSucceeded),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
+		{name: "guard_record_without_its_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets-guard.json": ownCIGuardRecord(0, "exited"),
+				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"build.json":                   withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
 		{name: "guard_ends_with_no_tests_found", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),

@@ -24,19 +24,22 @@ import (
 )
 
 const (
-	ownCIEvent          = "pull_request"
-	ownCITimeoutLevel   = "failure"
-	ownCITimeoutPrefix  = "The action '" + runner.BazelBuildStep + "' has timed out after "
-	ownCITimeoutSuffix  = " minutes."
-	ownCIEventFile      = "event.json"
-	ownCIBuildFile      = "build.json"
-	ownCITestBuildFile  = "test-build.json"
-	ownCIGuardFile      = "go-work-sum-bep.json"
-	ownCIEventLimit     = 64 << 10
-	ownCIBaseKind       = "pull-request"
-	ownCIBaseKindOption = "--repo_env=LEGION_BASE_KIND="
-	ownCIBaseSHAOption  = "--repo_env=LEGION_BASE_SHA="
-	ownCIStreamLineMost = 64 << 20
+	ownCIEvent         = "pull_request"
+	ownCITimeoutLevel  = "failure"
+	ownCITimeoutPrefix = "The action '" + runner.BazelBuildStep + "' has timed out after "
+	ownCITimeoutSuffix = " minutes."
+	ownCIEventFile     = "event.json"
+	ownCIBuildFile     = "build.json"
+	ownCITestBuildFile = "test-build.json"
+	ownCIGuardFile     = "go-work-sum-bep.json"
+	// ci-build-and-test.sh records the guard's invocation wherever that phase started, so this
+	// record can be there where Bazel ended before it opened the stream above.
+	ownCIGuardRecordFile = "ci-failed-targets-guard.json"
+	ownCIEventLimit      = 64 << 10
+	ownCIBaseKind        = "pull-request"
+	ownCIBaseKindOption  = "--repo_env=LEGION_BASE_KIND="
+	ownCIBaseSHAOption   = "--repo_env=LEGION_BASE_SHA="
+	ownCIStreamLineMost  = 64 << 20
 )
 
 const ownCIKeptMost = 4096
@@ -356,6 +359,9 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if state != mergebot.OwnCIStoppedAtLimit {
 		return fact(state, why), nil
 	}
+	if state, why := records.unreadGuard(); state != mergebot.OwnCIStoppedAtLimit {
+		return fact(state, why), nil
+	}
 	// ci.yaml takes the base it gives Bazel from the first parent of the commit GitHub tested
 	// (its "Expected the pull request head as the second parent"), which is the base branch as it
 	// stood when GitHub built that commit: the commit the event named, or one after it where the
@@ -374,11 +380,46 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 }
 
 type ownCIRecords struct {
-	event        ownCIEventRecord
-	hasEvent     bool
-	invocations  []ownCIStream
-	unreadStream bool
-	base         string
+	event           ownCIEventRecord
+	hasEvent        bool
+	guardRecord     ownCIEndingRecord
+	hasGuardRecord  bool
+	guardRecordRead bool
+	invocations     []ownCIStream
+	unreadStream    bool
+	base            string
+}
+
+// unreadGuard judges the record ci-build-and-test.sh writes for the Go workspace guard wherever that
+// phase started, whose stream can be missing when Bazel ended before it opened its event file.
+func (o *ownCIRecords) unreadGuard() (mergebot.OwnCIState, string) {
+	if !o.hasGuardRecord {
+		return mergebot.OwnCIStoppedAtLimit, ""
+	}
+	if !o.guardRecordRead {
+		return mergebot.OwnCIUnread, "guard_record"
+	}
+	if len(o.guardRecord.FailedTargets) > 0 || o.guardRecord.ExitCode == nil || *o.guardRecord.ExitCode != 0 {
+		return mergebot.OwnCINotPassed, "bazel_failure"
+	}
+	if o.guardRecord.Termination != "exited" || !o.guardRecord.EventsRead {
+		return mergebot.OwnCIUnread, "guard_record"
+	}
+	if !slices.ContainsFunc(o.invocations, func(s ownCIStream) bool { return s.file == ownCIGuardFile }) {
+		return mergebot.OwnCIUnread, "guard_record"
+	}
+	return mergebot.OwnCIStoppedAtLimit, ""
+}
+
+// ownCIEndingRecord holds the fields of an ending record that decide a stop, as
+// .github/scripts/ci-failed-targets.py writes them.
+type ownCIEndingRecord struct {
+	Command       string            `json:"command"`
+	Termination   string            `json:"termination"`
+	ExitCode      *int              `json:"exit_code"`
+	EventFile     string            `json:"event_file"`
+	EventsRead    bool              `json:"events_read"`
+	FailedTargets []json.RawMessage `json:"failed_targets"`
 }
 
 type ownCIEventRecord struct {
@@ -398,6 +439,19 @@ func (o *ownCIRecords) read(archive *zip.Reader) error {
 				return err
 			}
 			o.hasEvent = json.Unmarshal(data, &o.event) == nil
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if held(ownCIGuardRecordFile) {
+		if err := delivery.VisitArtifactEntry(archive, ownCIGuardRecordFile, ownCIEventLimit, func(input io.Reader) error {
+			data, err := io.ReadAll(input)
+			if err != nil {
+				return err
+			}
+			o.hasGuardRecord = true
+			o.guardRecordRead = json.Unmarshal(data, &o.guardRecord) == nil
 			return nil
 		}); err != nil {
 			return err

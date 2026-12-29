@@ -10,8 +10,9 @@ from probe import (APPROVAL, ARCHITECT, BUILD_STEP, CI_ARTIFACT, DRAFT_RUN, HEAD
 CASES = json.loads((Path(__file__).resolve().parent / 'cases.json').read_text())
 # Each stream and the record of how its Bazel command ended, in a ci run's bazel-bep artifact.
 RECORDS = {'test-build.json': 'ci-failed-targets-test-build.json', 'bep.json': 'ci-failed-targets.json',
-           'build.json': 'ci-failed-targets-build.json'}
-# The Go workspace guard's own test invocation, which ci.yaml uploads with no ending record of its own.
+           'build.json': 'ci-failed-targets-build.json', 'go-work-sum-bep.json': 'ci-failed-targets-guard.json'}
+# The Go workspace guard's own test invocation. ci-build-and-test.sh records it wherever that phase
+# started, in ci-failed-targets-guard.json, and ci.yaml uploads its stream with the rest.
 GUARD = 'go-work-sum-bep.json'
 FAILED_TEST = {'FAILED', 'TIMEOUT', 'REMOTE_FAILURE', 'FAILED_TO_BUILD'}
 # The Bazel commands that CI writes to each stream file.
@@ -46,7 +47,8 @@ REASONS = {
     'cutover-ci-no-artifact': 'the run left no bazel-bep artifact',
     'cutover-timeout-expired-artifact': 'the only bazel-bep artifact expired',
     'cutover-timeout-tested-commit-parents': 'the tested commit does not have this head as its second parent',
-    'cutover-timeout-event-base-after': "the merge base of event.json's base_sha with this head is not the streams' base",
+    'cutover-timeout-event-base-after': "the merge base of event.json's base_sha with the streams' base is not "
+                                        "event.json's base_sha",
     'cutover-ci-cancelled': 'this cannot qualify as a Bazel deadline stop: that exception requires both the run '
                             'and the `ci` job to conclude `failure`',
 }
@@ -154,8 +156,10 @@ def stop_accepted(case, facts=None):
             if name == stopped[0]:
                 if set(stream['aborted']) - {'USER_INTERRUPTED', 'INCOMPLETE'} or ending not in (None, ('INTERRUPTED', 8)):
                     return False
+            # ci.yaml maps Bazel's NO_TESTS_FOUND, code 4, to a pass in its own test phase alone, the one
+            # that writes bep.json; for the guard that code keeps the failure Bazel means by it.
             elif stream['aborted'] or stream['started']['startTime'] >= stop['started']['startTime'] or ending not in (
-                    ('SUCCESS', 0), *([('NO_TESTS_FOUND', 4)] if stream['started']['command'] == 'test' else [])):
+                    ('SUCCESS', 0), *([('NO_TESTS_FOUND', 4)] if name == 'bep.json' else [])):
                 return False
         if 'build.json' in streams and 'bep.json' not in streams:
             return False
