@@ -77,7 +77,16 @@ func TestNoWriterGivesARowOtherProtectionThanItsSources(t *testing.T) {
 				}
 			}
 
-			unguarded := fixture.Tables[0]
+			at := slices.IndexFunc(fixture.Tables, func(table string) bool {
+				return slices.ContainsFunc(rowSecurityMetadataOf(t, table).Columns, func(column RowSecurityColumn) bool {
+					return column.Name != RowSecurityClasses[table].KeyColumn() || !statesItsOwnKey(table)
+				})
+			})
+			if at < 0 {
+				t.Logf("%v state their own project identity and hold no copied protection column to forge; no disabled-stamp control applies", fixture.Tables)
+				return
+			}
+			unguarded := fixture.Tables[at]
 			if _, err := database.Pool.Exec(t.Context(), "alter table "+pgx.Identifier{"public", unguarded}.Sanitize()+" disable trigger user"); err != nil {
 				t.Fatalf("take the stamp of %s away: %v", unguarded, err)
 			}

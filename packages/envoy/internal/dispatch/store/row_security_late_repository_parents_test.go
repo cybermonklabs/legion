@@ -43,9 +43,4 @@ var judgedRepositoryEdges = []judgedEdge{
 		parents:  []string{"issues"},
 		why:      "the launch that the report belongs to names the same issue by a foreign key",
 	},
-	{
-		children: []string{"priority_members"},
-		parents:  []string{"issues"},
-		why:      "a member of a priority is counted from the row of its issue",
-	},
 }

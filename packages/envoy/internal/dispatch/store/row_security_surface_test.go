@@ -323,6 +323,29 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 	}
 }
 
+func fillRowSecurityKeyCaseTables(t *testing.T, database *Store, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		statement, err := RowSecurityClasses.fillStatement(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `insert into key_fills (table_name, started_at) values ($1, now()) on conflict (table_name) do nothing`, table); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), `select set_config($1, $2, true)`, keyFillTable, table); err != nil {
+				return err
+			}
+			var filled int64
+			return tx.QueryRow(t.Context(), statement, "(0,0)", "(4294967295,0)").Scan(&filled)
+		}); err != nil {
+			t.Fatalf("fill the fixture keys of %s: %v", table, err)
+		}
+	}
+	requireRowSecurityExpectedKeys(t, database, tables)
+}
+
 func rowSecurityKeyRows(t *testing.T, database *Store, tables []string) map[string]string {
 	t.Helper()
 	return rowSecurityRows(t, database, tables, func(table string) (string, []string) {

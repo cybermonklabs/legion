@@ -33,6 +33,86 @@ func repositoryRowRelations(t *testing.T) []string {
 	return names
 }
 
+func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
+	t.Helper()
+	const noPullRequest = "its rows describe the repository and name no pull request"
+	return rowSecurityKeyCase{
+		Name:   "repository-rows",
+		Tables: repositoryRowRelations(t),
+		Seed: func(t *testing.T, database *Store) {
+			seedContentProjects(t, database)
+			dropRowConstraints(t, database)
+			seedTargetSources(t, database)
+			fillRowSecurityKeyCaseTables(t, database, repositoryRowsInSourceOrder(t)...)
+		},
+		Move: func(t *testing.T, database *Store) {
+			changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing+` where repo = 'acme/widgets' and number = 1`)
+			changeRow(t, database, `update delivery_pull_requests set issue_key = 'KEYCASE-2', attribution_title_keys = '{KEYCASE-2}' where repo = 'acme/widgets' and number = 1`)
+			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-2' where repo = 'acme/widgets' and number = 1`)
+			settleItems(t, database)
+		},
+		MoveUnchanged: map[string]string{
+			"merge_window_code_owners":  noPullRequest,
+			"merge_window_repositories": noPullRequest,
+		},
+		WriteOld: repositoryRowsOldWrites,
+		Verify: func(t *testing.T, database *Store, phase string) {
+			t.Helper()
+			want := "{SEEDA} t t"
+			if phase == "moved" {
+				want = "{SEEDB} f f"
+			}
+			for _, row := range []struct{ table, where, want string }{
+				{"deploys", "commit_sha = 'shared'", want},
+				{"pull_request_reviews", "number = 1", want},
+				{"merge_bot_staging_pushes", "run = 1", want},
+				{"merge_window_merge_groups", "head_sha = 'none'", want},
+				{"merge_window_repositories", "true", "{} t f"},
+			} {
+				var held string
+				if err := database.Pool.QueryRow(t.Context(), `select concat_ws(' ', target_project_keys, source_rule_required, words_unread)
+					from public.`+row.table+` where `+row.where).Scan(&held); err != nil || held != row.want {
+					t.Errorf("%s: the row of %s holds %q (%v), want %q", phase, row.table, held, err, row.want)
+				}
+			}
+		},
+	}
+}
+
+func repositoryRowsInSourceOrder(t *testing.T) []string {
+	t.Helper()
+	tables := []string{"pull_request_heads", "delivery_pull_requests", "ci_workflow_runs", "delivery_runs", "merge_window_merge_groups", "merge_bot_stagings"}
+	for _, table := range repositoryRowRelations(t) {
+		if !slices.Contains(tables, table) {
+			tables = append(tables, table)
+		}
+	}
+	return tables
+}
+
+func repositoryRowsOldWrites(t *testing.T, database *Store) {
+	t.Helper()
+	written := map[string]string{
+		"delivery_run_jobs":             "apply_step = 'an earlier build'",
+		"delivery_run_warnings":         "apply_step = 'an earlier build'",
+		"merge_bot_pull_request_claims": "updated_at = now()",
+		"merge_bot_staging_left":        "log = 'an earlier build'",
+		"pull_request_heads":            "checked_at = now()",
+	}
+	for _, table := range repositoryRowsInSourceOrder(t) {
+		assignment := written[table]
+		if assignment == "" {
+			var column string
+			if err := database.Pool.QueryRow(t.Context(), `select quote_ident(attname) from pg_attribute where attrelid = ('public.' || $1)::regclass
+				and attnum > 0 and not attisdropped and attnotnull and atttypid = 'timestamptz'::regtype order by attnum limit 1`, table).Scan(&column); err != nil {
+				t.Fatalf("find a time that an earlier build writes in %s: %v", table, err)
+			}
+			assignment = column + " = " + column + " + interval '1 minute'"
+		}
+		changeRow(t, database, "update public."+table+" set "+assignment)
+	}
+}
+
 // openRepositories stores repositories that HIDE, a private project, and VISA, a public one, name: acme/closed for HIDE
 // alone, acme/linked with no more than a link of VISA, and acme/default, acme/source, acme/spec and acme/issue, each
 // opened by VISA in the way of its name. No project names acme/free. Each repository has one deploy of the commit that its
