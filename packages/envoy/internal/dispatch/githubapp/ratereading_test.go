@@ -268,9 +268,18 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			sentBefore := len(fake.sent())
 			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
 			spent := errors.New("the local allowance is spent")
-			denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
-			if _, err := row.read(denied); !errors.Is(err, spent) {
-				t.Fatalf("the refused read returned %v, want the permit refusal", err)
+			for _, ends := range []bool{false, true} {
+				asked, end := context.WithCancel(ctx)
+				defer end()
+				denied := WithRESTRequestPermit(asked, func(context.Context) error {
+					if ends {
+						end()
+					}
+					return spent
+				})
+				if _, err := row.read(denied); !errors.Is(err, spent) {
+					t.Fatalf("the refused read, its context ended by the permit: %v, returned %v, want the permit refusal", ends, err)
+				}
 			}
 			if got := len(fake.sent()); got != sentBefore {
 				t.Fatalf("the refused read sent %d requests, want none", got-sentBefore)

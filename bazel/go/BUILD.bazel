@@ -252,10 +252,12 @@ tool_harness_test(
     args = [
         "$(rootpath :workspace_import_skeleton)",
         "$(rootpath :worker_workspace_drops)",
+        "packages/envoy/alerts/check",
     ],
     data = [
         ":worker_workspace_drops",
         ":workspace_import_skeleton",
+        "//packages/envoy/alerts/check:module_files",
     ],
     tags = ["block-network"],
     tools = [

@@ -38,6 +38,9 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return msg, false, nil
 	}
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return msg, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
+	}
 	if err != nil {
 		return msg, false, err
 	}
