@@ -184,9 +184,6 @@ func (rw *rewriter) prepare(root string) (fileChanges, error) {
 	if err := rw.addRegistration(root, result); err != nil {
 		return nil, err
 	}
-	if err := rw.addClientClose(root, result); err != nil {
-		return nil, err
-	}
 	if err := rw.rewriteExternal(root, result); err != nil {
 		return nil, err
 	}

@@ -81,7 +81,6 @@ The three share one module, which pins their dependency versions, and one image;
 - `internal/dispatch/api/core` holds the server state, shared request handling and both route registries.
   The GitHub HTTP handlers and their route declarations live in `internal/dispatch/api/github`.
   `api/allroutes` imports each package that registers routes. The `api` and `app` packages import it before they mount routes or render the route index and OpenAPI documents.
-  The subject order check allows `api/core` to use existing dependencies below the HTTP API and keeps imports of API subject packages out of `api/core`.
 
 - An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.

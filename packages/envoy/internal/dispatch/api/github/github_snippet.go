@@ -12,9 +12,9 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
@@ -105,7 +105,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, name, _ = strings.Cut(repository, "/")
 	warn := func(message string, err error) {
-		if !gitHubSnippetUnreadable(err) && !core.ClosedByClient(w, err) {
+		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
 			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
 		}
 	}

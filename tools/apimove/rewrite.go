@@ -19,7 +19,6 @@ type rewriter struct {
 	names       map[types.Object]string
 	server      *decl
 	upper       *upperServerState
-	clientClose bool
 }
 
 func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewriter, error) {
@@ -280,7 +279,6 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 	for i := len(literals) - 1; i >= 0; i-- {
 		piece.rewriteStructLiteral(literals[i])
 	}
-	piece.finishClientClose()
 	return result, piece.err
 }
 
@@ -296,7 +294,6 @@ type fragmentRewrite struct {
 	coreExpressions      map[*ast.SelectorExpr]bool
 	coreCallees          map[types.Object]bool
 	coreFunctions        map[*ast.Ident]bool
-	forwardedClientClose bool
 	err                  error
 }
 
@@ -421,9 +418,6 @@ func (f *fragmentRewrite) literal(lit *ast.CompositeLit) {
 func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
 	selection := f.p.info.Selections[sel]
 	if selection == nil {
-		if f.forwardClientClose(sel) {
-			return false
-		}
 		return true
 	}
 	f.omitted[sel.Sel] = true
