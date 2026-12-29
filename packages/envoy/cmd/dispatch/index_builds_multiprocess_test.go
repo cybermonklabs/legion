@@ -122,11 +122,14 @@ func requireMigrateRan(t *testing.T, code int, output string, took, least, most 
 }
 
 func jobProcessEnv(env map[string]string) dispatchOptions {
+	env = maps.Clone(env)
+	env["DISPATCH_ROLES"] = "worker"
 	return dispatchOptions{Env: env, Without: []string{indexBuildJobOffSetting}, SigningKey: multiprocessSigningKey}
 }
 
 func noJobProcessEnv(env map[string]string) dispatchOptions {
 	off := maps.Clone(env)
+	off["DISPATCH_ROLES"] = "worker"
 	off[indexBuildJobOffSetting] = "1"
 	return dispatchOptions{Env: off, SigningKey: multiprocessSigningKey}
 }

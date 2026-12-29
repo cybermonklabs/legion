@@ -109,7 +109,10 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 	awaitOwedLongerThan(t, rig.database, indexBuildVersion(2), time.Second)
 	env["DISPATCH_TEST_INDEX_BUILD_OVERDUE"] = "1s"
 	env["DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY"] = "2s"
-	process := startDispatchProcessWith(t, rig.url, noJobProcessEnv(env))
+	env["DISPATCH_ROLES"] = "api"
+	process := startDispatchProcessWith(t, rig.url, dispatchOptions{
+		Env: env, Without: []string{indexBuildJobOffSetting}, SigningKey: multiprocessSigningKey,
+	})
 	process.waitHealthy(t)
 	lines := requireOverdueAtEachRead(t, overdueReads(t, process, 2), "ib_owed_k", " table=public.ib_owed_t ", " building=false")
 	for _, line := range lines {
