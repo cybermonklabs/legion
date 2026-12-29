@@ -156,6 +156,18 @@ export type CommandDecision =
   | { readonly kind: "answered"; readonly command: Extract<CommandPayload, { state: "answered" }> }
   | { readonly kind: "result-not-known"; readonly command?: CommandPayload };
 
+function startsOf(view: RecordView, { person }: HandledIdentity): readonly CommandPayload[] {
+  if (person === undefined) return [];
+  return [...view.commands.values()].filter(
+    ({ identity, state }) => state !== "queued" && identity.person?.id === person.id
+  );
+}
+
+/** Whether any copy of this message has started, whatever words, mode, attempt or recipient it named. */
+export function hasStarted(view: RecordView, identity: HandledIdentity): boolean {
+  return startsOf(view, identity).length > 0;
+}
+
 export function decideCommand(
   view: RecordView,
   identity: HandledIdentity,
@@ -167,12 +179,15 @@ export function decideCommand(
   if (command?.state === "answered") return { kind: "answered", command };
   if (command !== undefined && command.state !== "queued")
     return { kind: "result-not-known", command };
-  const isTaken = namesOf(identity).some(({ rule, text }) => {
+  const hasSameKey = namesOf(identity).some(({ rule, text }) => {
     if (rule !== "attempt" && rule !== "later-attempt") return false;
     const taken = commandAt(view.commandsByName.get(text)?.key);
     return taken !== undefined && taken.state !== "queued";
   });
-  if (isTaken) return { kind: "result-not-known" };
+  const isSameAttempt = startsOf(view, identity).some(
+    (started) => started.identity.person?.attempt === identity.person?.attempt
+  );
+  if (hasSameKey || isSameAttempt) return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
     boundary === undefined ||

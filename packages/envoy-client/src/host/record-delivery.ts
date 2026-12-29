@@ -1,6 +1,6 @@
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
-import { decideCommand } from "./legacy-takeover";
+import { decideCommand, hasStarted } from "./legacy-takeover";
 import type {
   Binding,
   CommandPayload,
@@ -25,11 +25,30 @@ import {
   UnconfirmedOutcomeSchema,
 } from "./records";
 
+/** A command that its session could not start in this time after the accept does not run. */
+export const COMMAND_START_LIMIT_MS = 60_000;
+export const COMMAND_LATE_REPLY =
+  "The command was not run: this session could not start it within 60 seconds. Send it as a new message to run it.";
+
+/** Saves that a command with this text starts. Rejects with a `StartRefusedError` where it may not. */
+export type BeginCommand = (text: string) => Promise<void>;
+
+/** A command may not start: a copy of it has started, or a Stop took this one back. */
+export class StartRefusedError extends Error {
+  override readonly name = "StartRefusedError";
+  readonly isTakenBack: boolean;
+
+  constructor(isTakenBack: boolean) {
+    super(isTakenBack ? "a Stop took this command back" : "a copy of this command has started");
+    this.isTakenBack = isTakenBack;
+  }
+}
+
 export type DeliveryRequest<Outcome> = {
   readonly binding: Binding;
   readonly identity: HandledIdentity;
   readonly signal?: AbortSignal;
-  readonly effect: () => DeliveryWork<Outcome>;
+  readonly effect: (begin: BeginCommand) => DeliveryWork<Outcome>;
   readonly command?: {
     readonly text: string;
     readonly authoritativeCreatedAt: number | undefined;
@@ -47,6 +66,8 @@ export type DeliveryRequest<Outcome> = {
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
+  /** Takes a message back for a Stop. True if no start of it was saved, and none is from now on. */
+  takeBack(work: DeliveryWork<unknown>): boolean;
 };
 export interface StoreHoldOptions {
   readonly awaitRetry: (reason: string) => Promise<void>;
@@ -193,8 +214,11 @@ export function createDeliveryCoordinator(
   const hold = options.hold ?? createStoreHold({ awaitRetry });
   const liveBindings = new Map<string, LiveDelivery<Result>[]>();
   const lanes = new Map<string, Promise<void>>();
+  const open = new Set<DeliveryWork<unknown>>();
+  let starting: Promise<unknown> = Promise.resolve();
 
   return {
+    takeBack: (work) => open.delete(work),
     deliver(request: DeliveryRequest<Outcome>) {
       const binding = { ...request.binding };
       const identity = HandledIdentitySchema.parse(request.identity);
@@ -217,6 +241,7 @@ export function createDeliveryCoordinator(
       void work.admitted.catch(() => undefined);
       void work.effect.catch(() => undefined);
       live.push({ identity, work });
+      open.add(work);
       const predecessor = lanes.get(laneKey) ?? Promise.resolve();
       const released = Promise.withResolvers<void>();
       const lane = predecessor.then(() => released.promise);
@@ -278,6 +303,8 @@ export function createDeliveryCoordinator(
             : result;
         });
       };
+      let hasBegun = false;
+      let beginning: Promise<void> | undefined;
       const persist = async (outcome: Outcome): Promise<Outcome> => {
         (records.capability === "confirmed"
           ? ConfirmedOutcomeSchema
@@ -288,6 +315,7 @@ export function createDeliveryCoordinator(
           if (!sameBinding(binding, row.binding))
             throw new Error("Delivery effect belongs to another binding");
         }
+        await beginning?.catch(() => undefined);
         await append({
           format: 1,
           required: true,
@@ -307,10 +335,33 @@ export function createDeliveryCoordinator(
         admit();
         completion.resolve(await persist(await until(delivery.effect)));
       };
+      const begin: BeginCommand = (text) => {
+        if (beginning !== undefined) return beginning;
+        beginning = starting.then(async () => {
+          const answer = await ask(() => records.read(binding));
+          if (!open.has(work)) throw new StartRefusedError(true);
+          if (answer.kind === "found" && hasStarted(answer.value, identity))
+            throw new StartRefusedError(false);
+          await append({
+            format: 1,
+            required: true,
+            ...binding,
+            id: recordId(),
+            recordedAt: now(),
+            kind: "command-state",
+            payload: { identity, command: text, state: "started" },
+          });
+          if (!open.delete(work)) throw new StartRefusedError(true);
+          hasBegun = true;
+        });
+        starting = beginning.catch(() => undefined);
+        return beginning;
+      };
       const start = async (effect: () => DeliveryWork<Outcome>) => {
         await storeAnswers();
         await run(effect());
       };
+      const startEffect = () => start(() => request.effect(begin));
       void (async () => {
         try {
           await until(predecessor);
@@ -325,6 +376,7 @@ export function createDeliveryCoordinator(
             if (decision.kind === "handled" && decision.completion !== undefined) {
               const { completion: saved, forNow } = decision;
               const settle = async (outcome: Result) => {
+                open.delete(work);
                 if (forNow === true) {
                   if (saved.outcome.kind === "legacy-unknown" && request.tellHidden !== undefined) {
                     admit();
@@ -377,7 +429,7 @@ export function createDeliveryCoordinator(
                     return;
                   }
                   if (saved.confirmation === "unconfirmed-host") {
-                    await start(request.effect);
+                    await startEffect();
                     return;
                   }
                 }
@@ -395,43 +447,36 @@ export function createDeliveryCoordinator(
                   state: "result-not-known",
                 };
               else {
-                const reservation: HostRecord<"command-state"> = {
-                  format: 1,
-                  required: true,
-                  ...binding,
-                  id: recordId(),
-                  recordedAt: now(),
-                  kind: "command-state",
-                  payload: { identity, command: request.command.text, state: "started" },
-                };
-                let reserved = false;
-                let reservationWrite: Promise<void> | undefined;
+                const { text } = request.command;
                 let started: DeliveryWork<Outcome> | undefined;
-                const reserve = (): Promise<void> => {
-                  if (reservationWrite === undefined) {
-                    reservationWrite = append(reservation).then(() => {
-                      reserved = true;
-                    });
-                  }
-                  return reservationWrite;
-                };
-                if (request.command.withStart !== undefined) {
-                  const delivery = await until(
-                    request.command.withStart(reserve, () => {
-                      check();
-                      if (!reserved)
-                        throw new Error("Command start requires a confirmed reservation");
-                      if (started === undefined) started = request.effect();
-                      return started;
-                    })
-                  );
-                  await run(delivery);
+                let guarded: DeliveryWork<Outcome> | undefined;
+                try {
+                  if (request.command.withStart === undefined) await begin(text);
+                  else
+                    guarded = await until(
+                      request.command.withStart(
+                        () => begin(text),
+                        () => {
+                          check();
+                          if (!hasBegun)
+                            throw new Error("Command start requires a confirmed reservation");
+                          started ??= request.effect(begin);
+                          return started;
+                        }
+                      )
+                    );
+                } catch (error) {
+                  if (!(error instanceof StartRefusedError) || error.isTakenBack) throw error;
+                  command = { identity, command: text, state: "result-not-known" };
+                }
+                if (guarded !== undefined) {
+                  await run(guarded);
                   return;
                 }
-                await reserve();
               }
             }
             if (command !== undefined) {
+              open.delete(work);
               if (command.state === "answered") {
                 admit();
                 completion.resolve(
@@ -458,6 +503,7 @@ export function createDeliveryCoordinator(
             if (request.command === undefined) {
               const row = await ask(() => records.findRepeat(binding, identity, now()));
               if (row.kind === "found") {
+                open.delete(work);
                 if (records.capability === "confirmed") {
                   const confirmed = await confirm(records, row.value);
                   if (confirmed.kind === "absent") {
@@ -481,7 +527,7 @@ export function createDeliveryCoordinator(
                 return;
               }
             }
-            await start(request.effect);
+            await startEffect();
             return;
           }
         } catch (error) {
@@ -489,6 +535,7 @@ export function createDeliveryCoordinator(
           completion.reject(error);
         } finally {
           released.resolve();
+          open.delete(work);
           live.splice(
             live.findIndex((open) => open.work === work),
             1
