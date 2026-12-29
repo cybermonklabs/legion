@@ -1,0 +1,15 @@
+# nats-people-composition-starts-without-look: a cut counts as begun before a look finds its rows.
+# package: ./cmd/cipherd/
+# must fail: TestACutHasBegunOnceALookHasFoundItsRows
+--- a/packages/envoy/cmd/cipherd/dispatch_follower.go
++++ b/packages/envoy/cmd/cipherd/dispatch_follower.go
+@@ -53,7 +53,7 @@
+ 	select {
+ 	case <-begun:
+ 		return nil
+-	case <-ctx.Done():
+-		return fmt.Errorf("no look for connections to cut found the new rows: %w", ctx.Err())
++	default:
++		return nil
+ 	}
+ }
