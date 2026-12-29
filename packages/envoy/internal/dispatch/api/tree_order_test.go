@@ -62,6 +62,23 @@ func (r treeOrderRig) rule(under, after string) string {
 	return r.create("create a requirement", "alice", r.placed(map[string]any{"kind": "requirement", "text": "A rule."}, under, after)).Address
 }
 
+// held is the node at address as the store holds it now: the answer of a text op that keeps its
+// words.
+func (r treeOrderRig) held(address string) nodeOperationAnswer {
+	r.t.Helper()
+	return r.write("read "+address, "alice", map[string]any{"op": "text", "node": address, "text": "A rule."})[0]
+}
+
+// madeAt sets the time the comment at address was made to the SQL expression at, in which $2 is
+// arg: a comment a server whose clock runs ahead or behind wrote.
+func (r treeOrderRig) madeAt(address, at string, arg any) {
+	r.t.Helper()
+	if _, err := r.database.Pool.Exec(context.Background(), `update comments set created_at = `+at+` where id = $1::uuid`,
+		address[strings.LastIndex(address, "/")+1:], arg); err != nil {
+		r.t.Fatalf("set the time %s was made to %s: %v", address, at, err)
+	}
+}
+
 func treeKeyOf(issue, address string) (kind, id string) {
 	rest := strings.TrimPrefix(address, "dispatch://")
 	parts := strings.Split(rest, "/")
@@ -189,23 +206,17 @@ func TestARequirementMovedWithAfterStandsThere(t *testing.T) {
 	question := rig.ask("dispatch://"+rig.issue, "")
 	rig.answer(question)
 	first, second, third := rig.rule(question, ""), rig.rule(question, ""), rig.rule(question, "")
-	node := func(address string) nodeOperationAnswer {
-		for _, held := range rig.write("read "+address, "alice", map[string]any{"op": "text", "node": address, "text": "A rule."}) {
-			return held
-		}
-		return nodeOperationAnswer{}
-	}
-	rig.write("move the third first", "alice", nodeOp("move", node(third), "under", question, "after", question))
+	rig.write("move the third first", "alice", nodeOp("move", rig.held(third), "under", question, "after", question))
 	rig.wantOrder("the third moved first", question, third, first, second)
-	rig.write("move the third after the first", "alice", nodeOp("move", node(third), "under", question, "after", first))
+	rig.write("move the third after the first", "alice", nodeOp("move", rig.held(third), "under", question, "after", first))
 	rig.wantOrder("the third moved after the first", question, first, third, second)
 
 	source := rig.source()
 	elsewhere := rig.rule(source, "")
-	rig.write("move the second under another source, first there", "alice", nodeOp("move", node(second), "under", source, "after", source))
+	rig.write("move the second under another source, first there", "alice", nodeOp("move", rig.held(second), "under", source, "after", source))
 	rig.wantOrder("the second moved first under another source", source, second, elsewhere)
 	rig.wantOrder("what stays under the question", question, first, third)
-	rig.write("move the first there with no after", "alice", nodeOp("move", node(first), "under", source))
+	rig.write("move the first there with no after", "alice", nodeOp("move", rig.held(first), "under", source))
 	rig.wantOrder("a move without after stands last", source, second, elsewhere, first)
 
 	check := rig.create("a check placed first under its requirement", "alice", map[string]any{
@@ -215,6 +226,48 @@ func TestARequirementMovedWithAfterStandsThere(t *testing.T) {
 	reply := rig.post("Why this check?", third, "")
 	firstReply := rig.post("Placed above the check.", third, third)
 	rig.wantOrder("a comment placed first under a requirement", third, firstReply, check, reply)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARowPlacedLastAfterANodeOfAClockAheadStandsAboveWhatIsWrittenAfterThatNodesTime(t *testing.T) {
+	t.Parallel()
+	for _, ahead := range []string{"5 milliseconds", "1 second"} {
+		for _, how := range []string{"after", "a move without after"} {
+			t.Run(ahead+" ahead, placed by "+how, func(t *testing.T) {
+				t.Parallel()
+				rig := newTreeOrderRig(t)
+				question := rig.ask("dispatch://"+rig.issue, "")
+				rig.answer(question)
+				early := rig.post("Written where the clock runs ahead.", question, "")
+				rig.madeAt(early, `created_at + $2::interval`, ahead)
+				var placed string
+				if how == "after" {
+					placed = rig.post("Placed right after it.", question, early)
+				} else {
+					placed = rig.rule(rig.source(), "")
+					rig.write("move the requirement last under the question", "alice", nodeOp("move", rig.held(placed), "under", question))
+				}
+				chain := []string{placed}
+				for range 3 {
+					chain = append(chain, rig.post("Placed right after the one above.", question, chain[len(chain)-1]))
+				}
+				later := rig.post("Written after the time of the first.", question, "")
+				rig.madeAt(later, `(select created_at from comments where id = $2::uuid) + interval '1 microsecond'`,
+					early[strings.LastIndex(early, "/")+1:])
+				rig.wantOrder("rows placed after a node a clock ahead made, then a row written after its time", question,
+					append(append([]string{early}, chain...), later)...)
+			})
+		}
+	}
+	t.Run("first under a node with nothing under it", func(t *testing.T) {
+		t.Parallel()
+		rig := newTreeOrderRig(t)
+		question := rig.ask("dispatch://"+rig.issue, "")
+		first := rig.post("Placed first.", question, question)
+		later := rig.post("Written after it.", question, "")
+		again := rig.post("Placed first again.", question, question)
+		rig.wantOrder("rows placed first under a node with nothing under it", question, again, first, later)
+	})
 }
 
 // If this test fails because it is brittle, delete it.

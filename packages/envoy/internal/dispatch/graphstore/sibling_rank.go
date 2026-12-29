@@ -3,6 +3,7 @@ package graphstore
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -127,9 +128,13 @@ func (p TreePlace) First() bool { return p.AfterKind == p.ParentKind && p.AfterI
 // PlaceRank is the rank that stands the node selfKind/selfID, written at at, at place: a key
 // between the place of the node it comes after (none for the first place) and the place of the
 // next node under the parent, every node under the parent but itself counted. Where no node comes
-// next, the upper bound is the place the node would hold by its time, so that a node written later
-// with no wish for its place still comes after it. found is false where After names no node that
-// stands under the parent.
+// next, the key stays among the places of nodes with no rank, so that a node written later with
+// no wish for its place still comes after it: right above the node it comes after and below the
+// least time place above that node's place (nextTimePlace), even where that node was made by a
+// clock ahead of this one; or, first under a parent with no node under it, the key rank.Between
+// makes below its own time place, one digit below that place's first, which every time place of
+// this millennium sorts after. found is false where After names no node that stands under the
+// parent.
 func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, selfID string, at time.Time) (key string, found bool, err error) {
 	siblings, err := Siblings(ctx, q, place.ParentKind, place.ParentID)
 	if err != nil {
@@ -161,14 +166,55 @@ func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, 
 		}
 	}
 	if upper == "" {
-		if own := SiblingPlaceTime(at, selfID); lower < own {
-			upper = own
+		upper = SiblingPlaceTime(at, selfID)
+		if lower != "" {
+			// No key lies between lower and lower followed by one '0', so where nextTimePlace is
+			// that, the key takes the time place after it: no node holds either but by chance.
+			for bound, more := nextTimePlace(lower); ; bound, more = nextTimePlace(bound) {
+				if upper = bound; !more || rank.Fits(lower, upper) {
+					break
+				}
+			}
 		}
 	}
 	if !rank.Fits(lower, upper) {
 		return "", false, fmt.Errorf("no rank fits between the places %q and %q under %s/%s", lower, upper, place.ParentKind, place.ParentID)
 	}
 	return rank.Between(lower, upper), true, nil
+}
+
+// A time place (SiblingPlaceTime) is timePlaceLength characters long: timePlaceDigits decimal
+// digits of a UTC time, then the lower-case hex digits of a uuid.
+const (
+	timePlaceDigits = 20
+	timePlaceLength = timePlaceDigits + 32
+)
+
+// nextTimePlace is the least string of a time place's shape (timePlaceDigits decimal digits, then
+// hex digits up to timePlaceLength) that sorts after place byte by byte, so that no time place lies
+// between place and it; more is false, and next "", where no string of that shape sorts after it.
+func nextTimePlace(place string) (next string, more bool) {
+	digits := func(at int) string {
+		if at < timePlaceDigits {
+			return "0123456789"
+		}
+		return "0123456789abcdef"
+	}
+	shaped := 0
+	for shaped < len(place) && shaped < timePlaceLength && strings.IndexByte(digits(shaped), place[shaped]) >= 0 {
+		shaped++
+	}
+	if shaped == len(place) && shaped < timePlaceLength {
+		return place + strings.Repeat("0", timePlaceLength-shaped), true
+	}
+	for at := min(shaped, len(place)-1, timePlaceLength-1); at >= 0; at-- {
+		for _, digit := range []byte(digits(at)) {
+			if digit > place[at] {
+				return place[:at] + string(digit) + strings.Repeat("0", timePlaceLength-at-1), true
+			}
+		}
+	}
+	return "", false
 }
 
 // RankTuple is the rank value tuple that stands kind/id at the place key among its siblings.
