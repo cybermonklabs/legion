@@ -1,5 +1,3 @@
-//go:build hubruletest
-
 package provider_test
 
 import (
