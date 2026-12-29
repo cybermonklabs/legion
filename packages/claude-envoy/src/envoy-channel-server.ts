@@ -140,6 +140,7 @@ import {
   type ModEvent,
   type ModRowAttribution,
   type ModRowAttributionAnswer,
+  type ModSessionEndReason,
   WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import { name as packageName, version as packageVersion } from "../package.json" with {
@@ -167,8 +168,15 @@ import {
 } from "./channel-topics"
 import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import { createClaudeHostRecords } from "./claude-host-records"
-import { type ClaudeKeeper, createClaudeKeeper, watchKeeperOwner } from "./claude-keeper"
 import {
+  CLAUDE_SAVE_SOCKET,
+  type ClaudeKeeper,
+  createClaudeKeeper,
+  watchKeeperOwner,
+} from "./claude-keeper"
+import {
+  type ActiveDelivery,
+  answerNotice,
   type ClaudeRecordDelivery,
   type ClaudeRecordRuntime,
   type ClaudeRecordRuntimeOptions,
@@ -178,6 +186,7 @@ import {
   createClaudeRecordRuntime,
   type DeliveryRecords,
   DeliveryVisitEndedError,
+  moveOwedCards,
   recordClaudeGap,
   untilAborted,
 } from "./claude-record-delivery"
@@ -216,6 +225,7 @@ import {
   INBOX_CAPABILITIES,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  type InboxCapabilities,
   trackPaneCards,
 } from "./legion-inbox"
 import {
@@ -301,6 +311,10 @@ const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
+/** How long a session that a `/clear` opened waits for the saved cards of the one before it. */
+const CLEARED_CARDS_MS = 5_000
+/** How long a start waits for the Legion bridge to say what it can do. */
+const BRIDGE_OFFER_MS = 2_000
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -834,7 +848,7 @@ function notifierPerSession(
 }
 
 export function claudeNotifier(
-  claude: Pick<ModSession, "connected" | "show" | "showStatus">,
+  claude: Pick<ModSession, "show" | "showStatus">,
   receipt?: DeliveryReceipt,
   findDurable?: FindDurableEvent,
   pane?: ChannelNotifier,
@@ -842,14 +856,14 @@ export function claudeNotifier(
   return (
     pane ?? {
       ...terminalNotifier(claude, receipt, findDurable),
-      note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
+      note: (content) => claude.showStatus(content),
     }
   )
 }
 
 /** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
 export function claudeSessionNotifier(options: {
-  readonly claude: Pick<ModSession, "connected" | "show" | "showStatus">
+  readonly claude: Pick<ModSession, "show" | "showStatus">
   readonly configDir: string
   readonly environment: ClaudeSessionEnvironment
   readonly pane?: ChannelNotifier | undefined
@@ -2127,15 +2141,26 @@ export async function attributeModRow(
   }
 }
 
+const canConfirm = ({ inputUuid, correlatedAnswers }: InboxCapabilities): boolean =>
+  inputUuid && correlatedAnswers
+
+/**
+ * How a session keeps host records, or undefined where it works without them: under an id that is
+ * not its transcript's, or beside a bridge older than this plugin, which stays for the pane's life
+ * and cannot confirm a message. Where the launcher saves the session, the records are required.
+ */
 export function sessionHostRecords(session: {
   readonly served: string
   readonly transcript: string
   readonly configDir: string
   readonly requiresKeeper: boolean
   readonly bridge?: Pick<ReturnType<typeof createInboxNotifier>, "capabilities"> | undefined
+  /** What the bridge answered at the start, unset where it gave no answer in time. */
+  readonly offered?: InboxCapabilities | undefined
 }): ClaudeRecordsConfig | undefined {
-  const { bridge, configDir, requiresKeeper } = session
+  const { bridge, configDir, offered, requiresKeeper } = session
   if (session.served !== session.transcript) return undefined
+  if (!requiresKeeper && offered !== undefined && !canConfirm(offered)) return undefined
   return {
     configDir,
     requiresKeeper,
@@ -2143,8 +2168,7 @@ export function sessionHostRecords(session: {
       ? {}
       : {
           ready: async () => {
-            const offered = await bridge.capabilities()
-            if (!offered.inputUuid || !offered.correlatedAnswers) {
+            if (!canConfirm(await bridge.capabilities())) {
               throw new Error(
                 "the Legion bridge has no stable input UUID and correlated-answer capability",
               )
@@ -2205,6 +2229,9 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   recorded: Records | undefined
   recordDelivery: RecordDelivery | undefined
   tellUntold: (() => Promise<void>) | undefined
+  sessionEnd: ModSessionEndReason | undefined
+  /** The records of the session that a `/clear` replaced, until their open cards are taken along. */
+  cleared: { readonly records: Records; readonly moved: () => void } | undefined
   registryWrites: Promise<unknown>
   ledgerBound: string | undefined
   stateWriter: ReplayStateWriter | undefined
@@ -2245,6 +2272,8 @@ function newChannelSessionState(
     recorded: undefined,
     recordDelivery: undefined,
     tellUntold: undefined,
+    sessionEnd: undefined,
+    cleared: undefined,
     registryWrites: Promise.resolve(),
     ledgerBound: undefined,
     stateWriter: undefined,
@@ -2512,7 +2541,8 @@ function installChannelSetup<Host extends object, Mod>(
   }
   const tell: TellSession = (notice, addressed) => {
     if (vars.shuttingDown || addressed !== identity.id) return
-    const telling = options.notifier.note?.(notice) ?? noticeOnceRead(notice, addressed)
+    const content = answerNotice(notice)
+    const telling = options.notifier.note?.(content) ?? noticeOnceRead(content, addressed)
     telling.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
@@ -3476,6 +3506,7 @@ function installRecordRestore(
     restoreTurns,
   } = scope
   let recordsFailure: string | undefined
+  const runningCommands = new Set<ActiveDelivery>()
   const outage = recordsOutage({
     show: (text) => {
       showStatus(text).catch((error: unknown) => {
@@ -3567,10 +3598,28 @@ function installRecordRestore(
       stderr: sessionStderr,
       stopping: () => vars.shuttingDown,
       waits: outage.waits,
+      runningCommands,
       markStarted: (attemptKey) =>
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
     })
     await restoreTurns()
+    const { cleared } = vars
+    vars.cleared = undefined
+    if (cleared !== undefined) {
+      const { recordDelivery } = vars
+      const moving = moveOwedCards(cleared.records, active)
+        .catch((error: unknown) =>
+          sessionStderr(
+            `envoy-channel: could not take the open cards of the cleared session along; they show when it is resumed - ${messageFor(error)}\n`,
+          ),
+        )
+        .finally(cleared.moved)
+      const isLate = await Promise.race([
+        moving.then(() => false),
+        delay(CLEARED_CARDS_MS, true, { ref: false }),
+      ])
+      if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
+    }
     const replay = claudeRecordReplay(opened.view)
     vars.stateWriter = claudeRecordStateWriter(active, replay)
     return replay
@@ -3678,6 +3727,8 @@ function installDeliveryOpening(
     if (delivery === undefined) return
     // A relay with records takes each follow it was not opened with for one that has ended.
     if (options.hostRecords !== undefined) await adoptRegisteredInterests()
+    if (vars.shuttingDown) return
+    await vars.recordDelivery?.showOwed()
     if (vars.shuttingDown) return
     openRelay(
       delivery,
@@ -3910,6 +3961,16 @@ function installSessionAdoption(
       vars.tellUntold = undefined
       vars.stateWriter = undefined
     }
+    const moved = Promise.withResolvers<void>()
+    const isCleared = vars.sessionEnd === "clear"
+    if (!isCleared) {
+      vars.cleared?.moved()
+      vars.cleared = undefined
+    }
+    if (isCleared && leaving !== undefined) {
+      vars.cleared = { records: leaving, moved: moved.resolve }
+    } else moved.resolve()
+    vars.sessionEnd = undefined
     identity.set(next)
     vars.shortRegistryKeys = undefined
     options.adopted?.(previous, next)
@@ -3918,6 +3979,7 @@ function installSessionAdoption(
     if (leaving !== undefined) {
       void Promise.resolve(closingRelays.get(previous)?.closed)
         .then(() => leavingState?.idle())
+        .then(() => moved.promise)
         .then(() => retireRecords(leaving))
         .catch(() => retireRecords(leaving))
     }
@@ -4016,11 +4078,13 @@ function rememberRegainHook(context: RoleRegainContext): void {
 }
 
 interface TurnEventContext extends TurnRoutingContext {
+  readonly vars: Pick<ChannelSessionState, "recordRouting" | "routing" | "sessionEnd">
   readonly event: ModEvent
 }
 
 function observeTurnEvent(context: TurnEventContext): void {
   const { vars, event } = context
+  if (event.kind === "session-end") vars.sessionEnd = event.reason
   const routing = vars.recordRouting ?? vars.routing
   routing?.router.observe(event)
 }
@@ -4861,14 +4925,38 @@ export async function runEnvoyChannelServer(): Promise<void> {
     ENVOY_SESSION_ID: overrideSessionId,
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   }
-  const notifier = claudeSessionNotifier({
-    claude,
+  const offered =
+    inbox === undefined
+      ? undefined
+      : await withTimeout(inbox.capabilities(), BRIDGE_OFFER_MS, "the Legion bridge's offer").catch(
+          () => undefined,
+        )
+  if (offered !== undefined && !canConfirm(offered)) {
+    serverStderr(
+      "envoy-channel: the Legion bridge is older than this plugin and confirms no message\n",
+    )
+  }
+  const hostRecords = sessionHostRecords({
+    served: identity.id,
+    transcript: claudeRuntimeId,
     configDir,
-    environment,
-    pane: paneCards,
-    sessionId: () => identity.id,
-    signal: booting.signal,
+    requiresKeeper:
+      pane?.launcherSaves === true ||
+      configuredValue(process.env[CLAUDE_SAVE_SOCKET]) !== undefined,
+    bridge: inbox,
+    offered,
   })
+  const notifier =
+    hostRecords === undefined
+      ? claudeSessionNotifier({
+          claude,
+          configDir,
+          environment,
+          pane: paneCards,
+          sessionId: () => identity.id,
+          signal: booting.signal,
+        })
+      : claudeNotifier(claude, undefined, undefined, paneCards)
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 
@@ -5037,6 +5125,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           identity,
           connection,
           notifier,
+          ...(hostRecords === undefined ? {} : { hostRecords }),
           claudeStop: {
             inboxSocket,
             stopSocket,

@@ -19,6 +19,7 @@ import { codexCardNotifier } from "../src/codex/codex-server"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
+  type ChannelNotificationOutcome,
   type ChannelNotifier,
   type ChannelSessionOptions,
   claudeNotifier,
@@ -248,6 +249,7 @@ export function useAnsweringSessions() {
       turnEnd,
       runCommand = async () => "",
       nats = new FakeNats(),
+      givesBack = [],
       listener = {},
     }: {
       readonly linked?: boolean
@@ -256,6 +258,8 @@ export function useAnsweringSessions() {
       readonly turnEnd?: Promise<void>
       readonly runCommand?: () => Promise<string>
       readonly nats?: FakeNats
+      /** What the pane does with its first cards in place of showing them. */
+      readonly givesBack?: readonly (() => Promise<ChannelNotificationOutcome>)[]
       readonly listener?: Partial<
         Pick<ChannelSessionOptions, "client" | "handoffPid" | "scheduleRetry">
       >
@@ -343,6 +347,8 @@ export function useAnsweringSessions() {
       notification: async (notification) => {
         atBridge.push(notification)
         await turnEnd
+        const refusal = givesBack[atBridge.length - 1]
+        if (refusal !== undefined) return await refusal()
         await show("card", notification.content)
         return "taken"
       },

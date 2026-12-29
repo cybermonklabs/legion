@@ -43,6 +43,18 @@ const user = (uuid: string, content: string, extra: object = {}) =>
     message: { role: "user", content },
     ...extra,
   }) + "\n"
+/** The lines as Claude Code writes them, each one hanging on the line before it. */
+function chained(...lines: readonly string[]): string {
+  let parentUuid: string | null = null
+  return lines
+    .map((line) => {
+      const row = JSON.parse(line) as { readonly uuid: string }
+      const written = JSON.stringify({ ...row, parentUuid })
+      parentUuid = row.uuid
+      return `${written}\n`
+    })
+    .join("")
+}
 async function setup() {
   const configDir = temp()
   const project = join(configDir, "projects", "workspace")
@@ -415,7 +427,7 @@ test("equal notes take their rows in order, each row once", async () => {
   })
   await writeFile(
     f.transcriptPath,
-    note("row-a", same, SAVED_AT + 5) + note("row-c", same, SAVED_AT + 25),
+    chained(note("row-a", same, SAVED_AT + 5), note("row-c", same, SAVED_AT + 25)),
   )
   expect(await f.uuidOf("c")).toBe("row-c")
   expect(await f.uuidOf("b")).toBeUndefined()
@@ -467,11 +479,13 @@ test.each([
     const prompt = unreadRowPrompt([{ kind: "person", text: words, ...quoted }])
     await writeFile(
       paths.transcriptPath,
-      note("row", words, SAVED_AT + apart / 2) +
+      chained(
+        note("row", words, SAVED_AT + apart / 2),
         user("pointer", `The claude-envoy plugin sent a message:\n${prompt}`, {
           timestamp: new Date(SAVED_AT + 6).toISOString(),
           ...(label === undefined ? {} : { origin: { kind: "plugin", name: "claude-envoy" } }),
         }),
+      ),
     )
     const holders: string[] = []
     for (const [name, identity] of [...saved].reverse()) {
@@ -501,11 +515,13 @@ test("two attempts of one message that one prompt quotes each take their own row
     })
   await writeFile(
     paths.transcriptPath,
-    note("read-before", words, SAVED_AT - 10) +
-      note("row-1", words, SAVED_AT) +
-      note("row-2", words, SAVED_AT) +
-      pointer("pointer-1") +
+    chained(
+      note("read-before", words, SAVED_AT - 10),
+      note("row-1", words, SAVED_AT),
+      note("row-2", words, SAVED_AT),
+      pointer("pointer-1"),
       pointer("pointer-2"),
+    ),
   )
   for (const attempt of [1, 2]) {
     const row = await records.findRow(binding, personMessage("a", attempt))
@@ -537,12 +553,47 @@ test("two equal notes whose lines follow the prompt that quotes them each take t
       }),
     ),
   ]
-  await writeFile(paths.transcriptPath, lines.map((line) => `${JSON.stringify(line)}\n`).join(""))
+  await writeFile(paths.transcriptPath, chained(...lines.map((line) => JSON.stringify(line))))
   for (const attempt of attempts) {
     const row = await records.findRow(binding, personMessage("a", attempt))
     if (row.kind !== "found") throw new Error(JSON.stringify(row))
     expect(row.value.person?.uuid).toBe(`row-${attempt}`)
   }
+})
+
+test.each([
+  ["carried by a request is a row", "carried", { findRow: "found", findHeldRow: "absent" }],
+  [
+    "left out of the next answer is nowhere",
+    "left out",
+    { findRow: "absent", findHeldRow: "absent" },
+  ],
+] as const)("a card that Claude Code held back and %s", async (_, end, after) => {
+  const paths = await setup()
+  const records = createClaudeHostRecords({ binding, ...paths, now: () => SAVED_AT })
+  await records.recordPersonAttempt(personMessage("a", 1), "other words")
+  const looks = async () => ({
+    findRow: (await records.findRow(binding, identity)).kind,
+    findHeldRow: (await records.findHeldRow(identity)).kind,
+  })
+  const { sessionId } = binding
+  const start = user("start", "begin")
+  const line = { sessionId, uuid: "row", text: card, at: SAVED_AT }
+  const held = JSON.stringify(storedRow("2.1.358", "held", line))
+  await writeFile(paths.transcriptPath, chained(start, held))
+  expect(await looks()).toEqual({ findRow: "absent", findHeldRow: "found" })
+
+  const next =
+    end === "carried"
+      ? JSON.stringify(storedRow("2.1.358", "card", line))
+      : JSON.stringify({
+          type: "assistant",
+          sessionId,
+          uuid: "answer",
+          message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+        })
+  await writeFile(paths.transcriptPath, chained(start, held, next))
+  expect(await looks()).toEqual(after)
 })
 
 test("a note that a Stop withdrew takes no row, and one whose Stop left it not known still does", async () => {
@@ -898,16 +949,18 @@ recordsConformance({
       },
       async hideRows() {
         hidden = true
+        const written = (await readFile(paths.transcriptPath, "utf8")).trimEnd().split("\n")
+        const { uuid: logicalParentUuid } = JSON.parse(written.at(-1) ?? "") as { uuid: string }
+        const boundary = JSON.stringify({
+          type: "system",
+          subtype: "compact_boundary",
+          uuid: "compaction",
+          sessionId: binding.sessionId,
+          logicalParentUuid,
+        })
         await appendFile(
           paths.transcriptPath,
-          JSON.stringify({
-            type: "system",
-            subtype: "compact_boundary",
-            uuid: "compaction",
-            sessionId: binding.sessionId,
-          }) +
-            "\n" +
-            user("new-branch", "new branch", { parentUuid: null }),
+          chained(boundary, user("summary", "what was said before", { isCompactSummary: true })),
         )
       },
       async loseRecords() {
@@ -1045,3 +1098,25 @@ test("person marked card recovers without a plain input attribution", async () =
   const retry = { ...incoming, eventId: "retry", person: { ...incoming.person, attempt: 2 } }
   expect(await reopened.findRow(binding, retry)).toEqual({ kind: "absent" })
 })
+
+test.each([
+  ["on a branch that a rewind left does not count", "start", "absent"],
+  ["in the conversation counts", "row", "found"],
+] as const)(
+  "after a restart, a card's line %s, and any line does that a request has carried",
+  async (_, parentUuid, expected) => {
+    const paths = await setup()
+    const records = createClaudeHostRecords({ binding, ...paths })
+    const prepared = await records.prepareCard(identity, card)
+    if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
+    await writeFile(
+      paths.transcriptPath,
+      chained(user("start", "begin"), user("row", prepared.value)) +
+        user("next", "go on", { parentUuid }),
+    )
+    const found = await createClaudeHostRecords({ binding, ...paths }).findRow(binding, identity)
+    expect(found.kind).toBe(expected)
+    records.carried(identity)
+    expect((await records.findRow(binding, identity)).kind).toBe("found")
+  },
+)
