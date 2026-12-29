@@ -520,7 +520,8 @@ the server: they read no caller address, so a bad `X-Forwarded-For` never makes 
 
 Use `GET /livez` for liveness and startup probes: it answers `204` with no body as soon as the
 server listens, also while a step-on server waits to serve, and reads no Postgres, NATS or file
-store.
+store. A liveness probe on `/healthz` or `/readyz` would restart servers during a database outage,
+and each new server while Dispatch's NATS grant lacks the outbox's inbox.
 
 Use `GET /readyz` to decide when to send traffic. Ask the new server itself, not a proxy that can
 answer from the previous version. While a step-on server starts, `/readyz` answers `503` with
