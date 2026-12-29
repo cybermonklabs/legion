@@ -806,7 +806,11 @@ exports_files(
 
 exports_files(
     ["dispatch-build-pins.txt"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 exports_files(
@@ -857,11 +861,15 @@ filegroup(
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
         visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
-            ["//packages/dispatch:__pkg__"] if build == "previous" else []
+            ["//packages/dispatch:__pkg__"] if build in [
+                "before_unsubscribe_requests",
+                "previous",
+            ] else []
         ),
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
+        ("before_unsubscribe_requests", "BEFORE_UNSUBSCRIBE_REQUESTS_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]

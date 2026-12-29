@@ -2434,7 +2434,8 @@ still without an error, and no try starts after 20 minutes. Each failed try name
 Bun exits 0 when an optional package fails to download, so a try of the install also fails when an
 installed package lacks an optional one that `bun.lock` gives for the machine.
 The release targets include `//packages/envoy/scripts:dispatch_previous_release`,
-`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+`:dispatch_before_unsubscribe_requests_release`, `:dispatch_rollback_floor_release` and
+`:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
 (`packages/envoy/cmd/dispatch/server_variants.bzl`) links release N+1, this tree's server with shipped

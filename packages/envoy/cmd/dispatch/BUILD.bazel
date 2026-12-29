@@ -1272,6 +1272,13 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+            }],
+            "command": "envoy-listener",
+        },
     ]),
 }
 
@@ -1279,6 +1286,7 @@ _CURRENT_DATA = [
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
+    "//packages/envoy/cmd/listener:listener_test_plain",
 ]
 
 _CURRENT_DECLARE = {
@@ -1331,11 +1339,12 @@ dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
     builds = {
+        "DISPATCH_BEFORE_UNSUBSCRIBE_REQUESTS_BUILD": "//packages/envoy/scripts:dispatch_before_unsubscribe_requests_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
-    data = _CURRENT_DATA,
+    data = _CURRENT_DATA + ["//packages/envoy/scripts:dispatch-build-pins.txt"],
     deadline = 120,
     declare = _CURRENT_DECLARE,
     env = dict(
