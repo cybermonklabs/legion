@@ -9,8 +9,8 @@ Use the command's Wait result for notifications and final reporting.
 A group-only SIGKILL cannot explain the leader's exit. Send TERM once
 per command and accept its normal exit conventions. Keep independent
 failures and use the exit status if Wait times out draining output.
-Join the leader's Wait once its original handle reports it gone,
-including when the independent process-group signal fails.
+After a failed signal, check the original handle again before joining
+the leader's Wait. The original command can outlive its group.
 
 The two rules_itest targets in //bazel/patches use the fixture sources
 and library visibility in this patch.
@@ -706,7 +706,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) Stop() error {
-@@ -233,89 +321,137 @@
+@@ -233,89 +321,140 @@
  	return errors.As(err, &errno) && errnoMeansProcessGone(errno)
  }
  
@@ -728,6 +728,11 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
 +	// The handle can show that the leader has stopped even when the group
 +	// sweep fails. Keep that evidence separate from the cleanup error.
 +	waitForLeader = delivery.leaderWasGone || (sig == syscall.SIGKILL && delivery.leaderAccepted()) || isGone(delivery.leaderErr)
++	if err != nil && !waitForLeader {
++		// The leader can exit while a delivery fails. Check its handle
++		// again because a group error says nothing about the leader.
++		waitForLeader = isGone(run.cmd.Process.Signal(syscall.Signal(0)))
++	}
 +	return waitForLeader, err
 +}
 +
@@ -760,12 +765,11 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
 +
 +	waitForLeader, err := s.sendShutdownSignal(run, signal)
 +	if err != nil {
-+		gone := isGone(err)
 +		// Deferred services may still be waiting on inherited pipes.
-+		if !s.Deferred && (gone || waitForLeader) {
++		if !s.Deferred && waitForLeader {
 +			run.wait()
 +		}
-+		if gone {
++		if waitForLeader && isGone(err) {
 +			return nil
 +		}
 +		return err
@@ -797,14 +801,13 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
 +			log.Printf("WARNING: %s did not exit within %s, sending SIGKILL. If you are trying to collect coverage, you will most likely miss stats, try increasing the default shutdown timeout flag (--@rules_itest//:shutdown_timeout) or the service `shutdown_timeout` attribute.\n", s.Colorize(s.Label), shutdownTimeout)
 +
 +			waitForLeader, err := s.sendShutdownSignal(run, syscall.SIGKILL)
-+			gone := isGone(err)
-+			if err == nil || (!s.Deferred && (gone || waitForLeader)) {
++			if err == nil || (!s.Deferred && waitForLeader) {
 +				run.wait()
 +			}
 +			if timeoutErr != nil {
 +				return timeoutErr
 +			}
-+			if gone {
++			if waitForLeader && isGone(err) {
 +				return nil
 +			}
 +			if err != nil {
@@ -916,7 +919,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) Pid() int {
-@@ -323,20 +459,25 @@
+@@ -323,20 +462,25 @@
  }
  
  func (s *ServiceInstance) ProcessState() *os.ProcessState {
@@ -948,7 +951,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) isRunning() bool {
-@@ -345,7 +486,7 @@
+@@ -345,7 +489,7 @@
  	return s.cmd != nil &&
  		s.cmd.Process != nil &&
  		!s.done &&
@@ -957,7 +960,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) SetDone() {
-@@ -353,3 +494,25 @@
+@@ -353,3 +497,25 @@
  	defer s.mu.Unlock()
  	s.done = true
  }
@@ -987,7 +990,7 @@ diff --git a/runner/shutdown_unix_test.go b/runner/shutdown_unix_test.go
 new file mode 100644
 --- /dev/null
 +++ b/runner/shutdown_unix_test.go
-@@ -0,0 +1,929 @@
+@@ -0,0 +1,1083 @@
 +//go:build unix
 +
 +package runner
@@ -999,6 +1002,7 @@ new file mode 100644
 +	"os"
 +	"os/exec"
 +	"os/signal"
++	"slices"
 +	"strconv"
 +	"strings"
 +	"sync"
@@ -1912,6 +1916,159 @@ new file mode 100644
 +				}
 +				if !errors.Is(notification, wantFailure) {
 +					t.Errorf("exit notification = %v, want %v", notification, wantFailure)
++				}
++			})
++		})
++	}
++}
++
++func TestShutdownFailedDeliveryUsesOriginalHandle(t *testing.T) {
++	for _, tc := range []struct {
++		name         string
++		groupSignals []syscall.Signal
++		exits        bool
++		groupMissing bool
++	}{
++		{name: "leader exits during denied TERM", groupSignals: []syscall.Signal{syscall.SIGTERM}, exits: true},
++		{name: "leader alive after denied TERM", groupSignals: []syscall.Signal{syscall.SIGTERM}},
++		{name: "leader alive with missing group", groupSignals: []syscall.Signal{syscall.SIGTERM}, groupMissing: true},
++		{name: "leader exits during denied hard stop", groupSignals: []syscall.Signal{syscall.SIGKILL}, exits: true},
++		{name: "leader alive after denied hard stop", groupSignals: []syscall.Signal{syscall.SIGKILL}},
++		{name: "leader exits during denied escalation", groupSignals: []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}, exits: true},
++		{name: "leader alive after denied escalation", groupSignals: []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var leader, member *shutdownChild
++			if tc.groupMissing {
++				// The command is alive in a group whose ID differs from its PID.
++				member = startShutdownChildInGroup(t, "//:member", 0, 0)
++				leader = startShutdownChildInGroup(t, "//:leader", member.Pid(), 23)
++			} else {
++				leader = startShutdownChildInGroup(t, "//:leader", 0, 23)
++				member = startShutdownChildInGroup(t, "//:member", leader.Pid(), 0)
++			}
++			if tc.groupSignals[0] == syscall.SIGKILL {
++				leader.ShutdownSignal = "SIGKILL"
++			}
++			synctest.Test(t, func(t *testing.T) {
++				publish := make(chan struct{})
++				release := sync.OnceFunc(func() { close(publish) })
++				defer release()
++				if !tc.exits {
++					defer func() {
++						_ = leader.cmd.Process.Kill()
++						_ = leader.reap()
++					}()
++				}
++				wait := leader.run.wait
++				leader.run.wait = func() serviceWaitResult {
++					<-publish
++					return wait()
++				}
++				var leaderSignals, groupSignals []syscall.Signal
++				var leaderExit *exec.ExitError
++				leader.run.signalLeader = func(sig syscall.Signal) error {
++					leaderSignals = append(leaderSignals, sig)
++					if err := leader.cmd.Process.Signal(syscall.Signal(0)); err != nil {
++						t.Errorf("leader must still be alive at the failed directed delivery: %v", err)
++					}
++					return syscall.EPERM
++				}
++				leader.run.signalGroup = func(sig syscall.Signal) error {
++					groupSignals = append(groupSignals, sig)
++					if len(tc.groupSignals) == 2 && sig == syscall.SIGTERM {
++						return syscall.Kill(-leader.Pid(), sig)
++					}
++					if err := leader.cmd.Process.Signal(syscall.Signal(0)); err != nil {
++						t.Errorf("leader must still be alive before the group delivery fails: %v", err)
++					}
++					if tc.groupMissing {
++						return syscall.Kill(-leader.Pid(), sig)
++					}
++					if tc.exits {
++						if err := leader.input.Close(); err != nil {
++							t.Errorf("release independent exit: %v", err)
++						}
++						if err := leader.reap(); !errors.As(err, &leaderExit) || leaderExit.ExitCode() != 23 {
++							t.Errorf("leader exit during the failed group delivery = %v, want status 23", err)
++						}
++						if err := leader.cmd.Process.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) {
++							t.Errorf("original handle should now show the leader gone: %v", err)
++						}
++					}
++					if err := syscall.Kill(-leader.Pid(), 0); err != nil {
++						t.Errorf("group no longer has its live member: %v", err)
++					}
++					return syscall.EPERM
++				}
++
++				runner := shutdownRunner(t, leader.ServiceInstance)
++				failures := make(chan error, 1)
++				if tc.exits {
++					leader.NotifyFailure(t.Context(), failures)
++				}
++				type stopResult struct {
++					state *os.ProcessState
++					err   error
++				}
++				stopped := make(chan stopResult, 1)
++				go func() {
++					states, err := runner.StopAll()
++					stopped <- stopResult{states[leader.Label], err}
++				}()
++				synctest.Wait()
++				if !slices.Equal(groupSignals, tc.groupSignals) {
++					t.Errorf("group signal attempts = %v, want %v", groupSignals, tc.groupSignals)
++				}
++				var wantLeaderSignals []syscall.Signal
++				if slices.Contains(tc.groupSignals, syscall.SIGKILL) {
++					wantLeaderSignals = []syscall.Signal{syscall.SIGKILL}
++				}
++				if !slices.Equal(leaderSignals, wantLeaderSignals) {
++					t.Errorf("directed signal attempts = %v, want %v", leaderSignals, wantLeaderSignals)
++				}
++				if err := member.cmd.Process.Signal(syscall.Signal(0)); err != nil {
++					t.Errorf("surviving member did not remain live: %v", err)
++				}
++				if !tc.exits {
++					wantError := syscall.EPERM
++					if tc.groupMissing {
++						wantError = syscall.ESRCH
++					}
++					select {
++					case result := <-stopped:
++						if !errors.Is(result.err, wantError) || result.state != nil {
++							t.Errorf("shutdown with a live leader = state %v, error %v, want the delivery error %v", result.state, result.err, wantError)
++						}
++					default:
++						t.Fatal("shutdown joined Wait despite the original leader remaining live")
++					}
++					if err := leader.cmd.Process.Signal(syscall.Signal(0)); err != nil {
++						t.Errorf("leader did not stay live after failed delivery: %v", err)
++					}
++					return
++				}
++				select {
++				case early := <-stopped:
++					t.Fatalf("shutdown returned before Wait publication: state %v, error %v", early.state, early.err)
++				default:
++				}
++				release()
++				result := <-stopped
++				if !errors.Is(result.err, syscall.EPERM) || leaderExit == nil || result.state != leaderExit.ProcessState {
++					t.Fatalf("shutdown = state %v, error %v, want the original exit 23 and EPERM", result.state, result.err)
++				}
++				if failure := runner.ReapedServiceFailure(); !errors.Is(failure, leaderExit) {
++					t.Errorf("final service failure = %v, want the original exit error", failure)
++				}
++				synctest.Wait()
++				select {
++				case failure := <-failures:
++					if !errors.Is(failure, leaderExit) {
++						t.Errorf("service notification = %v, want the original exit error", failure)
++					}
++				default:
++					t.Error("original exit error was not notified")
 +				}
 +			})
 +		})
