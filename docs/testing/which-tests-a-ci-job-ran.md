@@ -3,11 +3,15 @@
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
+For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
+The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
+The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change.
-The package checks fail if Bazel reports success without a passing or flaky result for each selected label.
+For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
+They reject `FLAKY` and retries even when the final attempt passed.
 The separate `Full CI` workflow has two jobs, neither required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 `Full selection` keeps the affected small tests, including those omitted from the required check, and checks the test inventory.
