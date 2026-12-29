@@ -256,6 +256,8 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 	})
 }
 
+// Every build must sign with the same key: the server keeps the broker's answer for a token for 8
+// seconds, and refuses a second key for that session as BROKER_TOKEN_KEY_MISMATCH.
 func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()

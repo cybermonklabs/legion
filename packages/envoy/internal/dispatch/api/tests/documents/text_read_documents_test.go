@@ -777,7 +777,7 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			reason := scopedPlacesWithoutText[name]
 			switch {
 			case reason == "" && !judged[name]:
-				t.Errorf("%s is a listed place, and no answer held a text there whose document was judged: aim its row of scopedReadInventory at a text, or, where the place can hold none, give the reason in scopedPlacesWithoutText, each in the file of the route's module, module_<module>_test.go", name)
+				t.Errorf("%s is a listed place, and no answer held a text there whose document was judged: aim its row of scopedReadInventory at a text, or, where the place can hold none, give the reason in scopedPlacesWithoutText, each in the file of the route's subject, module_<subject>_test.go", name)
 			case reason != "" && judged[name]:
 				t.Errorf("%s held a text, against the reason that it cannot: %s", name, reason)
 			case reason != "" && !answered[name]:

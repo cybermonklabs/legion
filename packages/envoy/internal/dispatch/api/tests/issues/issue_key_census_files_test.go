@@ -15,17 +15,17 @@ const issueKeyCensusFolder = "../../testdata/issue_key_census"
 
 type issueKeyCensusRow struct{ takes, at string }
 
-// ReadIssueKeyCensus reads what the write routes of Dispatch's server take as an issue key, from
+// readIssueKeyCensus reads what the write routes of Dispatch's server take as an issue key, from
 // each .txt file of the folder. A row is <request type> <JSON path> issue|none: "issue" where the
 // route takes the value as an issue key, and "none" for every other value. The request type "path"
 // stands for the paths of the routes, and its JSON path is a wildcard after the literal segment
 // before it. Each "issue" needs a row in issueKeyPathRows or issueKeyBodyRows.
 //
-// Each module keeps its rows in <module>.txt, with the name that module_<module>_test.go has for it.
-// The rows of a request type go to the module that owns the write routes which take it, and the row
-// of a wildcard to the module that owns the routes with its segment. Where these are routes of
-// several modules, the rows go to the module that owns the thing which the type or the segment names.
-func ReadIssueKeyCensus(folder string) (map[string]map[string]issueKeyCensusRow, error) {
+// Each subject keeps its rows in <subject>.txt, with the name that module_<subject>_test.go has for it.
+// The rows of a request type go to the subject that owns the write routes which take it, and the row
+// of a wildcard to the subject that owns the routes with its segment. Where these are routes of
+// several subjects, the rows go to the subject that owns the thing which the type or the segment names.
+func readIssueKeyCensus(folder string) (map[string]map[string]issueKeyCensusRow, error) {
 	files, err := filepath.Glob(filepath.Join(folder, "*.txt"))
 	if err != nil {
 		return nil, fmt.Errorf("list the files of the census: %w", err)
@@ -75,16 +75,16 @@ func TestTheIssueKeyCensusReadsEachModulesFile(t *testing.T) {
 	} {
 		folder := t.TempDir()
 		writeIssueKeyCensus(t, folder, test.files)
-		if _, err := ReadIssueKeyCensus(folder); err == nil || slices.ContainsFunc(test.want, func(part string) bool { return !strings.Contains(err.Error(), part) }) {
+		if _, err := readIssueKeyCensus(folder); err == nil || slices.ContainsFunc(test.want, func(part string) bool { return !strings.Contains(err.Error(), part) }) {
 			t.Errorf("%s: reading the census answered %v, want an error that holds %q", test.name, err, test.want)
 		}
 	}
-	if _, err := ReadIssueKeyCensus(filepath.Join(t.TempDir(), "gone")); err == nil {
+	if _, err := readIssueKeyCensus(filepath.Join(t.TempDir(), "gone")); err == nil {
 		t.Error("reading a folder that does not exist answered a census, want an error")
 	}
 	folder := t.TempDir()
 	writeIssueKeyCensus(t, folder, map[string]string{"asks.txt": "path asks/{id} none\n", "posts.txt": "path issues/{key} issue\n"})
-	census, err := ReadIssueKeyCensus(folder)
+	census, err := readIssueKeyCensus(folder)
 	if err != nil {
 		t.Fatalf("read a census of two files: %v", err)
 	}

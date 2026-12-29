@@ -107,7 +107,7 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 			}
 		}
 	}
-	census, err := ReadIssueKeyCensus(issueKeyCensusFolder)
+	census, err := readIssueKeyCensus(issueKeyCensusFolder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	}
 	slices.Sort(unclassified)
 	for _, line := range slices.Compact(unclassified) {
-		t.Errorf("%s: no file of %s records this field, neither as taking an issue key nor as taking none: write its row in <module>.txt there, for the module that owns the route", line, issueKeyCensusFolder)
+		t.Errorf("%s: no file of %s records this field, neither as taking an issue key nor as taking none: write its row in <subject>.txt there, for the subject that owns the route", line, issueKeyCensusFolder)
 	}
 	return wanted
 }

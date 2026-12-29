@@ -48,8 +48,7 @@ func JoinRows[R any](list string, caseName func(R) string, own []R, modules ...[
 // Itself is the case name of a row that is no more than a name.
 func Itself(row string) string { return row }
 
-// ModuleRows is a list that only the modules' files fill. No other package can write a row into the
-// declaration of one, so no row stands in the file that the modules share.
+// ModuleRows is a list to which each module's file adds its rows.
 type ModuleRows[V any] struct{ rows map[string]V }
 
 // Add is AddRows for module rows.

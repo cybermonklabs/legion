@@ -195,6 +195,7 @@ The three share one module, which pins their dependency versions, and one image;
   A small case table of one test keeps the rows of every subject.
   A subject is not a route module, which is `api` or `v1legacy` alone.
   To find it, search the `module_` files for the longest part of the new route's path that they hold: a `/api/v2/broadcasts` route is one of `posts`.
+  Where the files of several subjects hold it, as they do for `/api/v2/issues/{key}/`, choose the subject of what the route reads or writes.
 
 - A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The route declares `HidesRow`, which the gates before the handler and the kept answer of an `Idempotency-Key` read.
