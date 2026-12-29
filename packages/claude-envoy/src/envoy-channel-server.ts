@@ -2421,7 +2421,7 @@ function installRelay(
     sessionStderr,
     delivery,
     showNotice,
-    showStatus: _showStatus,
+    showStatus,
     serialized,
     dedupe,
     tellGapNotice,
@@ -2772,7 +2772,7 @@ function installRelay(
     githubWithheldNoticed = true
     const episode = githubWithheldEpisode
     const text = inboundUnavailableNoticeText(outage as Parameters<typeof inboundUnavailableNoticeText>[0], retrying)
-    showNotice(text).catch((noticeError: unknown) => {
+    showStatus(text).catch((noticeError: unknown) => {
       if (githubWithheldEpisode === episode) {
         githubWithheldNoticed = false
         rearm()
