@@ -153,25 +153,28 @@ const ROW_GLYPHS = '[data-margin-section] > div > div > div:first-child > span[a
 const STATUS_MARK =
   '[data-margin-section="development"] > div > div:first-child > div:last-child > span > svg[data-status-glyph]';
 
+function hiddenHeight(locator: Locator): Promise<number> {
+  return locator.evaluate((element) => {
+    let most = 0;
+    for (let node = element.parentElement; node !== null; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY !== "visible") {
+        most = Math.max(most, node.scrollHeight - node.clientHeight);
+      }
+    }
+    return most;
+  });
+}
+
 async function assertWholeInDetails(page: Page, locators: readonly Locator[]): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport");
-  let taller = 0;
-  for (const locator of locators) {
-    const hidden = await locator.evaluate((element) => {
-      let most = 0;
-      for (let node = element.parentElement; node !== null; node = node.parentElement) {
-        if (getComputedStyle(node).overflowY !== "visible") {
-          most = Math.max(most, node.scrollHeight - node.clientHeight);
-        }
-      }
-      return most;
-    });
-    taller = Math.max(taller, hidden);
-  }
-  await page.setViewportSize({ height: viewport.height + taller + 16, width: viewport.width });
+  let height = viewport.height;
   try {
-    for (const locator of locators) await assertWhole(locator);
+    await expect(async () => {
+      height += Math.max(...(await Promise.all(locators.map(hiddenHeight)))) + 16;
+      await page.setViewportSize({ height, width: viewport.width });
+      for (const locator of locators) await assertWhole(locator);
+    }).toPass({ timeout: 5_000 });
   } finally {
     await page.setViewportSize(viewport);
   }
