@@ -100,6 +100,12 @@ type myDefinitionsQuery struct {
 	pageQuery
 }
 
+// definitionAnswerDescription is what a route that takes an answer to a comment's delivery says of the
+// id that the frame of a Define side question names.
+const definitionAnswerDescription = "The id of a definition whose side question the session was asked takes its answer the same way: " +
+	"202 with the definition's id, state and stored answer, also to a repeat, and 409 DEFINITION_ANSWER_LATE once the question's wait has ended. " +
+	"To a caller that does not see what the definition is about, the id reads as one no comment has."
+
 type definitionAnswerRead struct {
 	ID    string `json:"id"`
 	State string `json:"state"`

@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"route of the request's version for: POST /api/v1/comments/{id}/reply or POST /api/v2/comments/{id}/replies. " +
 			"The broker's delegated token answers under the operation direct-reply, as the attempt's session, the " +
 			"role's live holder or the replier of an attempt kept for the role, with no error, command_outcome or " +
-			"follow_up. A process of a build that has no such route answers it as no route.",
+			"follow_up. A process of a build that has no such route answers it as no route. " + definitionAnswerDescription,
 		Handler:     s.answerDirectReply,
 		GoingExempt: goingWriteNoToolYet,
 		Delegates:   delegationDirectReply,
@@ -39,6 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Also: []routeAnswer{
 				{Status: http.StatusOK, Body: commentReplyRead{}},
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
+				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
 		},
 		Scope:          scopeSession,
@@ -48,7 +49,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal,
-			quoteAmbiguousRefusal, actingSessionMismatchRefusal,
+			quoteAmbiguousRefusal, actingSessionMismatchRefusal, definitionAnswerLateRefusal,
 			{Condition: apicode.DirectReplyToAnOwnedComment, Code: apicode.CommentNotDirect},
 		},
 	}

@@ -446,6 +446,8 @@ It first counts the messages that have no issue and name no session, which no bu
 The copy calls it for the messages already stored, and each trigger calls it for a message that has no comment yet.
 An older session's answer keeps `messages.target` in `comments.answer_target`, written with the comment, including an answer with no delivery.
 This target is not a mention and creates no delivery; an ordinary message or a person's reply keeps no answer target.
+An answer's mention comes with a Retry of it, so it has the time of that attempt (`message_retry_mention_added`), and a read at an earlier time shows none.
+The older build's comment callback stores an answer with no `answer_target`; a read then takes the target of the attempt whose `reply_id` is that answer.
 The live `user_threads_message` trigger uses the same unlimited root lookup (`message_thread_head`), so a new message brings its issue conversation back even beyond 64 parents.
 The comment made by the historical copy records no second reply, so it changes neither that conversation's version nor its dismissal.
 

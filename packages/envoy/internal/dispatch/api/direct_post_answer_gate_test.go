@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // The session that wrote a post in S's conversation and is neither S nor its successor.
@@ -96,7 +97,12 @@ func (rig *directPostRig) writtenIn(t *testing.T, post string) {
 
 func (rig *directPostRig) sendGated(t *testing.T, route gatedRoute, token, post string, attempt int, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.sendUnderKey(t, token, route.Method, route.path(post, attempt), key, body)
+	response := rig.sendUnderKey(t, token, route.Method, route.path(post, attempt), key, body)
+	declared := func(answer routeAnswer) bool { return answer.Status == response.Code }
+	if response.Code < 300 && response.Code != route.Shape.Status && !slices.ContainsFunc(route.Shape.Also, declared) {
+		t.Errorf("%s answers %d, which it does not declare: %s", route.name(), response.Code, response.Body.String())
+	}
+	return response
 }
 
 func (rig *directPostRig) keyRows(t *testing.T) int {
@@ -175,7 +181,8 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // the project. By the writer's other token, and by the shared agent token naming the writer, it reads
 // as an id nobody holds, also under the key that holds its answer.
 //
-// No refusal of the gate holds the post's or the answer's text, changes the post or claims a key.
+// No refusal of the gate holds the post's or the answer's text, changes the post or claims a key, and
+// each route declares every 2xx it answers here, and the 409 of an answer past a side question's wait.
 //
 // Production changes that fail it: the route table not mounting the gate (T's repeats); the gate
 // reading no conversation (T under a kept refusal) or no actor (W naming S); a refusal of the attempt
@@ -324,6 +331,16 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 			t.Errorf("the writer's error report after its answer: status=%d body=%s, want %d with the answer", reported.Code, reported.Body.String(), want)
 		}
 		stop("repeat of the writer's error report", errorKey, failed)
+		late := rig.sendGated(t, route, s, rig.definitionFor(t, directSession, false), 1, uuid.NewString(), body)
+		switch declared := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.DefinitionAnswerLate }); {
+		case want == http.StatusNotFound:
+			requireDirectRefusal(t, "the writer's answer past the wait", late, http.StatusNotFound, route.notFound, answer)
+		default:
+			requireDirectRefusal(t, "the writer's answer past the wait", late, http.StatusConflict, "DEFINITION_ANSWER_LATE", answer)
+			if route.Refusals != nil && !declared {
+				t.Errorf("%s does not declare DEFINITION_ANSWER_LATE", route.name())
+			}
+		}
 		if shared := bearerRequest(t, rig.handler, route.Method, route.path(question, 1), withMember(body, "actor", sessionActorOf(directSession))); shared.Code != want {
 			t.Errorf("the shared agent token naming the writer: status=%d body=%s, want %d", shared.Code, shared.Body.String(), want)
 		}

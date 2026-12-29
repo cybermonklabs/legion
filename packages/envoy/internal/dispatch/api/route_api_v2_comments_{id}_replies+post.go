@@ -29,6 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"attempt. An answer to a post of a direct conversation goes to that conversation alone: one that names " +
 			"mentions is 400 MENTION_INPUT and stores nothing. " +
 			"404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
+			definitionAnswerDescription + " " +
 			replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.replyCommentV2,
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
@@ -39,6 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Also: []routeAnswer{
 				{Status: http.StatusOK, Body: commentReplyRead{}},
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
+				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
@@ -47,7 +49,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
-			targetMissingRefusal, quoteAmbiguousRefusal,
+			targetMissingRefusal, quoteAmbiguousRefusal, definitionAnswerLateRefusal,
 		},
 	}
 })

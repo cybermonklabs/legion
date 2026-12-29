@@ -36,7 +36,7 @@ var _ = declareRoute(routeDecl{
 	Caller:  callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},
 	Sight:   sightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
-		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
+		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " " + definitionAnswerDescription + "\n\n" + deliveryCallbackDescription,
 	Handler:     (*server).replyComment,
 	GoingExempt: goingWriteNoToolYet,
 	Reread:      (*server).rereadCommentReply,
@@ -49,6 +49,7 @@ var _ = declareRoute(routeDecl{
 		Also: []routeAnswer{
 			{Status: http.StatusOK, Body: commentReplyRead{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},
+			{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 		},
 	},
 })

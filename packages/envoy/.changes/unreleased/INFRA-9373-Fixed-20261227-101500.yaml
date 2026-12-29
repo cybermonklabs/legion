@@ -6,8 +6,8 @@ body: |-
   with, and by none where it was written with several or with none. A Retry through a message route of
   a post with no target answers 404. The web app's replies follow the same rule in a thread whose
   first post was a message, and still name every mention of any other comment. A comment read gives
-  `added_at` on each mention an edit added, and `moved` on a comment that was a message; no event
-  and no delivery frame gives either.
+  `added_at` on each mention that an edit, or a Retry of an agent's answer, added, and `moved` on a
+  comment that was a message; no event and no delivery frame gives either.
 
   A post or an edit through a message route mentions the message's `target` alone, not the sessions
   and roles its text names.
