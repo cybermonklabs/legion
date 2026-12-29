@@ -438,10 +438,12 @@
 // a series at 0 for each writer its settings open, and those writers count on it, each under its
 // own writer: the bus client's stored-message reads (dispatch on ENVOY_NOTIFICATIONS) and guarded
 // writes (handover_record, takeover_record, kept_role_cursor and direct_send_receipt on
-// ENVOY_NOTIFICATIONS, and consumer_name on KV_envoy_session_consumers), and, where the GitHub
-// App's private key is loaded, the webhook redelivery sweep's (webhook_redelivery on
-// KV_envoy_webhook_redelivery), the merge-state reader's (merge_state on KV_envoy_merge_state) and
-// the CI reconcile's record writer's (ci_record and ci_pending_jobs on KV_envoy_ci_state). Each
+// ENVOY_NOTIFICATIONS, and consumer_name on KV_envoy_session_consumers); where Dispatch does not
+// connect as a static NATS user, the private-projects writer's (private_projects on
+// KV_envoy_private_projects); and, where the GitHub App's private key is loaded, the webhook
+// redelivery sweep's (webhook_redelivery on KV_envoy_webhook_redelivery), the merge-state reader's
+// (merge_state on KV_envoy_merge_state) and the CI reconcile's record writer's (ci_record and
+// ci_pending_jobs on KV_envoy_ci_state). Each
 // series reads 0 from that registration, before its writer opens, since Managed Prometheus drops
 // the first sample it scrapes of each counter series. The gauge
 // envoy_unreadable_subjects{stream, writer} serves the counter's value at each scrape, at 0 for

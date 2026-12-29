@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const PrivateProjectsSyncedKey = "synced"
@@ -38,7 +39,8 @@ const (
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type PrivateProjects struct {
-	client *Client
+	client     *Client
+	unreadable *metrics.Counter
 
 	mu     sync.Mutex
 	kv     KeyValue
@@ -71,10 +73,19 @@ type UnexplainedProject struct {
 	State    string
 }
 
+// PrivateProjectsSync is what a Sync did. Unreadable is how often the guard of a key's first write
+// found that the stream's leader lists a record of the key and cannot read it, and so wrote nothing.
+// The caller adds it to its process's envoy_unreadable_subject_total, under
+// PrivateProjectsUnreadableSeries.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string
 	Unexplained  []UnexplainedProject
+	Unreadable   int64
+}
+
+func PrivateProjectsUnreadableSeries() UnreadableSeries {
+	return UnreadableSeries{Stream: "KV_" + PrivateProjectsBucket, Writer: "private_projects"}
 }
 
 // ReadPrivacy reads what the database says of every project that is private, that has a newest
@@ -89,7 +100,9 @@ func ConnectPrivateProjects(urls []string, options ...ConnectOption) (*PrivatePr
 	if err != nil {
 		return nil, err
 	}
-	return &PrivateProjects{client: client}, nil
+	unreadable := RegisterUnreadableSubjects(metrics.New())
+	client.subjectGuard.Unreadable = unreadable
+	return &PrivateProjects{client: client, unreadable: unreadable}, nil
 }
 
 func (p *PrivateProjects) Connected() bool { return p.client.Connected() }
@@ -171,6 +184,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		}
 	}
 	var failed []error
+	counted := p.countedUnreadable()
 	for _, project := range compared {
 		key, says := standing.keys[project], standing.projects[project]
 		var err error
@@ -190,11 +204,12 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		}
 		if err != nil {
 			failed = append(failed, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err))
-			if _, answered := errors.AsType[*nats.APIError](err); !answered {
+			if _, answered := errors.AsType[*nats.APIError](err); !answered && !errors.Is(err, ErrUnreadableSubject) {
 				break
 			}
 		}
 	}
+	pass.Unreadable = p.countedUnreadable() - counted
 	if len(failed) > 0 {
 		return pass, errors.Join(failed...)
 	}
@@ -213,20 +228,33 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	return pass, nil
 }
 
+func (p *PrivateProjects) countedUnreadable() int64 {
+	var counted int64
+	for _, series := range p.unreadable.Samples() {
+		counted += series.Value
+	}
+	return counted
+}
+
+// write puts what the database says of project over what the list read of its key: its revision at, or
+// no value where at is 0. A delete marker above listed, the list's last sequence, is a later switch's,
+// and the write leaves it.
 func (p *PrivateProjects) write(ctx context.Context, project string, at, listed uint64, says ProjectPrivacy) error {
 	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
-	_, err := p.kv.UpdateWithin(ctx, project, value, at)
-	if at != 0 || !IsCASConflict(err) {
+	if at != 0 {
+		_, err := p.kv.UpdateWithin(ctx, project, value, at)
 		return err
 	}
-	marker, readErr := p.kv.newestMarkerWithin(ctx, project)
-	if readErr != nil {
-		return fmt.Errorf("read its delete marker: %w", readErr)
+	series, subject := PrivateProjectsUnreadableSeries(), "$KV."+PrivateProjectsBucket+"."+project
+	_, err := CreateIfAbsent(ctx, p.client.subjectGuard, series.Stream, subject, series.Writer, func(ctx context.Context, expected uint64) (uint64, error) {
+		if expected > listed {
+			return 0, fmt.Errorf("bus: stream %s, subject %s holds a marker at sequence %d: %w", series.Stream, subject, expected, ErrChangedSinceRead)
+		}
+		return p.kv.UpdateWithin(ctx, project, value, expected)
+	})
+	if errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrChangedSinceRead) || errors.Is(err, ErrWriteUnknown) {
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
-	if marker == 0 || marker > listed {
-		return err
-	}
-	_, err = p.kv.UpdateWithin(ctx, project, value, marker)
 	return err
 }
 

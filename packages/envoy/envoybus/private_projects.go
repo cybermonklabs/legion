@@ -34,11 +34,14 @@ type UnexplainedProject struct {
 
 // PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
 // after that, the project keys it wrote and deleted, and the projects it left as they were because
-// no switch explains them.
+// no switch explains them. Unreadable is how many keys it did not write because NATS lists a record
+// of the key and cannot read it, so that a write could replace it unseen; the Sync answers an error
+// too.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string
 	Unexplained  []UnexplainedProject
+	Unreadable   int64
 }
 
 func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
@@ -71,8 +74,8 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 // of every other one that is private or whose newest switch is not cancelled. Sync then writes the
 // key of each project whose newest switch is prepared or committed, as that switch's revision and
 // state, and deletes the key of each one whose newest switch is cancelled, both only over what it
-// read: that key, its delete marker or nothing. A key that the server refuses to write keeps no
-// other one from being written or deleted. A refusal by the grant ends the Sync, and so does a write
+// read: that key, its delete marker or nothing. A key that the server refuses to write, or whose
+// record it cannot read, keeps no other one from being written or deleted. A refusal by the grant ends the Sync, and so does a write
 // with no answer. All its writes have 2 seconds together, because the caller repairs the unexplained
 // projects after them. A project that no switch explains it leaves alone and answers, also beside the
 // error of a write that failed.
@@ -88,7 +91,7 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Contex
 		}
 		return says, nil
 	})
-	result := PrivateProjectsSync{Compared: synced.Compared, Put: synced.Put, Deleted: synced.Deleted}
+	result := PrivateProjectsSync{Compared: synced.Compared, Put: synced.Put, Deleted: synced.Deleted, Unreadable: synced.Unreadable}
 	for _, project := range synced.Unexplained {
 		result.Unexplained = append(result.Unexplained, UnexplainedProject(project))
 	}
