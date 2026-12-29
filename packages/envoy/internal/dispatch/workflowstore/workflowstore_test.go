@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
@@ -731,6 +732,209 @@ func TestTheReadOrdersAnUnknownStartFirstThenTheStartThenTheID(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the read answers\n%v\nwant\n%v", got, want)
 	}
+}
+
+func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	earlier, later := implementer(uuid.NewString()), implementer(uuid.NewString())
+	second := time.Date(0, time.January, 2, 3, 4, 5, 0, time.UTC)
+	put(t, pool, startOf(later, second.Add(120*time.Millisecond)), minute(0))
+	put(t, pool, startOf(earlier, second.Add(100*time.Millisecond)), minute(1))
+
+	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := first[earlier.Issue]
+	if issue.Runs != 2 || len(issue.Steps) != 1 || issue.Steps[0].ID != earlier.ID {
+		t.Fatalf("the first-run read gives %+v, want just %s starting at .1 and a count of two", issue, earlier.ID)
+	}
+}
+
+func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testing.T) {
+	const orderVersion = 20261228222140
+	ctx := t.Context()
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previous int
+	for _, migration := range versions {
+		if migration.Version < orderVersion {
+			previous = max(previous, migration.Version)
+		}
+	}
+	if previous == 0 {
+		t.Fatal("no migration precedes workflow step order")
+	}
+	db := storetest.OpenFrom(t, "before workflow step order", func(dsn string) error {
+		old, err := store.Open(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer old.Pool.Close()
+		return old.MigrateThrough(ctx, previous)
+	})
+	pool := db.Pool
+	late := implementer("00000000-0000-4000-8000-000000000002")
+	first := implementer("00000000-0000-4000-8000-000000000001")
+	first.Task = new("other")
+	put(t, pool, endOf(late, ResultPassed, minute(5)), minute(0))
+	if err := db.MigrateThrough(ctx, orderVersion); err != nil {
+		t.Fatal(err)
+	}
+	put(t, pool, startOf(first, minute(1)), minute(1))
+	if err := db.FillWorkflowStepOrder(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := func(count int, firstID string) {
+		t.Helper()
+		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs := found[late.Issue]
+		if runs.Runs != count || len(runs.Steps) != min(count, 1) || count > 0 && runs.Steps[0].ID != firstID {
+			t.Fatalf("read %+v, want %d total and first id %q", runs, count, firstID)
+		}
+	}
+	want(2, late.ID)
+	put(t, pool, startOf(late, minute(2)), minute(4))
+	put(t, pool, startOf(late, minute(2)), minute(4))
+	want(2, first.ID)
+	if _, err := pool.Exec(ctx, `delete from workflow_tuples where from_kind = 'step' and from_id = $1 and kind = 'part_of' and to_kind = 'issue'`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	want(1, late.ID)
+	if _, err := pool.Exec(ctx, `truncate workflow_plan_cancellation_answers, workflow_tuples, workflow_nodes`); err != nil {
+		t.Fatal(err)
+	}
+	want(0, "")
+	put(t, pool, startOf(late, minute(2)), minute(4))
+	want(1, late.ID)
+}
+
+func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	write := func(id string, start time.Time) StepWrite {
+		return startOf(implementer(id), start)
+	}
+	first := write(uuid.NewString(), minute(2))
+	second := write(uuid.NewString(), minute(1))
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, _, err := PutStep(ctx, tx, first, daemon, minute(3)); err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		_, err := tryPut(pool, second, minute(3))
+		written <- err
+	}()
+	reader, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Rollback(ctx) }()
+	read := func(q store.Queryer, want int) {
+		t.Helper()
+		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs := found[first.Issue]
+		if runs.Runs != want || len(runs.Steps) != min(want, 1) || want > 0 && runs.Steps[0].ID != second.ID {
+			t.Fatalf("read %+v, want %d total and %s first when visible", runs, want, second.ID)
+		}
+	}
+	read(reader, 0)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	read(reader, 0)
+	read(pool, 2)
+}
+
+func TestTheFirstRunWaitsForTheOtherWriterBeforeOrderingTasks(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := testwait.Context(t)
+	first := startOf(implementer(uuid.NewString()), minute(1))
+	second := startOf(implementer(uuid.NewString()), minute(3))
+	other := startOf(implementer(uuid.NewString()), minute(2))
+	other.Task = new("other")
+	put(t, pool, other, minute(4))
+
+	wantFirst := func(wantCount int, wantID string) {
+		t.Helper()
+		found, err := IssuesFirstStepReads(ctx, pool, []string{first.Issue}, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs := found[first.Issue]
+		if runs.Runs != wantCount || len(runs.Steps) != 1 || runs.Steps[0].ID != wantID {
+			t.Fatalf("first run after ordering the competing tasks = %+v, want %s out of %d", runs, wantID, wantCount)
+		}
+	}
+	wantFirst(1, other.ID)
+
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	if _, _, err := PutStep(ctx, hold, first, daemon, minute(4)); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holderPID, writerPID := int32(hold.Conn().PgConn().PID()), int32(writer.Conn().PgConn().PID())
+	written := make(chan error, 1)
+	go func() {
+		defer func() { _ = writer.Rollback(ctx) }()
+		_, _, err := PutStep(ctx, writer, second, daemon, minute(4))
+		if err == nil {
+			err = writer.Commit(ctx)
+		}
+		written <- err
+	}()
+	testwait.Eventually(t, "the second run's write to wait on the first run's transaction", func() bool {
+		select {
+		case err := <-written:
+			t.Fatalf("second run finished before the first released the count: %v", err)
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, holderPID, writerPID).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	})
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	wantFirst(3, first.ID)
 }
 
 func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
