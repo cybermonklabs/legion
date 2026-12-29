@@ -102,7 +102,7 @@ func New(keys Keys, records Records, options Options) *Loop {
 	if options.Unreadable == nil {
 		options.Unreadable = func(string) {}
 	}
-	return &Loop{keys: keys, records: records, options: options, next: map[string]string{}, turns: map[string]chan struct{}{},
+	return &Loop{keys: keys, records: bounded{records}, options: options, next: map[string]string{}, turns: map[string]chan struct{}{},
 		first: map[native.MarkKeyName]note{}, refused: map[string]note{}, written: map[string]write{}}
 }
 
@@ -161,14 +161,14 @@ func (l *Loop) fails(ctx context.Context, err error) {
 	}
 }
 
-// silence counts the acts of several workers that ended one after the other without an answer. Each took until its
-// deadline, so after two in a row the rest is left to the next pass.
+// silence counts the acts of several workers that ended one after the other without an answer of the store or of the
+// record. Each took until its deadline, so after two in a row the rest is left to the next pass.
 type silence struct{ inARow atomic.Int64 }
 
 const silentAt = 2
 
 func (s *silence) hears(err error) {
-	if outage := (*markstore.Outage)(nil); errors.As(err, &outage) {
+	if outage := (*markstore.Outage)(nil); errors.As(err, &outage) || errors.Is(err, errNoAnswer) {
 		s.inARow.Add(1)
 	} else if !s.isNoted() {
 		s.inARow.Store(0)
@@ -297,8 +297,10 @@ func (l *Loop) completes(ctx context.Context, store string, complete markstore.L
 	if err != nil {
 		return err
 	}
-	_, err = sideBySide(ctx, sessions, never, func(session string) error {
+	var unanswered silence
+	_, err = sideBySide(ctx, sessions, unanswered.isNoted, func(session string) error {
 		_, agent, err := l.loads(ctx, session)
+		unanswered.hears(err)
 		if err == nil && !agent.AllowsComplete(store) {
 			err = fmt.Errorf("the mark of %s was set in another store", session)
 		}
@@ -341,24 +343,18 @@ func (l *Loop) looksAtEach(ctx context.Context, kind string, sessions []string, 
 	return err
 }
 
-// putsRight looks at the mark of session until nothing is due there. The second try after a refusal starts an agent
-// whose mark nobody can read, so that one such mark does not keep complete from the owner's other agents. Where
-// another process was first each time, completes says whether the mark is right.
+// putsRight looks at the mark of session again where another process of the owner, or the program, was first.
+// completes says whether the mark is right after that: one that nobody can read holds complete back until the next pass.
 func (l *Loop) putsRight(ctx context.Context, session string, unanswered *silence) error {
-	var err error
 	for range 3 {
-		var look markstore.Look
-		look, err = l.keys.Look(ctx, native.MarkKindMark, session)
+		look, err := l.keys.Look(ctx, native.MarkKindMark, session)
 		if err == nil {
 			err = l.inTurn(ctx, session, func() error { return l.judgesMark(ctx, look, nil) })
 		}
 		unanswered.hears(err)
-		if !isStoreRefusal(err) && !errors.Is(err, ErrChanged) {
+		if err == nil || unlessFirst(err) != nil {
 			return err
 		}
-	}
-	if err = unlessFirst(err); err != nil {
-		return fmt.Errorf("the mark of %s: %w", session, err)
 	}
 	return nil
 }
@@ -382,21 +378,37 @@ func (l *Loop) looksAgain(ctx context.Context, kind string) error {
 	var due []native.MarkKeyName
 	l.mu.Lock()
 	for key, first := range l.first {
-		if key.Kind == kind && time.Since(first.at) >= l.options.SecondLookAfter {
+		if key.Kind == kind && l.isOld(first) {
 			due = append(due, key)
 		}
 	}
 	l.mu.Unlock()
 	var unanswered silence
 	_, err := sideBySide(ctx, due, unanswered.isNoted, func(key native.MarkKeyName) error {
-		l.mu.Lock()
-		first := l.first[key]
-		delete(l.first, key)
-		l.mu.Unlock()
-		return l.looks(ctx, kind, key.Session, &first, &unanswered)
+		first := l.firstLook(key)
+		if first == nil {
+			return nil
+		}
+		return l.looks(ctx, kind, key.Session, first, &unanswered)
 	})
 	return err
 }
+
+// firstLook takes the first look at key that waits for a second one, or returns nil. The first look can be another one
+// than when looksAgain began, and too young.
+func (l *Loop) firstLook(key native.MarkKeyName) *note {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	first, isNoted := l.first[key]
+	if !isNoted || !l.isOld(first) {
+		return nil
+	}
+	delete(l.first, key)
+	return &first
+}
+
+// isOld reports whether a second look may count after the first: a server that was behind has caught up by then.
+func (l *Loop) isOld(first note) bool { return time.Since(first.at) >= l.options.SecondLookAfter }
 
 // looks looks at one key, and then takes the session's turn to do what is due.
 func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
@@ -428,21 +440,15 @@ func (l *Loop) judgesOnce(ctx context.Context, look markstore.Look, before *note
 	if err != nil {
 		return err
 	}
-	earlier := before.about(agent.MarkID, l.storeNow())
-	kept, act := &agent.Mail, marks.ActNone
+	judge := agent.JudgeMail
 	if look.Key.Kind == native.MarkKindRoles {
-		kept, act = &agent.Roles, agent.JudgeRoles(look.Found, earlier)
-	} else {
-		act = agent.JudgeMail(look.Found, earlier)
+		judge = agent.JudgeRoles
 	}
+	act := judge(look.Found, before.about(agent.MarkID, l.storeNow()))
 	l.remembers(look, agent, act)
 	switch act {
 	case marks.ActKeep:
-		*kept = look.Found
-		if agent.Mail.Data != nil && agent.Roles.Data != nil {
-			agent.State = marks.AgentSuspended
-		}
-		return row.Save(ctx, agent, "")
+		return row.Save(ctx, agent.Keep(look.Key.Kind, look.Found), "")
 	case marks.ActStart:
 		return l.starts(ctx, row, agent, look, wordsOfAnswer(look))
 	default:
@@ -480,7 +486,9 @@ func (l *Loop) remembers(look markstore.Look, agent marks.Agent, act marks.Act) 
 }
 
 // isBehind reports whether look found an older value than one that this process wrote since the last pass, as from a
-// server that is a moment behind. No mark is written on such a value: the next pass looks again.
+// server that is a moment behind. The mark of an agent that is suspending is not written on such a value: its record
+// would take the new id, and then the store would refuse the mark. The next pass looks again. For each other agent the
+// store decides, since a mark can be lost right after it was written.
 func (l *Loop) isBehind(look markstore.Look, store string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -500,19 +508,15 @@ func (l *Loop) judgesMark(ctx context.Context, look markstore.Look, before *note
 	if err != nil {
 		return err
 	}
-	l.mu.Lock()
 	if agent.State != marks.AgentRunning {
-		before = nil
-		if refused, isRefused := l.refused[session]; isRefused {
-			before = &refused
-		}
+		before = l.refusal(session)
 	}
-	delete(l.refused, session)
-	store := l.store
-	l.mu.Unlock()
+	store := l.storeNow()
 	act := agent.JudgeMark(store, look.Found, before.about(agent.MarkID, store))
 	l.remembers(look, agent, act)
-	if (act == marks.ActMark || act == marks.ActStart) && l.isBehind(look, store) {
+	if act != marks.ActMark && act != marks.ActStart {
+		l.forgetsRefusal(session)
+	} else if agent.State == marks.AgentSuspending && l.isBehind(look, store) {
 		return nil
 	}
 	if _, err := native.DecodeMark(look.Data); err != nil && (look.Data != nil || act == marks.ActStart) {
@@ -566,13 +570,12 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look markst
 	revision, err := l.keys.Set(ctx, store, look, native.Mark{State: native.MarkStateStands, ID: agent.MarkID, At: agent.SuspendedAt,
 		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)})
 	if isStoreRefusal(err) {
-		l.mu.Lock()
-		l.refused[session] = note{found: look.Found, at: time.Now(), markID: recorded, store: store}
-		l.mu.Unlock()
+		l.notesRefusal(session, note{found: look.Found, at: time.Now(), markID: recorded, store: store})
 	}
 	if err != nil {
 		return err
 	}
+	l.forgetsRefusal(session)
 	l.wrote(session, store, revision)
 	if isSuspending {
 		return nil
@@ -584,9 +587,36 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look markst
 	return row.Save(ctx, agent.Start(), why)
 }
 
-func isStoreRefusal(err error) bool {
-	refused := (*markstore.Refused)(nil)
-	return errors.As(err, &refused) && !errors.Is(err, markstore.ErrNoStore)
+// isStoreRefusal reports whether the store refused a write because the key is not as the look found it. No other refusal
+// says anything about the key, as one for a missing right.
+func isStoreRefusal(err error) bool { return errors.Is(err, markstore.ErrChanged) }
+
+// refusal returns the look at the mark of session whose write the store refused, once a second look may count.
+func (l *Loop) refusal(session string) *note {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	refused, isRefused := l.refused[session]
+	if !isRefused || !l.isOld(refused) {
+		return nil
+	}
+	return &refused
+}
+
+// notesRefusal keeps the time of the first of several refusals of the same mark after looks that found nothing.
+func (l *Loop) notesRefusal(session string, refused note) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	last := l.refused[session]
+	if earlier := last.about(refused.markID, refused.store); earlier != nil && earlier.Data == nil && refused.found.Data == nil {
+		refused.at = last.at
+	}
+	l.refused[session] = refused
+}
+
+func (l *Loop) forgetsRefusal(session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.refused, session)
 }
 
 // ends ends the mark that look found over an agent that runs, or that the owner no longer has.

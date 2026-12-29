@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,6 +253,30 @@ func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	require.NoError(t, r.js.DeleteStream(stream))
 	_, err = side.Look(testwait.Context(t), native.MarkKindMark, "ses_a")
 	require.ErrorAs(t, err, &outage, "no store")
+}
+
+func TestAReaderThatTheOwnerMayNotAskIsRefused(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	next := "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + topology.OwnerReaderName(owner)
+	seed, public := testnats.User(t)
+	rights := ownerRights()
+	rights.Publish.Allow = slices.DeleteFunc(rights.Publish.Allow, func(subject string) bool { return subject == next })
+	r.server.Regrant(t, testnats.GrantedUser{Public: public, Grant: rights})
+	conn, err := testnats.ConnectSeed(t, r.server.URL(), seed, nats.ReconnectBufSize(-1))
+	require.NoError(t, err)
+	side := sideOf(t, conn)
+	set(t, side, "ses_a", first)
+
+	for range 2 {
+		brought, err := side.Changes(testwait.Context(t), native.MarkKindMark, 300*time.Millisecond)
+		var refused *markstore.Refused
+		require.ErrorAs(t, err, &refused)
+		require.ErrorContains(t, err, next)
+		require.Empty(t, brought)
+	}
+	_, err = side.Changes(testwait.Context(t), native.MarkKindMail, 300*time.Millisecond)
+	require.NoError(t, err, "a violation from before, of another reader")
 }
 
 func TestAnOwnersProcessesOnThreeServers(t *testing.T) {

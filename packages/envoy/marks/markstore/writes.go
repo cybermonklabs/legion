@@ -22,11 +22,11 @@ type publish = func(ctx context.Context, revision uint64) (uint64, error)
 // Set writes mark over what at found under its key, and returns the revision of the mark.
 func (s *Store) Set(ctx context.Context, at Reading, mark native.Mark) (uint64, error) {
 	op := "set the mark of " + at.Session + " under " + at.Owner
-	write, err := markWrite(s.conn, at.Owner, at.Session, mark, s.endTTL)
+	key, write, err := markWrite(s.conn, at.Owner, at.Session, mark, s.endTTL)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	return s.write(ctx, op, at, native.MarkKindMark+"."+at.Owner+"."+at.Session, at.Mark, write)
+	return s.write(ctx, op, at, key, at.Mark, write)
 }
 
 // End ends the mark that at found, with one of the contract's reasons and the time of the end. A mark
@@ -44,11 +44,11 @@ func (s *Store) End(ctx context.Context, at Reading, reason string, when time.Ti
 // SetComplete writes that every mark of at's owner is right in the store that at found.
 func (s *Store) SetComplete(ctx context.Context, at Reading) (uint64, error) {
 	op := "write the complete key of " + at.Owner
-	write, err := completeWrite(s.conn, at.Owner, at.Store)
+	key, write, err := completeWrite(s.conn, at.Owner, at.Store)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	return s.write(ctx, op, at, native.MarkKindComplete+"."+at.Owner, at.Complete, write)
+	return s.write(ctx, op, at, key, at.Complete, write)
 }
 
 func (s *Store) write(ctx context.Context, op string, at Reading, key string, found Value, write publish) (uint64, error) {
@@ -69,16 +69,15 @@ func (s *Store) write(ctx context.Context, op string, at Reading, key string, fo
 	})
 }
 
-func markWrite(conn *nats.Conn, owner, session string, mark native.Mark, endTTL time.Duration) (publish, error) {
-	key, err := native.MarkKey(owner, session)
-	if err != nil {
-		return nil, err
+func markWrite(conn *nats.Conn, owner, session string, mark native.Mark, endTTL time.Duration) (key string, write publish, err error) {
+	if key, err = native.MarkKey(owner, session); err != nil {
+		return "", nil, err
 	}
 	value, err := native.EncodeMark(mark)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return func(ctx context.Context, revision uint64) (uint64, error) {
+	return key, func(ctx context.Context, revision uint64) (uint64, error) {
 		if mark.State == native.MarkStateEnded {
 			return kvpublish.UpdateExpiring(ctx, conn, keySubject+key, value, revision, endTTL)
 		}
@@ -86,16 +85,15 @@ func markWrite(conn *nats.Conn, owner, session string, mark native.Mark, endTTL 
 	}, nil
 }
 
-func completeWrite(conn *nats.Conn, owner, store string) (publish, error) {
-	key, err := native.CompleteKey(owner)
-	if err != nil {
-		return nil, err
+func completeWrite(conn *nats.Conn, owner, store string) (key string, write publish, err error) {
+	if key, err = native.CompleteKey(owner); err != nil {
+		return "", nil, err
 	}
 	value, err := native.EncodeComplete(native.Complete{Store: store})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return func(ctx context.Context, revision uint64) (uint64, error) {
+	return key, func(ctx context.Context, revision uint64) (uint64, error) {
 		return kvpublish.Update(ctx, conn, keySubject+key, value, revision)
 	}, nil
 }
