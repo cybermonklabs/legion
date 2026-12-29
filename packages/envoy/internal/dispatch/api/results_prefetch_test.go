@@ -99,7 +99,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := served.resultsNow()
-	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, served.branchWrite(), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	var carry delivery.BranchCarry
@@ -123,7 +123,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := served.resultsNow()
-	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, served.branchWrite(), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	fetched := served.branches.PrefetchDefaultBranchCommit(t.Context(), database.Pool, served.deps.GitHub,

@@ -60,6 +60,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   - When the lookup of a repository's installation fails, its pull requests wait 30 seconds, which also ends with the hold.
 
   - A rate limit stops the queries of its installation until it ends, and lengthens no pull request's own wait.
+    A rate limit met while the reader first looks up a repository's installation makes that repository's due pull requests wait 30 seconds instead.
 
   - When NATS is lost before an answer is written, the claims run out after 30 seconds and their pull requests are asked again.
 

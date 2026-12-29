@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenLabel) }
-
 func seedHiddenLabel(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	labeled := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+f.hidden.issue,
