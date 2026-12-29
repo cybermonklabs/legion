@@ -37,7 +37,7 @@ func (r *roomServer) CloseRoom(room string, force bool) error {
 
 func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) error {
 	return r.closeWhenFree(ctx, room, func() error {
-		return r.closeHeld(room, func() error { return r.Server.CloseRoom(room, force) })
+		return r.closeHeld(room, func() error { return r.Server.CloseRoomContext(ctx, room, force) })
 	})
 }
 

@@ -103,6 +103,7 @@ type startupState struct {
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder
+	keepWarm               *embed.AzureClient
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
@@ -138,6 +139,7 @@ type startupState struct {
 	waitFill         func()
 	waitCounts       func()
 	waitPush         func()
+	waitKeepWarm     func()
 	waitCancel       func()
 	waitMergeReads   func()
 	stopGitHubRate   func()
