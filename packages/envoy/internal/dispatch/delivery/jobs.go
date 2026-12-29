@@ -112,14 +112,23 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, jobCheckTimeout)
 	defer cancel()
-	j.receive(ctx, envelope.Payload)
+	j.receive(withDeliveryID(ctx, envelope.SourceEventID), envelope.Payload)
 }
 
+// receive schedules a read of the jobs of the run a job event names, once per event and only while
+// a read can add something. The event's delivery claims its receipt (effectJobEvent) before
+// anything else is read, so a repeat of it (a take-over's replay of the stream, or a redelivery)
+// schedules nothing, whatever its run's state now: its run may have become tracked since, and the
+// run's own end reads its jobs. A receipt that cannot be written is logged and the event is handled
+// as new. A run Dispatch does not track costs no GitHub call, and neither does a job of a run whose
+// stored jobs are final, unless the job started after the stored attempt completed
+// (trackedRun.finalBefore), as a re-run's job does. An event with no delivery id claims nothing.
 func (j *JobIntake) receive(ctx context.Context, payload string) {
 	var job struct {
-		Kind  string `json:"kind"`
-		Repo  string `json:"repo"`
-		RunID string `json:"run_id"`
+		Kind      string `json:"kind"`
+		Repo      string `json:"repo"`
+		RunID     string `json:"run_id"`
+		StartedAt string `json:"started_at"`
 	}
 	if err := json.Unmarshal([]byte(payload), &job); err != nil || job.Kind != "job" {
 		return
@@ -134,12 +143,24 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		return
 	}
 	repo := settings.DeployRepo
-	tracked, err := RunTracked(ctx, j.pool, repo, runID)
+	if first, err := claimEffect(ctx, j.pool, effectJobEvent); err != nil {
+		j.tuning.log.Warn("dispatch delivery: a job event's receipt was not written; the event is handled as new",
+			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "run_id", runID, "error", err)
+	} else if !first {
+		j.tuning.log.Debug("dispatch delivery: a job event was received before; it schedules no read of its run's jobs",
+			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "run_id", runID)
+		return
+	}
+	run, err := storedRunJobs(ctx, j.pool, repo, runID)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", repo, "run_id", runID, "error", err)
 		return
 	}
-	if !tracked {
+	var started *time.Time
+	if at, err := time.Parse(time.RFC3339, job.StartedAt); err == nil {
+		started = &at
+	}
+	if !run.tracked || run.finalBefore(started) {
 		return
 	}
 	j.schedule(runKey{repo: repo, runID: runID}, settings.Production())
