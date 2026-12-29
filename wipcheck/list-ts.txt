@@ -1,0 +1,17 @@
+packages/cipher-client/src/__tests__/mail-path.test.ts
+packages/cipher-client/src/__tests__/wire.test.ts
+packages/cipher-client/src/token-client.ts
+packages/cipher-client/src/token-file.ts
+packages/cipher-client/src/wire.ts
+packages/envoy-client/src/__tests__/broker-stand-ins.ts
+packages/envoy-client/src/__tests__/nats-credential-refusals.test.ts
+packages/envoy-client/src/__tests__/nats-credential-switch.test.ts
+packages/envoy-client/src/__tests__/nats-keeper-stand-ins.ts
+packages/envoy-client/src/__tests__/nats-peer-echo.test.ts
+packages/envoy-client/src/__tests__/nats-redial.test.ts
+packages/envoy-client/src/__tests__/nats-refusals-shared.test.ts
+packages/envoy-client/src/nats-connection.ts
+packages/envoy-client/src/nats-credential.ts
+packages/envoy-client/src/token-file-credential.test.ts
+packages/envoy/natscred/testdata/refusals.json
+scripts/e2e/session-path-host.ts
