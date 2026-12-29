@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A cold agent edit decodes the document's stored history once, into the document it edits, and loads it before it takes the document's lock: under the lock it applies only the rows stored since, or loads again where the history was replaced past its load.
+  After its commit, a cold edit judges whether its text survived on the document it wrote while its append is still the stored head, instead of loading the stored document again.
+  An edit's decode-cap check encodes and decodes the document only when its stored and parked structs can pass the cap, and it now refuses a store whose parked structs would push the encode past it.
+  An edit without a precondition waits for the document's edit turn without taking a place in the conditional-edit queue, so it is never refused as busy.
+time: 2026-12-29T04:00:00Z
+custom:
+  Issue: INFRA-7430
