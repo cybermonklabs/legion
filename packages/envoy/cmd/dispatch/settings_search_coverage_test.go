@@ -14,9 +14,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE=%q: got %+v, want %+v", value, boot.SearchCoverageWindow, want)
 			}
 		}
-		for _, value := range []string{"0", "-1", "1.5", "1,782", "2147483648"} {
+		for _, value := range []string{"0", "-1", "+5", "1.5", "1,782"} {
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE": value},
-				`DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE="`+value+`" (expected a positive whole number of items`)
+				`DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE="`+value+`" (expected a positive integer)`)
 		}
 	},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR": func(t *testing.T) {

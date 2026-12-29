@@ -154,7 +154,13 @@ One `worker` process at a time writes the coverage report to its log, every 15 m
 A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, so a prober with an ordinary credential is refused once one project is private.
 The worker reads as the owner of the tables, so its report counts the items of every project.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
-A round that could not read the report writes one error and no counts, so a count of zero in the log always means zero.
+A round that could not read the report writes one error and no counts.
+A round that runs before any recount has ended does the same, because the counts are then too low and can be zero although items lack a vector.
+The last group of a recount writes a row of the kind `recounted` for this, which no trigger writes and no answer counts.
+The row of a counted kind would not prove it, since a fold writes that row too.
+A server that starts on a database without the row `recounted` can write this error once before its first recount ends, so an alert on the error itself needs two in a row.
+The error gives its cause from a closed list, and the `sqlstate` where PostgreSQL gave one, but never the text of PostgreSQL's error, because that text can quote a value or a key.
+The report starts only after the registry of live server processes has admitted its process, so a process that the registry refuses takes no round from the workers that serve.
 A round is whole when its last line, `search coverage reported`, is written.
 Where a kind lacks items and the report holds no age for them, the round writes its lines of kinds and then the error in place of that last line: the other kinds are judged, and the alert for a missing report still opens.
 `duty_passes` records a round after its lines are written, so a worker that stops between the two has the round written twice, and one that stops while it reads can leave the round missing.

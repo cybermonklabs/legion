@@ -405,6 +405,16 @@ const foreignRowsLeft = `
 // takes. foreignRows names them as literals instead (coverageKindsIn).
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
 
+func countsByKind(kinds *model.SearchCoverageKinds) map[string]*model.SearchCoverageCounts {
+	return map[string]*model.SearchCoverageCounts{
+		issueKind:        &kinds.Issue,
+		"document_block": &kinds.DocumentBlock,
+		"comment_block":  &kinds.CommentBlock,
+		"message_block":  &kinds.MessageBlock,
+		"ask_part":       &kinds.AskPart,
+	}
+}
+
 // coverageKindsIn is the test a row of embeddings meets to be of a covered kind (coverageKinds),
 // each kind a literal, as foreignRows' probes name it: `kind in ('issue', 'document_block', …)`, in
 // coverageKinds' order. It is, word for word, the kind test of the predicates of the two indexes

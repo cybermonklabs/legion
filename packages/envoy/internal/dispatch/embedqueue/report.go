@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -28,7 +31,17 @@ const (
 	reportFailedLine = "dispatch embedqueue: search coverage not reported"
 )
 
-var errKindWithoutAge = errors.New("a kind lacks items, and the report holds no age for them")
+const (
+	causeNoConnection = "no connection to the database"
+	causeNoAnswer     = "no answer in time"
+	causeRefused      = "the database refused the read"
+	causeOther        = "other"
+)
+
+var (
+	errNeverRecounted = errors.New("no recount of the counts has ended yet")
+	errKindWithoutAge = errors.New("a kind lacks items, and the report holds no age for them")
+)
 
 // CoverageWindow says when an item has waited too long for its vector: after one and a half times the
 // time in which every item could be embedded again at RateItemsPerMinute, and never before
@@ -60,11 +73,14 @@ type ReportDeps struct {
 }
 
 // RunReport writes the coverage report (Coverage) to the log at the start and then every
-// deps.Interval, one worker for each round, until ctx ends. A deployment's alert rules read these
-// lines: one for each kind, then one that says that the round is whole. A round that could not read
-// the report writes one error and no counts. The report counts the items of every project for
-// readers who may not see each project, so no line names an item or a project or says how many
-// projects there are.
+// deps.Interval, one worker for each round, until ctx ends: one line for each kind, then one that
+// says that the round is whole. Its lines are written for an operator's alert rules, so a change
+// of their words or fields needs the rules changed first. A round that could not read the report,
+// or that runs before any recount of the counts has ended (RunCounts), writes one error and no
+// counts. The report counts the items of every project for readers who may not see each project,
+// so no line names an item or a project or says how many projects there are. For the same reason
+// the error gives its cause from a closed list and the SQLSTATE, and never the text of the
+// database's error, which can quote a value.
 func RunReport(ctx context.Context, deps ReportDeps) {
 	deps.Clock, deps.Logger = cmp.Or(deps.Clock, clock.Real()), cmp.Or(deps.Logger, slog.Default())
 	duty.RunLeasedOn(ctx, deps.Clock, deps.Logger, deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
@@ -73,14 +89,25 @@ func RunReport(ctx context.Context, deps ReportDeps) {
 func (d ReportDeps) round(ctx context.Context) {
 	bounded, cancel := d.Clock.WithTimeout(ctx, reportTimeout)
 	defer cancel()
-	report, err := Coverage(bounded, d.Store, d.Identity)
+	report, err := d.read(bounded)
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
-		d.Logger.Error(reportFailedLine, "error", err)
+		d.fail(ctx, err)
 	default:
 		d.write(ctx, report)
 	}
+}
+
+func (d ReportDeps) read(ctx context.Context) (model.SearchCoverage, error) {
+	var recounted bool
+	if err := d.Store.Pool.QueryRow(ctx, `select exists (select from search_coverage_counts where kind = $1)`, recountedKind).Scan(&recounted); err != nil {
+		return model.SearchCoverage{}, fmt.Errorf("read whether a recount has ended: %w", err)
+	}
+	if !recounted {
+		return model.SearchCoverage{}, errNeverRecounted
+	}
+	return Coverage(ctx, d.Store, d.Identity)
 }
 
 func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage) {
@@ -107,19 +134,51 @@ func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage) {
 			slog.Int64("window_seconds", window), slog.Bool("over_window", over))
 	}
 	if withoutAge {
-		d.Logger.Error(reportFailedLine, "error", errKindWithoutAge)
+		d.fail(ctx, errKindWithoutAge)
 		return
 	}
 	d.Logger.Info(reportDoneLine, "items", report.Total.Items, "current", report.Total.Current,
 		"lacking", report.Total.Lacking, "failed", report.Total.Failed, "window_seconds", window)
 }
 
-func countsByKind(kinds *model.SearchCoverageKinds) map[string]*model.SearchCoverageCounts {
-	return map[string]*model.SearchCoverageCounts{
-		issueKind:        &kinds.Issue,
-		"document_block": &kinds.DocumentBlock,
-		"comment_block":  &kinds.CommentBlock,
-		"message_block":  &kinds.MessageBlock,
-		"ask_part":       &kinds.AskPart,
+func (d ReportDeps) fail(ctx context.Context, err error) {
+	cause := failureCause(err)
+	attrs := []slog.Attr{slog.String("cause", cause)}
+	if database := store.ReadSQLState(err).PgError(); database != nil {
+		attrs = append(attrs, slog.String("sqlstate", database.Code))
 	}
+	if cause == causeOther {
+		attrs = append(attrs, slog.Any("types", errorTypes(err)))
+	}
+	d.Logger.LogAttrs(ctx, slog.LevelError, reportFailedLine, attrs...)
+}
+
+func failureCause(err error) string {
+	for _, known := range []error{ErrCoverageTimedOut, ErrCoverageFoldBehind, errNeverRecounted, errKindWithoutAge} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	if _, unconnected := errors.AsType[*pgconn.ConnectError](err); unconnected {
+		return causeNoConnection
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return causeNoAnswer
+	}
+	if store.ReadSQLState(err).PgError() != nil {
+		return causeRefused
+	}
+	return causeOther
+}
+
+func errorTypes(err error) []string {
+	types := []string{fmt.Sprintf("%T", err)}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, wrapped := range joined.Unwrap() {
+			types = append(types, errorTypes(wrapped)...)
+		}
+	} else if wrapped := errors.Unwrap(err); wrapped != nil {
+		types = append(types, errorTypes(wrapped)...)
+	}
+	return types
 }

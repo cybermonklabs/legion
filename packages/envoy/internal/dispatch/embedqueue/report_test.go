@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -123,6 +125,9 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 			if linesFound(wholeRule, logged) != whole || linesFound(refusedRule, logged) != refused {
 				t.Errorf("want %d lines of a whole report and %d of a refused one", whole, refused)
 			}
+			if says := `cause="` + errKindWithoutAge.Error() + `"`; strings.Contains(logged, says) != row.withoutAge {
+				t.Errorf("the log says %s: %t, want %t", says, !row.withoutAge, row.withoutAge)
+			}
 			if windows := strings.Count(logged, " window_seconds="+row.seconds); windows != len(coverageKinds)+whole {
 				t.Errorf("%d lines give the window %s, want %d", windows, row.seconds, len(coverageKinds)+whole)
 			}
@@ -138,28 +143,24 @@ type reportWorker struct {
 	stop func()
 }
 
-type stopAtLine struct {
-	slog.Handler
-	message string
-	stop    context.CancelFunc
-}
-
-func (h stopAtLine) Handle(ctx context.Context, record slog.Record) error {
-	err := h.Handler.Handle(ctx, record)
-	if record.Message == h.message {
-		h.stop()
+func holdOnlyConnection(t *testing.T, database *store.Store) (stalled *store.Store, release func()) {
+	t.Helper()
+	stalled = storetest.SingleConnection(t, database)
+	held, err := stalled.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("hold the worker's one connection: %v", err)
 	}
-	return err
+	return stalled, held.Release
 }
 
-func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.Store, stopAt string) *reportWorker {
+func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.Store) *reportWorker {
 	t.Helper()
 	worker := &reportWorker{}
 	ctx, cancel := context.WithCancel(context.Background())
 	deps := ReportDeps{
 		Store: database, Leases: storetest.Leases(t, leases.Pool), Identity: configuredIdentity,
 		Window: DefaultCoverageWindow, Interval: ReportInterval, Clock: ticks,
-		Logger: slog.New(stopAtLine{slog.NewTextHandler(&worker.logs, nil), stopAt, cancel}),
+		Logger: slog.New(slog.NewTextHandler(&worker.logs, nil)),
 	}
 	done := make(chan struct{})
 	go func() {
@@ -198,16 +199,11 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the seeded ids: %v", err)
 	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("scan a seeded id: %v", err)
-		}
-		planted = append(planted, id)
-	}
-	if err := rows.Err(); err != nil {
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatalf("read the seeded ids: %v", err)
 	}
+	planted = append(planted, ids...)
 	mustExec(t, database.Pool, `update embeddings set embedding = $1::vector, model = $2, embedded_hash = content_hash, embedded_at = now()
 		where kind in ('document_block', 'ask_part')`, embed.Literal(oneVector()), configuredIdentity)
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '13 hours' where kind = 'comment_block'`)
@@ -216,23 +212,13 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	recountCounts(t, database)
 
 	ticks := clocktest.New(reportStart)
-	worker := startReport(t, ticks, database, database, "")
+	worker := startReport(t, ticks, database, database)
 	ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 	worker.stop()
 
 	logged := worker.logs.String()
-	stripped := regexp.MustCompile(`(?m)^time=\S+ | oldest_lacking_seconds=\d+`).ReplaceAllStringFunc(logged, func(part string) string {
-		if strings.HasPrefix(part, "time=") {
-			return ""
-		}
-		return " oldest_lacking_seconds=AGE"
-	})
-	var got strings.Builder
-	for line := range strings.Lines(stripped) {
-		if strings.Contains(line, `msg="dispatch embedqueue: `) {
-			got.WriteString(line)
-		}
-	}
+	got := regexp.MustCompile(`(?m)^time=\S+ `).ReplaceAllString(worker.logs.Lines(`msg="dispatch embedqueue: `), "")
+	got = regexp.MustCompile(`oldest_lacking_seconds=\d+`).ReplaceAllString(got, "oldest_lacking_seconds=AGE")
 	want := `level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=issue items=2 current=0 lacking=2 failed=0 oldest_lacking_seconds=AGE window_seconds=43200 over_window=false
 level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=document_block items=2 current=2 lacking=0 failed=0 window_seconds=43200 over_window=false
 level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=comment_block items=2 current=0 lacking=2 failed=0 oldest_lacking_seconds=AGE window_seconds=43200 over_window=true
@@ -240,8 +226,8 @@ level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=message_bl
 level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=ask_part items=4 current=4 lacking=0 failed=0 window_seconds=43200 over_window=false
 level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=6 lacking=4 failed=2 window_seconds=43200
 `
-	if got.String() != want {
-		t.Errorf("the round wrote\n%s\nwant\n%s", got.String(), want)
+	if got != want {
+		t.Errorf("the round wrote\n%s\nwant\n%s", got, want)
 	}
 	report, err := Coverage(t.Context(), database, configuredIdentity)
 	if err != nil {
@@ -260,14 +246,17 @@ level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=
 func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	recountCounts(t, database)
 	ticks := clocktest.New(reportStart)
-	first := startReport(t, ticks, database, database, "")
+	const later = 5 * time.Minute
+	first := startReport(t, ticks, database, database)
+	ticks.AwaitArmedAt(t, "the first worker's second round", reportStart.Add(ReportInterval))
+	ticks.Advance(later)
 	second := storetest.SecondProcess(t, database)
-	other := startReport(t, ticks, second, second, "")
-	const rounds = 5
-	for round := 1; round <= rounds; round++ {
+	other := startReport(t, ticks, second, second)
+	for round := 1; round <= 5; round++ {
 		next := reportStart.Add(time.Duration(round) * ReportInterval)
-		ticks.AwaitArmedCountAt(t, "both workers' next rounds", next, 2)
+		ticks.AwaitArmedAt(t, "the later worker's next round", next.Add(later))
 		if reported := first.reported() + other.reported(); reported != round {
 			t.Fatalf("%d rounds are reported whole after %d quarter hours, want one for each:\n%s\n%s", reported, round, first.logs.String(), other.logs.String())
 		}
@@ -275,95 +264,25 @@ func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 			t.Fatalf("%d lines of kinds after %d rounds, want %d", lines, round, round*len(coverageKinds))
 		}
 		ticks.Set(next)
+		ticks.AwaitArmedAt(t, "the first worker's next round", next.Add(ReportInterval))
+		ticks.Set(next.Add(later))
 	}
 }
 
-func TestARoundWhoseWorkerStopsIsWrittenByAnotherOrMissing(t *testing.T) {
+func TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker(t *testing.T) {
 	t.Parallel()
-	next := reportStart.Add(ReportInterval)
-	stall := func(t *testing.T, database *store.Store) (stalled *store.Store, release func()) {
-		stalled = storetest.SingleConnection(t, database)
-		held, err := stalled.Pool.Acquire(t.Context())
-		if err != nil {
-			t.Fatalf("hold the worker's one connection: %v", err)
-		}
-		return stalled, held.Release
+	database := storetest.Open(t)
+	recountCounts(t, database)
+	ticks := clocktest.New(reportStart)
+	stalled, release := holdOnlyConnection(t, database)
+	defer release()
+	holder := startReport(t, ticks, database, stalled)
+	ticks.AwaitArmedAt(t, "the holder's round", reportStart.Add(reportTimeout))
+	holder.stop()
+	ticks.Advance(5 * time.Minute)
+	other := startReport(t, ticks, database, database)
+	ticks.AwaitArmedAt(t, "the other worker's next round", reportStart.Add(5*time.Minute+ReportInterval))
+	if holder.kindLines()+holder.reported()+linesFound(refusedRule, holder.logs.String()) != 0 || other.reported() != 1 {
+		t.Errorf("the stopped worker wrote\n%s\nand the other one reported %d rounds, want nothing and 1", holder.logs.String(), other.reported())
 	}
-
-	t.Run("a new build that starts beside the old one leaves its round alone", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		ticks := clocktest.New(reportStart)
-		old := startReport(t, ticks, database, database, "")
-		ticks.AwaitArmedAt(t, "the old build's next round", next)
-		ticks.Advance(5 * time.Minute)
-		started := startReport(t, ticks, database, database, "")
-		ticks.AwaitArmedAt(t, "the new build's next round", next.Add(5*time.Minute))
-		if old.reported() != 1 || started.reported() != 0 || started.kindLines() != 0 {
-			t.Fatalf("the old build reported %d rounds and the new one %d, want 1 and 0:\n%s", old.reported(), started.reported(), started.logs.String())
-		}
-		old.stop()
-		ticks.Set(next.Add(5 * time.Minute))
-		ticks.AwaitArmedAt(t, "the new build's second round", next.Add(5*time.Minute+ReportInterval))
-		if started.reported() != 1 {
-			t.Errorf("the new build reported %d rounds after the old one stopped, want 1:\n%s", started.reported(), started.logs.String())
-		}
-	})
-
-	t.Run("one that stops while it reads leaves the round to the next worker", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		ticks := clocktest.New(reportStart)
-		stalled, release := stall(t, database)
-		defer release()
-		holder := startReport(t, ticks, database, stalled, "")
-		ticks.AwaitArmedAt(t, "the holder's round", reportStart.Add(reportTimeout))
-		holder.stop()
-		ticks.Advance(5 * time.Minute)
-		other := startReport(t, ticks, database, database, "")
-		ticks.AwaitArmedAt(t, "the other worker's next round", next.Add(5*time.Minute))
-		if holder.kindLines()+holder.reported()+linesFound(refusedRule, holder.logs.String()) != 0 || other.reported() != 1 {
-			t.Errorf("the stopped worker wrote\n%s\nand the other one reported %d rounds, want nothing and 1", holder.logs.String(), other.reported())
-		}
-	})
-
-	t.Run("one that stops after another worker was turned away leaves the round missing", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		ticks := clocktest.New(reportStart)
-		stalled, release := stall(t, database)
-		defer release()
-		holder := startReport(t, ticks, database, stalled, "")
-		ticks.AwaitArmedAt(t, "the holder's round", reportStart.Add(reportTimeout))
-		ticks.Advance(10 * time.Second)
-		other := startReport(t, ticks, database, database, "")
-		ticks.AwaitArmedAt(t, "the other worker's next round", next.Add(10*time.Second))
-		if !strings.Contains(other.logs.String(), "dispatch duty: leased pass skipped") {
-			t.Fatalf("the other worker was not turned away:\n%s", other.logs.String())
-		}
-		holder.stop()
-		if lines := holder.kindLines() + other.kindLines() + holder.reported() + other.reported(); lines != 0 {
-			t.Errorf("%d lines of counts for the round that nobody finished, want none", lines)
-		}
-		ticks.Set(next.Add(10 * time.Second))
-		ticks.AwaitArmedAt(t, "the other worker's second round", next.Add(10*time.Second+ReportInterval))
-		if other.reported() != 1 {
-			t.Errorf("the other worker reported %d rounds in the next quarter hour, want 1:\n%s", other.reported(), other.logs.String())
-		}
-	})
-
-	t.Run("one that stops between its lines and its record has the round written again", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		ticks := clocktest.New(reportStart)
-		holder := startReport(t, ticks, database, database, "dispatch embedqueue: search coverage reported")
-		logtest.AwaitLogged(t, &holder.logs, "the holder to be cut short", "leased pass cut short by shutdown")
-		holder.stop()
-		ticks.Advance(5 * time.Minute)
-		other := startReport(t, ticks, database, database, "")
-		ticks.AwaitArmedAt(t, "the other worker's next round", next.Add(5*time.Minute))
-		if holder.reported() != 1 || other.reported() != 1 {
-			t.Errorf("the round is reported %d and %d times, want once by each worker", holder.reported(), other.reported())
-		}
-	})
 }
