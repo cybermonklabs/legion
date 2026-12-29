@@ -11,10 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -119,23 +121,23 @@ func anOwedRecordAfterAHigherEpoch(t *testing.T) {
 			t.Run(map[uint64]string{7: "", 6: "control, at the same epoch: "}[question]+sender.name, func(t *testing.T) {
 				t.Parallel()
 				r := rowNamed(t, sender.name).served(t, serviceSilent)
-				r.service.answers(serviceDelivers(r.target, 6))
-				r.service.holds(r.role, r.target, 6)
+				r.service.Answers(rolestandin.Delivers(r.target, 6))
+				r.service.Holds(r.role, r.target, notify.StateLive, 6)
 				r.runner.queueWorkerEvent = func(context.Context, pgx.Tx, workerevent.Event) error {
 					return errors.New("the store did not take the record")
 				}
 				r.run(t, 0)
-				if sends := len(r.service.sends()); sends != 1 || !r.waits(t) {
+				if sends := len(r.service.Sends()); sends != 1 || !r.waits(t) {
 					t.Fatalf("UNKNOWN: %d sends, and the row is there: %t; want one taken send whose record and finish failed", sends, r.waits(t))
 				}
 				holder := sender.later
 				if holder == "" {
 					holder = r.target
 				}
-				r.service.holds(r.role, holder, question)
+				r.service.Holds(r.role, holder, notify.StateLive, question)
 				seen := watched(r)
 				r.run(t, outboxLease+time.Second)
-				if sends := len(r.service.sends()); sends != 1 {
+				if sends := len(r.service.Sends()); sends != 1 {
 					t.Fatalf("the taken send went out %d times, want once", sends)
 				}
 				var sessions []string
@@ -159,23 +161,23 @@ func anAnswerRepeatedAfterARefusalNamedALaterHolder(t *testing.T) {
 	for name, refused := range map[string]uint64{"a later holder": 7, "control: the same epoch": 6} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			taken := serviceDelivers("ses_former", 6)
-			taken.unheard = true
+			taken := rolestandin.Delivers("ses_former", 6)
+			taken.Unheard = true
 			r := rowNamed(t, "an architect's notice").served(t, taken)
 			seenEpoch(t, r.runner, r.role, 5)
 			r.run(t, 0)
 			if got := epochOf(t, r.runner, claim.Token(r.role)); !r.waits(t) || got != 5 {
 				t.Fatalf("UNKNOWN: the notice waits: %t, and the highest epoch is %d; want it taken with its answer lost, and 5", r.waits(t), got)
 			}
-			lapsed := serviceLapsed
-			lapsed.answer.Epoch = refused
-			r.service.answers(lapsed)
+			lapsed := rolestandin.Lapsed("ses_silent", native.HolderUnresponsive)
+			lapsed.Answer.Holder.HolderEpoch = refused
+			r.service.Answers(lapsed)
 			if _, err := r.runner.notices.Publish(t.Context(), r.topic, "another notice", "another notice", "another notice"); !errors.Is(err, notify.ErrHolderUnresponsive) {
 				t.Fatalf("UNKNOWN: another notice = %v, want it refused for an unresponsive holder", err)
 			}
 			seen := watched(r)
 			r.run(t, 10*time.Minute)
-			keys := r.service.keys()
+			keys := r.service.Keys()
 			if len(keys) != 3 || keys[0] != keys[2] || r.waits(t) {
 				t.Fatalf("the sends have the keys %v, and the notice waits: %t; want it sent again under its own key and finished", keys, r.waits(t))
 			}
@@ -193,14 +195,14 @@ func anAnswerRepeatedAfterARefusalNamedALaterHolder(t *testing.T) {
 
 func anEpochThatIsNotKept(t *testing.T) {
 	t.Parallel()
-	r := rowNamed(t, "a controller's notice").served(t, serviceDelivers("ses_controller", 7))
-	r.service.holds(r.role, r.target, 7)
+	r := rowNamed(t, "a controller's notice").served(t, rolestandin.Delivers("ses_controller", 7))
+	r.service.Holds(r.role, r.target, notify.StateLive, 7)
 	closed, logs := isolatedOutboxPool(t), &syncBuffer{}
 	closed.Close()
-	r.runner.notices = epochKeeper{Roles: r.service, pool: closed, log: slog.New(slog.NewJSONHandler(logs, nil))}
+	r.runner.notices = epochKeeper{Roles: r.service.Client(), pool: closed, log: slog.New(slog.NewJSONHandler(logs, nil))}
 	seen := watched(r)
 	r.run(t, 0)
-	if sends := len(r.service.sends()); sends != 1 || r.waits(t) || len(seen.events) != 1 {
+	if sends := len(r.service.Sends()); sends != 1 || r.waits(t) || len(seen.events) != 1 {
 		t.Fatalf("%d sends, %d records, and the row waits: %t; want one send, its record and the row finished, though its epoch was not kept", sends, len(seen.events), r.waits(t))
 	}
 	lines := loggedLines(t, logs.String(), epochNotKeptLine)
@@ -224,9 +226,9 @@ func theStartKeepsEachEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := newRoleService(t, serviceDelivers("ses_live", 9))
+	service := rolestandin.New(t, "legion", rolestandin.Delivers("ses_live", 9))
 	s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
-		newRuntime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, release: &projectRelease{}, roleSide: service},
+		newRuntime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, release: &projectRelease{}, roleService: service.Client()},
 		st, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
 	if err != nil {
 		t.Fatalf("open the supervision: %v", err)
@@ -248,7 +250,7 @@ func theStartKeepsEachEpoch(t *testing.T) {
 	} {
 		role := claim.Token("legion-legion-legion-1-tester")
 		seenEpoch(t, w.outbox, string(role), 5)
-		service.holds(string(role), "ses_live", 9)
+		service.Holds(string(role), "ses_live", notify.StateLive, 9)
 		if err := ask(string(role)); err != nil {
 			t.Fatalf("%s: %v", asker, err)
 		}
