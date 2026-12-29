@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A write that waits for a busy issue, document or project no longer holds up writes of anything else: after 10 s it gives back all that is free, and keeps its place only at what is busy. Dispatch refuses no write for the time that it waits. Where 32 writes of a server wait for one busy item already, the next one is refused with `429 EDIT_QUEUE_FULL` and a `Retry-After` of 1 to 3 s, with nothing stored; the text names the item if the caller may see it. The writes of an approved Going row and of its undo keep their place between their tries.
+time: 2026-12-29T14:00:00Z
+custom:
+  Issue: INFRA-7423
