@@ -249,8 +249,7 @@ func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 
 // TestTheEmbedderAndTheRewriteOfTheSameWindowsBothFinish: the rewrite of an item's windows locks each of them, also one
 // whose text stands, and the embedder commits the vectors of several windows at once. Two that took them in different
-// orders would each wait for the other, and Postgres would end the deletion of a post, or a commit of vectors already
-// paid for.
+// orders would each wait for the other, and Postgres would end the rewrite or a commit of vectors already paid for.
 func TestTheEmbedderAndTheRewriteOfTheSameWindowsBothFinish(t *testing.T) {
 	t.Parallel()
 	for _, rewrite := range []struct {
