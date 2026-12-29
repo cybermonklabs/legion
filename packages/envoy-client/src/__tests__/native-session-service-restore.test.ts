@@ -39,7 +39,7 @@ describe("a store set back to an earlier moment", () => {
     expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
     expect(await program.mail()).toEqual(TRY_AGAIN);
     expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
-    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: false, gaps: true });
+    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true, gaps: true });
     expect(service.moment().log.last).toBe(1n);
     service.growLog(3n);
     expect(await program.list({ start: false, base })).toMatchObject({
@@ -98,7 +98,7 @@ describe("a store set back to an earlier moment", () => {
     const { log, records } = service.moment();
     await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
     service.restore({ log, records });
-    expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: false });
+    expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: false, gaps: true });
     const base = { log_id, list_seq: 2n };
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     expect((await program.page()).gaps).toEqual([openLost(0)]);

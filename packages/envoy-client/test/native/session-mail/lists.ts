@@ -137,8 +137,7 @@ export class Lists {
       return { status: "changed", list: current.list, context_id: current.context };
     const result = this.#topics(session, change, view, basis);
     if ("code" in result) return result;
-    if ((basis.isGapDue || result.gaps.length > 0) && !this.ledger.state.settings.canNoteGaps)
-      return TRY_AGAIN;
+    if ((basis.isGapDue || result.gaps.length > 0) && !view.canNote) return TRY_AGAIN;
     const written = this.ledger.write(
       session,
       {
