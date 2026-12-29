@@ -78,7 +78,7 @@ The runner starts the production `judge --work-json -` in a fresh shadow session
 The scorer keeps the owner's labels outside the files read by the judge.
 The first attempt per case supplies the bound. Later attempts show how the answer varies. A hold or a cannot-judge verdict does not count toward the bound.
 
-Run the same roster, snapshots, cut and model on the previous judge version. Test changed principles separately on the current judge with `--principles <case-id-to-text.json>`. The `--checkout` must contain the staged judge command.
+Run the same roster, snapshots, cut, model, repetition count and configured minimums on the previous judge version. Test changed principles separately on the current judge with `--principles <case-id-to-text.json>`. The `--checkout` must contain the staged judge command.
 
 ```bash
 bun scripts/approval-eval/publish-round.ts --report "$R/current/production-round.json" \
@@ -89,7 +89,15 @@ bun scripts/approval-eval/compare-rounds.ts --previous "$R/previous/registration
 ```
 
 The publisher reads back its metrics from the evaluation platform before it writes the receipt.
-The comparison refuses different cohorts or missing registrations. Use its output beside the pull request's verification.
+Use the comparison output beside the pull request's verification.
+
+## C9 sampling and shadow receipts
+
+`recordSampleWake` saves the eligible item revisions and the configured share in the private wake record before drawing. It saves the draws before returning them to the caller. `openSample` requires a read-back of the committed verdict before it calls the ask opener with the neutral question.
+
+`auditSampling` reads the private wake records, opened asks, source answers and recorded mode transitions. It checks for bias by age, source and verdict at 5%, holding each wake's draw count fixed. The audit counts draws whose asks never opened as unanswered. Each moved kind stays pending until a draw from a later `decide` wake receives a direct owner answer.
+
+`makeShadowRoundReceipt` calculates a kind's live measurement from those records and direct Dispatch answers within the round's cutoff and scope. `makeShadowReportReceipt` joins the owner's acknowledgement to that same live receipt and exact report link. The historical receipt for each Dispatch kind comes from its separate C8 round.
 
 ## Archived C8 comparison runner
 

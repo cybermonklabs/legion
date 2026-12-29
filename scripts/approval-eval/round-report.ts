@@ -3,6 +3,8 @@ import type { PolicyRound } from "./policy-round";
 export interface MeasuredRound {
   revision: string;
   cohort: string;
+  model: string;
+  repetitions: number;
   measuredAt: string;
   source: string;
   platformRun: string;
@@ -45,15 +47,32 @@ function registeredSummary(measured: MeasuredRound) {
 }
 
 export function pairRoundReports(previous: MeasuredRound, current: MeasuredRound) {
-  if (!current.cohort || current.cohort !== previous.cohort || current.round.kind !== previous.round.kind) {
+  if (
+    !current.cohort ||
+    current.cohort !== previous.cohort ||
+    current.round.kind !== previous.round.kind
+  ) {
     throw new Error("Paired reports must name the same frozen cohort and kind");
+  }
+  if (
+    !current.model?.trim() ||
+    !Number.isSafeInteger(current.repetitions) ||
+    current.repetitions < 3 ||
+    current.model !== previous.model ||
+    current.repetitions !== previous.repetitions ||
+    current.round.minimumAnswers !== previous.round.minimumAnswers ||
+    current.round.confidence !== previous.round.confidence ||
+    current.round.disagreementLimit !== previous.round.disagreementLimit
+  ) {
+    throw new Error("Paired reports must use the same model and measurement settings");
   }
   if (current.revision === previous.revision || current.platformRun === previous.platformRun) {
     throw new Error("Paired reports must name distinct versions and platform runs");
   }
   const previousCases = new Set(previous.round.cases.map((row) => row.caseId));
   if (
-    previousCases.size === 0 || previousCases.size !== previous.round.cases.length ||
+    previousCases.size === 0 ||
+    previousCases.size !== previous.round.cases.length ||
     previousCases.size !== current.round.cases.length ||
     new Set(current.round.cases.map((row) => row.caseId)).size !== previousCases.size ||
     current.round.cases.some((row) => !previousCases.has(row.caseId))
@@ -79,7 +98,7 @@ export function readRoundMetrics(measured: MeasuredRound): Reading[] {
     measured_at: measuredAt,
     n_unit: "cases" as const,
     unit: "fraction" as const,
-    note: `${revision}: ${round.state}; ${round.eligible} would-write cases of ${round.total}`,
+    note: `${revision}: ${round.state}; ${round.eligible} would-write cases of ${round.total}; ${measured.model}, ${measured.repetitions} repeats per case, floor ${round.minimumAnswers}`,
   };
   const measures = [
     { suffix: "agreement", value: round.agreement, n: round.eligible },
@@ -103,7 +122,8 @@ export function makeRoundReceipt(measured: MeasuredRound, writer: ReceiptWriter)
   if (!(Date.parse(measured.measuredAt) <= Date.parse(writer.at))) {
     throw new Error("The receipt cannot precede the measured round");
   }
-  const { kind, eligible, disagreements, total, confidence, disagreementLimit, upperDisagreement } = measured.round;
+  const { kind, eligible, disagreements, total, confidence, disagreementLimit, upperDisagreement } =
+    measured.round;
   return {
     ...writer,
     type: "round" as const,

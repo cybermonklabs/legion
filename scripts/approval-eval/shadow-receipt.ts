@@ -1,10 +1,11 @@
 import { newEntry, type ProxyEntry } from "../../skills/owner-proxy/scripts/lib/entry.ts";
 import { DISAGREEMENT_LIMIT } from "./policy-round";
+import { readSampleDraws, type SamplingAuditInput } from "./sampling-audit";
 import {
-  type OpenedSample,
-  type SampleAnswer,
+  SHADOW_KINDS,
   type ShadowKind,
-  scoreShadow,
+  sampleIdentityKey,
+  shadowAgreementInterval,
 } from "./shadow-sample";
 import { clopperPearsonUpper, DEFAULT_CONFIDENCE } from "./stats";
 
@@ -18,13 +19,8 @@ interface ShadowReportEvidence {
   interval: { lower: number; upper: number; confidence: number } | null;
 }
 
-type GitHubShadowMeasurement = Pick<ShadowReportEvidence, "project" | "report"> & {
-  kind: "code_owner_reviews" | "deployments";
-  measuredAt: string;
-  owner: string;
-  samples: readonly OpenedSample[];
-  answers: readonly SampleAnswer[];
-};
+type ShadowMeasurement = Pick<ShadowReportEvidence, "kind" | "project" | "report"> &
+  Omit<SamplingAuditInput, "movedKinds"> & { measuredAt: string };
 
 const dispatchAsk =
   /^dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?(?:\/artifact\/[a-zA-Z0-9._-]+)?\/ask\/[a-f0-9-]{36}$/;
@@ -54,48 +50,47 @@ function checkShadowCounts(shadow: ShadowReportEvidence, minimum: number) {
 }
 
 export async function makeShadowRoundReceipt(
-  shadow: GitHubShadowMeasurement,
+  shadow: ShadowMeasurement,
   writer: { session: string; actor: string; at: string },
   minimum: number
 ): Promise<ProxyEntry> {
   if (
-    !["code_owner_reviews", "deployments"].includes(shadow.kind) ||
+    !SHADOW_KINDS.includes(shadow.kind) ||
     !/^(dispatch:\/\/|https:\/\/)/.test(shadow.report) ||
     !(Date.parse(shadow.measuredAt) <= Date.parse(writer.at))
   ) {
-    throw new Error("A GitHub shadow round needs the dated report that measured it");
+    throw new Error("A shadow round needs the dated report that measured it");
   }
   const measuredAt = Date.parse(shadow.measuredAt);
-  const samples = shadow.samples.filter(
-    ({ item }) => item.kind === shadow.kind && (!shadow.project || item.project === shadow.project)
+  const { draws } = await readSampleDraws(shadow);
+  const inScope = draws.filter(
+    ({ kind, project, mode, wokeAt }) =>
+      kind === shadow.kind &&
+      (shadow.project === undefined || project === shadow.project) &&
+      mode === "shadow" &&
+      Date.parse(wokeAt) <= measuredAt
   );
-  if (
-    samples.some(
-      (sample) => !dispatchAsk.test(sample.ask) || !Number.isFinite(Date.parse(sample.openedAt))
-    )
-  ) {
-    throw new Error("A GitHub shadow round needs dated Dispatch sample asks");
+  if (inScope.some(({ ask }) => ask !== null && !dispatchAsk.test(ask))) {
+    throw new Error("A shadow round needs dated Dispatch sample asks");
   }
-  const opened = samples.filter((sample) => Date.parse(sample.openedAt) <= measuredAt);
-  const itemRevisions = new Set(
-    opened.map(({ item }) => JSON.stringify([item.key, item.revision]))
+  if (new Set(inScope.map(sampleIdentityKey)).size !== inScope.length) {
+    throw new Error("A shadow round counts each sampled item and revision at most once");
+  }
+  const answered = inScope.filter(
+    ({ answeredAt }) => answeredAt !== null && Date.parse(answeredAt) <= measuredAt
   );
-  if (itemRevisions.size !== opened.length)
-    throw new Error("A GitHub shadow round counts each sampled item and revision at most once");
-  const score = await scoreShadow(
-    opened,
-    shadow.answers.filter((answer) => Date.parse(answer.at) <= measuredAt),
-    shadow.kind,
-    shadow.owner,
-    async (sample, answer) => sample.item.verdict.choice === answer.choice
+  const matched = answered.filter(({ agreed }) => agreed).length;
+  const interval = shadowAgreementInterval(answered.length, matched);
+  checkShadowCounts(
+    { ...shadow, sampled: inScope.length, answered: answered.length, matched, interval },
+    minimum
   );
-  checkShadowCounts({ ...score, report: shadow.report }, minimum);
-  const disagreements = score.answered - score.matched;
-  const upperDisagreement = score.answered
-    ? clopperPearsonUpper(disagreements, score.answered, DEFAULT_CONFIDENCE)
+  const disagreements = answered.length - matched;
+  const upperDisagreement = answered.length
+    ? clopperPearsonUpper(disagreements, answered.length, DEFAULT_CONFIDENCE)
     : null;
   const state =
-    score.answered < minimum || upperDisagreement === null
+    answered.length < minimum || upperDisagreement === null
       ? "unmeasured"
       : upperDisagreement <= DISAGREEMENT_LIMIT
         ? "met"
@@ -107,13 +102,13 @@ export async function makeShadowRoundReceipt(
     kind: shadow.kind,
     project: shadow.project,
     state,
-    owner_answers: score.answered,
-    total: score.sampled,
+    owner_answers: answered.length,
+    total: inScope.length,
     disagreements,
     confidence: DEFAULT_CONFIDENCE,
     disagreement_limit: DISAGREEMENT_LIMIT,
     upper_disagreement: upperDisagreement,
-    interval: score.interval,
+    interval,
     measured_at: shadow.measuredAt,
     report: shadow.report,
   });
@@ -150,12 +145,11 @@ export function makeShadowReportReceipt(
     round.kind !== shadow.kind ||
     round.project !== shadow.project ||
     !["met", "unmet", "unmeasured"].includes(round.state ?? "") ||
-    ((shadow.kind === "code_owner_reviews" || shadow.kind === "deployments") &&
-      (round.measurement !== "shadow" ||
-        round.report !== shadow.report ||
-        round.owner_answers !== shadow.answered ||
-        round.total !== shadow.sampled ||
-        round.disagreements !== shadow.answered - shadow.matched))
+    round.measurement !== "shadow" ||
+    round.report !== shadow.report ||
+    round.owner_answers !== shadow.answered ||
+    round.total !== shadow.sampled ||
+    round.disagreements !== shadow.answered - shadow.matched
   ) {
     throw new Error("The shadow report must name its kind and scope's measured round");
   }
@@ -196,10 +190,7 @@ export function makeShadowReportReceipt(
     owner_answers: shadow.answered,
     unanswered: shadow.sampled - shadow.answered,
     matched: shadow.matched,
-    interval:
-      shadow.kind === "code_owner_reviews" || shadow.kind === "deployments"
-        ? round.interval
-        : shadow.interval,
+    interval: round.interval,
     state: round.state,
   });
 }

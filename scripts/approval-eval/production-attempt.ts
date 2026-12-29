@@ -153,6 +153,8 @@ export async function runProductionAttempt(
     "HOME",
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",
+    "OMP_PROFILE",
+    "PI_CODING_AGENT_DIR",
     "SSL_CERT_FILE",
     "MODEL_GATEWAY_KEY_FILE",
     "ANTHROPIC_BASE_URL",

@@ -6,6 +6,7 @@ _CONTROL_TESTS = [
     "__tests__/production-attempt.test.ts",
     "__tests__/replay-read.test.ts",
     "__tests__/round-report.test.ts",
+    "__tests__/sampling-audit.test.ts",
     "__tests__/shadow-receipt.test.ts",
     "__tests__/shadow-sample.test.ts",
 ]
@@ -19,8 +20,10 @@ bun_test(
         "judge-replay.ts",
         "policy-round.ts",
         "production-attempt.ts",
+        "publish-round.ts",
         "replay-read.ts",
         "round-report.ts",
+        "sampling-audit.ts",
         "shadow-receipt.ts",
         "shadow-sample.ts",
         "stats.ts",

@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { type PreparedReplay, runProductionAttempt } from "../production-attempt";
 
 const root = temporaryDirectory("production-judge-replay-");
+restoreEnvironment(["OMP_PROFILE", "PI_CODING_AGENT_DIR"]);
 const checkout = resolve(import.meta.dir, "../../..");
 const requestedAt = "2026-01-01T00:00:00Z";
 const id = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
@@ -59,6 +61,12 @@ async function fakeModel(executable: string, plantedFact?: string) {
   await writeFile(
     executable,
     `#!${process.execPath}
+if (Bun.argv.includes("fixture/profile-only")) {
+  const model = await Bun.file(process.env.PI_CODING_AGENT_DIR + "/models.yml").text();
+  if (process.env.OMP_PROFILE !== "replay-test" || model.trim() !== "fixture/profile-only") {
+    throw new Error("The selected profile does not offer the requested model");
+  }
+}
 const tools = new Map();
 const extension = Bun.argv[Bun.argv.indexOf("--extension") + 1];
 (await import(extension)).default({ on: () => {}, registerTool: (tool) => tools.set(tool.name, tool) });
@@ -110,6 +118,22 @@ for await (const chunk of entries) {
     { mode: 0o700 }
   );
 }
+
+test("the replay launches the judge with the model from the selected Oh My Pi profile", async () => {
+  const omp = join(root, "omp-profile-test");
+  process.env.OMP_PROFILE = "replay-test";
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  await Bun.write(join(root, "agent", "models.yml"), "fixture/profile-only\n");
+  await fakeModel(omp);
+  const output = await runProductionAttempt(input, {
+    checkout,
+    output: root,
+    model: "fixture/profile-only",
+    answerSentinels: [],
+    omp,
+  });
+  expect(output.final.selected).toEqual(["Remove"]);
+}, 20_000);
 
 test("the production child judges staged historical packets and records the first verdict before revising", async () => {
   const omp = join(root, "omp-test");

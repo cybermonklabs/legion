@@ -6,6 +6,8 @@ import { type MeasuredRound, readRoundMetrics } from "./round-report";
 interface ProductionRoundReport {
   cohort: string;
   revision: string;
+  model: string;
+  k: number;
   principles: string | null;
   measuredAt: string;
   rounds: PolicyRound[];
@@ -16,10 +18,15 @@ export function evalRoundPublication(report: ProductionRoundReport, source: stri
     !/^(dispatch:\/\/|https:\/\/)/.test(source) ||
     !/^[a-f0-9]{64}$/.test(report.cohort) ||
     !/^[a-f0-9]{40}$/.test(report.revision) ||
+    typeof report.model !== "string" ||
+    !report.model.trim() ||
+    !Number.isSafeInteger(report.k) ||
+    report.k < 3 ||
     (report.principles !== null && !/^[a-f0-9]{64}$/.test(report.principles)) ||
     report.rounds.length !== 2 ||
     new Set(report.rounds.map((round) => round.kind)).size !== 2 ||
     !report.rounds.every((round) => round.kind === "approvals" || round.kind === "questions") ||
+    report.rounds.some((round) => round.cases.some((row) => row.attempts.length !== report.k)) ||
     !report.rounds.some((round) => round.total > 0)
   ) {
     throw new Error(
@@ -31,6 +38,8 @@ export function evalRoundPublication(report: ProductionRoundReport, source: stri
   const measured: MeasuredRound[] = report.rounds.map((round) => ({
     revision: report.revision,
     cohort: report.cohort,
+    model: report.model,
+    repetitions: report.k,
     source,
     platformRun: key,
     measuredAt: report.measuredAt,
