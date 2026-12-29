@@ -73,6 +73,8 @@ export interface StoredList {
   list: SessionList;
   readonly write_id: string;
   readonly writtenLog: string;
+  /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
+  readonly writtenRecords: string;
   count: bigint;
   ended: boolean;
   writtenAt: number;
@@ -132,7 +134,8 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  list_floor?: { readonly log_id: string; readonly list_seq: bigint };
+  /** @internal The list that the log lacks and whose loss has its gap. */
+  told_list?: { readonly log_id: string; readonly list_seq: bigint };
   whole_wanted?: {
     readonly log_id: string;
     readonly above?: bigint;

@@ -24,6 +24,20 @@ describe("the receipt", () => {
     expect(service.left(SESSION)).toEqual([]);
   });
 
+  test("a receipt above the newest copy is held at that copy, and what comes later is still given", async () => {
+    const { service, program, store } = bench();
+    await program.signIn();
+    store(1);
+    await program.page();
+    expect(await program.receipt({ place: at(3, 4) })).toEqual(at(1, 2));
+    for (const n of [2, 3]) store(n);
+    expect(numbers(await program.page())).toEqual([2, 3]);
+    service.settings.seesUpTo = 2n;
+    expect(await program.receipt({ place: at(3, 4) })).toEqual(at(2, 3));
+    service.settings.seesUpTo = undefined;
+    expect(await program.receipt({ place: at(3, 4) })).toEqual(at(3, 4));
+  });
+
   test("a late receipt under earlier rights moves no place, and the rest of it counts", async () => {
     const { service, clock, program, store, pass } = bench();
     const { log_id, list_seq } = await program.signIn();
