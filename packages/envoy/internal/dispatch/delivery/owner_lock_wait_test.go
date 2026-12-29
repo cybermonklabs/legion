@@ -304,9 +304,7 @@ func TestAStoredAttributionBatchFreesTheNewIssueOfAJoinedMerge(t *testing.T) {
 	}
 	m.link(m.issues.own, firstSourceURL(source))
 	m.link(newTarget, firstSourceURL(target))
-	if _, err := m.pool.Exec(m.ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, m.issues.other, m.issues.own); err != nil {
-		t.Fatal(err)
-	}
+	blockIssue(t, m.pool, m.issues.other, m.issues.own)
 	if _, err := NewAttributor().AttributePullRequests(m.ctx, m.pool, m.broker, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute both joined merges in one batch: %v", err)
 	}
