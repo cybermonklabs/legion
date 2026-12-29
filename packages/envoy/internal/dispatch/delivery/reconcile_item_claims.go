@@ -280,9 +280,6 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 		if err := lockStoredPullRequestHeads(ctx, tx, []string{pull.Repo, spelling}, []int{pull.Number, pull.Number}); err != nil {
 			return fmt.Errorf("lock the head of %s#%d: %w", pull.Repo, pull.Number, err)
 		}
-		if err := endCommitPullReads(ctx, tx, spelling, payload.Head.SHA); err != nil {
-			return err
-		}
 		attributed, err := r.attributor.headAttribution(ctx, silentLog, tx, facts, headRepo)
 		if err != nil {
 			return err
