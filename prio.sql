@@ -21,7 +21,7 @@ update public.events e set payload = e.payload || jsonb_build_object('parent', r
 -- one issue of three stands in a second project, so a list of one project meets parents that it does not hold. A key names its project, which this throwaway copy sets aside
 insert into public.projects select (jsonb_populate_record(p, jsonb_build_object('key', 'PRIOB', 'name', 'A second project'))).* from public.projects p order by key limit 1;
 alter table public.issues disable trigger user;
-update public.issues i set project_key = 'PRIOB' from h where h.key = i.key and h.n % 3 = 0;
+update public.issues i set project_key = 'PRIOB', number = 500000 + m.nth from (select key, row_number() over (order by key) as nth from h where n % 3 = 0) m where m.key = i.key;
 update public.issues i set priority = (l.payload->>'priority')::smallint, parent_key = l.payload->>'parent'
   from (select distinct on (e.issue_key) e.issue_key, e.payload from public.events e where e.type in ('issue.created', 'issue.updated', 'issue.closed') order by e.issue_key, e.seq desc) l where l.issue_key = i.key;
 alter table public.issues enable trigger user;
