@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { RoleMailCopy } from "@legion/contracts/envoy-native";
 import { KNOWN } from "../../test/native/envelope-text";
 import type { CopyReading } from "../native/hand-over";
-import type { RoleWord } from "../native/host";
+import type { HostWord } from "../native/host";
 import { epochInUse, epochOf } from "../native/lease";
 import {
   type EndTimes,
@@ -27,7 +27,7 @@ const HELD = { result: "held", holder_epoch: 7n } as const;
 const DONE = { result: "done" } as const;
 const NO_ANSWER = { result: "unavailable", retry_after_ms: 60 * SECOND } as const;
 
-const WORDS: readonly [string, "receipt" | "refuse", RoleWord][] = [
+const WORDS: readonly [string, "receipt" | "refuse", HostWord][] = [
   ["handled", "receipt", "handled"],
   ["refused", "refuse", "never"],
 ];
@@ -114,7 +114,7 @@ class Rig {
     return this.on({ kind: "answer", call: sent.call, answer });
   }
 
-  word(name: string, word: RoleWord): this {
+  word(name: string, word: HostWord): this {
     return this.on({ kind: "word", call: this.callOf(name), word });
   }
 

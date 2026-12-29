@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
+import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
@@ -14,6 +16,11 @@ import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 
 const key = await newDpopKey();
 const REFUSED = "'Authorization Violation'";
+const TOKEN_LIFE_MS = 3600000;
+
+afterEach(() => {
+  setSystemTime();
+});
 
 function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boolean } = {}) {
   const clock = new Timeline(1800000000000, 30);
@@ -26,7 +33,7 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
       token: {
         accessToken: `token-${made}`,
         tokenType: "DPoP",
-        expiresAt: new Date(Date.now() + (about.expiresInMs ?? 3600000)),
+        expiresAt: new Date(Date.now() + (about.expiresInMs ?? TOKEN_LIFE_MS)),
         credentialId: "test",
         credentialExpiresAt: null,
         scope: "read",
@@ -247,10 +254,8 @@ test("A10: the hub's refusals drop the token that the connection presents, not o
     },
   })();
   const unfollow = signed.follow?.(() => {});
-  for (const _ of [1, 2]) {
-    dials[1]?.report(new errors.AuthorizationError(REFUSED));
-    await Bun.sleep(1);
-  }
+  for (const _ of [1, 2]) dials[1]?.report(new errors.AuthorizationError(REFUSED));
+  await until("a token to be dropped", () => r.dropped.length > 0);
   expect(r.dropped).toEqual(["token-2"]);
   unfollow?.();
   await signed.connection.close();
@@ -332,17 +337,15 @@ test("rule 14: a host's token client keeps its methods and its state", async () 
     },
   })();
   const unfollow = signed.follow?.(() => {});
-  for (const _ of [1, 2]) {
-    connection?.report(new errors.AuthorizationError(REFUSED));
-    await Bun.sleep(1);
-  }
+  for (const _ of [1, 2]) connection?.report(new errors.AuthorizationError(REFUSED));
+  await until("a token to be dropped", () => r.dropped.length > 0);
   expect(r.dropped).toEqual(["token-1"]);
   unfollow?.();
   await signed.connection.close();
 });
 
 test("A11: an old connection whose token has lapsed never presents one of other rights", async () => {
-  const r = rig({ expiresInMs: 200 });
+  const r = rig();
   let dialled: ConnectionOptions | undefined;
   const signed = await brokerSignIn({
     ...r.options,
@@ -352,7 +355,7 @@ test("A11: an old connection whose token has lapsed never presents one of other 
       return r.hub.connect();
     },
   })();
-  await Bun.sleep(210);
+  setSystemTime(new Date(Date.now() + TOKEN_LIFE_MS));
   r.change();
   if (dialled === undefined) throw new Error("no dial");
   await expect(authenticate(dialled)).rejects.toThrow("no broker token");
@@ -378,7 +381,7 @@ test("A11: a renewal that lands other rights leaves the old connection its own t
   const { promise, resolve } = Promise.withResolvers<void>();
   const unfollow = signed.follow?.(resolve);
   await promise;
-  await Bun.sleep(1);
+  await nextTurn();
   expect(signed.current()).toBe(false);
   if (dialled === undefined) throw new Error("no dial");
   expect(await authenticate(dialled)).toBe("token-1");
