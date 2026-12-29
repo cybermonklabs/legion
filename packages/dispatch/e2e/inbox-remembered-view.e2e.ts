@@ -568,6 +568,42 @@ test("a filtered Done whose answers read failed shows that failure and does not 
   }
 });
 
+test("a Done whose answers read failed offers Retry, and Retry from the keyboard reads them again and keeps the focus in the Inbox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    let refuse = true;
+    await page.route("**/api/v1/me/answers**", (route) =>
+      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+    );
+    await page.goto("/?show=done");
+    const failure = page.getByRole("alert").filter({ hasText: "Could not load your answers" });
+    const retry = failure.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    refuse = false;
+    const reread = page.waitForResponse(
+      (response) => response.url().includes("/api/v1/me/answers") && response.ok()
+    );
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await reread;
+    await expect(failure).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document.activeElement !== document.body &&
+            document.querySelector('section[aria-label="Inbox"]')?.contains(document.activeElement)
+        )
+      )
+      .toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): remember a filter that hides the reader's only ask, then open the plain Inbox at two widths.
 test("a remembered filter that hides every row says so at the plain Inbox address, and its Clear filters from the keyboard brings the list back, at 1440 and 390 px", async ({
   browser,

@@ -3138,6 +3138,123 @@ test.each([
   }
 );
 
+test.each(["answers", "dismissed"] as const)(
+  "a failed Done read of the %s offers Retry, which reads it again and keeps the keyboard's focus off the page",
+  async (failed) => {
+    const user = userEvent.setup();
+    let refuse = true;
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (failed === "dismissed" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+      return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
+      if (failed === "answers" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+      return answersPage([]);
+    });
+    const read = failed === "answers" ? listMyAnswers : listMyReplies;
+    const { unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(`[data-done-${failed}-failed]`);
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      const retry = within(line).getByRole("button", { name: "Retry" });
+      const reads = read.mock.calls.length;
+      refuse = false;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect({
+        alerts: screen.queryAllByRole("alert").length,
+        inInbox: screen.getByRole("region", { name: "Inbox" }).contains(document.activeElement),
+        onPage: document.activeElement === document.body,
+        read: read.mock.calls.length > reads,
+      }).toEqual({ alerts: 0, inInbox: true, onPage: false, read: true });
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { answers: "answered", dismissed: "answered", says: true },
+  { answers: "refused", dismissed: "answered", says: false },
+  { answers: "answered", dismissed: "refused", says: false },
+] as const)(
+  "Done's Project list says no project matches only when it read both: answers $answers, dismissed $dismissed",
+  async ({ answers, dismissed, says }) => {
+    const user = userEvent.setup();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (dismissed === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
+      if (answers === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return answersPage([]);
+    });
+    const { queryClient, unmount } = renderInbox("/?show=done");
+    try {
+      const status = (how: "answered" | "refused") => (how === "refused" ? "error" : "success");
+      await waitFor(() =>
+        expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(
+          status(dismissed)
+        )
+      );
+      await waitFor(() =>
+        expect(queryClient.getQueryState(myAnswersQuery().queryKey)?.status).toBe(status(answers))
+      );
+      await openFilterFields(user);
+      await user.click(screen.getByRole("button", { name: "Filter by project" }));
+      const listbox = await screen.findByRole("listbox", { name: "Project options" });
+      await user.type(screen.getByRole("combobox", { name: "Search project" }), "KEEP");
+      await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
+      expect(screen.queryByText("No matching project.") !== null).toBe(says);
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each(["listed", "refused"] as const)(
+  "the assignee list says no person matches only when the people list was read: people %s",
+  async (people) => {
+    const user = userEvent.setup();
+    const rows = filterRows();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const listUsers =
+      people === "listed"
+        ? mockPeople()
+        : spyOn(api, "listUsers").mockRejectedValue(new Error("users unreachable"));
+    const { unmount } = renderInbox("/?assignee=everyone");
+    try {
+      await screen.findByText("Bob's question?");
+      await openAssignee(user);
+      if (people === "refused") await screen.findByText("Could not load the people list.");
+      else await screen.findByRole("option", { name: /^bob/ });
+      await user.type(screen.getByRole("combobox", { name: "Search people" }), "zed");
+      const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+      await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
+      expect(screen.queryByText("No matching person.") !== null).toBe(people === "listed");
+    } finally {
+      unmount();
+      listUsers.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 test("a failed people read says so and leaves the assignee filter working from the address", async () => {
   const user = userEvent.setup();
   const rows = filterRows();

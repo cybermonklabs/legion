@@ -72,7 +72,7 @@ interface SharedProps {
   readonly control?: ControlName;
   readonly ariaDisabled?: boolean;
   readonly error?: string | null;
-  readonly emptyMessage: string;
+  readonly emptyMessage: string | null;
   readonly focusOnOpen?: boolean;
   readonly label: string;
   readonly marks?: ListMarks;
@@ -545,7 +545,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 />
               );
             })}
-            {showsEmpty ? <FieldEmpty>{emptyMessage}</FieldEmpty> : null}
+            {showsEmpty && emptyMessage !== null ? <FieldEmpty>{emptyMessage}</FieldEmpty> : null}
             {createValue === undefined ? null : (
               <FieldChoice
                 active={activeRow === createValue}

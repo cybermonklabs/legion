@@ -65,6 +65,11 @@ function marksByAnswer(
   return { byEvent, error, known };
 }
 
+export interface ReadRetry {
+  readonly onRetry: () => void;
+  readonly retrying: boolean;
+}
+
 export interface InboxThreadRows {
   readonly adopting: boolean;
   readonly asOf: string | undefined;
@@ -76,7 +81,9 @@ export interface InboxThreadRows {
   readonly showMore: (() => void) | undefined;
   readonly showingMore: boolean;
   readonly answersError: Error | undefined;
+  readonly answersRetry: ReadRetry;
   readonly dismissedError: Error | undefined;
+  readonly dismissedRetry: ReadRetry;
   readonly marks: DoneMarks;
 }
 
@@ -243,7 +250,9 @@ export function useInboxThreadRows({
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError: done && answers.isError ? answers.error : undefined,
+    answersRetry: { onRetry: () => void answers.refetch(), retrying: answers.isFetching },
     dismissedError: done && dismissed.isError ? dismissed.error : undefined,
+    dismissedRetry: { onRetry: () => void dismissed.refetch(), retrying: dismissed.isFetching },
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
     ready: !reads || shownOutcome?.ready === true,

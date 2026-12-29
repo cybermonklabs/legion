@@ -52,6 +52,7 @@ import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import {
@@ -4004,7 +4005,11 @@ function InboxBody({
           return (
             <MultiSelect
               {...filterPanel(field)}
-              emptyMessage={`No matching ${DIMENSION_LABELS[field].toLowerCase()}.`}
+              emptyMessage={
+                INBOX_FILTER_VOCABULARY[field] !== undefined || allCounted
+                  ? `No matching ${DIMENSION_LABELS[field].toLowerCase()}.`
+                  : null
+              }
               key={field}
               label={DIMENSION_LABELS[field]}
               onChange={(next) => chooseField(field, next)}
@@ -4027,7 +4032,9 @@ function InboxBody({
             what the filter saying so is for. A person's count counts asks and threads, so it is
             drawn only once the thread read has answered, as every field's above is. */}
         <MultiSelect
-          emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
+          emptyMessage={
+            people.isError ? null : people.isPending ? "Loading people…" : "No matching person."
+          }
           error={people.isError ? "Could not load the people list." : null}
           label="Assignee"
           onChange={chooseAssignees}
@@ -4555,14 +4562,20 @@ function InboxBody({
         </p>
       )}
       {threads.answersError === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-done-answers-failed="" role="alert">
-          {DONE_WORDS.answersFailed} {threads.answersError.message}
-        </p>
+        <div data-done-answers-failed="">
+          <QueryError
+            {...threads.answersRetry}
+            message={`${DONE_WORDS.answersFailed} ${threads.answersError.message}`}
+          />
+        </div>
       )}
       {threads.dismissedError === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-done-dismissed-failed="" role="alert">
-          {DONE_WORDS.dismissedFailed} {threads.dismissedError.message}
-        </p>
+        <div data-done-dismissed-failed="">
+          <QueryError
+            {...threads.dismissedRetry}
+            message={`${DONE_WORDS.dismissedFailed} ${threads.dismissedError.message}`}
+          />
+        </div>
       )}
       {/* A refused read of the Agree marks holds every Agree it leaves unknown
           (`DoneMarks.known`), and this line says why. */}
