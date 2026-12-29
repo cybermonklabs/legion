@@ -186,8 +186,10 @@ export async function designFindings(
             const x = face.left + face.width / 2;
             const y = face.top + face.height / 2;
             const footer = scroller.querySelector(":scope > :last-child:not([role=listbox])");
-            const floor = footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
-            const ceiling = scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
+            const floor =
+              footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+            const ceiling =
+              scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
               scroller.getBoundingClientRect().top;
             for (const dy of [1 - pressSquare / 2, 0, pressSquare / 2 - 1]) {
               if (y + dy < ceiling || y + dy >= floor) continue;
@@ -343,10 +345,18 @@ export async function designFindings(
 
       if (audit === "overflow") {
         if (boxes.length === 0) return [`${nothing} no drawn box under ${roots}`];
+        const past = () =>
+          new Map(boxes.map((element) => [element, element.scrollWidth - element.clientWidth]));
+        const pastWithPressAreas = past();
+        const noPressAreas = document.createElement("style");
+        noPressAreas.textContent = "[data-design-focus]::before { display: none; }";
+        document.head.append(noPressAreas);
+        const drawnPast = past();
+        noPressAreas.remove();
         for (const element of boxes) {
-          const over = element.scrollWidth - element.clientWidth;
-          if (element.clientWidth === 0 || over <= 2) continue;
           const { overflowX } = getComputedStyle(element);
+          const over = (overflowX === "visible" ? drawnPast : pastWithPressAreas).get(element) ?? 0;
+          if (element.clientWidth === 0 || over <= 2) continue;
           if (overflowX === "visible") {
             report(
               `${nameOf(element)}: draws ${over} px past its box ${element.clientWidth} px wide`

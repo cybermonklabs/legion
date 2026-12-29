@@ -254,6 +254,21 @@ async function pressSquares(page: Page): Promise<void> {
     )
   );
   expect(await designFindings(page, ROOT, "presses")).toEqual([]);
+  const square = (inside = "") =>
+    narrow(
+      `${PRESS_SQUARE_STYLE}${control.replace(
+        "Save</button>",
+        `Save</button><button aria-label="Close" class="ds-control" data-design-focus="" style="height: 36px; width: 36px" type="button">${inside}</button>`
+      )}`
+    ).replace("gap: 8px", "gap: 12px");
+  expect(fired(await read(page, square(), audits)), "a 36 px square's press area").toEqual([]);
+  const wide = await read(
+    page,
+    square('<span style="display: block; width: 60px; height: 8px"></span>'),
+    audits
+  );
+  expect(fired(wide), "a box wider than its 36 px square").toEqual(["overflow"]);
+  expect((wide.overflow ?? []).join("\n")).toMatch(/draws \d+ px past its box 36 px wide/u);
   const reaching = `<style>
   .reach::before { left: -12px; right: 0; width: auto; transform: translateY(-50%); }
 </style>`;

@@ -12,6 +12,26 @@ test("an icon button is named by its label and draws only its icon", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
+test("a count above zero is a mark on the icon and a description, and stays out of the name", () => {
+  const { rerender } = render(
+    <IconButton count={{ unit: "active filters", value: 3 }} icon="sliders" label="Options" />
+  );
+  const button = screen.getByRole("button", { name: "Options" });
+  expect(button.getAttribute("aria-description")).toBe("3 active filters");
+  expect(screen.getByText("3").getAttribute("aria-hidden")).toBe("true");
+  expect(button.querySelector("svg")?.getAttribute("data-icon")).toBe("sliders");
+  rerender(
+    <IconButton
+      aria-description="Shows the filters"
+      count={{ unit: "active filters", value: 0 }}
+      icon="sliders"
+      label="Options"
+    />
+  );
+  expect(button.textContent).toBe("");
+  expect(button.getAttribute("aria-description")).toBe("Shows the filters");
+});
+
 test("an icon button's type requires its label", () => {
   // @ts-expect-error: an icon button with no label has no accessible name.
   const unnamed = <IconButton icon="more" />;

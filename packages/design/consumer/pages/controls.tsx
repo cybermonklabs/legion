@@ -25,7 +25,8 @@ export const title = "Controls";
 
 const ICON_ROWS = [
   ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4)],
+  ["icons-more", ICON_NAMES.slice(4, 10)],
+  ["icons-bar", ICON_NAMES.slice(10)],
 ] as const;
 
 const LONG_CHOICE =
@@ -60,6 +61,12 @@ export function Page() {
             Reject
           </Button>
           <IconButton icon="more" label="More" onClick={press} />
+          <IconButton
+            count={{ unit: "active filters", value: 3 }}
+            icon="sliders"
+            label="Options"
+            onClick={press}
+          />
         </div>
         <p role="status">Presses: {presses}</p>
       </Section>

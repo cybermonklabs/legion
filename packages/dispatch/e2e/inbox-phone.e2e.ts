@@ -12,6 +12,7 @@ import {
   resolveAsk,
   withOpenedAsk,
 } from "./api";
+import { designFindings } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { control } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
@@ -147,6 +148,34 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
     ).toHaveAttribute("aria-pressed", "false");
     await options.click();
     await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two questions and a thread seeded, then three taps, each after the press audit.
+test("the phone Inbox bar's Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own @phone @phone-only", async ({
+  browser,
+}) => {
+  await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/?type=question", 2);
+    const bar = page.locator("[data-inbox-phone-bar]");
+    const tapAboveFace = async (name: string) => {
+      const button = bar.getByRole("button", { exact: true, name });
+      const face = await button.boundingBox();
+      if (face === null) throw new Error(`${name} is not drawn`);
+      expect({ height: face.height, width: face.width }, name).toEqual({ height: 36, width: 36 });
+      expect(await designFindings(page, "[data-inbox-phone-bar]", "presses")).toEqual([]);
+      await page.touchscreen.tap(face.x + face.width / 2, face.y - 3);
+    };
+    await tapAboveFace("Inbox search");
+    await expect(inboxSearchBox(page)).toBeFocused();
+    await tapAboveFace("Close search");
+    await expect(bar.getByRole("button", { exact: true, name: "Inbox search" })).toBeFocused();
+    await tapAboveFace("Inbox options");
+    await expect(page.getByRole("dialog", { name: "Inbox options" })).toBeVisible();
   } finally {
     await alice.close();
   }

@@ -16,7 +16,21 @@ export const ICONS = {
     "M6.4 5.6h4.8a.8.8 0 0 1 .8.8v6.4a.8.8 0 0 1-.8.8H6.4a.8.8 0 0 1-.8-.8V6.4a.8.8 0 0 1 .8-.8Z",
     "M4 10.4h-.8a.8.8 0 0 1-.8-.8V3.2a.8.8 0 0 1 .8-.8h6.4a.8.8 0 0 1 .8.8V4",
   ],
+  "chevron-left": ["M10.5 3 5.5 8l5 5"],
   "chevron-right": ["M6.25 4.5 9.75 8l-3.5 3.5"],
+  "chevron-up": ["M4.5 9.75 8 6.25l3.5 3.5"],
+  close: ["M4 4l8 8M12 4l-8 8"],
+  search: ["M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM10.5 10.5 14 14"],
+  reply: ["M6.4 4 2.8 7.6l3.6 3.6M3.2 7.6h6a3.6 3.6 0 0 1 3.6 3.6v1.6"],
+  attach: [
+    "M14.25 7.75 8.15 13.85a4 4 0 0 1-5.66-5.66l6.13-6.13a2.67 2.67 0 0 1 3.78 3.78l-6.13 6.13a1.33 1.33 0 0 1-1.89-1.89l5.66-5.66",
+  ],
+  sliders: [
+    "M1.5 3.25h13v1.5h-13zm0 4h13v1.5h-13zm0 4h13v1.5h-13z",
+    "M7 4A2 2 0 0 1 5 6 2 2 0 0 1 3 4 2 2 0 0 1 5 2 2 2 0 0 1 7 4z",
+    "M13 8A2 2 0 0 1 11 10 2 2 0 0 1 9 8 2 2 0 0 1 11 6 2 2 0 0 1 13 8z",
+    "M9 12A2 2 0 0 1 7 14 2 2 0 0 1 5 12 2 2 0 0 1 7 10 2 2 0 0 1 9 12z",
+  ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type IconName = keyof typeof ICONS;
@@ -24,3 +38,5 @@ export type IconName = keyof typeof ICONS;
 export const ICON_NAMES = Object.keys(ICONS) as readonly IconName[];
 
 export const DOT_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25 };
+
+export const SOLID_ICONS: ReadonlySet<IconName> = new Set(["sliders"]);
