@@ -14,6 +14,7 @@ load, ci would select every target that uses @bun whenever the list changed.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+load("//tools/moves/internal/sealedbazel:go_test_action.bzl", "run_go_test")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
@@ -144,21 +145,14 @@ def _format_report_resources(_os, _inputs):
 
 def _registry_format_report_impl(ctx):
     report = ctx.actions.declare_file(ctx.label.name + ".json")
-    env = {"LEGION_REGISTRY_FORMAT_REPORT_OUT": report.path}
-    inputs = [depset(ctx.files.srcs), ctx.attr.git[DefaultInfo].default_runfiles.files]
-    for target, variable in ctx.attr.programs.items() + ctx.attr.data.items():
-        files = target[DefaultInfo].files.to_list()
-        if len(files) != 1:
-            fail("registry_format_report %s: %s gives %d files, not one" % (ctx.label, target.label, len(files)))
-        env[variable] = files[0].path
-        inputs += [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files]
-    ctx.actions.run_shell(
-        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin LEGION_REGISTRY_FORMAT_REPORT_OUT=$root/$LEGION_REGISTRY_FORMAT_REPORT_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestRegistryMoves$"',
-        arguments = [ctx.executable.git.dirname, ctx.executable.test.path],
-        inputs = depset(transitive = inputs),
-        tools = [ctx.attr.git[DefaultInfo].files_to_run, ctx.attr.test[DefaultInfo].files_to_run],
-        outputs = [report],
-        env = env,
+    run_go_test(
+        ctx,
+        name = "TestRegistryMoves",
+        test = ctx.attr.test,
+        git = ctx.attr.git,
+        files = [(variable, target) for target, variable in ctx.attr.programs.items() + ctx.attr.data.items()],
+        outputs = {"LEGION_REGISTRY_FORMAT_REPORT_OUT": report},
+        inputs = [depset(ctx.files.srcs)],
         mnemonic = "RegistryFormatComparison",
         progress_message = "Comparing each registry map that sets bazel_format with its head for %{label}",
         resource_set = _format_report_resources,
