@@ -584,7 +584,6 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   );
   const named = await createComment(issue.key, {
     body: "Take a look",
-    delivery: "steer",
     mentions: [{ target: "session:planner" }],
   });
   const alice = await asUser(browser, "alice");
