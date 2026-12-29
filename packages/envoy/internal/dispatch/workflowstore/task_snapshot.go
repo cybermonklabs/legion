@@ -711,6 +711,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 			return err
 		}
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
+		a.RoleType = a.Definition.Type
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
 		w.addAttempt(a)
@@ -854,7 +855,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			}
 			state.launchBindings[launch.Number] = binding
 			w.byAttempt[a.ID] = state
-			launch.RoleType = state.launchRoleTypes[launch.Number]
+			launch.RoleType = cmp.Or(state.launchRoleTypes[launch.Number], a.Definition.Type)
 			a.RoleType = launch.RoleType
 			a.Launches = append(a.Launches, launch)
 		}
