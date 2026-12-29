@@ -5,8 +5,8 @@ use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::load;
 use crate::message::{
-    Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
-    Unit, Unplaced, Verdict, Why,
+    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question,
+    Ran, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program};
@@ -121,6 +121,10 @@ pub struct Engine<'a> {
     loaded_at: Places,
     /// The number of the looks with which that was noted, where they were kept.
     loaded_with: Option<u64>,
+    /// Whether another run worked in this project beside this one ([`Engine::look_again`]).
+    is_beside: bool,
+    /// Whether an output of a settled unit was gone or another one then.
+    is_old: bool,
 }
 
 /// A unit about which a decision was made.
@@ -345,6 +349,8 @@ impl<'a> Engine<'a> {
             loaded: Vec::new(),
             loaded_at: Places::default(),
             loaded_with: None,
+            is_beside: false,
+            is_old: false,
         })
     }
 
@@ -501,8 +507,13 @@ impl<'a> Engine<'a> {
         self.world.moved();
         let is_other = |(question, was): &&_| self.is_another(question, was);
         let others: Vec<Question> = self.loaded.iter().filter(is_other).map(|(question, _)| question.clone()).collect();
+        let is_beside = self.is_beside;
         others.iter().find_map(|question| {
-            let unit = self.maker_of(question)?;
+            let unit = self.maker_of(question);
+            // What another run made while this one waited for it is as what a unit of this one made.
+            if unit.is_none() && !is_beside {
+                return None;
+            }
             let read = match question {
                 Question::File(path) | Question::Link(path) | Question::Dir(path) | Question::Tree(path) => {
                     path.clone()
@@ -839,6 +850,53 @@ impl<'a> Engine<'a> {
             | Question::Tree(path)) => is_theirs(path) && self.world.answer(question).as_ref() != Some(&note.answer),
             _ => false,
         })
+    }
+
+    /// Looks at everything anew, because another run worked in this project since these units were decided: drops every
+    /// look, with all that was found with one, takes the records that came since, and forgets how these units were decided.
+    /// The plug-in holds the claims of these units, so what they read stays as it is from now on.
+    ///
+    /// False where what this run rests on is no longer so: an output of a unit that is settled already, or what the load of
+    /// the project had read. Then all units have to be decided again ([`Engine::takes_old`]).
+    pub fn look_again(&mut self, units: &[&str]) -> Result<bool> {
+        self.is_beside = true;
+        self.world.moved();
+        self.store.refresh()?;
+        units.iter().for_each(|unit| drop(self.held.remove(*unit)));
+        self.begin_looks()?;
+        let is_there = |kept: &Kept| match kept {
+            Kept::Path(path, content) => self.world.has(path, content),
+            Kept::Text(_) => true,
+        };
+        let outputs_are = self.settled.values().flat_map(|one| one.outputs.values()).all(is_there);
+        let load_is = !self.loaded.iter().any(|(question, was)| self.is_another(question, was));
+        self.is_old |= !outputs_are;
+        Ok(outputs_are && load_is)
+    }
+
+    /// Whether an output of a settled unit was no longer there when this was looked at last ([`Engine::look_again`]). Says it
+    /// once, and forgets which units are settled: the next pass settles them again.
+    pub fn takes_old(&mut self) -> bool {
+        if self.is_old {
+            self.settled.clear();
+        }
+        std::mem::take(&mut self.is_old)
+    }
+
+    /// Asks the plug-in for these units ([`Plugin::claim`]). Without one, nobody else is known.
+    pub fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        match self.plugin.as_deref_mut() {
+            Some(plugin) if !units.is_empty() => plugin.claim(units, what),
+            _ => Ok(vec![Claim::Mine; units.len()]),
+        }
+    }
+
+    /// Tells the plug-in that these units are done ([`Plugin::let_go`]).
+    pub fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        match self.plugin.as_deref_mut() {
+            Some(plugin) if !units.is_empty() => plugin.let_go(units),
+            _ => Ok(()),
+        }
     }
 
     /// Says whether units run now that this engine did not start. Nobody hears when one of them ends.
@@ -1735,7 +1793,7 @@ impl<'a> Engine<'a> {
     /// its own known questions have the same answers, so a record with one of them is not complete.
     pub fn rescue(&mut self) -> Result<()> {
         for (_, (ran, outputs, used)) in std::mem::take(&mut self.ran) {
-            if ran.ended != Ended::NotRun
+            if !matches!(ran.ended, Ended::NotRun | Ended::Again)
                 && let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None)
             {
                 self.keep_later(record);
@@ -1950,7 +2008,7 @@ impl<'a> Engine<'a> {
         let mut ran = Vec::with_capacity(units.len());
         for unit in units {
             let one = self.ran.remove(&unit).ok_or_else(|| Error::new(format!("nobody said how {unit} ended")))?;
-            if one.0.ended != Ended::NotRun {
+            if !matches!(one.0.ended, Ended::NotRun | Ended::Again) {
                 ran.push(one);
             }
         }
@@ -2346,12 +2404,13 @@ impl<'a> Engine<'a> {
         }
         of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))?;
         // A record that is written is newer than all others of its unit.
-        for unit in ran {
-            if let Some(record) = self.store.records(&unit).first() {
-                self.made_now.insert(unit, record.clone());
+        for unit in &ran {
+            if let Some(record) = self.store.records(unit).first() {
+                self.made_now.insert(unit.clone(), record.clone());
             }
         }
-        Ok(())
+        // Not before: a run that finds a unit free has to find its record too.
+        self.let_go(&ran.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked

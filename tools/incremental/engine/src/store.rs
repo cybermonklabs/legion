@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -282,13 +282,31 @@ impl Store {
         Ok(())
     }
 
-    /// The records in each file of a store. One that is refused is noted.
+    /// Takes the records that other engines wrote since this store was opened or looked at last.
+    pub fn refresh(&mut self) -> Result<()> {
+        let refused = self.refused.len();
+        for (name, records) in self.read_all(&self.dir.clone())? {
+            self.files.insert(name);
+            records.into_iter().for_each(|record| self.add(record));
+        }
+        // Those that were refused before were told then.
+        let told: BTreeSet<String> = self.refused[..refused].iter().map(ToString::to_string).collect();
+        let new = self.refused.split_off(refused).into_iter().filter(|error| !told.contains(&error.to_string()));
+        self.refused.extend(new.collect::<Vec<_>>());
+        Ok(())
+    }
+
+    /// The records in each file of a store that this one does not have yet. One that is refused is noted.
     fn read_all(&mut self, dir: &Path) -> Result<Vec<(String, Vec<Record>)>> {
         let _span = Span::new(Class::Records);
         let mut all = Vec::new();
         for entry in fs::read_dir(dir.join("records")).on(dir.display())? {
             let path = entry.on(dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            // Its name is the digest of what it holds.
+            if self.files.contains(&name) {
+                continue;
+            }
             // Another engine can collect at this moment.
             let bytes = match fs::read(&path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -613,14 +631,13 @@ impl Store {
             return Ok(Err(refused));
         }
         // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
-        let note = self.dir.join("halves").join(world::digest(beside.as_os_str().as_bytes()));
-        fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
+        let _held = note_half(&self.halves(), &beside)?;
         let restored = self.restore_beside(content, path, &beside);
         // What was built beside goes where the output could not take it: the note stays only where it could not go.
         if !matches!(restored, Ok(true)) && remove_refused(&beside).is_err() {
             return Ok(restored);
         }
-        remove(&note)?;
+        remove(&note_of(&self.halves(), &beside))?;
         Ok(restored)
     }
 
@@ -701,6 +718,13 @@ impl Store {
         Ok(place)
     }
 
+    /// Lets one engine at a time begin that shares a project with others. The lock ends with the file that this gives.
+    pub fn begins_alone(&self) -> Result<fs::File> {
+        let dir = self.dir.join("originals");
+        let lock = || fs::File::open(&dir).and_then(|file| file.lock().map(|()| file));
+        lock().on(dir.display())
+    }
+
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
     /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
     pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
@@ -743,11 +767,17 @@ impl Store {
         let dir = self.dir.join("halves");
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let note = entry.on(dir.display())?.path();
-            // An engine in another project may be done with its note by now.
-            let half = match fs::read(&note) {
+            // Another engine may be done with its note by now, or work on its half at this moment.
+            let file = match fs::File::open(&note) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                half => PathBuf::from(OsString::from_vec(half.on(note.display())?)),
+                file => file.on(note.display())?,
             };
+            if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+                continue;
+            }
+            let mut half = Vec::new();
+            (&file).read_to_end(&mut half).on(note.display())?;
+            let half = PathBuf::from(OsString::from_vec(half));
             let is_half = half.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
             if is_half && half.starts_with(root) {
                 remove(&half)?;
@@ -1056,8 +1086,7 @@ pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
     remove(&beside)?;
     // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
-    let note = halves.join(world::digest(beside.as_os_str().as_bytes()));
-    fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
+    let _held = note_half(halves, &beside)?;
     let write = || {
         let permissions = fs::metadata(path)?.permissions();
         fs::write(&beside, bytes)?;
@@ -1068,8 +1097,29 @@ pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     if written.is_err() {
         remove(&beside)?;
     }
-    remove(&note)?;
+    remove(&note_of(halves, &beside))?;
     written
+}
+
+/// Where the note of a half lies.
+fn note_of(halves: &Path, half: &Path) -> PathBuf {
+    halves.join(world::digest(half.as_os_str().as_bytes()))
+}
+
+/// Notes a half before it is there. The note is locked for as long as the file that this gives lives, so also while its
+/// engine does, and [`Store::clean`] of another engine leaves the half alone.
+fn note_half(halves: &Path, half: &Path) -> Result<fs::File> {
+    let note = note_of(halves, half);
+    let write = || -> io::Result<fs::File> {
+        let mut file = fs::File::create(&note)?;
+        // Before the path is in it: a note without one is of an engine that has no half yet. Only [`Store::clean`] of
+        // another engine can hold it now, for a moment. Where the file system has no locks, it can take this half, and the
+        // engine that writes it then says so.
+        let _ = file.lock();
+        file.write_all(half.as_os_str().as_bytes())?;
+        Ok(file)
+    };
+    write().on(note.display())
 }
 
 /// The answer to the question for an output.

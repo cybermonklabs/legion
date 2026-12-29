@@ -331,7 +331,7 @@ fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had
         let early = error.early().unwrap_or_else(|| panic!("{error}"));
         (early.unit.clone(), early.read.clone(), early.restored.clone())
     };
-    assert_eq!(early(&error), ("m".to_owned(), "given".to_owned(), Vec::new()));
+    assert_eq!(early(&error), (Some("m".to_owned()), "given".to_owned(), Vec::new()));
     assert!(!scratch.path("u.out").exists(), "`u` started after `m` had made what it is given");
     let ran = |ends: Result<std::collections::BTreeMap<String, End>, incremental::Error>| {
         let ends = ends.unwrap_or_else(|error| panic!("{error}"));

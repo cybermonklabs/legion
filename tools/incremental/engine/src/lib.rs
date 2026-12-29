@@ -41,8 +41,8 @@ pub struct Error {
 /// Why a run ended whose results may come from what a unit of the same run made anew after it was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Early {
-    /// The unit that made it.
-    pub unit: String,
+    /// The unit that made it, or `None` where another run did, or somebody while this one waited for another run.
+    pub unit: Option<String>,
     /// What was read before, as a path in the root where it is one.
     pub read: String,
     /// The units whose outputs the run had put back. A run that goes on from this one finds them in their places.
@@ -51,7 +51,10 @@ pub struct Early {
 
 impl fmt::Display for Early {
     fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
-        write!(to, "{} made {} anew after the load of the project had read it", self.unit, self.read)
+        match &self.unit {
+            Some(unit) => write!(to, "{unit} made {} anew after the load of the project had read it", self.read),
+            None => write!(to, "{} was made anew after the load of the project had read it", self.read),
+        }
     }
 }
 

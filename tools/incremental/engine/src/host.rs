@@ -64,7 +64,7 @@ fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, t
         Host::Facts(facts) => Event::Facts(names.asked(facts)?),
         Host::Shared { name, asked } => Event::Shared(name, names.asked(asked)?),
         Host::Ran(ran) => {
-            if ran.ended != Ended::NotRun {
+            if !matches!(ran.ended, Ended::NotRun | Ended::Again) {
                 running.remove(&ran.unit);
             }
             Event::Ran(names.ran(ran)?)
