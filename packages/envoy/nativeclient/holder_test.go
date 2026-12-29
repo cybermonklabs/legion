@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -28,10 +29,72 @@ func TestNewRightsStopWhatWaitsBeforeTheyAreGiven(t *testing.T) {
 	h := loneHolder()
 	h.s.roles, h.s.turn = map[Role]*holder{h.role: h}, make(chan struct{}, 1)
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	h.s.SetRights(Rights{Context: "another"})
 	if _, started, _, _ := h.row.next(); started != nil {
-		t.Errorf("once SetRights has returned the host is given %+v, which was read under the older rights", started.item)
+		t.Errorf("once SetRights has returned the host is given message %q, which was read under the older rights", started.id)
+	}
+}
+
+func TestNewRightsAreSeenOnlyOnceEveryRowStands(t *testing.T) {
+	t.Parallel()
+	first, second := loneHolder(), loneHolder()
+	second.role.Name = "tester"
+	for _, run := range []struct {
+		name       string
+		busy, next *holder
+	}{{"the first row is busy", first, second}, {"the second row is busy", second, first}} {
+		t.Run(run.name, func(t *testing.T) {
+			s := &Session{turn: make(chan struct{}, 1), roles: map[Role]*holder{first.role: first, second.role: second}}
+			set, flows := make(chan struct{}), make(chan struct{})
+			run.busy.row.mu.Lock()
+			go func() {
+				defer close(set)
+				s.SetRights(Rights{Context: "another"})
+			}()
+			go func() {
+				defer close(flows)
+				for _, change := s.present(); change == 0; _, change = s.present() {
+					runtime.Gosched()
+				}
+				run.next.row.flow()
+			}()
+			select {
+			case <-flows:
+			case <-time.After(200 * time.Millisecond):
+			}
+			run.busy.row.mu.Unlock()
+			<-set
+			<-flows
+			if !run.next.row.flows {
+				t.Error("a connection under the new rights has let the row flow, and SetRights stops it after that")
+			}
+		})
+	}
+}
+
+type closes struct {
+	Connection
+	close func()
+}
+
+func (c closes) Close() { c.close() }
+
+func TestNothingGoesOutOnceTheConnectionCloses(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.s.roles = map[Role]*holder{h.role: h}
+	h.row.flow()
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	closed := false
+	h.s.down(&link{s: h.s, stop: func() {}, conn: closes{close: func() {
+		closed = true
+		if _, started, _, _ := h.row.next(); started != nil {
+			t.Errorf("while the connection closes the host is given message %q, which was read over it", started.id)
+		}
+	}}}, false)
+	if !closed {
+		t.Error("the connection is not closed")
 	}
 }
 
@@ -124,7 +187,7 @@ func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(time.Minute))
 	h.takeAnswers(now)
@@ -190,7 +253,7 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.row.answer(started, given, Handled)
@@ -223,7 +286,7 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.asking = h.nextAsk(now)

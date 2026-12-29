@@ -27,6 +27,7 @@ type entry struct {
 	item  Item
 	id    string
 	order uint64
+	after uint64
 	run   uint64
 	state entryState
 	given uint64
@@ -56,6 +57,7 @@ type row struct {
 	putOffs    uint64
 	flows      bool
 	unread     bool
+	reached    uint64
 	run        uint64
 	rests      bool
 	restFrom   uint64
@@ -141,7 +143,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 		}
 	}
 	at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
-	if calls >= mostOpen || at < 0 {
+	if calls >= mostOpen || at < 0 || r.entries[at].after > r.reached {
 		return nil, nil, 0, 0
 	}
 	e := r.entries[at]
@@ -291,17 +293,17 @@ func (r *row) owes(gap Item, after uint64) {
 	if n := len(r.entries); n > 0 {
 		order = max(order, r.entries[n-1].order+1)
 	}
-	r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: gap, order: order, run: r.run})
+	r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: gap, order: order, after: after, run: r.run})
 	r.wake()
 }
 
-func (r *row) add(copies []*entry, anew bool) {
+func (r *row) add(copies []*entry, reached uint64, anew bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.anew && !anew {
 		return
 	}
-	r.unread = false
+	r.unread, r.reached = false, reached
 	for _, c := range copies {
 		if r.knowsLocked(func(e *entry) bool { return e.id == c.id }) {
 			continue
