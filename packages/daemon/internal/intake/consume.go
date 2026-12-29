@@ -179,7 +179,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.dispatchTopics = dispatch.FilterSubjects
 	if spec.Scoped {
 		if err := consumers.openScoped(ctx); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("open the consumers of %s: %w", notificationStream, err)
 		}
 	} else {
 		for i, config := range []jetstream.ConsumerConfig{dispatch, {
@@ -190,7 +190,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 			AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
 		}} {
 			if err := consumers.openLane(ctx, config, i == 0); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("open the consumers of %s: %w", notificationStream, err)
 			}
 		}
 	}
@@ -319,13 +319,7 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		names.close()
 		return nil, err
 	}
-	return stream, names, nil
-}
-
-func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
-	stream, err := js.Stream(ctx, notificationStream)
-	eventline.APIError("readNotificationStream", "STREAM.INFO", err)
-	return stream, err
+	return names, nil
 }
 
 func (c *Consumers) Close() {
@@ -550,8 +544,11 @@ func (spec ConsumerSpec) toldOfGap(durable string) {
 }
 
 // DispatchTarget reports the last stored sequence on the Dispatch consumer filters.
-// Shared intake uses the stream's last sequence if it cannot confirm the filtered target.
+// A target that the stream does not confirm is an error, never a guess.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
+	if !c.spec.Scoped {
+		return c.sharedDispatchTarget(ctx)
+	}
 	var group errgroup.Group
 	lasts := make([]uint64, len(c.lanes))
 	for i := range c.lanes {
@@ -567,9 +564,6 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 			last, err := c.scopedReads.lastStored(ctx, c.js, info)
 			if err != nil {
 				return fmt.Errorf("read the last message on the Dispatch consumer %s's filter: %w", lane.progress.name, err)
-			}
-			if info.NumAckPending > 0 {
-				last = max(last, info.Delivered.Stream)
 			}
 			lasts[i] = last
 			return nil
@@ -589,31 +583,18 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 	name := dispatchConsumerName(c.spec.Project)
 	generation := c.dispatchGen.Load()
 	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
+	defer cancel()
 	last, err := c.lastStoredFor(read, name)
-	if err == nil {
-		err = read.Err()
-	}
-	cancel()
-	if ctx.Err() != nil {
-		return 0, fmt.Errorf("read the last message for %s: %w", name, ctx.Err())
-	}
-	if err == nil {
-		if c.dispatchFiltersStable(generation) {
-			return int64(last), nil
-		}
+	switch {
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case err == nil && !c.dispatchFiltersStable(generation):
 		err = errDispatchFiltersChanged
 	}
-	detail := ""
-	if errors.Is(err, context.DeadlineExceeded) {
-		detail = ". The read's bound passed before NATS answered"
-	}
-	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
-		"consumer", name, "error", err)
-	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
-		return 0, fmt.Errorf("read notification stream info: %w", err)
+		return 0, fmt.Errorf("read the last message for %s: %w", name, err)
 	}
-	return int64(stream.CachedInfo().State.LastSeq), nil
+	return int64(last), nil
 }
 
 func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, error) {
@@ -621,13 +602,16 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 	if err != nil {
 		return 0, fmt.Errorf("read consumer info: %w", err)
 	}
-	last, err := c.readSharedDispatchLast(ctx, name, info, 0)
+	last, err := c.readSharedDispatchLast(ctx, name, info)
 	if err != nil {
 		return 0, err
 	}
-	if info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
-		return 0, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d and %d for their acknowledgement after %d",
-			last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
+	if info.NumPending > 0 && last <= info.Delivered.Stream {
+		return 0, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d", last, info.NumPending, info.Delivered.Stream)
+	}
+	if info.NumAckPending > 0 {
+		// A change of the filters can leave an open message on none of them.
+		last = max(last, info.Delivered.Stream)
 	}
 	return last, nil
 }
@@ -671,6 +655,8 @@ func (c *Consumers) dispatchPosition(ctx context.Context, target int64, reconcil
 	return c.scopedDispatchPosition(ctx, reconcile)
 }
 
+// dispatchCoverage is what one leader probe proved for a consumer: latest was the last message on its
+// filters once the stream held the message at cut.
 type dispatchCoverage struct {
 	generation uint64
 	name       string
@@ -731,7 +717,7 @@ func (c *Consumers) dispatchCovers(ctx context.Context, name string, info *jetst
 	if ctx.Err() != nil || c.spec.Clock.Now().Before(coverage.retryAt) {
 		return false
 	}
-	cut, latest, err := c.readDispatchCoverage(ctx, name, info, target)
+	latest, err := c.readDispatchCoverage(ctx, name, info)
 	if err != nil {
 		if ctx.Err() == nil {
 			coverage.retryAt = c.spec.Clock.Now().Add(dispatchCoverageRetry)
@@ -740,10 +726,8 @@ func (c *Consumers) dispatchCovers(ctx context.Context, name string, info *jetst
 		}
 		return false
 	}
-	if cut < target {
-		return false
-	}
-	coverage.cut, coverage.latest = cut, latest
+	// A target is a sequence that the stream already gave out, so a message stored after this probe is past it.
+	coverage.cut, coverage.latest = max(coverage.cut, target), latest
 	if latest > uint64(known) {
 		coverage.retryAt = c.spec.Clock.Now().Add(dispatchCoverageRetry)
 		return false
@@ -752,44 +736,18 @@ func (c *Consumers) dispatchCovers(ctx context.Context, name string, info *jetst
 	return true
 }
 
-func (c *Consumers) readDispatchCoverage(ctx context.Context, name string, info *jetstream.ConsumerInfo, target int64) (int64, uint64, error) {
+func (c *Consumers) readDispatchCoverage(ctx context.Context, name string, info *jetstream.ConsumerInfo) (uint64, error) {
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	snapshot, err := c.sharedDispatchStream(read)
-	if err != nil {
-		return 0, 0, err
-	}
-	cut := int64(snapshot.State.LastSeq)
-	if cut < target {
-		return cut, 0, nil
-	}
-	latest, err := c.readSharedDispatchLast(read, name, info, cut)
-	return cut, latest, err
+	return c.readSharedDispatchLast(read, name, info)
 }
 
-func (c *Consumers) sharedDispatchStream(ctx context.Context) (*jetstream.StreamInfo, error) {
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		return nil, fmt.Errorf("read notification stream info: %w", err)
-	}
-	info := stream.CachedInfo()
-	if !info.Created.Equal(c.created) {
-		return nil, errors.New("the notification stream changed since intake opened")
-	}
-	return info, nil
-}
-
-func (c *Consumers) readSharedDispatchLast(ctx context.Context, name string, consumer *jetstream.ConsumerInfo, cut int64) (uint64, error) {
+// readSharedDispatchLast asks the stream leader for the last message on the consumer's filters. A stream
+// that is made again takes its consumers with it, so the same consumer after the read proves the same stream.
+func (c *Consumers) readSharedDispatchLast(ctx context.Context, name string, consumer *jetstream.ConsumerInfo) (uint64, error) {
 	last, err := c.scopedReads.lastStoredOnFilters(ctx, c.js, consumer, true)
 	if err != nil {
 		return 0, err
-	}
-	after, err := c.sharedDispatchStream(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if int64(after.State.LastSeq) < cut {
-		return 0, errors.New("the notification stream moved backward during the read")
 	}
 	current, err := c.consumerInfo(ctx, name)
 	if err != nil {
@@ -813,7 +771,7 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 			continue
 		}
 		group.Go(func() error {
-			position, err := c.dispatchLanePosition(ctx, lane.progress.name)
+			position, err := c.dispatchLanePosition(ctx, lane.progress.name, reconcile)
 			if err != nil {
 				return err
 			}
@@ -838,10 +796,10 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 	return DispatchConsumerPosition{AckFloorStream: idleFloor, Idle: hasIdle}, nil
 }
 
-func (c *Consumers) dispatchLanePosition(ctx context.Context, name string) (DispatchConsumerPosition, error) {
-	info, err := c.consumerInfo(ctx, name)
+func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, reconcile bool) (DispatchConsumerPosition, error) {
+	position, _, info, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
 	if err != nil {
-		return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer info: %w", err)
+		return DispatchConsumerPosition{}, err
 	}
 	if !position.Idle {
 		return c.busyLanePosition(ctx, position, info)
@@ -856,19 +814,6 @@ func (c *Consumers) dispatchLanePosition(ctx context.Context, name string) (Disp
 			c.spec.Logger.Warn("intake: the scoped Dispatch probe did not confirm idle",
 				"consumer", name, "error", unconfirmed)
 		}
-		return position, nil
-	}
-	next, err := c.scopedReads.firstStoredAfter(ctx, c.js, info, info.Delivered.Stream)
-	switch {
-	case ctx.Err() != nil:
-		return DispatchConsumerPosition{}, fmt.Errorf("read the Dispatch consumer's next stored message: %w", ctx.Err())
-	case err != nil:
-		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so the consumer reads as not idle, which can hold the roots longer",
-			"consumer", name, "error", err)
-	case next != nil:
-		position.AckFloorStream = int64(next.Sequence) - 1
-	default:
-		position.Idle = true
 	}
 	return position, nil
 }
