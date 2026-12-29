@@ -16,7 +16,9 @@ PROGRAMS = ENVOY + '/cmd'
 CLIENT = 'packages/envoy-client'
 HOLD = INFRA + '/writerhold'
 API = ENVOY + '/internal/dispatch/api'
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'vets', 'other'}
+BUS = ENVOY + '/internal/bus'
+TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'other'}
 
 
 def inside(package, root):
@@ -46,15 +48,18 @@ def plan(packages):
         parts.append('writer')
     if CLIENT in packages:
         parts.append('client')
-    if '' in packages or 'scripts' in packages:
+    if '' in packages or 'scripts' in packages or (dispatch and touches('packages/daemon')):
         parts.append('tools')
         if plugins:
             parts.append('plugins')
-    if (dispatch and API in packages) or ('tools' in parts and touches(PROGRAMS)):
+    server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
+    if server or ('tools' in parts and touches(PROGRAMS)):
         parts.append('programs')
-    if API in packages and packages.intersection({SCRIPTS, ENVOY + '/internal/bus', ENVOY + '/internal/dispatch/telemetry'}):
+    if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
         parts.append('api')
-    if dispatch and API in packages and ENVOY in packages:
+    if server and BUS in packages and TELEMETRY in packages:
+        parts.append('events')
+    if server and ENVOY in packages:
         parts.append('vets')
     return parts + ['other'] if parts else []
 
@@ -65,6 +70,8 @@ def assign(label, parts):
         return 'layout'
     if 'vets' in parts and label.startswith(('//packages/envoy:go_vet_', '//packages/envoy:code_rules_vet')):
         return 'vets'
+    if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
+        return 'events'
     for name, root in [('web', WEB), ('scripts', SCRIPTS), ('writer', HOLD), ('infra', INFRA),
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
