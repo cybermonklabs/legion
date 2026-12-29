@@ -3545,15 +3545,15 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 
 type errorBody = apirefusal.ErrorBody
 
-// writeError is the error writer of both API versions: it answers code as the version the
-// mount put on the request names it (requestAPIVersion), with its v1 name and status on a
-// /api/v1 route and its v2 ones on a /api/v2 route, in the form the route states
-// (requestRefusalForm). A code the version does not answer - the zero Code, a code of the other
-// version alone, or AnswerNotKept, whose status is the call's (writeErrorAt) - is the server's own
-// mistake, answered 500 INTERNAL with the site that wrote it logged (apirefusal.RenderCode). So a
-// v2-only code written on a /api/v1 route answers 500: a handler or helper both versions share
-// must never return or write a v2-only code (one /api/v1 alone answers likewise on /api/v2); a
-// refusal only /api/v2 gives is decided on a path only /api/v2 takes.
+// writeError is the error writer of both API versions: it answers code in the refusal form of the
+// request's route (requestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
+// ones on a /api/v2 route, as {code, error} or as the problem the route declares. A code the
+// version does not answer - the zero Code, a code of the other version alone, or AnswerNotKept,
+// whose status is the call's (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL
+// with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
+// /api/v1 route answers 500: a handler or helper both versions share must never return or write a
+// v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
+// decided on a path only /api/v2 takes.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
 	apirefusal.Write(w, r, requestRefusalForm(r), code, message)
 }
