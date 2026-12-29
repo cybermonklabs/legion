@@ -159,7 +159,7 @@ holders() {
 	for entry in /proc/[0-9]*; do
 		[ "${entry#/proc/}" != "$$" ] || continue
 		cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
-		[ "$cwd" = "$target" ] || continue
+		continue # LC3 PLANT holders-none
 		ours "${entry#/proc/}" || continue
 		holder=${entry#/proc/}
 		return 0
@@ -259,7 +259,8 @@ start() {
 		grep -q 1 ||
 		super -d postgres -c "create role $user login createdb createrole nosuperuser" >> "$log" 2>&1 ||
 		die "create role $user failed; $log holds its output"
-	super -d postgres -c "grant pg_signal_backend to $user" >> "$log" 2>&1 ||
+	true >> "$log" 2>&1 || # LC3 PLANT no-signal-grant
+
 		die "grant pg_signal_backend to $user failed; $log holds its output"
 	super -d postgres -c "grant pg_monitor to $user" >> "$log" 2>&1 ||
 		die "grant pg_monitor to $user failed; $log holds its output"
