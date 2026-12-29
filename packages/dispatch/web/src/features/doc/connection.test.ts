@@ -1247,6 +1247,45 @@ async function storeRefusalRows(artifact: string, server: Y.Doc) {
   return { keys, refusedAt, updates: { a, b, c, d, r } };
 }
 
+test("a size refusal keeps the refused edit, preserves its reason and stops automatic resend", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  await withProvider(artifact, async ({ connection, refused, socket: opened }) => {
+    const socket = await opened(0);
+    const capabilities = new URL(socket.url).searchParams.get("web_capabilities")?.split(",");
+    expect(capabilities).toContain("document-delete");
+    expect(capabilities).toContain("document-too-large");
+    serveInYgoOrder(socket, server, "read-write", artifact);
+    await waitFor(() => expect(paragraphText(connection.doc).toString()).toBe("shared"));
+    const refusedAt = Y.getState(connection.doc.store, connection.doc.clientID);
+    typeInto(connection.doc, " oversized paste");
+    await waitFor(() => expect(syncPayloads(socket, artifact, 2).length).toBeGreaterThan(0));
+    socket.receive(
+      statelessFrame(
+        `${DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX}${JSON.stringify([[connection.doc.clientID, refusedAt]])}`,
+        artifact
+      )
+    );
+    socket.receive(syncStatusFrame(false, artifact));
+    socket.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON);
+
+    expect(refused).toHaveLength(1);
+    expect(await refused[0]).toMatchObject({
+      changed: true,
+      dropped: 1,
+      kept: 1,
+      keptInTab: 0,
+      reason: "DOC_TOO_LARGE",
+    });
+    expect(await sendableKeys(artifact)).toHaveLength(1);
+    expect(await rowsOf(artifact)).toContainEqual(newFormKey(artifact, connection.doc.clientID, 1));
+    await onFakeClock(async () => {
+      await tick(60_000);
+      expect(OpenSocket.opened).toHaveLength(1);
+    });
+  });
+});
+
 test("a refused update stops the connection, which parks the refused row, its page's later rows and the rows built on it, keeps every other row, and the next connection sends none of them", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);

@@ -444,6 +444,7 @@ go_test(
         "page_update_cost_rig_test.go",
         "page_update_parking_hooks_test.go",
         "page_update_parking_test.go",
+        "page_update_size_test.go",
         "panicked_fork_test.go",
         "park_once_test.go",
         "parked_peer_update_test.go",

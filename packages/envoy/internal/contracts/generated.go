@@ -884,6 +884,12 @@ const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
 const WebCapabilitiesParam = "web_capabilities"
 const WebCapabilityDocumentDelete = "document-delete"
 
+// WebCapabilityDocumentTooLarge is named by a page that takes DocumentTooLargeCloseReason as the
+// refusal of its edit. A page that does not name it reads that reason as a lost connection and sends
+// the same edit again without end, so it gets DocumentUpdateRefusedCloseReason. Generated from
+// WEB_CAPABILITY_DOCUMENT_TOO_LARGE in packages/contracts.
+const WebCapabilityDocumentTooLarge = "document-too-large"
+
 // WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
 const WebCapabilitySendAtCommit = "send-at-commit"
 

@@ -111,6 +111,48 @@ test("a local edit is recorded, and an acknowledgement of its frame clears that 
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
 });
 
+test("only a user edit acknowledged after recovery reports that a later edit saved", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const recovery = changeOf(browserDoc(200, server), (doc) => typeInto(doc, " recovered"));
+  await storedRecovery(artifact, 200, recovery);
+  const doc = browserDoc(300, server);
+  const sent: Uint8Array[] = [];
+  let saved = 0;
+  const sync = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange() {},
+    onUserEditSaved: () => {
+      saved += 1;
+    },
+    remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
+    store: Promise.resolve(await storeFor(artifact, doc.clientID)),
+  });
+  cleanups.push(() => sync.destroy());
+  sync.socketOpened();
+  await admit(sync, false);
+  expect(sent).toHaveLength(1);
+  sync.frameWritten(updateFrame(sent[0] ?? new Uint8Array()));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(saved, "an acknowledged recovery is not a later user edit").toBe(0);
+
+  const first = changeOf(doc, (doc) => typeInto(doc, " later"));
+  sync.frameWritten(updateFrame(first));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(saved, "a refusal is not a saved edit").toBe(0);
+  sync.socketOpened();
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(saved, "a reconnect's combined acknowledgement saves the user's edit").toBe(1);
+
+  const second = changeOf(doc, (doc) => typeInto(doc, " again"));
+  sync.frameWritten(updateFrame(second));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(saved, "a direct acknowledgement saves the user's edit").toBe(2);
+});
+
 test("a report names when its oldest held edit was recorded, and moves it on once that edit is acknowledged", async () => {
   const { states, sync, type } = await scripted();
   sync.socketOpened();
