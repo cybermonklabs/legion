@@ -267,10 +267,7 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
 	if input.Role == "joiner" {
 		typ = "joining"
 	}
-	model := input.Model
-	if model == "" {
-		model = definition.Model
-	}
+	model := definition.Model
 	repository, number, err := authoredPullRequest(input.PullRequest)
 	if err != nil {
 		return dispatch.WorkflowTask{}, err
