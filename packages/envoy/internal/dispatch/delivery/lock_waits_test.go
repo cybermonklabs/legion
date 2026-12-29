@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -17,6 +18,8 @@ import (
 // before the transaction continues. The head upsert takes both a shared repository lock and
 // a pull request head lock. Head writers share the repository lock, and a default-branch
 // write takes it exclusively. A park waits behind the pull request head lock the upsert holds.
+// The copy lane's apply takes the copy position first (lockCopyPosition), so it waits behind a
+// watch that holds that row.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -73,6 +76,18 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	readinessPolicyRead := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReadinessPolicyShared(ctx, tx, "example/wait")
 	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into ci_event_positions
+			(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, 1, 5, now(), now())`, envoybustest.DispatchCICopiesPosition); err != nil {
+		t.Fatalf("seed the copy position the watch holds: %v", err)
+	}
+	copyPositionWatch := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := readCIPosition(ctx, tx, envoybustest.DispatchCICopiesPosition, true)
+		return err
+	}
+	copyPositionApply := func(ctx context.Context, tx pgx.Tx) error {
+		return lockCopyPosition(ctx, tx, envoybustest.DispatchCICopiesPosition)
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
@@ -88,6 +103,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
+		{Name: "the copy lane's apply behind a watch at the copy position (lockCopyPosition)", Hold: copyPositionWatch, Wait: copyPositionApply},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {
 		requireRepositoryBranchWriteWait(t, database.Pool, repo)
