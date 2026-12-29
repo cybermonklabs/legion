@@ -182,6 +182,9 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("run the control: %v", err)
 	}
+	if _, err := tx.Exec(ctx, "select 1"); err != nil {
+		t.Fatalf("end the control's portal: %v", err)
+	}
 	control := reads.take(t)
 	plan := json.RawMessage(`null`)
 	if len(control) > 0 {

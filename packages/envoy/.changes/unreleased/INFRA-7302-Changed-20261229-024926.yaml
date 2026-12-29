@@ -3,7 +3,7 @@ body: |-
   A search's keyword read over all kinds (and the built-in read where pg_textsearch is absent) now
   goes by the extended protocol as the unnamed statement, with its words, filters and viewer bound
   as parameters, in place of pgx's simple protocol. The simple protocol wrote the viewer into the
-  read's text in each of its 653 places, so a viewer of 375 bytes made a text of about 430 KB that
+  read's text in each of its 653 to 876 places, so a viewer of 375 bytes made a text of about 430 KB that
   the server parsed and analyzed on every search; the read now sends its 185 to 242 KB text and the
   viewer once. The server keeps no prepared statement of it, and pgx keeps only its description,
   which shares the text built once in the process. The read's transaction sets
