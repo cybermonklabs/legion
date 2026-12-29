@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answered_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "answered_by": {
+      "type": "string"
+    },
+    "artifact_id": {
+      "type": "string"
+    },
+    "ask": {
+      "type": "string"
+    },
+    "gate_version": {
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind"
+  ],
+  "type": "object"
+}
