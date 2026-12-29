@@ -213,8 +213,12 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 			t.Fatalf("the unpushed pod's role was asked %d times, want once; its messages: %+v", len(asks),
 				rig.agents.role(unpushed.key, string(unpushed.role)).Messages)
 		}
-		for _, want := range []string{"release:", "legion/" + unpushed.key, "ready_for_update", "is lost with the pod", release.BoundAt.UTC().Format(time.RFC3339)} {
-			if !strings.Contains(asks[0].Text, want) {
+		var text string
+		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
+			t.Fatalf("decode the release's ask %q: %v", asks[0].Text, err)
+		}
+		for _, want := range []string{fmt.Sprintf(`"release:%d"`, release.ID), "ready_for_update", release.BoundAt.UTC().Format(time.RFC3339)} {
+			if !strings.Contains(text, want) {
 				t.Fatalf("the ask %q does not say %q", asks[0].Text, want)
 			}
 		}
@@ -467,6 +471,9 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 		},
 	}, nil, "refused")
 	refused := rig.issue("refused")
+	idleRigEventually(t, "the end of the start task's turn of "+refused.key+"'s role", func() bool {
+		return rig.api.claim(rig.token(refused)).LastTurnEnd != nil
+	})
 	rig.refuseReleaseStops(rig.token(refused))
 
 	started := rig.startRelease("10s")
@@ -546,10 +553,9 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 		claims := rig.claimsByToken()
 		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn && !claims[planner].InTurn
 	})
-	if !rig.kube.madeByAnOlderDaemon(held.pod, moveOlderImage) {
-		t.Fatalf("the pod of %s is not in the cluster to stand for an older daemon's", held.key)
-	}
-	idleRigEventually(t, "the update round open over both claims of the older daemon's pod", func() bool {
+	controller := rig.startController("ses-idle-rig-controller", true)
+	rig.controllerAsksForPodUpdate(controller.session, controller.registerWithDaemon(), held)
+	idleRigEventually(t, "the update round the controller asked for open over both claims of the pod", func() bool {
 		claims := rig.claimsByToken()
 		return claims[implementer].UpdateRound != "" && claims[planner].UpdateRound != ""
 	})

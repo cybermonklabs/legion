@@ -204,11 +204,13 @@ type Deps struct {
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
-	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
-	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
-	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
-	// does.
+	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
+	// neither.
 	NATSHold NATSHold
+	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
+	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
+	// refuses every caller 403 not_operator, as the zero NATSHold does.
+	SessionPaths SessionPaths
 	// DatabasePing is the Postgres ping GET /healthz answers from; nil means Enroll.Store.Pool.Ping.
 	// RegisterEdge sets the edge's to a one-second cache over it (cachedPing).
 	DatabasePing func(context.Context) error
@@ -315,8 +317,12 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.OAuth != nil && (deps.MachineLogin == nil || deps.DeviceLogin == nil || deps.TokenHooks.Before == nil || deps.TokenHooks.After == nil) {
 		panic("api: Deps.OAuth needs MachineLogin, DeviceLogin and both TokenHooks")
 	}
-	if deps.NATSHold.OperatorToken != nil && (deps.NATSHold.Pool == nil || deps.NATSHold.Schema == "") {
-		panic("api: Deps.NATSHold.OperatorToken needs the Pool and the Schema of the hold's tables")
+	if (deps.NATSHold.OperatorToken != nil || deps.NATSHold.ReaderToken != nil || len(deps.NATSHold.Readers) > 0) &&
+		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
+		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
+	}
+	if deps.SessionPaths.Token != nil && deps.SessionPaths.Store == nil {
+		panic("api: Deps.SessionPaths.Token needs the Store of the sessions' paths")
 	}
 	for key := range deps.SettingsFields {
 		if slices.Contains(fixedSettingsFields, key) {
@@ -435,8 +441,8 @@ const (
 // never mistaken for a bad credential; and an identity token whose check reached no verdict,
 // because its issuer's discovery document or key set could not be read, is no bad credential
 // either: 503 ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on
-// the NATS writer hold's routes. A route a ServiceAccount token authenticates — one a
-// listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
+// the NATS writer hold's and a session path's routes. A route a ServiceAccount token authenticates —
+// one a listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
 // bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
 // classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
@@ -444,9 +450,9 @@ const (
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
-// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend that bucket before the
-// operator's token is verified, for the same reason, and the approval page's routes spend it
-// too: see the authSignIn case.
+// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) and a session path's
+// (sessionMoveAuth) spend that bucket before the caller's token is verified, for the same reason,
+// and the approval page's routes spend it too: see the authSignIn case.
 // A session route and a launcher route ask the hold gate after authenticate, as their own step in
 // handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
@@ -476,6 +482,16 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
+	case authSessionMove:
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
+			return caller{}, false
+		}
+		return s.sessionMoveCaller(w, r)
+	case authHoldRead:
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
+			return caller{}, false
+		}
+		return s.holdReadCaller(w, r)
 	case authEdgeListener:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false

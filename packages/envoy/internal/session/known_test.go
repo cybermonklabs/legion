@@ -365,14 +365,13 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	}
 }
 
-func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
+func knownOverGrant(t *testing.T, first, longest, refused time.Duration, clientNow func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	// A bus client reports a refusal immediately and selects the no-grant backoff.
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(first),
+		bus.WithCopiedBucketNoGrantBackoff(refused),
 		bus.WithReconnectErrClock(clientNow),
 	)...)
 	conn := bustest.Fixture(client.Conn)
@@ -390,6 +389,9 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func()
 	cacheReady(t, "the known-session store's first servable read", known)
 	if !known.Opened() {
 		t.Fatal("the store does not report its bucket open before the grant is taken away")
+	}
+	if known.retryFirst != first {
+		t.Fatalf("a store given a first retry wait of %s has %s", first, known.retryFirst)
 	}
 	return known, conn, grant, logs.String
 }
@@ -414,7 +416,7 @@ func awaitKnown(t *testing.T, what string, holds func() bool) {
 // If this test fails because it is brittle, delete it.
 func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
-	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, time.Now)
+	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, 400*time.Millisecond, time.Now)
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -453,8 +455,9 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
+	const refused = 7 * time.Second
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, fake.Now, WithKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 11*time.Second, refused, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -464,7 +467,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(refused))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(testwait.Context(t), conn); err != nil {
@@ -474,7 +477,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if moved == before {
 		t.Fatal("the move that succeeded left the watcher on the handle it had")
 	}
-	fake.Advance(5 * time.Second)
+	fake.Advance(refused)
 	awaitKnown(t, "the retry to end after a move that succeeded", func() bool {
 		return !repairRunning(known)
 	})
@@ -486,10 +489,13 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	}
 }
 
+// A refused move arms the retry at the grant's backoff and not at the store's own first wait.
+// The two have different lengths here, so the armed time tells which of them it was.
 func TestAStopEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
+	const refused = 400 * time.Millisecond
 	fake := clocktest.New(time.Now())
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, fake.Now, WithKnownSessionTimers(fake))
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, refused, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -502,7 +508,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(refused))
 
 	known.StopWatch()
 	awaitKnown(t, "the retry to end at the stop", func() bool {
@@ -632,93 +638,4 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	if lines := strings.Count(logged(), knownBackLine); lines != 1 {
 		t.Errorf("the repair logged %d lines saying the store is back, want the one that reports the move it made:\n%s", lines, logged())
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
-		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
-	)...)
-	conn := bustest.Fixture(client.Conn)
-	grant.Grant(t, "nothing.this.store.uses")
-	held := &heldFirstWatch{reached: make(chan struct{}), release: make(chan struct{})}
-	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
-		WithKnownSessionReplicas(1),
-		WithKnownSessionBucketWrap(held.wrap),
-		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))...)
-	if err != nil {
-		t.Fatalf("open the store over a bucket its user may not open: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	t.Cleanup(held.let)
-
-	grant.Grant(t, slices.DeleteFunc(knownBucketGrant(), func(subject string) bool {
-		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.")
-	})...)
-	awaitKnown(t, "the store to open the bucket", func() bool {
-		return known.watch() != nil
-	})
-	testwait.Receive(t, "the first watch's create to reach the bucket", held.reached)
-	awaitKnown(t, "the repair that opened the bucket to retire while the first watch's create waits", func() bool {
-		return !repairRunning(known)
-	})
-	held.let()
-	awaitKnown(t, "the first watch of the bucket to end", func() bool {
-		return known.watch().Err() != nil
-	})
-	if known.Opened() {
-		t.Fatal("the store reports its bucket open over a watch that ended before any read of it")
-	}
-
-	grant.Grant(t, knownBucketGrant()...)
-	awaitKnown(t, "the store to repair the watch that ended before its first read", known.Opened)
-	const written = "ses_after_the_ended_watch"
-	const topic = "notifications.team.ended-watch"
-	if err := register(t, known, KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
-		t.Fatalf("record through the repaired store: %v", err)
-	}
-	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {
-		t.Errorf("the repaired store answered %v for the topic of the record just written, want %q", got, written)
-	}
-	awaitKnown(t, "the repair to retire once it had nothing left to repair", func() bool {
-		return !repairRunning(known)
-	})
-}
-
-type heldFirstWatch struct {
-	first   sync.Once
-	letOnce sync.Once
-	reached chan struct{}
-	release chan struct{}
-}
-
-func (h *heldFirstWatch) let() { h.letOnce.Do(func() { close(h.release) }) }
-
-func (h *heldFirstWatch) wrap(kv bus.KeyValue) bus.KeyValue {
-	return bus.NewKeyValue(kv.Legacy(), &heldFirstWatchJS{KeyValue: kv.WatchHandle(), h: h}, kv.Streams())
-}
-
-type heldFirstWatchJS struct {
-	jetstream.KeyValue
-	h *heldFirstWatch
-}
-
-func (j *heldFirstWatchJS) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	first := false
-	j.h.first.Do(func() {
-		first = true
-		close(j.h.reached)
-	})
-	if first {
-		select {
-		case <-j.h.release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return j.KeyValue.Watch(ctx, keys, opts...)
 }

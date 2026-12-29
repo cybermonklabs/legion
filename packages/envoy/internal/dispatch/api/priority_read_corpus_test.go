@@ -5,9 +5,12 @@ package api
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -56,6 +61,21 @@ const (
 
 const readCorpusUnplaced = 214
 
+var readCorpusOpenPairs = map[string]int{
+	"in_progress": 1388, "todo": 952, "backlog": 811, "triage": 297, "icebox": 282, "needs_review": 278, "testing": 152, "retro": 57,
+}
+
+const (
+	readCorpusClaimed        = 590
+	readCorpusOpenAsks       = 77
+	readCorpusClosedRecently = 2040
+	readCorpusBacklog        = 225
+	readCorpusBacklogPairs   = 225
+)
+
+const prioritiesReadReads = 200
+const prioritiesReadQuantile = 0.9
+
 type readCorpus struct {
 	database *store.Store
 	census   readCorpusCensus
@@ -82,6 +102,80 @@ func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
 
 func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *store.Store) error {
 	t.Helper()
+	began := time.Now()
+	return populatePrioritiesReadCorpus(t, ctx, database, 1, prioritiesReadFullHistory(), func(database *store.Store, owed int) {
+		readCorpusBuilt = readCorpusCensusOf(t, database)
+		readCorpusBuilt.filled = owed
+		readCorpusBuilt.took = time.Since(began)
+	})
+}
+
+func writePrioritiesReadCorpus(t *testing.T, databaseURL string, multiple int, inspect func(*store.Store, int)) error {
+	t.Helper()
+	ctx := t.Context()
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the corpus's template: %w", err)
+	}
+	defer database.Pool.Close()
+	var tables int
+	var first string
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), coalesce(min(relname::text), '') from pg_class
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')`).Scan(&tables, &first); err != nil {
+		return fmt.Errorf("read the tables of the corpus's database: %w", err)
+	}
+	if tables > 0 {
+		return fmt.Errorf("the public schema of the corpus's database holds %d tables, %s among them: name an empty database", tables, first)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate the corpus's template: %w", err)
+	}
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
+	}
+	return populatePrioritiesReadCorpus(t, ctx, database, multiple, true, inspect)
+}
+
+// TestThePrioritiesReadCorpusRefusesADatabaseInUse gives the corpus's builder a database whose
+// public schema holds one table, as TestBuildThePrioritiesReadCorpusInto gives it the one that
+// DISPATCH_PRIORITIES_CORPUS_URL names. The builder answers with an error that names the table, and
+// the database holds the same relations, extensions and rows after it as before.
+func TestThePrioritiesReadCorpusRefusesADatabaseInUse(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	url := storetest.Empty(t)
+	connection, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect to the database in use: %v", err)
+	}
+	defer func() { _ = connection.Close(context.WithoutCancel(ctx)) }()
+	if _, err := connection.Exec(ctx, `create table in_use (note text); insert into in_use values ('kept')`); err != nil {
+		t.Fatalf("put the database in use: %v", err)
+	}
+	contents := func() (held string) {
+		if err := connection.QueryRow(ctx, `
+			select concat_ws('; ',
+			       (select string_agg(relnamespace::regnamespace || '.' || relname, ' ' order by relnamespace, relname) from pg_class
+			        where relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)),
+			       (select string_agg(extname, ' ' order by extname) from pg_extension),
+			       (select string_agg(note, ' ') from in_use))`).Scan(&held); err != nil {
+			t.Fatalf("read what the database holds: %v", err)
+		}
+		return held
+	}
+	before := contents()
+	err = writePrioritiesReadCorpus(t, url, 1, func(*store.Store, int) {})
+	if err == nil || !strings.Contains(err.Error(), "in_use") {
+		t.Errorf("the corpus's builder answered %v for a database that holds the table in_use, want a refusal that names it", err)
+	}
+	if after := contents(); after != before {
+		t.Errorf("the refused database holds %.300s, want what it held before: %s", after, before)
+	}
+}
+
+func populatePrioritiesReadCorpus(t *testing.T, ctx context.Context, database *store.Store, multiple int, fullHistory bool, inspect func(*store.Store, int)) error {
+	t.Helper()
 	at := time.Now().UTC().Add(-62 * 24 * time.Hour).Truncate(time.Second)
 	projectRows := make([][]any, 0, len(readCorpusProjects)+len(readCorpusEmptyProjects))
 	issueRows := make([][]any, 0, len(readCorpusProjects))
@@ -106,13 +200,18 @@ func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *stor
 	if err != nil {
 		return fmt.Errorf("take the connection the corpus is written on: %w", err)
 	}
-	began := time.Now()
 	if _, err := connection.Exec(ctx,
 		`select set_config('priorities_read_corpus.projects', $1, false),
 		        set_config('priorities_read_corpus.full_history', $2, false)`,
-		strings.Join(readCorpusProjects, ","), strconv.FormatBool(prioritiesReadFullHistory())); err != nil {
+		strings.Join(readCorpusProjects, ","), strconv.FormatBool(fullHistory)); err != nil {
 		connection.Release()
 		return fmt.Errorf("configure the priorities corpus: %w", err)
+	}
+	if multiple != 1 {
+		if _, err := connection.Exec(ctx, `select set_config('priorities_read_corpus.multiple', $1, false)`, fmt.Sprint(multiple)); err != nil {
+			connection.Release()
+			return fmt.Errorf("set the corpus multiple: %w", err)
+		}
 	}
 	if err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, prioritiesReadCorpusSQL)
@@ -124,11 +223,8 @@ func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *stor
 	connection.Release()
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
-	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
-	readCorpusBuilt = readCorpusCensusOf(t, database)
-	readCorpusBuilt.filled = owed
-	readCorpusBuilt.took = time.Since(began)
+	inspect(database, owed)
 	return nil
 }
 
@@ -173,7 +269,6 @@ type readCorpusCensus struct {
 	filled                                                                                 int
 	unordered, lastSeqOff                                                                  int
 	stored, storedDiffering, fieldsDiffering                                               int
-	storedFilled, fieldsFilled                                                             bool
 	databaseBytes                                                                          int64
 	took                                                                                   time.Duration
 }
@@ -185,16 +280,15 @@ func (c readCorpusCensus) String() string {
 		"%d events, per issue median %d, mean %.2f, at most %d; "+
 		"issues %d heap pages and %d TOAST pages, %.0f bytes a row (pg_column_size), keys compared under %s; "+
 		"the fill wrote the newest-event pair of %d issues; %d issues whose events do not rise in created_at with seq, "+
-		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, its fill done %t, "+
-		"%d rows whose stored fields are not their issue's, the fill of its fields done %t; "+
+		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, "+
+		"%d rows whose stored fields are not their issue's; "+
 		"the database %.2f GiB (pg_database_size); written in %s",
 		c.issues, c.livePriorities, c.gonePriorities, c.advancing, c.stating, c.relations,
 		c.walkRows, c.deepest, c.pairs, c.largestPriority, c.smallestPriority,
 		c.parked, c.unplaced, c.backlogSeeds,
 		c.events, c.eventsMedian, c.eventsMean, c.eventsMost,
 		c.heapPages, c.toastPages, c.rowBytes, c.collation, c.filled,
-		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.storedFilled,
-		c.fieldsDiffering, c.fieldsFilled,
+		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.fieldsDiffering,
 		float64(c.databaseBytes)/(1<<30), c.took.Round(time.Second))
 }
 
@@ -242,7 +336,7 @@ func (c readCorpusCensus) hold(t *testing.T) {
 			faults = append(faults, fmt.Sprintf("%.0f %s, want at least %.0f", least.got, least.what, least.want))
 		}
 	}
-	if prioritiesReadFullHistory() {
+	if prioritiesReadFullHistory() || os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL") != "" {
 		if c.eventsMedian != readCorpusEventsMedian || int(math.Round(c.eventsMean)) != readCorpusEventsMean || c.eventsMost > readCorpusEventsMost {
 			faults = append(faults, fmt.Sprintf("events per issue: median %d, mean %.2f and max %d; want %d, about %d and at most %d",
 				c.eventsMedian, c.eventsMean, c.eventsMost, readCorpusEventsMedian, readCorpusEventsMean, readCorpusEventsMost))
@@ -250,12 +344,6 @@ func (c readCorpusCensus) hold(t *testing.T) {
 	} else if c.events <= c.issues*2 || c.eventsMost != 4 {
 		faults = append(faults, fmt.Sprintf("%d events across %d issues, at most %d per issue; want creation and subsequent changes, with the longest histories of four",
 			c.events, c.issues, c.eventsMost))
-	}
-	if !c.storedFilled {
-		faults = append(faults, "the fill of priority_members not done, want done, so the read reads the stored membership")
-	}
-	if !c.fieldsFilled {
-		faults = append(faults, "the fill of the fields of priority_members not done, want done, so the read reads the stored fields")
 	}
 	if len(faults) > 0 {
 		t.Fatalf("the corpus holds %s: it is not production's shape", strings.Join(faults, "; "))
@@ -327,9 +415,6 @@ select (select count(*) from issues),
        (select count(*) from kept),
        (select count(*) from ((select * from walked except select * from kept)
                               union all (select * from kept except select * from walked)) differing),
-       (select done from priority_members_fill),
-       (` + priorityMembersFieldsDifferingCount + `),
-       (select done from priority_members_fields_fill),
        pg_database_size(current_database())`
 
 func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
@@ -340,10 +425,14 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.parked, &c.unplaced, &c.backlogSeeds,
 		&c.events, &c.eventsMedian, &c.eventsMean, &c.eventsMost,
 		&c.heapPages, &c.toastPages, &c.rowBytes, &c.collation,
-		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.storedFilled,
-		&c.fieldsDiffering, &c.fieldsFilled, &c.databaseBytes); err != nil {
+		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.databaseBytes); err != nil {
 		t.Fatalf("read the corpus's counts: %v", err)
 	}
+	members, err := graphcensus.CensusPriorityMembers(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatalf("take the census of the corpus's priority_members: %v", err)
+	}
+	c.fieldsDiffering = int(members.FieldsDiffering)
 	return c
 }
 
@@ -367,4 +456,150 @@ func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []str
 		t.Fatalf("read %d of the %d largest projects: %v", len(projects), n, err)
 	}
 	return projects
+}
+
+func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
+	return readCorpusAnswerFaultsAt(body, summary, 1)
+}
+
+func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multiple int) []string {
+	faults := []string{}
+	if want := multiple * readCorpusUnplaced; body.WorkUnderNoPriority.Count != want {
+		faults = append(faults, fmt.Sprintf("%d issues in flight under no priority, want %d", body.WorkUnderNoPriority.Count, want))
+	}
+	if want := multiple * readCorpusBacklog; body.PriorityWorkParked.Count != want {
+		faults = append(faults, fmt.Sprintf("%d issues in backlog or icebox that state a priority no issue above them carries, want %d",
+			body.PriorityWorkParked.Count, want))
+	}
+	if summary {
+		if len(body.Priorities) != 0 || len(body.WorkUnderNoPriority.Issues) != 0 || len(body.PriorityWorkParked.Issues) != 0 {
+			faults = append(faults, fmt.Sprintf("%d priorities and %d and %d fault rows, want none of them in a summary",
+				len(body.Priorities), len(body.WorkUnderNoPriority.Issues), len(body.PriorityWorkParked.Issues)))
+		}
+		return faults
+	}
+	if len(body.Priorities) != readCorpusLivePriorities {
+		faults = append(faults, fmt.Sprintf("%d priorities, want %d", len(body.Priorities), readCorpusLivePriorities))
+	}
+	open := map[string]int{}
+	claimed, asks, closed, undated := 0, 0, 0, 0
+	for _, row := range body.Priorities {
+		for status, count := range row.Work.ByStatus {
+			open[status] += count
+		}
+		claimed += row.Work.Claimed
+		asks += row.Work.OpenAsks
+		closed += row.Work.ClosedLast7Days
+		if row.Work.NewestEventAt == nil {
+			undated++
+		}
+	}
+	for _, status := range model.IssueStatuses {
+		if want := multiple * readCorpusOpenPairs[status]; open[status] != want {
+			faults = append(faults, fmt.Sprintf("%d open pairs in %s, want %d", open[status], status, want))
+		}
+	}
+	for _, count := range []struct {
+		what      string
+		got, want int
+	}{
+		{"claimed pairs", claimed, multiple * readCorpusClaimed},
+		{"open asks", asks, multiple * readCorpusOpenAsks},
+		{"pairs closed in the last seven days", closed, multiple * readCorpusClosedRecently},
+		{"priorities with no newest event", undated, 0},
+		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), multiple * readCorpusUnplaced},
+		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), multiple * readCorpusBacklogPairs},
+		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), priorityFaultRows},
+		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), priorityFaultRows},
+	} {
+		if count.got != count.want {
+			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))
+		}
+	}
+	return faults
+}
+
+func holdReadCorpusAnswer(t *testing.T, body displaymodel.Priorities, form prioritiesReadForm, who string) {
+	t.Helper()
+	if faults := readCorpusAnswerFaults(body, form.summary); len(faults) > 0 {
+		t.Errorf("%s answers %s with no project named: %s", who, form.called, strings.Join(faults, "; "))
+	}
+}
+
+func sumCounts(counts map[string]int) int {
+	total := 0
+	for _, count := range counts {
+		total += count
+	}
+	return total
+}
+
+// TestBuildThePrioritiesReadCorpusInto builds the seed a server is timed over, the corpus of
+// production's counts at multiple 1, into the database DISPATCH_PRIORITIES_CORPUS_URL names:
+// writePrioritiesReadCorpus refuses one whose public schema holds a table, and migrates an empty one,
+// writes the corpus and settles it.
+// The database stays when the test ends. It prints the corpus's census and fails where a count
+// differs from the corpus's (readCorpusCensus.hold): 17,646 issues, 14 live priorities, 11,225
+// issues that advance a priority, 899 of them by their own relation and 12,273 pairs, among the
+// rest.
+func TestBuildThePrioritiesReadCorpusInto(t *testing.T) {
+	// Not parallel: this test writes readCorpusBuilt, a package variable every clone of the corpus's template reads.
+	databaseURL := os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL")
+	if databaseURL == "" {
+		t.Skip("DISPATCH_PRIORITIES_CORPUS_URL names no database to build the seed into")
+	}
+	began := time.Now()
+	if err := writePrioritiesReadCorpus(t, databaseURL, 1, func(database *store.Store, owed int) {
+		readCorpusBuilt = readCorpusCensusOf(t, database)
+		readCorpusBuilt.filled = owed
+		readCorpusBuilt.took = time.Since(began)
+	}); err != nil {
+		t.Fatalf("build the seed: %v", err)
+	}
+	t.Log(readCorpusBuilt)
+	readCorpusBuilt.hold(t)
+}
+
+// TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts holds the answers a server built from this
+// tree gave over the seed TestBuildThePrioritiesReadCorpusInto builds to the counts the seed was
+// built to answer (readCorpusAnswerFaults), so no wrong answer is timed. The file
+// DISPATCH_PRIORITIES_ANSWER_FILE names is one JSON object whose keys are the names of the read's
+// two forms (prioritiesReadForms), full and summary, each holding the body of the first answer of
+// that form with no project named, GET /api/v1/priorities and GET /api/v1/priorities?summary=true.
+// The test fails on a form the file leaves out, on a key that names no form, and on each count an
+// answer holds otherwise than the seed.
+func TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts(t *testing.T) {
+	t.Parallel()
+	path := os.Getenv("DISPATCH_PRIORITIES_ANSWER_FILE")
+	if path == "" {
+		t.Skip("DISPATCH_PRIORITIES_ANSWER_FILE names no file of answers over the seed")
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the answers over the seed: %v", err)
+	}
+	var answers map[string]json.RawMessage
+	if err := json.Unmarshal(text, &answers); err != nil {
+		t.Fatalf("decode %s as one object of answers by form: %v", path, err)
+	}
+	forms := map[string]bool{}
+	for _, form := range prioritiesReadForms {
+		forms[form.name] = true
+		answer, held := answers[form.name]
+		if !held {
+			t.Errorf("%s holds no answer of %s under %q", path, form.called, form.name)
+			continue
+		}
+		var body displaymodel.Priorities
+		if err := json.Unmarshal(answer, &body); err != nil {
+			t.Errorf("decode the answer of %s in %s: %v", form.called, path, err)
+			continue
+		}
+		holdReadCorpusAnswer(t, body, form, "the server over the seed")
+	}
+	for _, key := range slices.Sorted(maps.Keys(answers)) {
+		if !forms[key] {
+			t.Errorf("%s holds an answer under %q, which names no form of the read", path, key)
+		}
+	}
 }

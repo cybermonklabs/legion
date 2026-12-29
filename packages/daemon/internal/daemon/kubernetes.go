@@ -378,6 +378,9 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
 			KeepVolume: m.KeepVolume,
 		}
+		if work := m.BlockWork; work != nil {
+			settled.MicroVM.BlockWork = &sandbox.BlockWork{Image: work.Image, WorkerImage: work.WorkerImage, Issues: work.Issues}
+		}
 		if endpoint := m.Metadata; endpoint != nil {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{
 				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
@@ -423,7 +426,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	if k == nil || k.AgentSecrets == nil {
 		return nil, nil, nil
 	}
-	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Log: log}
+	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Service: k.AgentSecrets.LauncherService, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
 	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
 }
@@ -519,6 +522,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 				return nil, err
 			}
 			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
+			opts.GitHubRepositoryCredential = appauth.GitHubRepositoryCredential(apps, serving)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)

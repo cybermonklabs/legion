@@ -977,10 +977,12 @@ export const QUESTION_MAP_RULES: Record<
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.eligibility_changed": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
+  "issue.stopped": "none",
   "issue.updated": "none",
   "merge_bot.group_recorded": "none",
   "merge_window.stack_lending_changed": "none",
@@ -997,9 +999,11 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
@@ -1016,6 +1020,10 @@ export const QUESTION_MAP_RULES: Record<
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
   "workflow.report.accepted": "none",
+  "workflow.task.changed": "none",
+  "workflow.task.github_readiness.changed": "none",
+  "workflow.wait.acknowledged": "none",
+  "workflow.wait.declared": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1193,7 +1201,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   appendMyAnswers(targets, event);
   appendPersonPages(targets, event);
   appendDocumentPanel(targets, event);
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
@@ -1317,9 +1325,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ) {
     return [];
   }
-  if (event.type === "subscription.remove_requested") {
-    return [];
-  }
   if (
     event.type === "role.undelivered" &&
     event.issue_key === null &&
@@ -1394,6 +1399,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.claimed" ||
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
+    event.type === "issue.stopped" ||
     event.type === "issue.role_holders_changed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
@@ -1488,11 +1494,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "check.state_changed" || event.type === "result.superseded") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
-  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
+  if (
+    event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "pull_request.finalized" ||
+    event.type === "deploy.recorded"
+  ) {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
@@ -1573,7 +1583,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
     return targets;
   }
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", key] });
     return targets;
   }
@@ -1622,7 +1632,10 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
         node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
     ),
   ],
-  issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
+  issue: [
+    { queryKey: ["issue"], when: (_data, query) => query.queryKey[2] === "references" },
+    referencePanels(({ node }) => node.kind === "issue"),
+  ],
 };
 
 const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
@@ -1641,8 +1654,6 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "full"] },
         { queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

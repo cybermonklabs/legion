@@ -79,7 +79,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, name := range runtime.CodexRuntimeVariables {
 		add(name, "Legion's runtime sets for a role it launches on Codex (worker_backends)", false)
 	}
-	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
+	add(runtime.SessionExclusiveVariable, "Legion sets when assigning an ID to a fresh Oh My Pi session or resuming a recorded one", false)
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
 		add(name, composed[name], true)
 	}
@@ -110,7 +110,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
 	add(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)", false)
-	add(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)", false)
+	add(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the role type that selects its skills and that the daemon uses to select prompt parts)", false)
 	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
 	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {
@@ -125,7 +125,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	return set
 }
 
-func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
+func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange, blockWork bool) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
@@ -146,9 +146,12 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		}
 	}
 	carriesIdentity := exchange != NoExchange
-	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity)
+	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity, blockWork)
 	for i, volume := range pod.Volumes {
 		if slices.Contains(volumes, volume.Name) {
+			if volume.Name == workDiskMountVolume || volume.Name == workDiskStateVolume {
+				return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is reserved for Block work", i, volume.Name)
+			}
 			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
 		}
 		if claim := volume.PersistentVolumeClaim; claim != nil && legionClaim(claim.ClaimName) {
@@ -159,11 +162,14 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 	if tools.AgentSecrets != "" {
 		imageOwned = append(imageOwned, tools.AgentSecrets)
 	}
+	if blockWork {
+		imageOwned = append(imageOwned, workDiskLauncher, workDiskSeedTool)
+	}
 	owners := []struct {
 		paths           []string
 		owns, forbidden string
 	}{
-		{legionMountPaths(carriesIdentity), "Legion mounts in every pod", "one of Legion's"},
+		{legionMountPaths(carriesIdentity, blockWork), "Legion mounts in every pod", "one of Legion's"},
 		{imageOwned, "the worker image owns", "one of the image's"},
 		{[]string{xdgStateHome}, "Legion reserves in the image's home directory", "Legion's reserved state home"},
 	}
@@ -171,6 +177,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		for _, owner := range owners {
 			for _, owned := range owner.paths {
 				if spelled, ok := throughImageLinks(mount.MountPath, owned, overlaps); ok {
+					if blockWork && owned == workDiskPath {
+						return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which Legion reserves for Block work", i, mount.MountPath, owned, spelled)
+					}
 					return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which %s: a mount may be neither at, under, nor above %s",
 						i, mount.MountPath, owned, spelled, owner.owns, owner.forbidden)
 				}

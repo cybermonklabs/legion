@@ -618,7 +618,7 @@ find "$TMPDIR" -type f -name key -print >> "$PIN_GIT_KEYS"
 case $1 in
   ls-remote)
     for arg in "$@"; do
-      if [ "$arg" = origin ]; then
+      if [[ $arg == origin && $* == *refs/tags/* ]]; then
         printf 'lookup\n' >> "$PIN_LOOKUPS"
         case ${PIN_LOOKUP_MODE:-} in
           fail)
@@ -638,6 +638,7 @@ case $1 in
     for arg in "$@"; do
       if [ "$arg" = origin ]; then
         find "$TMPDIR" -type f -name key -print >> "$PIN_FETCH_KEYS"
+        [[ $* == *:refs/tags/* ]] || continue
         printf 'fetch\n' >> "$PIN_FETCHES"
         if [ -n "${PIN_FETCH_FAIL:-}" ]; then
           printf 'fetch-output-marker\n'
@@ -866,8 +867,8 @@ for later_tag in legion-envoy-v9.9.10 legion-envoy-v9.9.25; do
     "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
   check "$later_tag: verifies the exact remote tag object without changing remote tags or acquiring unrelated tags" \
     "$(is "$(git -C "$tagless" show-ref --verify --hash "refs/tags/$later_tag")|$(git -C "$pp/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/tags/)|$(git -C "$tagless" tag --list --no-contains "$after")" "$(git -C "$pp/origin.git" show-ref --verify --hash "refs/tags/$later_tag")|$remote_tags|legion-envoy-v9.9.9")"
-  check "$later_tag: initial construction and the guard still run before any Git call sees a key" \
-    "$([ -n "$guard_calls" ] && [[ $guard_calls != *key* ]] && contains "$git_keys" '/key$' || echo false)"
+  check "$later_tag: the guard still runs, and a rerun that pushes nothing writes no key" \
+    "$([ -n "$guard_calls" ] && is "$git_keys" '' || echo false)"
 done
 for failure in lookup empty peeled-only fetch source malformed head; do
   case $failure in
@@ -1686,7 +1687,7 @@ for planted in without with; do
 done
 no_repo_run fold-orphans packages/quiet
 check "fold-orphans, no repository: refused, never an exit 0 over files it never read" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds under packages/ failed, so none of them was read$')" "1|true")"
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read$')" "1|true")"
 
 # fold-check without changie: one refusal naming the tool, where rendering each fragment to find
 # the refusals would report every one of them refused with `changie: command not found` inside
@@ -1748,7 +1749,7 @@ check "fold-check, sort failing over refused entries: refused naming the sort" \
   "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: sorting the entries of packages/two/\.changes/unreleased/ failed$')" "1|true")"
 fail_run "$rt" '' sort fold-orphans packages/quiet
 check "fold-orphans, sort failing over the unlisted files: refused naming the sort, never an exit 0" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: sorting the files under packages/ failed$')" "1|true")"
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: sorting the files under packages/ and plugins/ failed$')" "1|true")"
 fail_run "$rt" '' '' fold-orphans packages/quiet
 check "fold-orphans through the stubs failing nothing: the unlisted files are refused, sorted, as without them" \
   "$(is "$rc|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/link/$u/INFRA-1-fine\.yaml .* at HEAD: each is under the \.changes/ of a package this command was not given")" "1|true")"
@@ -1817,6 +1818,26 @@ YAML
   check "fold-check: a checkout whose every fragment renders exits 0, saying nothing" "$(is "$rc|$out" "0|")"
   check_run packages/shipped packages/quiet
   check "fold-check: a package with a .changie.yaml and no fragment, beside one whose fragments render, exits 0 saying nothing" "$(is "$rc|$out" "0|")"
+  mkdir -p "$sc/plugins/shipped"
+  cp -R "$sc/packages/shipped/." "$sc/plugins/shipped/"
+  git -C "$sc" add -A
+  git -C "$sc" commit -qm 'feat: a plugin package with the same two fragments'
+  check_run plugins/shipped packages/shipped
+  check "fold-check: a package under plugins/ renders as one under packages/ does, exiting 0 saying nothing" "$(is "$rc|$out" "0|")"
+  cat > "$sc/plugins/shipped/$u/INFRA-24-Fixd-20260101-160000.yaml" <<'YAML'
+kind: Fixd
+body: a kind the configuration does not list
+time: 2026-01-01T16:00:00Z
+custom:
+  Issue: INFRA-24
+YAML
+  git -C "$sc" add -A
+  git -C "$sc" commit -qm 'feat: a plugin fragment changie refuses'
+  check_run plugins/shipped
+  check "fold-check: a refused fragment under plugins/ is named as one under packages/ is" \
+    "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" "plugins/shipped/$u/INFRA-24-Fixd-20260101-160000\.yaml, where changie said: .*Fixd")" "1|1|true")"
+  git -C "$sc" rm -rq plugins/shipped
+  git -C "$sc" commit -qm 'chore: drop the plugin package'
   check_run packages/shipped=shipped-v
   check "fold-check: a tag prefix on the directory is refused: fold-check reads no release line" \
     "$(is "$rc|$(contains "$out" '^::error::release-push\.sh fold-check: package directory packages/shipped=shipped-v is not a relative path')" "1|true")"
@@ -1850,8 +1871,6 @@ YAML
 fi
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
-# The graph-selected fold-orphans check runs over .github/changelog-packages, so a fragment no
-# release renders is caught before it reaches main.
 # packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
 git init -q -b main "$ot"
@@ -1895,6 +1914,20 @@ GIT_COMMITTER_DATE=2026-07-03T12:00:00+00:00 git -C "$ot" commit -q -m "chore: a
 orphans_run packages/envoy
 check "fold-orphans: a file under .changes/ outside unreleased/ is refused too" \
   "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/daemon/\.changes/header\.tpl\.md at HEAD: ")" "1||true")"
+git -C "$ot" rm -rq packages/daemon/.changes
+GIT_COMMITTER_DATE=2026-07-04T12:00:00+00:00 git -C "$ot" commit -q -m "chore: remove the daemon .changes file"
+mkdir -p "$ot/plugins/pi-thing/$u"
+printf 'kind: Added\nbody: a plugin entry\n' > "$ot/plugins/pi-thing/$u/pr-3-pi-thing.yaml"
+git -C "$ot" add -A
+GIT_COMMITTER_DATE=2026-07-05T12:00:00+00:00 git -C "$ot" commit -q -m "feat: a plugin fragment"
+orphans_run packages/envoy
+check "fold-orphans: a fragment of a plugin package under plugins/ it was not given is refused" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh fold-orphans: plugins/pi-thing/$u/pr-3-pi-thing\.yaml at HEAD: ")" "1||true")"
+orphans_run packages/envoy plugins/pi-thing
+check "fold-orphans: given that plugin package's directory, it exits 0 saying nothing" "$(is "$rc|$out|$err" "0||")"
+orphans_run packages/envoy plugins/other
+check "fold-orphans: another plugins/ directory does not stand for it" \
+  "$(is "$rc|$(contains "$err" "plugins/pi-thing/$u/pr-3-pi-thing\.yaml at HEAD: ")" "1|true")"
 orphans_run
 check "fold-orphans: no package directory is refused" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-orphans: no package directory given')" "1||true")"

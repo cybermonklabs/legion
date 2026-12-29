@@ -140,7 +140,13 @@ type MicroVMConfig struct {
 	DefaultMemory int
 	StorageClass  string
 	KeepVolume    bool
+	BlockWork     *BlockWorkConfig
 	Metadata      *MetadataConfig
+}
+
+type BlockWorkConfig struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataConfig struct {
@@ -164,8 +170,6 @@ const (
 	VirtualListingWhole VirtualListing = "whole"
 	VirtualListingLazy  VirtualListing = "lazy"
 )
-
-const defaultVirtualGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
@@ -237,9 +241,14 @@ type AgentSecretsConfig struct {
 	Audience           string
 	TokenExpirySeconds int
 	ExchangeAudience   string
+	LauncherService    string
 }
 
 const DefaultAgentSecretsAudience = "cipher"
+
+const DefaultLauncherService = "legion-daemon"
+
+var launcherServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 
 const (
 	agentSecretsKey           = kubernetesKey + ".agent_secrets"
@@ -262,7 +271,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if fields["operator"] != nil {
 		return nil, fmt.Errorf("%s.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key", agentSecretsKey)
 	}
-	block := &AgentSecretsConfig{Audience: DefaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds}
+	block := &AgentSecretsConfig{Audience: DefaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds, LauncherService: DefaultLauncherService}
 	if block.URL, err = requiredString(fields["url"], agentSecretsKey+".url", ""); err != nil {
 		return nil, err
 	}
@@ -273,7 +282,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if err := refuseNonASCIIHost(agentSecretsKey+".url host", u); err != nil {
 		return nil, err
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
+	if u.Scheme != "https" && (u.Scheme != "http" || !ProxylessLoopback(u.Hostname())) {
 		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address", agentSecretsKey)
 	}
 	block.URL = strings.TrimSuffix(block.URL, "/")
@@ -297,6 +306,14 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 			return nil, fmt.Errorf("%s.token_expiry_seconds must be between %d and %d", agentSecretsKey, minTokenExpirySeconds, maxTokenExpirySeconds)
 		}
 		block.TokenExpirySeconds = *expiry
+	}
+	if service, err := optionalString(fields["launcher_service"], agentSecretsKey+".launcher_service"); err != nil {
+		return nil, err
+	} else if service != "" {
+		if !launcherServiceName.MatchString(service) {
+			return nil, fmt.Errorf("%s.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit, since the login also sends it as a host name", agentSecretsKey)
+		}
+		block.LauncherService = service
 	}
 	exchange, err := optionalString(fields["exchange_audience"], agentSecretsKey+".exchange_audience")
 	if err != nil {
@@ -388,12 +405,19 @@ func pluginUserinfoPastHost(u *url.URL) string {
 	return ""
 }
 
-func IsLoopbackHost(host string) bool {
+func isLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// ProxylessLoopback reports whether net/http sends a plain http request for host to this machine itself.
+// It sends one for a localhost not in lower case, or with a trailing dot, to HTTP_PROXY.
+func ProxylessLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func isASCII(s string) bool {
@@ -763,7 +787,37 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 			return SandboxConfig{}, err
 		}
 	}
+	if err := checkBlockWorkSelection(settled); err != nil {
+		return SandboxConfig{}, err
+	}
 	return settled, nil
+}
+
+func checkBlockWorkSelection(sandbox SandboxConfig) error {
+	if sandbox.MicroVM == nil || sandbox.MicroVM.BlockWork == nil {
+		return nil
+	}
+	const key = microVMKey + ".block_work"
+	if sandbox.MicroVM.KeepVolume {
+		return fmt.Errorf("%s requires %s.keep_volume to be false: a Block workspace belongs to its Pod", key, microVMKey)
+	}
+	issues := sandbox.MicroVM.BlockWork.Issues
+	for index, issue := range issues {
+		if !sandbox.runsInMicroVM(issue) {
+			return fmt.Errorf("%s names an issue whose pod runs in gVisor: a Block workspace requires a microVM", entryNamed(key+".issues", index, issue))
+		}
+	}
+	if sandbox.Virtual != nil {
+		if len(issues) == 0 && len(sandbox.Virtual.Repositories) != 0 {
+			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, virtualKey, key)
+		}
+		for index, issue := range sandbox.Virtual.Issues {
+			if len(issues) == 0 || slices.Contains(issues, issue) {
+				return fmt.Errorf("%s selects %s, which already uses a virtual workspace", key, entryNamed(virtualKey+".issues", index, issue))
+			}
+		}
+	}
+	return nil
 }
 
 func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
@@ -800,7 +854,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if err != nil {
 		return nil, err
 	}
-	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, GitCache: defaultVirtualGitCache}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole}
 	if issues := fields["issues"]; issues != nil {
 		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
 			return nil, err
@@ -863,7 +917,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	}
 	if gitCache != nil {
 		if _, ok := GitCacheAddress(*gitCache); !ok {
-			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
+			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port from 1 to 65535, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
 		}
 		block.GitCache = *gitCache
 	}
@@ -871,6 +925,9 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 		if block.WarmPool, err = readWarmPool(pool, block.Repositories); err != nil {
 			return nil, err
 		}
+	}
+	if block.GitCache == "" && (len(block.Issues) > 0 || len(block.Repositories) > 0) {
+		return nil, fmt.Errorf("%s.git_cache is required when issues or repositories are selected", virtualKey)
 	}
 	return block, nil
 }
@@ -882,9 +939,14 @@ func GitCacheAddress(address string) (path string, ok bool) {
 	}
 	authority, segments, hasPath := strings.Cut(rest, "/")
 	host, port, hasPort := strings.Cut(authority, ":")
-	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) ||
-		hasPort && (port == "" || !onlyOf(port, func(c rune) bool { return c >= '0' && c <= '9' })) {
+	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) {
 		return "", false
+	}
+	if hasPort {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", false
+		}
 	}
 	if !hasPath {
 		return "", true
@@ -987,6 +1049,41 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		if keep.Tag != "!!bool" || keep.Decode(&block.KeepVolume) != nil {
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
+	}
+	if work := fields["block_work"]; work != nil {
+		const key = microVMKey + ".block_work"
+		if work.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping", key)
+		}
+		members, err := describedMembers(work, key, key)
+		if err != nil {
+			return nil, err
+		}
+		image, err := requiredString(members["image"], key+".image", ": a workdisk image pinned by digest")
+		if err != nil {
+			return nil, err
+		}
+		if !imageDigestRef.MatchString(image) {
+			return nil, fmt.Errorf("%s.image must be pinned by digest (@sha256:…)", key)
+		}
+		worker, err := optionalString(members["worker_image"], key+".worker_image")
+		if err != nil {
+			return nil, err
+		}
+		if worker != "" && !imageDigestRef.MatchString(worker) {
+			return nil, fmt.Errorf("%s.worker_image must be pinned by digest (@sha256:…)", key)
+		}
+		var issues []string
+		if selection := members["issues"]; selection != nil {
+			issues, err = readIssueKeys(selection, key+".issues")
+			if err != nil {
+				return nil, err
+			}
+			if len(issues) == 0 {
+				return nil, fmt.Errorf("%s.issues must be omitted or name at least one issue", key)
+			}
+		}
+		block.BlockWork = &BlockWorkConfig{Image: image, WorkerImage: worker, Issues: issues}
 	}
 	if block.Metadata, err = readMetadata(fields["metadata"]); err != nil {
 		return nil, err
@@ -1491,7 +1588,7 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 	if ip := net.ParseIP(server); ip != nil && ip.To4() != nil && strings.Contains(server, ":") {
 		return nil, fmt.Errorf("%s.server %q is an IPv4 address in IPv6 form, which the kubelet mounts unbracketed and mount.nfs cannot parse: write %s", key, server, ip.To4())
 	}
-	if IsLoopbackHost(server) || isUnspecifiedHost(server) {
+	if isLoopbackHost(server) || isUnspecifiedHost(server) {
 		return nil, fmt.Errorf("%s.server %s is the node itself or no address: the node's kubelet mounts the share, so name the server's own address", key, server)
 	}
 	exportPath, err := requiredString(fields["path"], key+".path", "")
@@ -2169,12 +2266,12 @@ func checkPodReachable(cfg Config) error {
 		return err
 	}
 	if cfg.AdvertiseHost != "" {
-		if IsLoopbackHost(cfg.Bind) {
+		if isLoopbackHost(cfg.Bind) {
 			return fmt.Errorf("bind %s is loopback, where no pod reaches the worker stream, whatever advertise_host names; bind 0.0.0.0 or the daemon host's own address when runtime is kubernetes", cfg.Bind)
 		}
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
-	if IsLoopbackHost(host) || isUnspecifiedHost(host) {
+	if isLoopbackHost(host) || isUnspecifiedHost(host) {
 		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
@@ -2195,7 +2292,7 @@ func checkPodReachable(cfg Config) error {
 		}
 		var why string
 		switch {
-		case IsLoopbackHost(host):
+		case isLoopbackHost(host):
 			why = "names a loopback host, which in a pod is the pod itself"
 		case isUnspecifiedHost(host):
 			why = "names the unspecified address, which is no host a pod can dial"

@@ -39,7 +39,6 @@
 ["TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue"]	300
 ["TestAnAskCountsOnlyForTheIssueItWasOpenedOn"]	300
 ["TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered"]	300
-["TestAnEmptyLogOwesNoFill"]	300
 ["TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar"]	300
 ["TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents"]	300
 ["TestAnIssueThatClosedWithNoLegionWorkIsNotCounted"]	300
@@ -78,7 +77,6 @@
 ["TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose"]	300
 ["TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife"]	300
 ["TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts"]	300
-["TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains"]	300
 ["TestTheDepthOfAnIssueCountsAParentOutsideItsTree"]	300
 ["TestTheFactsCountTheSlotHoursAndTheDepthInTheTree"]	300
 ["TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked"]	300
@@ -86,8 +84,6 @@
 ["TestTheFactsOfTheWantedIssuesAreTheirFactsAmongEveryIssue"]	300
 ["TestTheFactsShareOutEachIssuesBarHours"]	300
 ["TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan"]	300
-["TestTheFillCommitsBatchByBatch"]	300
-["TestTheFillReadsEventsByItsKey"]	300
 ["TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations"]	300
 ["TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot"]	300
 ["TestTheIntakeRecordsAReportedTreeOfAnyLength"]	300
@@ -107,6 +103,5 @@
 ["TestTheSplittingTableNamesAFilerByThePhaseWordsOfTables"]	300
 ["TestTheTriggerReadsAndWritesOneRowAnEvent"]	300
 ["TestTimeInIceboxIsParkedAndOutOfTheWorkTime"]	300
-["TestTwoFillsEachReturnOnlyOnceTheFillHasEnded"]	300
 ["TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar"]	300
 ["TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar"]	300

@@ -7,20 +7,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	projectPrivacyStatePattern = "/projects/{key}/privacy-state"
-	projectPrivacyAckPattern   = projectPrivacyStatePattern + "/acks/{store}"
+	projectPrivacyStorePath    = "store"
+	projectPrivacyAckPattern   = projectPrivacyStatePattern + "/acks/{" + projectPrivacyStorePath + "}"
 )
-
-var privacyStoreRoutes = []string{
-	http.MethodGet + " /api/v1" + projectPrivacyStatePattern,
-	http.MethodGet + " /api/v2" + projectPrivacyStatePattern,
-	http.MethodPut + " /api/v1" + projectPrivacyAckPattern,
-	http.MethodPut + " /api/v2" + projectPrivacyAckPattern,
-}
 
 // PrivacyStores assigns each verified issuer and subject pair to the store it represents.
 type PrivacyStores map[ServiceSubject]string
@@ -48,38 +43,21 @@ var (
 	privacyRevisionRefusal = apicode.Refusal{Condition: apicode.PrivacyRevisionNotOpen, Code: apicode.PrivacyRevisionStale}
 )
 
-func (s *server) privacyStoreOf(r *http.Request) (string, error) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return "", err
+func (s *server) privacyStoreOf(caller model.Actor) string {
+	subject, proved := serviceSubjectOf(caller)
+	if !proved {
+		return ""
 	}
-	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
-		return "", nil
-	}
-	return s.deps.PrivacyStores[ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}], nil
+	return s.deps.PrivacyStores[subject]
 }
 
-func (s *server) requirePrivacyStore(w http.ResponseWriter, r *http.Request, storeName string) bool {
-	name, err := s.privacyStoreOf(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return false
-	}
-	if name == "" || (storeName != "" && storeName != name) {
-		writeError(w, r, apicode.PrivacyStoreRequired, "only a listed privacy store can read privacy state or acknowledge for its own store")
-		return false
-	}
-	return true
-}
+const privacyStoreMessage = "only a listed privacy store can read privacy state or acknowledge for its own store"
 
 const latestPrivacyPreparation = `
 	select revision, state from project_privacy_preparations
 	where project_key = $1 order by revision desc limit 1`
 
 func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePrivacyStore(w, r, "") {
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -107,10 +85,7 @@ func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
-	storeName := r.PathValue("store")
-	if !s.requirePrivacyStore(w, r, storeName) {
-		return
-	}
+	storeName := r.PathValue(projectPrivacyStorePath)
 	input := v2Body[projectPrivacyAckInput](r)
 	key := r.PathValue("key")
 	if input.Held != "held" && input.Held != "none" {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherappops"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -130,6 +132,32 @@ func (g *appGitHub) holdOnce(route string) <-chan struct{} {
 	return arrived
 }
 
+// beganTransport calls began at each read that gives the broker bytes of an answer's body. GitHub's
+// handler cannot say when that is: it knows what it sent, and not what the broker has read.
+type beganTransport struct{ began func() }
+
+func (b beganTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := http.DefaultTransport.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	response.Body = beganBody{ReadCloser: response.Body, began: b.began}
+	return response, nil
+}
+
+type beganBody struct {
+	io.ReadCloser
+	began func()
+}
+
+func (b beganBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.began()
+	}
+	return n, err
+}
+
 func (g *appGitHub) requests() []appSeen {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -158,7 +186,9 @@ type appOpsSetup struct {
 	unchecked          bool
 	keyVersion         string
 	daemonRepositories []string
+	log                *slog.Logger
 	heldRead           chan<- struct{}
+	client             *http.Client
 }
 
 func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
@@ -184,7 +214,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	current := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(
 		`{"name": "GITHUB_READ", "source": "`+appSource+`", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`))
 	keyVersion := cmp.Or(setup.keyVersion, policytest.FixtureKMSKeyVersion)
-	githubApp := secrets.GitHubApp{Base: github.server.URL, KMS: &secrets.KMS{Signers: kms.Client()}, KMSKeyVersions: map[string]string{appSource: keyVersion}}
+	githubApp := secrets.GitHubApp{Base: github.server.URL, HTTP: setup.client, KMS: &secrets.KMS{Signers: kms.Client()}, KMSKeyVersions: map[string]string{appSource: keyVersion}}
 	if secretType == policy.TypeGitHubAppKMS && !setup.unchecked {
 		if err := githubApp.CheckValue(t.Context(), appSource, secretType, value); err != nil {
 			t.Fatalf("check the github-app-kms binding: %v", err)
@@ -215,7 +245,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		},
 		Callers:       []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), appAudience)},
 		Proof:         &proof.Verifier{Skew: time.Minute},
-		AppOperations: &appops.Executor{Policy: current, Store: reads, GitHub: githubApp, Bindings: bindings},
+		AppOperations: &appops.Executor{Policy: current, Store: reads, GitHub: githubApp, Bindings: bindings, Log: setup.log},
 	})
 	return &appOpsRig{url: server.URL, handler: handler, registry: registry, issuer: issuer, key: signing, github: github, kms: kms}
 }
@@ -668,6 +698,79 @@ func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) 
 	}
 }
 
+// lockedBuffer is a log destination the server's goroutines write to while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestAppOperationsWriteTheRefusalOfAnAnswerTheyCannotCarry: a 429 GitHub gives an App operation is
+// written as github_quota_refusal under the App's budget and the App, from its status and headers,
+// though its body was cut off or passed the relay limit and the broker carries none of it; each also
+// writes github_quota_inspection_gap, since its body was not read whole.
+func TestAppOperationsWriteTheRefusalOfAnAnswerTheyCannotCarry(t *testing.T) {
+	t.Parallel()
+	logs := &lockedBuffer{}
+	rig := newAppOpsRig(t, appOpsSetup{log: slog.New(slog.NewJSONHandler(logs, nil))})
+	rig.github.answerOnce("GET /app/installations/7", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Ratelimit-Resource", "core")
+		w.Header().Set("Retry-After", "30")
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"message":"You have exceeded`)
+	})
+	rig.github.answerOnce("GET /app/hook/deliveries/9", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Ratelimit-Resource", "core")
+		w.Header().Set("X-Ratelimit-Remaining", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write(bytes.Repeat([]byte(" "), wire.AppOperationAnswerLimit+1))
+	})
+	client := rig.client(t, dispatchAccount)
+	_, err := client.GetInstallation(testContext(), 7)
+	refusedAs(t, "a 429 GitHub cut off", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
+	_, err = client.GetHookDelivery(testContext(), 9)
+	refusedAs(t, "a 429 past the limit", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
+	if sent := rig.github.requests(); len(sent) != 2 {
+		t.Fatalf("GitHub was sent %v, want the two operations once each", sent)
+	}
+	var classes []string
+	gaps := 0
+	for line := range strings.Lines(logs.String()) {
+		var written struct {
+			Msg, Installation, App, Resource, Class string
+		}
+		if err := json.Unmarshal([]byte(line), &written); err != nil {
+			t.Fatalf("the broker wrote %q: %v", line, err)
+		}
+		switch written.Msg {
+		case githubrate.QuotaRefusalMsg:
+			classes = append(classes, written.Class)
+		case githubrate.QuotaInspectionGapMsg:
+			gaps++
+		default:
+			continue
+		}
+		if written.Installation != githubrate.AppKey(appID) || written.App != appID || written.Resource != githubrate.Core {
+			t.Errorf("the broker wrote %q; want it under installation %s, app %s and resource core", line, githubrate.AppKey(appID), appID)
+		}
+	}
+	if !slices.Equal(classes, []string{"secondary", "primary"}) || gaps != 2 {
+		t.Errorf("the broker wrote refusals of classes %v and %d gap lines; want secondary (Retry-After) and primary (none remaining), and two gaps:\n%s", classes, gaps, logs.String())
+	}
+}
+
 func TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -735,14 +838,16 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 	}
 }
 
-// TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound: whichever of these four steps an App
+// TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound: whichever of these five steps an App
 // operation is waiting on, a caller that leaves is answered 503 REQUEST_ENDED with no ERROR line and
 // counted cancelled, and the broker's own bound is answered the step's failure with one and counted
-// failed, each once and as nothing else. Controls: ask the error rather than the request for the
-// cancel, and a caller that leaves during any step but GitHub's answer is a failure, since those steps
-// answer no context error; take any end of the request for the caller's, and no bound is a failure;
-// note no caller's end, and only the count of each caller that leaves is wrong; note one for every
-// failure, and only the count of each bound is.
+// failed, each once and as nothing else. Either way, a 429 that GitHub had begun to send still writes
+// its github_quota_refusal and github_quota_inspection_gap, each once at WARN. Controls: ask the error
+// rather than the request for the cancel, and a caller that leaves during any step but the two on
+// GitHub's answer is a failure, since the others answer no context error; take any end of the request
+// for the caller's, and no bound is a failure; note no caller's end, and only the count of each caller
+// that leaves is wrong; note one for every failure, and only the count of each bound is; write no quota
+// line for a caller that left, and only the 429 whose caller leaves is wrong.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -760,25 +865,43 @@ func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T
 		stage   func(*testing.T) (*appOpsRig, <-chan struct{})
 		status  int
 		code    string
+		quota   []string
 	}{
 		{"the stored value", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			entered := make(chan struct{}, 1)
 			return newAppOpsRig(t, appOpsSetup{heldRead: entered}), entered
-		}, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE"},
+		}, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE", nil},
 		{"Cloud KMS", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			rig := newAppOpsRig(t, appOpsSetup{unchecked: true})
 			arrived, release := rig.kms.Hold(policytest.FixtureKMSKeyVersion)
 			t.Cleanup(release)
 			return rig, arrived
-		}, http.StatusServiceUnavailable, "KMS_UNAVAILABLE"},
+		}, http.StatusServiceUnavailable, "KMS_UNAVAILABLE", nil},
 		{"the check of a new binding", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			rig := newAppOpsRig(t, appOpsSetup{unchecked: true})
 			return rig, rig.github.holdOnce("GET /app")
-		}, http.StatusBadGateway, "APP_JWT_UNSIGNED"},
+		}, http.StatusBadGateway, "APP_JWT_UNSIGNED", nil},
 		{"GitHub's answer", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			rig := newAppOpsRig(t, appOpsSetup{})
 			return rig, rig.github.holdOnce("GET /app/installations/7")
-		}, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"},
+		}, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", nil},
+		{"the rest of GitHub's 429", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
+			reading := make(chan struct{})
+			// A github-app source is not checked with GET /app first, so the first body read is the 429's.
+			rig := newAppOpsRig(t, appOpsSetup{
+				secretType: policy.TypeGitHubApp,
+				client:     &http.Client{Transport: beganTransport{sync.OnceFunc(func() { close(reading) })}},
+			})
+			rig.github.answerOnce("GET /app/installations/7", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Ratelimit-Resource", "core")
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"message":"You have exceeded`)
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			})
+			return rig, reading
+		}, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE", []string{"WARN " + githubrate.QuotaInspectionGapMsg, "WARN " + githubrate.QuotaRefusalMsg}},
 	} {
 		for _, ends := range []ending{
 			{"its caller leaves", func(ctx context.Context) (context.Context, func()) { return context.WithCancel(ctx) }, http.StatusServiceUnavailable, "REQUEST_ENDED", 0, "cancelled"},
@@ -812,6 +935,16 @@ func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T
 				}
 				if lines := errorLines(capture, "GitHub App operation"); len(lines) != ends.lines {
 					t.Errorf("an operation waiting on %s when %s logged %q at ERROR, want %d lines", row.waitsOn, ends.name, lines, ends.lines)
+				}
+				var quota []string
+				for _, record := range capture.Records() {
+					if record.Message == githubrate.QuotaRefusalMsg || record.Message == githubrate.QuotaInspectionGapMsg {
+						quota = append(quota, record.Level.String()+" "+record.Message)
+					}
+				}
+				slices.Sort(quota) // Nothing that reads the two lines depends on which comes first.
+				if !slices.Equal(quota, row.quota) {
+					t.Errorf("an operation waiting on %s when %s wrote the quota lines %q, want %q", row.waitsOn, ends.name, quota, row.quota)
 				}
 				scrape := httptest.NewRecorder()
 				rig.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))

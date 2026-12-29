@@ -365,9 +365,9 @@
 # directory ${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster}/<run id>/ (state.json, mode
 # 600, holds the digests and the run's random credentials; cgroup.jsonl; steps/; logs/); --run ID
 # names the run instead. Needs kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64,
-# sha256sum, uv (collect), git (up), dispatch (collect --upload-issue), and LOADTEST_REPLAY_ISSUE
-# with DISPATCH_URL and DISPATCH_TOKEN_FILE (replay-prepare's downloads; the issue even with
-# --from-dir, since the manifest names none).
+# sha256sum, uv (collect), git (up), python3 3.9 or later (up --stored-order-source), dispatch
+# (collect --upload-issue), and LOADTEST_REPLAY_ISSUE with DISPATCH_URL and DISPATCH_TOKEN_FILE
+# (replay-prepare's downloads; the issue even with --from-dir, since the manifest names none).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -920,7 +920,7 @@ endpoints() {
     -url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
     -listener "http://listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
     -nats "nats://nats.$NS.svc:4222" -nats-mon "http://nats-0.nats-headless.$NS.svc:8222"
-    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch-metrics.$NS.svc:6062"
+    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch.$NS.svc:8766"
     -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
   )
 }
@@ -1244,7 +1244,7 @@ psql_at() {
   kube_read exec postgres-0 -c postgres -- psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_write() {
-  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c 'set statement_timeout = 0' -c "$2"
 }
 
 copy_exec() {
@@ -1269,7 +1269,16 @@ copy_exec() {
 
 postgres_exec() { copy_exec postgres-0 postgres "the Postgres pod postgres-0" "$@"; }
 
-db_exists() { [ "$(psql_at postgres "select count(*) from pg_database where datname = '$1'")" = 1 ]; }
+db_exists() {
+  local count
+  count=$(psql_at postgres "select count(*) from pg_database where datname = '$1'") ||
+    die "could not read whether the copy's Postgres holds database $1 (kubectl's or psql's words above)"
+  case $count in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) die "could not tell whether the copy's Postgres holds database $1: its count in pg_database reads '$count', not 0 or 1" ;;
+  esac
+}
 
 pg_has_table() { [ "$(psql_at "$1" "select to_regclass('public.$2') is not null")" = t ]; }
 
@@ -1630,12 +1639,18 @@ check_dispatch_identity() {
 elapsed_since() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }'; }
 
 reset_copy() {
-  local record=$1 template=${2:-dispatch_seed} started t0 kv checksum=null
-  started=$(utc_now) t0=$EPOCHREALTIME
+  local template=${2:-dispatch_seed}
   if ! db_exists "$template"; then
     [ "$template" = "$REPLAY_TEMPLATE" ] && die "the copy's Postgres has no template database $template; cluster.sh replay-prepare first"
     die "the copy's Postgres has no template database $template; cluster.sh seed first"
   fi
+  reset_from_template "$1" "$template"
+}
+
+reset_from_template() {
+  local record=$1 template=$2 started t0 kv checksum=null
+  started=$(utc_now) t0=$EPOCHREALTIME
+  seed_template_check psql_at "$template" "$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")"
   stop_copy
   psql_write postgres 'drop database if exists dispatch with (force)' >/dev/null || die "drop database dispatch failed"
   psql_write postgres "create database dispatch template $template" >/dev/null || die "create database dispatch from $template failed"
@@ -1777,9 +1792,15 @@ prebuilt_valid() {
 }
 
 build_at_commit() {
-  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0
+  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0 module_files path
+  local archive_paths=(packages/envoy)
+  module_files=$(git -C "$REPO_DIR" ls-tree --name-only "$commit" -- go.mod go.sum) || return 1
+  while IFS= read -r path; do
+    [ -z "$path" ] || archive_paths+=("$path")
+  done <<<"$module_files"
   src=$(mktemp -d "${out%/*}/.build-src.XXXXXX") || return 1
-  { git -C "$REPO_DIR" archive "$commit" packages/envoy | tar -C "$src" -xf - &&
+  { git -C "$REPO_DIR" archive "$commit" "${archive_paths[@]}" | tar -C "$src" -xf - &&
+    in_tree_go_module "$src" "$commit" &&
     { [ -z "$source" ] || stored_order_overlay "$src" "$commit" "$source"; } &&
     (cd -- "$src/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -buildvcs=false -o "$out" "$pkg"); } || rc=$?
   rm -rf -- "$src"
@@ -1819,7 +1840,8 @@ stored_order_register() {
 }
 
 stored_order_overlay() {
-  local dir=$1 commit=$2 source=$3 entry
+  local dir=$1 commit=$2 source=$3 entry envoy_prefix
+  local target_go_dir=${1%/*}/.target-go
   if ! entry=$(stored_order_entry "$source"); then
     printf "the overlay: source commit %s's %s holds no single stored-order entry to register\n" "$source" "$STORED_ORDER_REGISTRY" >&2
     return 1
@@ -1828,6 +1850,13 @@ stored_order_overlay() {
     printf 'the overlay: git archive of %s from source commit %s failed\n' "${STORED_ORDER_FILES[*]}" "$source" >&2
     return 1
   fi
+  # shellcheck source=scripts/e2e/lib/target-go.sh
+  declare -F target_go_prefix >/dev/null || . "$ENVOY_DIR/../../scripts/e2e/lib/target-go.sh"
+  envoy_prefix=$(target_go_prefix "$dir" packages/envoy) || return 1
+  local -a sources=()
+  target_go_pairs sources "$dir" "$dir" "${STORED_ORDER_FILES[@]}"
+  target_go_rewrite github.com/sjawhar/envoy "$envoy_prefix" "${sources[@]}" || return 1
+  target_go_rewrite github.com/cybermonklabs/legion/packages/envoy "$envoy_prefix" "${sources[@]}" || return 1
   stored_order_register "$dir/$STORED_ORDER_REGISTRY" "$entry" "$commit"
 }
 
@@ -3174,7 +3203,7 @@ wait_block_index() {
 }
 
 replay_prepare_start_dispatch() {
-  local seconds=$1 deadline col missing login rem
+  local seconds=$1 deadline
   copy_is_ours "deployment dispatch" ||
     die "refusing to scale deployment dispatch to 1 in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
   kube scale deployment dispatch --replicas 1 >/dev/null || die "kubectl could not scale deployment dispatch to 1"
@@ -3182,28 +3211,6 @@ replay_prepare_start_dispatch() {
   while :; do
     if kube rollout status deployment/dispatch --timeout=5s >/dev/null 2>&1; then
       return 0
-    fi
-    col=$(psql_at dispatch "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'projects' and column_name = 'default_assignee'" 2>/dev/null) || col=""
-    if [ "$col" = 1 ]; then
-      missing=$(psql_at dispatch "select string_agg(key, ', ' order by key) from projects where default_assignee is null" 2>/dev/null) || missing=""
-      if [ -n "$missing" ]; then
-        login=$(psql_at dispatch "select lower(email) from people order by email limit 1") ||
-          die "replay-prepare: reading people for migration 20261111210103 repair failed"
-        [ -n "$login" ] ||
-          die "replay-prepare: 20261111210103 refuses: no issue of these project(s), and no person who created them, names somebody who has signed in, so they name no default assignee: $missing; and the seed's people table has no row to name"
-        psql_write dispatch "update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null" >/dev/null ||
-          die "replay-prepare: setting projects.default_assignee on project(s) $missing failed"
-        note "replay-prepare: filled null projects.default_assignee on project(s) $missing with $login (migration 20261111210103_projects_default_assignee_not_null repair)"
-        copy_is_ours "deployment dispatch's pod" ||
-          die "refusing to delete deployment dispatch's pod in $NS: the lock does not give this run the copy (above)"
-        kube delete pod -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" --ignore-not-found --wait=false >/dev/null ||
-          note "replay-prepare: deleting the Dispatch pod to restart it at once failed; waiting for the deployment's rollout anyway"
-        rem=$((deadline - $(now)))
-        ((rem > 0)) || die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
-        kube_for $((rem + 60)) rollout status deployment/dispatch --timeout="${rem}s" >/dev/null ||
-          die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
-        return 0
-      fi
     fi
     (($(now) < deadline)) ||
       die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
@@ -3232,9 +3239,13 @@ replay_prepare_move_ids() {
 replay_prepare_run() {
   local manifest=$1 from_dir=$2 rdir=$RUN_DIR/replay rec=$RUN_DIR/replay-prepared.json
   local dump_sha t0 total0=$EPOCHREALTIME
+  local build_versions
+  build_versions=$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")
+  seed_reuse_check "$build_versions" "$(jq -er .seed.migration "$manifest")" "manifest $manifest" manifest
   dump_sha=$(jq -er .seed.dump_sha256 "$manifest")
   cp -- "$manifest" "$RUN_DIR/replay-manifest.json"
   if [ -f "$rec" ] && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$dump_sha" ] && db_exists "$REPLAY_TEMPLATE"; then
+    seed_template_check psql_at "$REPLAY_TEMPLATE" "$build_versions"
     note "replay-prepare: the template $REPLAY_TEMPLATE of seed dump $dump_sha exists ($rec); reused"
     return 0
   fi
@@ -3277,6 +3288,7 @@ replay_prepare_run() {
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
   [ "$before" = "$want_before" ] || die "the restored seed is at migration $before, the manifest says $want_before"
+  seed_template_check psql_at dispatch "$build_versions"
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
@@ -3360,6 +3372,7 @@ run_replay() {
   local dir=$RUN_DIR/steps/$name rec=$RUN_DIR/replay-prepared.json
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   { [ -f "$rec" ] && [ -f "$RUN_DIR/replay/bundle/bundle.meta.json" ]; } || die "no prepared replay ($rec and the bundle): cluster.sh replay-prepare first"
+  seed_template_check psql_at "$REPLAY_TEMPLATE" "$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")"
   if [ -n "$OPEN_DOCS" ]; then
     OPEN_DOCS_PROJECT=$(jq -r '.project // empty' "$RUN_DIR/replay/bundle/state.json" 2>/dev/null || true)
     valid project "$OPEN_DOCS_PROJECT" ||
@@ -3782,8 +3795,9 @@ cmd_seed() {
 seed_run() {
   [ ! -f "$RUN_DIR/seed.json" ] || die "run $RUN is seeded already ($RUN_DIR/seed.json)"
   ! db_exists dispatch_seed || die "the copy's Postgres already holds the template database dispatch_seed"
-  ensure_daemons
+  commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)" >/dev/null
   local started t0 rc
+  ensure_daemons
   started=$(utc_now) t0=$EPOCHREALTIME
   wait_dispatch_healthy
   put_loadgen
@@ -3859,7 +3873,7 @@ cmd_db_size() {
 cmd_redeploy() {
   parse "namespace run dispatch-commit" "" "$@"
   positional 0 "no positional arguments"
-  local commit=${OPT[dispatch-commit]:-} image
+  local commit=${OPT[dispatch-commit]:-} image has_seed=false
   [ -n "$commit" ] || die "redeploy: --dispatch-commit is required"
   valid commit "$commit" || die "redeploy: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   use_run
@@ -3867,6 +3881,10 @@ cmd_redeploy() {
   run_billing_label_key >/dev/null || return 1
   prebuilt_valid LOADTEST_CLUSTER_CHECKER redeploy
   image=$(image_for_commit "$commit")
+  if db_exists dispatch_seed; then
+    has_seed=true
+    seed_template_check psql_at dispatch_seed "$(commit_migration_versions "$REPO_DIR" "$commit")"
+  fi
   ensure_daemons
   # shellcheck disable=SC2016 # $c and $i are jq's variables
   state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
@@ -3883,8 +3901,8 @@ cmd_redeploy() {
   elif [ "$(state '.stored_order.dispatch_commit // empty')" != "$commit" ]; then
     note "WARNING: the stored-order checker was built for dispatch commit $(state '.stored_order.dispatch_commit // "none"'), not $commit: its renderer may differ from this Dispatch's, so each step's stored-order.json records renderer_matches false"
   fi
-  if db_exists dispatch_seed; then
-    reset_copy "$RUN_DIR/logs/redeploy-$commit-reset.json"
+  if [ "$has_seed" = true ]; then
+    reset_from_template "$RUN_DIR/logs/redeploy-$commit-reset.json" dispatch_seed
   else
     start_copy
   fi

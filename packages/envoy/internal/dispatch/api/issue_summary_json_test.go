@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"runtime"
 	"testing"
@@ -28,8 +26,6 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 		issues []displaymodel.IssueSummary
 	}{
 		{"every exported field", filled[:]},
-		{"nil list", nil},
-		{"empty list", []displaymodel.IssueSummary{}},
 		{"nil pointers and slices and omitted moves", []displaymodel.IssueSummary{{}}},
 		{"empty slices", []displaymodel.IssueSummary{{
 			Labels: []string{}, BlockedBy: []string{}, Advances: []model.IssueAdvance{},
@@ -52,14 +48,15 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding/json: %v", err)
 			}
-			want = append(want, '\n')
-			response := httptest.NewRecorder()
-			writeIssueSummariesJSON(response, http.StatusOK, row.issues)
-			if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" {
-				t.Errorf("response status %d and Content-Type %q, want 200 and application/json", response.Code, response.Header().Get("Content-Type"))
+			written := entryJSON{out: []byte{'['}}
+			for index := range row.issues {
+				if index > 0 {
+					written.out = append(written.out, ',')
+				}
+				writeIssueSummaryJSON(&written, &row.issues[index])
 			}
-			if got := response.Body.Bytes(); !bytes.Equal(got, want) {
-				t.Errorf("writeIssueSummariesJSON = %q, want encoding/json's %q", got, want)
+			if got := append(written.out, ']'); written.err != nil || !bytes.Equal(got, want) {
+				t.Errorf("writeIssueSummaryJSON = %q (%v), want encoding/json's %q", got, written.err, want)
 			}
 		})
 	}

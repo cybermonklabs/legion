@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -34,6 +33,7 @@ type SessionRun struct {
 	WorkerImage   string          `json:"workerImage,omitempty"`
 	Backend       runtime.Backend `json:"backend,omitempty"`
 	Role          claim.Role      `json:"role,omitempty"`
+	RoleType      string          `json:"roleType,omitempty"`
 	Ends          int             `json:"ends,omitempty"`
 	Endings       []string        `json:"endings,omitempty"`
 	TurnFinished  bool            `json:"turnFinished,omitempty"`
@@ -101,28 +101,66 @@ func diedEnding(beforeReady bool, cause string) string {
 	return "its process died after the controller was ready: " + cause
 }
 
-func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
+type leavingSession struct {
+	abandoned AbandonedSession
+	epoch     uint64
+	line      string
+	attrs     []any
+	task      *taskSessionReplacement
+}
+
+type taskSessionReplacement struct {
+	role   claim.Role
+	detail string
+}
+
+func (m *Machine) replacedSession(ctx context.Context, exempt bool) *leavingSession {
+	if leaving, due := m.endedSession(ctx); due {
+		return leaving
+	}
+	return m.agedSession(ctx, exempt)
+}
+
+func (m *Machine) sessionLeft() {
+	leaving := m.leaving
+	if leaving == nil {
+		return
+	}
+	m.leaving = nil
+	m.forget(leaving.abandoned)
+	if task := leaving.task; task != nil {
+		m.claim.Role, m.claim.AnsweredModel = task.role, ""
+		m.lostCause = SessionLossTaskModelChanged
+		if m.deps.SessionLost != nil {
+			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: m.lostCause, detail: task.detail}})
+		}
+		return
+	}
+	m.log.Warn(leaving.line, leaving.attrs...)
+}
+
+func (m *Machine) endedSession(ctx context.Context) (leaving *leavingSession, due bool) {
 	run := m.claim.SessionRun
 	if m.claim.Role != claim.RoleController || m.claim.Session == "" || !run.TurnFinished || run.Ends < controllerSessionEnds {
-		return false
+		return nil, false
 	}
 	old := m.claim.Session
-	if err := m.mayForget(ctx, "the replacement of the controller's session"); err != nil {
+	epoch, err := m.mayForget(ctx, "the replacement of the controller's session")
+	if err != nil {
 		m.log.Warn("supervise: the controller's session ended two launches in a row before it finished a turn, but it cannot be cleared yet, so this launch resumes it",
 			"session", old, "endings", run.Endings, "error", err)
-		return true
+		return nil, true
 	}
 	why := fmt.Sprintf("%d of its launches in a row ended before it finished a turn; the last %d: %s",
 		run.Ends, len(run.Endings), strings.Join(run.Endings, "; then "))
-	m.log.Warn(sessionReplacedLine, "session", old, "requirement", "R1", "reason", why, "endings", run.Endings)
-	m.forgetSession(why)
-	return true
+	return &leavingSession{abandoned: m.abandonedSession(why), epoch: epoch, line: sessionReplacedLine,
+		attrs: []any{"session", old, "requirement", "R1", "reason", why, "endings", run.Endings}}, true
 }
 
-func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
+func (m *Machine) agedSession(ctx context.Context, exempt bool) *leavingSession {
 	maxAge, old := m.deps.ControllerSessionMaxAge, m.claim.Session
 	if maxAge <= 0 || exempt || m.claim.Role != claim.RoleController || old == "" {
-		return
+		return nil
 	}
 	started, ok := sessionStarted(old)
 	if !ok {
@@ -130,21 +168,22 @@ func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
 			m.unagedSession = old
 			m.log.Warn(sessionUnagedLine, "session", old)
 		}
-		return
+		return nil
 	}
 	now := m.deps.Clock.Now()
 	if !started.Add(maxAge).Before(now) {
-		return
+		return nil
 	}
-	if err := m.mayForget(ctx, "the replacement of the controller's old session"); err != nil {
+	epoch, err := m.mayForget(ctx, "the replacement of the controller's old session")
+	if err != nil {
 		m.log.Warn("supervise: the controller's session is older than controller_session_max_age_hours, but it cannot be cleared yet, so this launch resumes it",
 			"session", old, "sessionStartedAt", started, "error", err)
-		return
+		return nil
 	}
 	why := fmt.Sprintf("the session is older than controller_session_max_age_hours (%s): it started at %s, %s before this relaunch",
 		maxAge, started.UTC().Format(time.RFC3339), now.Sub(started).Round(time.Minute))
-	m.log.Warn(sessionAgedOutLine, "session", old, "requirement", "R3", "reason", why, "sessionStartedAt", started)
-	m.forgetSession(why)
+	return &leavingSession{abandoned: m.abandonedSession(why), epoch: epoch, line: sessionAgedOutLine,
+		attrs: []any{"session", old, "requirement", "R3", "reason", why, "sessionStartedAt", started}}
 }
 
 func sessionStarted(id string) (time.Time, bool) {
@@ -154,35 +193,4 @@ func sessionStarted(id string) (time.Time, bool) {
 	}
 	sec, nsec := parsed.Time().UnixTime()
 	return time.Unix(sec, nsec), true
-}
-
-func turnPastBound(m *Machine, ctx context.Context, ev Event) error {
-	return m.endTurnPastBound(ctx, ev.(TurnPastBound))
-}
-
-func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error {
-	start, open := m.claim.OpenTurn()
-	now := m.deps.Clock.Now()
-	if m.endState() != StateWorking || !open || !start.Equal(ev.TurnStart) || !start.Add(ev.Bound).Before(now) {
-		m.log.Info("supervise: the controller turn the keeper read open past its bound has ended, or another began; it is left alone",
-			"turnStartedAt", start, "read", ev.TurnStart, "bound", ev.Bound)
-		return nil
-	}
-	m.log.Warn("supervise: the controller's turn stayed open past its bound; the daemon ends the launch, and the task it was serving stays owed",
-		"turnStartedAt", start, "bound", ev.Bound, "open", now.Sub(start).Round(time.Second))
-	counted, ended := m.claim.SessionRun, m.claim.LastTurnEnd
-	reached := m.countEnd(fmt.Sprintf("its turn stayed open longer than %s, from %s", ev.Bound, start.UTC().Format(time.RFC3339)))
-	session, endings, oldSession := m.claim.Session, m.claim.SessionRun.Endings, m.claim.Abandoned.Session
-	m.clearTurnUndo()
-	m.claim.LastTurnEnd = now
-	end, err := m.replaceProcess(ctx, "the daemon ended a controller turn that stayed open past its bound", ordinaryEnd, endedPastBound(ev.Bound))
-	switch {
-	case end == EndNotMade:
-		m.claim.SessionRun, m.claim.LastTurnEnd = counted, ended
-		err = errors.Join(err, m.persist(ctx))
-	case reached:
-		m.reportNotReplaced(session, endings, oldSession)
-	}
-	m.log.Info("supervise: the end of the controller turn open past its bound", "end", end)
-	return err
 }

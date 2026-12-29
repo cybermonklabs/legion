@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -104,9 +105,8 @@ type meV2 struct {
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -131,7 +131,12 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, me.SignInRequired = s.signInRequired(r)
+	_, required, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me.SignInRequired = required
 	WriteJSON(w, http.StatusOK, me)
 }
 
@@ -277,7 +282,9 @@ type (
 	}
 )
 
-func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
+var _ routing.SessionAddressing = agentMarkV2Input{}
+
+func (agentMarkV2Input) SessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
 
@@ -287,7 +294,9 @@ type marksPatchV2Input struct {
 	Set    *markSetV2          `json:"set"`
 }
 
-func (body marksPatchV2Input) sessionsAddressed(*http.Request) []string {
+var _ routing.SessionAddressing = marksPatchV2Input{}
+
+func (body marksPatchV2Input) SessionsAddressed(*http.Request) []string {
 	var sessions []string
 	for _, item := range body.Items {
 		if item.Kind == "agent" {
