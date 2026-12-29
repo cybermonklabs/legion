@@ -115,6 +115,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       rollout?.drawn(row, source)
     },
     () => publishSettings(),
+    (nested) => toolFacts.nested(nested),
   )
 
   const publishSettings = (): void => {
