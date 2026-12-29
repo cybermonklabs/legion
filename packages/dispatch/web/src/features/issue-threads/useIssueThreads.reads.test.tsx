@@ -1,7 +1,15 @@
 import { afterEach, expect, spyOn } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  within as inside,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -846,6 +854,58 @@ test("Retry after one failed read keeps the rows the other reads returned and th
   }
 });
 
+test("Retry after a lost read whose answer has older pages offers Show more and reads no older page by itself", async () => {
+  const pages: Record<string, CommentThreadPage> = {
+    first: {
+      before: positionOf("c-8", 8),
+      remaining: 4,
+      threads: [commentThread("c-9", 9), commentThread("c-8", 8)],
+    },
+    [positionOf("c-8", 8)]: {
+      before: positionOf("c-6", 6),
+      remaining: 2,
+      threads: [commentThread("c-7", 7), commentThread("c-6", 6)],
+    },
+    [positionOf("c-6", 6)]: {
+      before: null,
+      remaining: 0,
+      threads: [commentThread("c-5", 5), commentThread("c-4", 4)],
+    },
+  };
+  const read = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, false)
+    );
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    read.mockImplementation(async (_key, query) => {
+      const answer = pages[query?.before ?? "first"];
+      if (answer === undefined) throw absent();
+      return answer;
+    });
+    const asked = read.mock.calls.length;
+
+    act(() => list.current.retry());
+    await waitFor(() => expect(list.current.partFailed).toBe(false));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(
+      read.mock.calls.slice(asked).map((call) => call[1]?.before ?? null),
+      "the reads after Retry"
+    ).toEqual([null]);
+    expect(list.current.more).toBeDefined();
+    expect(list.current.rows.map(entryRecord)).toContain("c-8");
+    expect(list.current.rows.map(entryRecord)).not.toContain("c-7");
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test("a refetch that pushes a thread past the loaded page at the same time as the page's last row still loads the next page", async () => {
   const next = spyOn(api, "listCommentThreads").mockResolvedValue({
     before: null,
@@ -929,6 +989,43 @@ test("rows a refetch pushes past the loaded page stay drawn while the next page 
     );
     await waitFor(() => expect(list.current.loadingMore).toBe(false));
     expect([...list.current.rows.map(entryRecord)].sort()).toEqual([...before, "c-6"].sort());
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("a resolved thread a refetch pushes past the loaded page stays Closed while the next page loads", async () => {
+  const answer = Promise.withResolvers<CommentThreadPage>();
+  const next = spyOn(api, "listCommentThreads").mockReturnValue(answer.promise);
+  const plain = commentThread("c-3", 3);
+  const resolved = { ...plain, comment: { ...plain.comment, resolved: true } };
+  try {
+    const client = seededClient({});
+    client.setQueryData(
+      issueCommentThreadsQuery(ISSUE.key).queryKey,
+      page([commentThread("c-5", 5), commentThread("c-4", 4), resolved], true, positionOf("c-3", 3))
+    );
+    const list = hookOf("all", client);
+    expect(list.current.closed.has("c-3")).toBe(true);
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page(
+          [commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)],
+          true,
+          positionOf("c-4", 4)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(list.current.loadingMore).toBe(true);
+    expect(list.current.rows.map(entryRecord)).toContain("c-3");
+    expect(list.current.closed.has("c-3"), "the pushed thread while the page loads").toBe(true);
+
+    await act(async () => answer.resolve({ before: null, remaining: 0, threads: [resolved] }));
+    await waitFor(() => expect(list.current.loadingMore).toBe(false));
+    expect(list.current.closed.has("c-3")).toBe(true);
   } finally {
     next.mockRestore();
   }

@@ -374,14 +374,6 @@ export function useIssueThreads(
     };
   }, [askRows, handoffRows, handoffsWaiting, issue, markRows, section, streams, waiting]);
   const closedRootKey = closedRoots.join(" ");
-  const closed = useMemo(
-    () =>
-      new Set([
-        ...closedComments(commentSources ?? []),
-        ...closedRootKey.split(" ").filter(Boolean),
-      ]),
-    [closedRootKey, commentSources]
-  );
   const next = merged?.next ?? [];
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
@@ -399,7 +391,7 @@ export function useIssueThreads(
     for (const index of next) void streamReads[index]?.fetchNextPage();
   };
   const reach =
-    merged === undefined || section === "waiting"
+    merged === undefined || section === "waiting" || reads.some(lostRead)
       ? undefined
       : streamReads.reduce<string | null>((latest, read) => {
           const before = read.hasNextPage ? (read.data?.pages.at(-1)?.before ?? null) : null;
@@ -414,6 +406,7 @@ export function useIssueThreads(
     fetchNext
   );
   const rows = useSteadyEntries(merged?.rows, holding);
+  const closed = useSteadyClosed(commentSources, closedRootKey, holding);
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
@@ -484,6 +477,27 @@ function useSteadyEntries(
     drawn.current = steady;
     return steady;
   }, [holding, rows]);
+}
+
+function useSteadyClosed(
+  sources: readonly IssueThreadSource[] | undefined,
+  roots: string,
+  holding: boolean
+): ReadonlySet<string> {
+  const was = useRef<ReadonlySet<string>>(new Set());
+  return useMemo(() => {
+    const listed = new Set(
+      (sources ?? []).flatMap((source) =>
+        source.kind === "comment" ? [source.row.comment.id] : []
+      )
+    );
+    const closed = new Set([...closedComments(sources ?? []), ...roots.split(" ").filter(Boolean)]);
+    if (holding) {
+      for (const id of was.current) if (!listed.has(id)) closed.add(id);
+    }
+    was.current = closed;
+    return closed;
+  }, [holding, roots, sources]);
 }
 
 function useRefill(
