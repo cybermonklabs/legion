@@ -110,12 +110,14 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+// The conditions of an issue's tree.
 var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
+// The conditions of a project's pod view.
 var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
@@ -146,7 +148,7 @@ var (
 	// followers, which an ask's thread has none of: the ask's are its own.
 	CommentInAskThread = Condition{"comment in an ask's thread"}
 	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
-	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// walk up the thread reads (recipients.MaxDepth), on a route of a comment thread's
 	// followers, which name a thread by its root.
 	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )

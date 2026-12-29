@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func expireAltered(t *testing.T, rig *roleRig, role string, first contracts.Envelope, dedupeKey string) contracts.Envelope {
@@ -21,7 +21,7 @@ func expireAltered(t *testing.T, rig *roleRig, role string, first contracts.Enve
 	altered := first
 	altered.Payload, altered.PayloadSummary, altered.DedupeKey = `{"payload":{"body":"altered"}}`, "altered", dedupeKey
 	altered.MentionDedupeKeys, altered.KeptAt = nil, nil
-	if err := rig.client.PublishStoredAs(context.Background(), bus.KeptRoleSubject(role), altered, "altered-copy"); err != nil {
+	if err := rig.client.PublishStoredAs(context.Background(), envoybustest.KeptRoleSubject(role), altered, "altered-copy"); err != nil {
 		t.Fatalf("store the altered copy of %s: %v", first.EventID, err)
 	}
 	lane := keptLane(t, rig.client, role)
@@ -115,7 +115,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 			outbox.passKeptExpiries(ctx, unfenced{})
 
 			lane = keptLane(t, rig.client, row.role)
-			if len(lane) != 3 || lane[2].MsgID != bus.KeptAttemptMsgID(first.DedupeKey, row.role, 2) {
+			if len(lane) != 3 || lane[2].MsgID != envoybustest.KeptAttemptMsgID(first.DedupeKey, row.role, 2) {
 				t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the first, the altered one and the event's second keep", row.role, len(lane), lastMsgID(lane))
 			}
 			if string(lane[2].Data) != string(lane[0].Data) {
@@ -123,7 +123,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 			}
 
 			recv := rig.receiver(t, holder)
-			rig.claim(t, row.role, holder, session.SessionEntry{SelfSubscribed: true})
+			rig.claim(t, row.role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			expire(t, rig.client, row.role, lane[2])
 			outbox.passKeptExpiries(ctx, unfenced{})
 			forward := handedNow(t, recv, "the event kept twice")
@@ -142,7 +142,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		rig := newRoleRig(t)
 		seedProject(t, rig.database)
 		const previous = "ses_controller_before"
-		rig.claim(t, feedRole, previous, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, feedRole, previous, roleresolution.SessionEntry{SelfSubscribed: true})
 		before := rig.receiver(t, previous)
 		event := appendFeedCopy(t, rig, alice)
 		outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
@@ -150,7 +150,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		first := requireOneFeedForward(t, rig, before, event)
 		altered := expireAltered(t, rig, feedRole, first, "agent.takeover.0123456789abcdef0123456789abcdef")
 		recv := rig.receiver(t, holder)
-		rig.claim(t, feedRole, holder, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, feedRole, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 
 		outbox.passKeptExpiries(ctx, unfenced{})
 
@@ -300,7 +300,7 @@ func TestALargeEventKeptAgainKeepsItsPlace(t *testing.T) {
 			var recv *receiver
 			if row.holder != "" {
 				recv = rig.receiver(t, row.holder)
-				rig.claim(t, row.role, row.holder, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, row.role, row.holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			}
 			for _, stored := range lane {
 				expire(t, rig.client, row.role, stored)

@@ -408,9 +408,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
-  mention. The session that holds the issue's claim still gets every reply until it releases the
-  claim, and a session the issue is routed to gets them while the route names it. A later comment
-  of the session in the thread rejoins it,
+  mention. The session that holds the issue's claim when a reply is written still gets the reply,
+  and so does the session the issue is routed to then: the write records both at its commit. A
+  later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -419,9 +419,10 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads
-  the claim when it publishes the event, so a retry after the claim changed hands reaches the new
-  holder.
+  that issue. A message a person sends to one session reaches only that session. The write records
+  the claim's holder at the event's commit, as it records the route, so a copy sent after the claim
+  or the route changed hands still reaches the session the write recorded; a role route's copy
+  reaches whoever holds the role when the copy is delivered.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
@@ -492,10 +493,11 @@ check a version of the Verification document adds is, carries `quiet: true` too,
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
 form (`check: null`) there. The form is quiet unless the removal can make the head ready.
-Dispatch wakes followers if every remaining check has a pass and a removed check lacked a pass.
-For an unread check, Dispatch uses the last published state when deciding whether to wake
-followers. The results routes still read current evidence. The stream keeps quiet events for
-readers that follow check states, such as the Legion daemon.
+Dispatch wakes followers if a removed check lacked a pass and every remaining check has a pass or
+was last published with one. The last published state counts because a check's CI may be unread, and
+because the check may leave before its new state is published. The results routes still read current
+evidence. The stream keeps quiet events for readers that follow check states, such as the Legion
+daemon.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
@@ -542,8 +544,8 @@ of the topic, only those of a field that needs a role topic (`keep_for`, `connec
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
-refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.` or
-`notifications.envoy.github_rate.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
+refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
+`notifications.envoy.github_rate.` or `notifications.envoy.list.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
 `legion-daemon` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
@@ -584,10 +586,12 @@ can edit or delete it; any other message from Dispatch, such as an ask's, an iss
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
 inside its hour because the live holder does not take the message's delivery mode, and when its
 copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
-needs that header to tell whose message it is. `envoy_role_dead_letters_total` counts each of these. A
+needs that header to tell who may see the message. `envoy_role_dead_letters_total` counts each of these. A
 message that a listener ends for that last reason before it keeps it, or while it takes over or hands
 over its session's messages, also sends one, which quotes nothing of the message;
-`envoy_origin_copies_too_large_total` counts those. A kept message is dropped one hour after it was first
+`envoy_origin_copies_too_large_total` counts those. Where the session that held the role, or a replaced
+session, may have received the message, the letter names it, and says to look there before you send
+the message again. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A Legion daemon's role publish on its own broker token, under its own session, unless it sends `keep: false`, also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, the listener tries to store an Envoy message on the daemon's report subject,
@@ -630,6 +634,7 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error: it writes no comment about it, and a mention or a message to that role stays `queued`.
 Apart from a `413` for a message too large to store and a `503` for a repeat whose stored copy cannot be read, the one failed keep of a publish that is not a `404` is a keep for which NATS reports no stream, as while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
 as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
 listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
@@ -1321,7 +1326,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_REVIEWER_APP_ID` | The former name of `ENVOY_VERDICT_APP_ID`, read only while that is unset or blank. A value of it that is not a GitHub App id is logged at WARN and matches no App. |
 | `ENVOY_VERDICT_APP_ID` | Required with `github`, unless the former `ENVOY_REVIEWER_APP_ID` is set: the id of the GitHub App that writes `legion-verdict`. The listener records a `tester` or `architect` check run only from that App, and no `legion-verdict` run from any App. It leaves the App's own check suites out of the CI record in every action, and logs `ci: left out the verdict App's own check suite` or `ci: left out the verdict App's own legion-verdict run` for each of the App's own, so a head settles beside the suite GitHub makes the App on each push, and the daemon's own verdict wakes no role. A value that is not a whole number above 0 with no leading zero refuses startup. Give Dispatch the same value as `DISPATCH_VERDICT_APP_ID` so both programs accept `tester` and `architect` check runs from the same App. |
 | `ENVOY_MERGE_WINDOW_APP_ID` | Read with `github`: Dispatch's numeric GitHub App id, the App that posts the merge window's runs. Only the listener marks a run, and only when its name is `merge-window` and this App posted it; Dispatch's CI reconcile marks no run and, where Dispatch has `DISPATCH_APP_ID`, keeps this App's `merge-window` runs out of a record's runs by App (`checks_by_app`). On a settled head a marked run re-arms the record, and the listener settles the head again, naming the run. Unset or blank, the listener marks no run. A record's newest run of the name keeps the mark it holds at every write of the same `CheckRunID`, including an absent mark; an older run the record keeps beside it takes the mark from any copy that carries one. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. Give it Dispatch's `DISPATCH_APP_ID`. |
-| `ENVOY_MERGE_BOT_APP_ID` | Read with `github`: the numeric id of the GitHub App that posts the merge bot's `merge-bot` runs. Only the listener marks a run as the merge bot's own, and only when its name is `merge-bot` and this App posted it; the record keeps the mark as `merge_bot`, and the listener logs `merge bot run marked` with the head and the run id when a delivery that names the pull request marks its newest run of that name. Dispatch's CI reconcile marks no run and keeps the `merge-bot` runs of App 5341240, the App it posts them from, out of a record's runs by App (`checks_by_app`). The run passes only after the head's group passed, so a marked run re-arms nothing unless the record's newest run of its name is unmarked: it takes no claim away and settles no settled head again. Unset or blank, the listener marks no run. A record's newest run of the name keeps the mark it holds at every write of the same `CheckRunID`, including an absent mark; an older run the record keeps beside it takes the mark from any copy that carries one. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. A listener or Dispatch replica of an earlier release drops `merge_bot`, after which the run re-arms a settled head as an ordinary run: set it in an apply of its own, after every listener and Dispatch replica runs the release that keeps the mark, and unset it before rolling either below that release. |
+| `ENVOY_MERGE_BOT_APP_ID` | Read with `github`: the numeric id of the GitHub App that posts the merge bot's `merge-bot` runs. Only the listener marks a run as the merge bot's own, and only when its name is `merge-bot` and this App posted it; the record keeps the mark as `merge_bot`, and the listener logs `merge bot run marked` with the head and the run id when a delivery that names the pull request marks its newest run of that name. Dispatch's CI reconcile marks no run and keeps the `merge-bot` runs of App 5341240, the App it posts them from, out of a record's runs by App (`checks_by_app`). The run passes only after the head's group passed, so a marked run re-arms nothing unless the record's newest run of its name is unmarked: it takes no claim away and settles no settled head again. Unset or blank, the listener marks no run. A record's newest run of the name keeps the mark it holds at every write of the same `CheckRunID`, including an absent mark; an older run the record keeps beside it takes the mark from any copy that carries one. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. A listener or Dispatch replica of an earlier release drops `merge_bot`, after which the run re-arms a settled head as an ordinary run: set it in an apply of its own, after every listener and Dispatch replica runs the release that keeps the mark, and unset it before rolling the listener below that release. |
 | `ENVOY_GITHUB_MENTION_TRIGGER` | The mention that publishes a `.mention` event. Defaults to `@legion`. |
 | `ENVOY_CI_LANE` | Read with `github`: `on` stores each GitHub `workflow_job` delivery, of every action (`queued`, `waiting`, `in_progress`, `completed`), on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, and each `workflow_run` delivery, of every action (`requested`, `in_progress`, `completed`) and whether or not it names a pull request, on `notifications.ci.<owner>.<repo>.workflow_run`, in the stream `ENVOY_CI_EVENTS`, keyed on GitHub's delivery GUID, so a redelivery within 2 minutes leaves one message. A run is stored after its `notifications.github` envelopes, which are as they are with the switch unset, so a failure of the CI lane holds back none of them, and GitHub's redelivery republishes them as duplicates the notification stream drops. A delivery whose body holds no `workflow_job` or `workflow_run` object, as its `X-GitHub-Event` names, is answered `422` and not stored, since the signature does not cover that header. The webhook listener alone publishes there: every other listener's NATS user is denied the lane, and Dispatch's user, whose grant still holds it, publishes nothing there. At start the listener creates `ENVOY_CI_EVENTS` and ClickHouse's durable `clickhouse-ci` exactly as their topology row declares them when the hub lacks them; a hub that holds either keeps it as it is, and the listener logs each way it differs from the row. The durable has no replica count of its own and keeps as many copies as the stream, so a held stream of fewer copies still takes it. With `ENVOY_STREAMS_OPERATOR_MADE=1` the listener creates no stream: a hub that lacks `ENVOY_CI_EVENTS` ends the start, naming the topology Job (`envoy-infra topology apply`), which makes it from its table; on the stream that Job made, the listener still creates `clickhouse-ci` when the hub lacks it. A refused read or create ends the start, naming the refused call; one that draws no answer, or the answer "temporarily unavailable" or "no suitable peers", as while the stream has no leader or a hub server restarts, is tried again until the start's 36 s hang guard passes. The row has three replicas, so use it only on a hub of three or more servers. A delivery whose publish the stream does not confirm is answered `503` so GitHub can redeliver it. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted` and names the event, delivery, repository, job or run, its run's attempt and head commit without the body; a reader skips a marker or reads that job or run from GitHub. `envoy_webhook_ci_lane_total` counts each delivery by `event`, `action` and `result`. Unset or blank, the listener stores no `workflow_job`, publishes `workflow_run` on GitHub's lane alone and makes no call on the stream or its durable. Any other value refuses startup. |
 | `ENVOY_SLACK_SIGNING_SECRET` | Required with `slack`: the Slack app's signing secret. |

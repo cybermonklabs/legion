@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,19 +27,23 @@ type countingPublisher struct {
 	fail       error
 	failTopics map[string]error
 	topics     []string
+	published  func(topic string)
 }
 
 func (p *countingPublisher) Publish(item contracts.Envelope) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.topics = append(p.topics, item.Topic)
+	if p.published != nil {
+		p.published(item.Topic)
+	}
 	if err, ok := p.failTopics[item.Topic]; ok {
 		return err
 	}
 	return p.fail
 }
 
-func (p *countingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *countingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -46,7 +51,7 @@ func (p *countingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
@@ -78,7 +83,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
 	})
-	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", bus.ErrUnavailable)
+	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", envoybustest.ErrUnavailable)
 	publisher := &countingPublisher{fail: unreachable}
 	outbox := outboxOn(database, publisher, broker)
 	timers := clocktest.New(time.Time{})
@@ -110,8 +115,16 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedRoutedCommentReply(t, database, broker)
+	route := "role:reviewer"
+	seedIssue(t, database, "T-1", &route)
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "TT.victim"})
+	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: "reply", IssueKey: new("T-1"), Body: "Reviewed", ReplyTo: &root,
+		}},
+	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
@@ -122,7 +135,8 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	}
 	publisher := &countingPublisher{}
 	var logs lockedBuffer
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
+	registry, published := publishedCounter()
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published,
 		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
@@ -132,6 +146,9 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	const warning = `msg="dispatch outbox: invalid direct session destination"`
 	if strings.Contains(logs.String(), warning) {
 		t.Error("logged a direct session refusal before the failed record was stored")
+	}
+	if count := publishedTotal(t, registry); count != 0 {
+		t.Fatalf("the failed record counted %v events published, want 0", count)
 	}
 	var rejected map[string]string
 	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
@@ -171,6 +188,9 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if rejected["notifications.agent.TT.victim"] == "" || strings.Count(logs.String(), warning) != 1 {
 		t.Fatalf("after retry: refusals = %v, warnings = %d; want a recorded refusal and one warning",
 			rejected, strings.Count(logs.String(), warning))
+	}
+	if count := publishedTotal(t, registry); count != 1 {
+		t.Fatalf("the successful retry counted %v events published, want 1 beside its one recorded warning", count)
 	}
 }
 
@@ -213,6 +233,44 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	}
 }
 
+// A former holder's late record adds no recipient row to an event another holder has published
+// (recordBatch): the current holder publishes the event with one lookup-path row, then the former
+// holder records outcomes of the same event that carry others - one that reached every
+// destination, as a send the former holder made before it lost the hold, and one held back - and
+// only the publishing batch's row is written. A row written after the catch-up pass passed the
+// event would be listed by the session's full read and never by its after read.
+func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := seedRoutedCommentReply(t, database, broker)
+	var logs lockedBuffer
+	deps := Deps{Store: database, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	row := func(session string) []eventRecipient {
+		return []eventRecipient{{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute, Place: 1}}
+	}
+	if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, recipients: row("publishing-session")}}, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("publish under the current holder: held=%t, err=%v", held, err)
+	}
+	for _, state := range []outcomeState{published, blocked} {
+		if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: state, recipients: row("late-" + string(state))}}, former, graphWrite{}); err != nil || held {
+			t.Fatalf("record a late %s outcome under the former holder: held=%t, err=%v", state, held, err)
+		}
+	}
+	var addressees []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(addressee order by addressee), '{}') from event_recipients
+		where event_id = $1 and (addressee = 'publishing-session' or addressee like 'late-%')
+	`, event.ID).Scan(&addressees); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(addressees, []string{"publishing-session"}) {
+		t.Fatalf("the two batches' rows name %v, want the publishing batch's row alone", addressees)
+	}
+}
+
 func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event model.Event) error {
 	t.Helper()
 	raw, err := json.Marshal(event.Payload)
@@ -228,7 +286,7 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 }
 
 func denial(subject string) error {
-	return fmt.Errorf("bus: %w to %q", bus.ErrPublishDenied, subject)
+	return fmt.Errorf("bus: %w to %q", envoybustest.ErrPublishDenied, subject)
 }
 
 func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
@@ -243,7 +301,7 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	}}
 
 	err := publishOnce(t, database, publisher, event)
-	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, unreachable) {
+	if !errors.Is(err, envoybustest.ErrPublishDenied) || !errors.Is(err, unreachable) {
 		t.Fatalf("publish returned %v, want the role route's denial and the author route's connection failure", err)
 	}
 }
@@ -284,7 +342,7 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 		{"claim", claim, []string{`publish route "role:reviewer"`, `publish claim change to "claimant"`}},
 	} {
 		err := publishOnce(t, database, publisher, tc.event)
-		if !errors.Is(err, bus.ErrPublishDenied) {
+		if !errors.Is(err, envoybustest.ErrPublishDenied) {
 			t.Fatalf("%s: publish returned %v, want a bus.ErrPublishDenied", tc.name, err)
 		}
 		for _, label := range tc.labels {

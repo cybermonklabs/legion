@@ -522,29 +522,33 @@ func TestPushStepTrustsNoUnlistedDestination(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	stepless := steplessKit(t)
+	seed := newPrepushRig(t, kit)
+	bin := filepath.Join(seed.root, "github-bin")
+	writePrepushGitHubBin(t, bin)
+	kit.trust(t, prepushGURL)
 	eachClient(t, func(t *testing.T, client prepushClient) {
-		r := newPrepushRig(t, kit)
-		g := r.serveGitHub(t)
-		for _, dest := range r.untrustedDestinations(t) {
-			t.Run(dest.name, func(t *testing.T) {
+		for _, destCase := range untrustedPrepushDestinations {
+			t.Run(destCase.name, func(t *testing.T) {
 				t.Parallel()
+				r := seed.destinationRig(t)
+				dest := destCase.setup(r, t, client)
 				clean := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n"}), "a clean commit", r.main[2])
 				fail := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n", "FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
 				branches := map[string]string{dest.label + "-clean": clean, dest.label + "-fail": fail}
-				r.branches(t, dest.repo, branches)
-				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{g.bin}, protocols: dest.protocols, record: true}
+				r.setDestinationBranches(t, client, dest.repo, branches)
+				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{bin}, protocols: dest.protocols, record: true}
 				untouched := func(t *testing.T, res prepushResult) {
 					t.Helper()
 					r.landed(t, res, dest.bare, dest.label+"-clean", clean, dest.label+"-fail", fail)
 					noStep(t, res)
 					if res.sentinel {
-						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", dest.name)
+						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", destCase.name)
 					}
 				}
 				with := r.push(t, dest.repo, p)
 				untouched(t, with)
 				refs := r.refs(t, dest.bare)
-				r.unpush(t, dest.repo, dest.bare, dest.tracking(client), branches)
+				r.unpush(t, client, dest.repo, dest.bare, dest.tracking(client), branches)
 				p.kit = stepless
 				without := r.push(t, dest.repo, p)
 				untouched(t, without)

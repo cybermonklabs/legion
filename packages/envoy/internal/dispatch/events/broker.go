@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -21,12 +22,21 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[metrics.Counter]
+	// A nil logger means slog.Default at the time of each warning.
+	logger *slog.Logger
 }
 
 const brokerBuffer = 64
 
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
+}
+
+func (b *Broker) log() *slog.Logger {
+	if b.logger == nil {
+		return slog.Default()
+	}
+	return b.logger
 }
 
 func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Event) error {
@@ -147,6 +157,8 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
+		), marked as (
+			insert into event_recipients_written (event_id) select id from appended
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -204,7 +216,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return nil
 		})
 	}
-	return nil
+	return b.queueStaticRecipients(batch, e, payload)
 }
 
 const SessionAccessChannel = "dispatch_session_access_changed"

@@ -15,7 +15,8 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor, except to finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)); fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor: an earlier release reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
+Fix forward instead.
 It is the first release that runs none of the ten one-time fills.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
@@ -248,6 +249,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
+
+- **An event's static recipients.**
+  This build's outbox sends an event to the recipients that its write recorded, and the build before ignores those rows: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
+  This build looks up the recipients of an event only where the build before wrote it, and [the recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what that build published.
+  Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
+  A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
+  An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.

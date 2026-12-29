@@ -49,31 +49,53 @@ type targetedAnswersBuildCase struct {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestSessionAnswersAddsOnlyTargetedAcrossNamedBuilds(t *testing.T) {
+func TestSessionAnswersPreservedAcrossNamedBuilds(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(evidenceVariable)) == "" {
 		couldNotRun(t, "EVIDENCE_DIR is unset: name a directory outside the checkout for the raw responses and case map")
 	}
 	builds := prepareNamedBuilds(t)
 	databaseURL := storetest.Empty(t)
-	builds.start(t, baselineBuild, databaseURL, dispatchOptions{})
-	_, natsURL := testnats.Start(t)
-	var storeOnly atomic.Bool
-	listener := targetedAnswersBuildListener(t, &storeOnly)
-	head := builds.start(t, headBuild, databaseURL, dispatchOptions{
-		NATSURL: natsURL, Env: map[string]string{"ENVOY_URL": listener.URL},
-	})
+	baseline := builds.start(t, baselineBuild, databaseURL, dispatchOptions{})
+	baseline.Terminate(t)
+	baseline.WaitExit(t, "the baseline's schema preparation")
+	if code := baseline.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("baseline schema preparation exited %d: %s", code, baseline.Output.String())
+	}
 	ctx := testwait.Context(t)
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("seed: connect to the shared database: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	var holds int
+	if err := conn.QueryRow(ctx, `select count(*) from duty_holds where name = 'dispatch-outbox'`).Scan(&holds); err != nil {
+		t.Fatalf("read the baseline's publisher hold: %v", err)
+	}
+	if holds != 0 {
+		t.Fatal("baseline retained the publisher hold after exit")
+	}
+	_, natsURL := testnats.Start(t)
+	var storeOnly atomic.Bool
+	listener := targetedAnswersBuildListener(t, &storeOnly)
+	head := builds.start(t, headBuild, databaseURL, dispatchOptions{
+		NATSURL: natsURL, Env: map[string]string{"ENVOY_URL": listener.URL},
+	})
 	var since time.Time
 	if err := conn.QueryRow(ctx, `select clock_timestamp() - interval '1 minute'`).Scan(&since); err != nil {
 		t.Fatalf("seed: read the fixed window's start: %v", err)
 	}
 	since = since.UTC()
 	cases, otherCases := seedTargetedAnswersBuildCases(t, ctx, head, conn, &storeOnly)
+	testwait.Until(t, "the seeded events and delivery intents to settle", func() ([2]int, bool) {
+		var pending [2]int
+		if err := conn.QueryRow(ctx, `
+			select (select count(*) from events where published_at is null),
+			       (select count(*) from delivery_intents where state = 'pending')
+		`).Scan(&pending[0], &pending[1]); err != nil {
+			t.Fatalf("read pending fixture work: %v", err)
+		}
+		return pending, pending == [2]int{}
+	})
 	bySession := map[string]map[string]targetedAnswersBuildCase{
 		targetedBuildSession: cases, targetedBuildOther: otherCases,
 	}
@@ -87,20 +109,36 @@ func TestSessionAnswersAddsOnlyTargetedAcrossNamedBuilds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(builds.evidence, "cases.json"), append(kept, '\n'), 0o644); err != nil {
 		t.Fatalf("keep the case map: %v", err)
 	}
+	type comparison struct {
+		path    string
+		session string
+		cases   map[string]targetedAnswersBuildCase
+		before  httpAnswer
+	}
+	var comparisons []comparison
 	for _, session := range []string{targetedBuildSession, targetedBuildOther} {
 		for _, version := range []int{1, 2} {
 			query := url.Values{"command_outcomes": {"true"}}
 			if version == 1 {
 				query.Set("since", since.Format(time.RFC3339Nano))
+				query.Set("max_chars", "100000")
 			} else {
 				query.Set("from", since.Format(time.RFC3339Nano))
 				query.Set("limit", "200")
 			}
 			path := fmt.Sprintf("/api/v%d/agents/%s/answers?%s", version, session, query.Encode())
-			baseline := builds.get(t, baselineBuild, path)
-			answer := builds.get(t, headBuild, path)
-			requireOnlyTargetedAnswersBuildDifference(t, path, session, bySession[session], baseline, answer)
+			comparisons = append(comparisons, comparison{
+				path: path, session: session, cases: bySession[session],
+				before: builds.get(t, headBuild, path),
+			})
 		}
+	}
+	builds.start(t, baselineBuild, databaseURL, dispatchOptions{})
+	for _, read := range comparisons {
+		baseline := builds.get(t, baselineBuild, read.path)
+		answer := builds.get(t, headBuild, read.path)
+		requirePreservedAnswersBuildResponse(t, read.path, read.session, read.cases, "the head before the baseline restart", read.before, "the head", answer)
+		requirePreservedAnswersBuildResponse(t, read.path, read.session, read.cases, "the baseline", baseline, "the head", answer)
 	}
 }
 
@@ -391,6 +429,13 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed: add the explicit second source for %s: %v %v", bothSources, tag, err)
 	}
+	if tag, err := conn.Exec(ctx, `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $2, 'published', 1, true, false, created_at
+		from events where type = 'message.created' and payload->>'id' = $1
+	`, bothSources, targetedBuildSession); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed: add the explicit second source's row for %s: %v %v", bothSources, tag, err)
+	}
 	otherCases := map[string]targetedAnswersBuildCase{
 		"the other recipient's broadcast copy": {ID: copies[targetedBuildOther], Kind: "message", Text: "Stand down and report status.", Targeted: true},
 		"a reply on the other session's ask":   cases["a reply on an ask the session follows"],
@@ -398,11 +443,11 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 	return cases, otherCases
 }
 
-func requireOnlyTargetedAnswersBuildDifference(t *testing.T, path, session string, cases map[string]targetedAnswersBuildCase, baseline, head httpAnswer) {
+func requirePreservedAnswersBuildResponse(t *testing.T, path, session string, cases map[string]targetedAnswersBuildCase, firstRole string, first httpAnswer, secondRole string, second httpAnswer) {
 	t.Helper()
-	if baseline.status != http.StatusOK || head.status != http.StatusOK ||
-		baseline.header.Get("Content-Type") != head.header.Get("Content-Type") || !strings.HasPrefix(head.header.Get("Content-Type"), "application/json") {
-		t.Fatalf("GET %s: baseline %s (%q), head %s (%q), want 200 JSON from both", path, baseline, baseline.header.Get("Content-Type"), head, head.header.Get("Content-Type"))
+	if first.status != http.StatusOK || second.status != http.StatusOK ||
+		first.header.Get("Content-Type") != second.header.Get("Content-Type") || !strings.HasPrefix(second.header.Get("Content-Type"), "application/json") {
+		t.Fatalf("GET %s: %s %s (%q), %s %s (%q), want 200 JSON from both", path, firstRole, first, first.header.Get("Content-Type"), secondRole, second, second.header.Get("Content-Type"))
 	}
 	decode := func(role string, answer httpAnswer) map[string]any {
 		t.Helper()
@@ -417,7 +462,7 @@ func requireOnlyTargetedAnswersBuildDifference(t *testing.T, path, session strin
 		}
 		return body
 	}
-	mainBody, headBody := decode("baseline", baseline), decode("head", head)
+	firstBody, secondBody := decode(firstRole, first), decode(secondRole, second)
 	byID := make(map[string]targetedAnswersBuildCase, len(cases))
 	for name, want := range cases {
 		if _, duplicate := byID[want.ID]; duplicate || want.ID == "" {
@@ -428,7 +473,10 @@ func requireOnlyTargetedAnswersBuildDifference(t *testing.T, path, session strin
 	for _, read := range []struct {
 		role string
 		body map[string]any
-	}{{"baseline", mainBody}, {"head", headBody}} {
+	}{{firstRole, firstBody}, {secondRole, secondBody}} {
+		if _, present := read.body["cursor"]; present {
+			t.Errorf("GET %s: %s returned a cursor for a full-list comparison", path, read.role)
+		}
 		items, ok := read.body["items"].([]any)
 		if !ok || len(items) != len(cases) || read.body["total"] != json.Number(fmt.Sprint(len(cases))) || read.body["session_id"] != session {
 			t.Fatalf("GET %s: %s lists %d items with total %v for %v, want %d for %s: %s", path, read.role, len(items), read.body["total"], read.body["session_id"], len(cases), session, encodeJSON(t, read.body))
@@ -453,16 +501,13 @@ func requireOnlyTargetedAnswersBuildDifference(t *testing.T, path, session strin
 				t.Errorf("GET %s: %s item %s command_outcome=%v present=%t, want %q present only when nonempty", path, read.role, id, outcome, sentOutcome, want.CommandOutcome)
 			}
 			mark, present := item["targeted"]
-			marked := read.role == "head" && want.Targeted
+			marked := want.Targeted
 			if present != marked || (present && mark != true) {
 				t.Errorf("GET %s: %s item %s targeted=%v present=%t, want present as true only when marked (%t)", path, read.role, id, mark, present, marked)
 			}
-			if read.role == "head" {
-				delete(item, "targeted")
-			}
 		}
 	}
-	if !reflect.DeepEqual(mainBody, headBody) {
-		t.Errorf("GET %s: head differs from main after removing only targeted; item order and every other field must match\nbaseline: %s\nhead without targeted: %s", path, encodeJSON(t, mainBody), encodeJSON(t, headBody))
+	if !reflect.DeepEqual(firstBody, secondBody) {
+		t.Errorf("GET %s: the responses differ; item order and every field must match\n%s: %s\n%s: %s", path, firstRole, encodeJSON(t, firstBody), secondRole, encodeJSON(t, secondBody))
 	}
 }

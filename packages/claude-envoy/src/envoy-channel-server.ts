@@ -792,10 +792,12 @@ export function claudeNotifier(
   findDurable?: FindDurableEvent,
   pane?: ChannelNotifier,
 ): ChannelNotifier {
-  return {
-    ...(pane ?? terminalNotifier(claude, receipt, findDurable)),
-    note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
-  }
+  return (
+    pane ?? {
+      ...terminalNotifier(claude, receipt, findDurable),
+      note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
+    }
+  )
 }
 
 /** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */

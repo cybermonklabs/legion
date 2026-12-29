@@ -1211,7 +1211,6 @@
 ["TestASearchAnswersBeforeItsRecordIsStored"]	300
 ["TestASearchAnswersWhenItsRecordCannotBeStored"]	300
 ["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300
-["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutNamesItsKeyAndShape"]	300
@@ -3686,8 +3685,6 @@
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
 ["TestServiceTokenWhoamiNamesTheSubject"]	300
 ["TestSessionAndGateIdentifierWritesWarnOfALoneCR"]	300
-["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300
-["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300
 ["TestSessionAnswersCarriesAMessagesEditTimeAndItsDeletedMark"]	300
 ["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300
 ["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]	300

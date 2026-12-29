@@ -789,7 +789,7 @@ func airlockNoProxy(environ []string, release *AirlockRelease) string {
 			entries = append(entries, entry)
 		}
 	}
-	if host := brokerHostname(envValue(environ, "AGENT_SECRETS_URL")); host != "" && !overlapsBoundHost(host, bound) {
+	if host := brokerHostname(strings.TrimSpace(envValue(environ, "AGENT_SECRETS_URL"))); host != "" && !overlapsBoundHost(host, bound) {
 		entries = append(entries, host)
 	}
 	apiServer := envValue(environ, "KUBERNETES_SERVICE_HOST")
