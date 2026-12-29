@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
@@ -280,13 +281,9 @@ function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePa
               role="alert"
             >
               Could not check for an architecture.
-              <button
-                className="font-medium underline"
-                onClick={() => void sources.refetch()}
-                type="button"
-              >
+              <Button onClick={() => void sources.refetch()} variant="link">
                 Retry
-              </button>
+              </Button>
             </span>
           ) : null}
         </div>
