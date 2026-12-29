@@ -173,18 +173,69 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 
 func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
+	db := openThroughServerProcessesSchema(t)
+	requireMigrationsPending(t, db)
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
-	migrateRefuseWrite(t, db, "server_processes", "insert", "")
+	inserted := witnessServerProcessInserts(t, db)
 	releaseResult(t, env, 0, "", "migrate")
+	migrateEmbeddedVersions(t, db)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Errorf("server_processes holds %d rows, want zero", n)
 	}
+	if n := inserted(); n != 0 {
+		t.Errorf("migrate inserted %d server_processes rows, want zero", n)
+	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("migrate connected to the NATS or Envoy recorder %d times, want zero", n)
+	}
+}
+
+const serverProcessesSchemaVersion = 20261222175100
+
+func openThroughServerProcessesSchema(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughServerProcessesSchema)", serverProcessesSchemaVersion), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		storetest.WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, serverProcessesSchemaVersion)
+	})
+}
+
+func requireMigrationsPending(t *testing.T, db *store.Store) {
+	t.Helper()
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := versions[len(versions)-1].Version
+	if !migrateRead[bool](t, db, `select to_regclass('public.server_processes') is not null`) ||
+		migrateRead[bool](t, db, `select exists (select from schema_migrations where version = $1)`, newest) {
+		t.Fatalf("the database must hold server_processes and lack migration %d, the newest embedded one", newest)
+	}
+}
+
+func witnessServerProcessInserts(t *testing.T, db *store.Store) func() int {
+	t.Helper()
+	migrateSQL(t, db, `
+		create schema release_witness;
+		create table release_witness.server_process_inserts (instance text not null);
+		create function release_witness.server_process_insert() returns trigger language plpgsql as $$
+		begin
+			insert into release_witness.server_process_inserts values (new.instance::text);
+			return new;
+		end $$;
+		create trigger release_witness_insert after insert on server_processes
+			for each row execute function release_witness.server_process_insert();`)
+	return func() int {
+		return migrateRead[int](t, db, `select count(*) from release_witness.server_process_inserts`)
 	}
 }
 
@@ -714,6 +765,7 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	migrate := startReleaseCommand(t, env, "migrate")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock_shared%", 1, migrate)
 	migrateEmbeddedVersions(t, db)
+	inserted := witnessServerProcessInserts(t, db)
 	releaseWaitSnapshot(t, env, 1, "assets")
 	env["DATABASE_URL"] = releaseDSN(t, dsn, "application_name", "release-wait")
 	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", testwait.PastTheRun.String())
@@ -731,6 +783,9 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	releaseProcessExit(t, wait, 0)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Errorf("server_processes = %d, want zero", n)
+	}
+	if n := inserted(); n != 0 {
+		t.Errorf("migrate inserted %d server_processes rows, want zero", n)
 	}
 }
 

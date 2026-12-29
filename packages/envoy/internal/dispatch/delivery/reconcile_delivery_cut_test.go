@@ -992,6 +992,73 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 	}
 }
 
+// The window logs what it recorded of an event, not what the intake then does with its envelope:
+// a merged pull request whose head row is not stored at the cap, and whose owed write then fails,
+// is handed back after the window has logged its line.
+//
+// Fails where the line of a park that failed, or of an event that names no repository of the
+// window, is any other than the whole line below: one that says the envelope was acknowledged, or
+// that the slow reconcile reads it.
+func TestAWindowEventTheWindowCouldNotRecordIsNotLoggedAsAcknowledged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, stem, line, windowRepo, body string
+		refused                            []string
+	}{
+		{name: "its park failed", stem: "dispatch delivery: a merge window event past its deliveries could not be parked",
+			line:       "dispatch delivery: a merge window event past its deliveries could not be parked",
+			windowRepo: "acme/widgets", refused: []string{"pull_request_window_facts", "merge_window_repairs"}},
+		{name: "it names no repository of the window", stem: "dispatch delivery: a merge window event names no repository of the window",
+			line:       "dispatch delivery: a merge window event names no repository of the window; the window recorded nothing",
+			windowRepo: "acme/gadgets", body: "not a body"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			seedWindowRepository(t, ctx, pool)
+			for _, table := range append(row.refused, "pull_request_heads", "delivery_owed_envelopes") {
+				refuseFirstInsert(t, ctx, pool, table)
+			}
+			logs := captureIntakeLogs(t)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			answerCutMergedPull(t, fake, 42, deployMergedAt)
+			natsClient := intakeTestClient(t)
+			tuning := tuningFor(t)
+			tuning.headWriteMaxDeliveries = 1
+			tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+			intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake.windowRepos = []string{row.windowRepo}
+			startIntake(t, intake)
+			awaitBoundDurable(t, natsClient)
+			payload, err := json.Marshal(deployMergePayload(42))
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := testID(t)
+			if err := natsClient.Publish(contracts.Envelope{EventID: id, Source: "github", SourceEventID: id,
+				Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), Payload: string(payload),
+				GithubEvent: "pull_request", GithubBody: row.body, TraceID: "test-trace", IssuedAt: time.Now().UnixMilli()}); err != nil {
+				t.Fatalf("publish the merge: %v", err)
+			}
+			awaitAcknowledged(t, natsClient)
+			if handedBack := messagesOf(logs(), "dispatch delivery: could not retain the owed envelope; handing it back"); len(handedBack) == 0 {
+				t.Fatal("the merge whose owed write failed was not handed back")
+			}
+			if len(messagesOf(logs(), row.line)) == 0 {
+				t.Errorf("the window did not log %q", row.line)
+			}
+			for _, record := range logs() {
+				if msg := fmt.Sprint(record["msg"]); strings.HasPrefix(msg, row.stem) && msg != row.line {
+					t.Errorf("the window logged %q for a merged pull request the intake handed back, want %q", msg, row.line)
+				}
+			}
+		})
+	}
+}
+
 type windowCapMerge struct {
 	ctx     context.Context
 	pool    *store.Pool
@@ -1465,7 +1532,7 @@ func refuseFirstInsert(t *testing.T, ctx context.Context, pool *store.Pool, tabl
 	}
 	return func() (int, error) {
 		var count int
-		err := pool.QueryRow(ctx, fmt.Sprintf(`select last_value from %s_test_inserts`, table)).Scan(&count)
+		err := pool.QueryRow(ctx, fmt.Sprintf(`select case when is_called then last_value else 0 end from %s_test_inserts`, table)).Scan(&count)
 		return count, err
 	}
 }

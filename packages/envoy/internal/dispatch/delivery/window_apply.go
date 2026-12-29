@@ -535,7 +535,7 @@ func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 
 func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) error {
 	if source.repo == "" {
-		in.windowLog().Error("dispatch delivery: a merge window event names no repository of the window; acknowledged with nothing recorded", "error", cause)
+		in.windowLog().Error("dispatch delivery: a merge window event names no repository of the window; the window recorded nothing", "error", cause)
 		return nil
 	}
 	baseRef := ""
@@ -612,7 +612,7 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) 
 	defer cancel()
 	repo, number, _ := windowSubjectOf(in.windowRepos, subject)
 	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil && !errors.Is(parkErr, duty.ErrFenced) {
-		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
+		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked",
 			"subject", subject, "error", parkErr)
 	}
 }

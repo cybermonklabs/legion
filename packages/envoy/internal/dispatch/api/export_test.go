@@ -6,6 +6,10 @@ import (
 	"testing"
 )
 
+// GoroutinesStartedBy is the trace of each running goroutine that the goroutine parent started
+// (goroutinesStartedBy).
+var GoroutinesStartedBy = goroutinesStartedBy
+
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
 func GoingExempt(route Route) string { return route.route.GoingExempt }
