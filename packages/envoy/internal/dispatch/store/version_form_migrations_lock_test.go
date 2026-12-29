@@ -136,7 +136,7 @@ func migrationsFrom(t *testing.T, version int) []string {
 	t.Helper()
 	var names []string
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version >= version {
+		if migration.Baseline == nil && migration.Version >= version {
 			names = append(names, migration.Name)
 		}
 	}
@@ -218,7 +218,7 @@ func requireMigrateAppliesTheSetBesideTheHeldLocks(t *testing.T, set migrationLo
 	after := recordedVersions(t, store)
 	var applied []string
 	for _, migration := range shippedMigrations(t) {
-		if slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
+		if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
 			applied = append(applied, migration.Name)
 		}
 	}
@@ -458,12 +458,21 @@ func previousReleaseStore(t *testing.T, leftOut []string) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(leftOut, migration.Name)
+		return slices.Contains(leftOut, migration.Name) || coversAny(migration, leftOut)
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)
 	seedThePreviousRelease(t, store)
 	return store
+}
+
+func coversAny(migration pgmigrate.Migration, names []string) bool {
+	if migration.Baseline == nil {
+		return false
+	}
+	return slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return slices.Contains(names, covered.Identity.Name)
+	})
 }
 
 func seedThePreviousRelease(t *testing.T, store *Store) {
