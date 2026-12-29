@@ -260,11 +260,17 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 	r.t.Helper()
 	var client *bus.Client
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := startIntakes(runCtx, tuningFor(r.t), func(name string) (*bus.Client, error) {
-		var err error
-		client, err = bus.Connect([]string{url}, bus.WithName(name))
-		return client, err
-	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	stop, err := startIntakes(runCtx, tuningFor(r.t), IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			var err error
+			client, err = bus.Connect([]string{url}, bus.WithName(name))
+			return client, err
+		},
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(r.t, pool),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the intakes with no GitHub App: %v", err)
@@ -356,7 +362,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		clearMarks(t, r.ctx, r.pool)
 		logs := captureIntakeLogs(t)
 		client := r.startKeyedIntake()
-		awaitOpenHeadsMarked(t, logs, 1)
+		awaitOpenHeadsMarked(t, logs, deliveryLines, 1)
 		if marks := marksByIssue(t, r.ctx, r.pool); len(marks) != 3 || marks[marksIssue] != 1 || marks[marksLinked] != 1 || marks[watchSentinel] != 1 {
 			t.Fatalf("the take-over with no watch attached left the marks %v, want one of each issue holding an open head: ACME-1, ACME-2 and %s", marks, watchSentinel)
 		}
@@ -640,10 +646,16 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	keyed := storetest.SecondProcess(t, &store.Store{Pool: r.pool})
 	client := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.url}, bus.WithName(name))
-	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil, nil)
+	stop, err := StartIntakes(runCtx, IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{r.url}, bus.WithName(name))
+		},
+		Pool:       keyed.Pool,
+		Leases:     deliveryTestIntakeLeases(t, keyed.Pool),
+		GitHub:     newFakeGitHub(t).newTestClient(),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)

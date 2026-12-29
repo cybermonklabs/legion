@@ -737,7 +737,7 @@ func TestAnOlderClientIsToldAgainAfterAnAnswerThatDidNotReachIt(t *testing.T) {
 var errWalkEnded = errors.New("the listener ended before this write")
 
 func isWalkPlace(key string) bool {
-	return strings.Contains(key, ".") && !kvchunk.IsChunkKey(key) && !strings.HasPrefix(key, session.CensusKeyPrefix)
+	return strings.Contains(key, ".") && !kvchunk.IsChunkKey(key)
 }
 
 func TestNoFaultOfTheWalkLosesALoss(t *testing.T) {

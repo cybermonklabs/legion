@@ -69,12 +69,31 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		r.proxy.Freeze()
 		t.Cleanup(r.proxy.Restore)
 		r.bound("ReadRequests", func() {
-			testwait.Until(t, "the read requests' listing to send its watch's create", func() (uint64, bool) {
+			testwait.Until(t, "the read requests' listing to send its first request", func() (uint64, bool) {
 				out := r.conn.Stats().OutMsgs
 				return out, out > sent
 			})
 		}, func() error {
 			_, err := r.writer.ReadRequests(testnats.Context(t))
+			return err
+		})
+	})
+
+	t.Run("headKeys", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(streamInfo, `"subjects_filter":"$KV.`+bus.CIStateBucket+`.*.*.pr`)
+		r.bound("headKeys", held, func() error {
+			_, err := headKeys(context.Background(), r.fake, r.store().kv(), h.number, h.sha, h.key())
+			return err
+		})
+	})
+
+	t.Run("HasRecord", func(t *testing.T) {
+		r := newBoundRig(t)
+		r.put(h, nil)
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, `"last_by_subj":`)
+		r.bound("HasRecord", held, func() error {
+			_, _, err := r.writer.HasRecord(context.Background(), h.owner, h.repo, h.number, h.sha)
 			return err
 		})
 	})
@@ -246,7 +265,7 @@ type boundRig struct {
 
 func newBoundRig(t *testing.T) *boundRig {
 	t.Helper()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	direct := bustest.Connect(t, url)
 	t.Cleanup(direct.Close)
 	listener := openStore(t, direct)

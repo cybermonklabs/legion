@@ -117,6 +117,7 @@ go_test(
         "env_test.go",
         "exec_linux_test.go",
         "exec_test.go",
+        "golangci_test.go",
         "knip_test.go",
         "markdownlint_test.go",
         "ryl_test.go",
@@ -150,6 +151,7 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
         "bun",
+        "go",
         "node",
         "shellcheck",
         "sqruff",

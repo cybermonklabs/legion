@@ -2,10 +2,13 @@
 """Write the diagnostic failed-target record for one Bazel invocation."""
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass, field
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 
@@ -15,6 +18,11 @@ BUILD_STATUS = 'FAILED_TO_BUILD'
 RETRY_TAGS = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
 CASE_TAGS = RETRY_TAGS | {'failure', 'error', 'skipped'}
 MAX_XML_BYTES = 16 << 20
+CAS_KEY = r'([0-9a-f]{64})/([0-9]{1,18})'
+CAS_XML = re.compile(r'bytestream://[^/?#]+/(?:[^?#]+/)?blobs/' + CAS_KEY)
+HOSTED_CAS_XML = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/' + CAS_KEY)
+LOCAL_RUN_SHARD = re.compile(r'shard_(?P<shard>\d+)_of_\d+(?:_run_(?P<run>\d+)_of_\d+)?'
+                            r'|run_(?P<run_only>\d+)_of_\d+')
 # One error that Bazel printed, up to its next line of another kind. The errors left out say only that a command ended.
 CONSOLE_ERROR = re.compile(
     r'^ERROR: (?!build interrupted|Build did NOT complete|No test targets were found).*?'
@@ -30,6 +38,7 @@ class Evidence:
     failures: set = field(default_factory=set)
     unjudged: set = field(default_factory=set)
     attempts: dict = field(default_factory=dict)
+    failed_report_labels: set = field(default_factory=set)
     read: bool = False
     error: str = ''
     error_output: str = ''
@@ -54,6 +63,7 @@ class Evidence:
         label = identity.get('label')
         if not isinstance(label, str) or not label or identity.get('aspect'):
             return
+        report_label = label
         label = label[2:] if label.startswith('@@//') else label
         target = label, identity.get('configuration', {}).get('id') or ''
         if 'aborted' in event and kind != 'testResult':
@@ -63,6 +73,8 @@ class Evidence:
                 self.failures.add((*target, 'build_failure', BUILD_STATUS))
         elif kind == 'testSummary' and 'testSummary' in event:
             status = event['testSummary'].get('overallStatus') or 'NO_STATUS'
+            if event['testSummary'] and status != 'PASSED':
+                self.failed_report_labels.add(report_label)
             if status in JUDGED_TESTS:
                 self.tests[target] = status
                 if status in TEST_FAILURES:
@@ -78,7 +90,7 @@ class Evidence:
             k = (*target, *coordinate)
             if k in self.attempts:
                 raise ValueError('duplicate test attempt')
-            self.attempts[k] = event['testResult']
+            self.attempts[k] = (report_label, event['testResult'])
 
 
 def read_events(path, command, exit_code, head_sha, stopped_at=None):
@@ -134,18 +146,10 @@ class ReportTree(ET.TreeBuilder):
         raise ValueError('test reports cannot declare a document type')
 
 
-def case_evidence(path):
-    if path is None:
-        return 'missing_xml', []
+def case_evidence(xml):
     try:
-        with path.open('rb') as source:
-            xml = source.read(MAX_XML_BYTES + 1)
-        if len(xml) > MAX_XML_BYTES:
-            return 'unreadable_xml', []
         root = ET.fromstring(xml, parser=ET.XMLParser(target=ReportTree()))
-    except FileNotFoundError:
-        return 'missing_xml', []
-    except (OSError, ET.ParseError, ValueError, LookupError):
+    except (ET.ParseError, ValueError, LookupError):
         return 'unreadable_xml', []
     if root.tag not in ('testsuites', 'testsuite'):
         return 'unreadable_xml', []
@@ -172,40 +176,160 @@ def case_evidence(path):
     return 'reported_cases', signals
 
 
-def test_attempts(attempts, xml_index):
-    if not attempts:
+def report_target(label):
+    package, colon, target = label.removeprefix('//').partition(':')
+    relative = Path(package) / target
+    if (label.startswith('//') and colon and target and relative.parts
+            and not relative.is_absolute() and '..' not in relative.parts):
+        return relative
+    return None
+
+
+def hosted_report_paths(evidence):
+    """Derive the GitHub collector's label, attempt, and configuration destinations."""
+    repeated = Counter((raw_label, *key[2:]) for key, (raw_label, _) in evidence.attempts.items())
+    paths = {}
+    for key, (raw_label, result) in evidence.attempts.items():
+        target = report_target(raw_label)
+        if target is None:
+            continue
+        configuration, run, shard, attempt = key[1:]
+        if not isinstance(configuration, str):
+            continue
+        failed = raw_label in evidence.failed_report_labels or result.get('status') != 'PASSED'
+        folders = ('failed-tests',) if failed else ('test-reports',)
+        if not failed and evidence.state != 'complete':
+            folders += ('failed-tests',)
+        if (run, shard, attempt) != (1, 1, 1):
+            target /= f'run-{run}-shard-{shard}-attempt-{attempt}'
+        repeated_attempt = repeated[(raw_label, run, shard, attempt)] > 1
+        destinations = () if repeated_attempt else (target,)
+        if repeated_attempt or evidence.state != 'complete':
+            destinations += (target / sha256(configuration.encode()).hexdigest(),)
+        paths[key] = tuple((folder / destination / 'test.xml').as_posix()
+                           for destination in destinations for folder in folders)
+    occurrences = Counter(path for candidates in paths.values() for path in candidates)
+    return {key: tuple(path for path in candidates if occurrences[path] == 1) for key, candidates in paths.items()}
+
+
+def local_source_matches(uri, target, coordinate, final_attempt):
+    """Check the coordinates named by Bazel's mutable local report path."""
+    try:
+        source = urlsplit(uri)
+    except ValueError:
+        return False
+    path = Path(unquote(source.path))
+    if source.scheme != 'file' or source.netloc or not path.is_absolute() or '..' in path.parts:
+        return False
+    prefix = ('testlogs', *target.parts)
+    tails = [path.parts[i + 2 + len(prefix):] for i, part in enumerate(path.parts)
+             if part == 'bazel-out' and path.parts[i + 2:i + 2 + len(prefix)] == prefix]
+    if len(tails) != 1:
+        return False
+    tail, = tails
+    run_name = shard_name = '1'
+    if tail and (match := LOCAL_RUN_SHARD.fullmatch(tail[0])):
+        run_name = match['run'] or match['run_only'] or '1'
+        shard_name = match['shard'] or '1'
+        tail = tail[1:]
+    run, shard, attempt = coordinate
+    if (run_name, shard_name) != (str(run), str(shard)):
+        return False
+    return tail == ('test_attempts', f'attempt_{attempt}.xml') or (final_attempt and tail == ('test.xml',))
+
+
+def read_report(root, filename, blob, hosted):
+    try:
+        relative = Path(filename)
+        expected = root / relative
+        path = expected.resolve()
+        if relative.is_absolute() or not path.is_relative_to(root) or (hosted and path != expected):
+            return None, 'unreadable_xml'
+        if not path.is_file():
+            return None, 'missing_xml'
+        with path.open('rb') as source:
+            xml = source.read(MAX_XML_BYTES + 1)
+    except (OSError, TypeError, RuntimeError, ValueError):
+        return None, 'unreadable_xml'
+    if len(xml) > MAX_XML_BYTES or (blob and (len(xml) != int(blob[2]) or sha256(xml).hexdigest() != blob[1])):
+        return None, 'unreadable_xml'
+    return xml, None
+
+
+def test_attempts(evidence, xml_index, archive_root):
+    """Record an attempt's own file path and share only verified CAS case evidence."""
+    if not evidence.attempts:
         return
     files = {}
     bad_index = False
+    hosted = archive_root is not None
+    root = archive_root.resolve() if hosted else xml_index.parent.resolve() if xml_index else None
     if xml_index:
         try:
             files = json.loads(xml_index.read_text(encoding='utf-8'))
-            if not isinstance(files, dict):
-                raise ValueError('XML index is not an object')
-        except (OSError, ValueError):
+            if not isinstance(files, dict) or (hosted and xml_index.parent.resolve() != root):
+                raise ValueError('XML index is outside the report directory or is not an object')
+        except (OSError, ValueError, RuntimeError):
             files, bad_index = {}, True
-    root = xml_index.parent.resolve() if xml_index else None
-    for (label, configuration, run, shard, attempt), result in sorted(attempts.items()):
-        outputs = {item['name']: item['uri'] for item in result.get('testActionOutput', ())
-                   if item.get('name') in ('test.log', 'test.xml') and item.get('uri')}
+
+    paths = hosted_report_paths(evidence) if hosted else {}
+    last_attempt = {}
+    outputs_by_attempt = {}
+    for key, (_, result) in evidence.attempts.items():
+        last_attempt[key[:-1]] = max(last_attempt.get(key[:-1], 0), key[-1])
+        outputs_by_attempt[key] = {item['name']: item['uri'] for item in result.get('testActionOutput', ())
+                                   if item.get('name') in ('test.log', 'test.xml')
+                                   and isinstance(item.get('uri'), str) and item['uri']}
+    occurrences = Counter(outputs.get('test.xml') for outputs in outputs_by_attempt.values())
+    cas_pattern = HOSTED_CAS_XML if hosted else CAS_XML
+    verified = {}
+    rows = []
+    for key, (raw_label, result) in sorted(evidence.attempts.items()):
+        label, configuration, run, shard, attempt = key
+        outputs = outputs_by_attempt[key]
         uri = outputs.get('test.xml')
-        xml_path = files.get(uri)
-        if xml_path is None:
-            state, signals = ('unreadable_xml' if uri and bad_index else 'missing_xml'), []
-        else:
-            try:
-                relative = Path(xml_path)
-                path = (root / relative).resolve()
-                if relative.is_absolute() or not path.is_relative_to(root):
-                    raise ValueError('XML path leaves its report directory')
-            except (OSError, ValueError, RuntimeError, TypeError):
-                xml_path, state, signals = None, 'unreadable_xml', []
+        blob = cas_pattern.fullmatch(uri) if uri else None
+        indexed = files.get(uri) if uri else None
+        if hosted:
+            candidates = paths.get(key, ())
+            if blob:
+                if indexed in candidates:
+                    candidates = (indexed, *(path for path in candidates if path != indexed))
+            elif (not uri or indexed not in candidates
+                  or not local_source_matches(uri, report_target(raw_label), key[2:], attempt == last_attempt[key[:-1]])):
+                candidates = ()
             else:
-                state, signals = case_evidence(path)
-        yield dict(label=label, configuration=configuration or None, run=run, shard=shard, attempt=attempt,
-                   status=result.get('status') or 'NO_STATUS', case_evidence=state, case_signals=signals,
-                   cached=bool(result.get('cachedLocally') or result.get('executionInfo', {}).get('cachedRemotely')),
-                   outputs=outputs, xml_path=xml_path)
+                candidates = (indexed,)
+        else:
+            candidates = (indexed,) if indexed is not None and (blob or occurrences[uri] == 1) else ()
+
+        xml_path = None
+        index_needed = not (hosted and blob)
+        state, signals = ('unreadable_xml' if uri and bad_index and index_needed else 'missing_xml'), []
+        for filename in candidates:
+            if uri.startswith('bytestream://') and not blob:
+                state = 'unreadable_xml'
+                break
+            xml, error = read_report(root, filename, blob, hosted)
+            if error:
+                if error == 'unreadable_xml':
+                    state = error
+                continue
+            state, signals = case_evidence(xml)
+            if hosted or occurrences[uri] == 1:
+                xml_path = filename
+            if blob:
+                verified[uri] = (state, signals)
+            break
+        rows.append((uri if blob else None, dict(
+            label=label, configuration=configuration or None, run=run, shard=shard, attempt=attempt,
+            status=result.get('status') or 'NO_STATUS', case_evidence=state, case_signals=signals,
+            cached=bool(result.get('cachedLocally') or result.get('executionInfo', {}).get('cachedRemotely')),
+            outputs=outputs, xml_path=xml_path)))
+    for uri, row in rows:
+        if row['case_evidence'] == 'missing_xml' and uri in verified:
+            row['case_evidence'], row['case_signals'] = verified[uri]
+        yield row
 
 
 def revision(text):
@@ -269,7 +393,8 @@ def main():
         'first_error': first_error,
         'unjudged_targets': [dict(label=label, configuration=config or None, status=status)
                              for label, config, status in sorted(evidence.unjudged)],
-        'test_attempts': list(test_attempts(evidence.attempts, args.xml_index)),
+        'test_attempts': list(test_attempts(evidence, args.xml_index,
+                                           args.bep.parent if args.producer == 'github-actions' else None)),
     }
     # A full disk must not cut a record that an earlier call wrote.
     partial = args.output.with_suffix('.part')

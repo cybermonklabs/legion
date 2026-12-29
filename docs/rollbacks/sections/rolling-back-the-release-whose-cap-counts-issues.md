@@ -16,7 +16,8 @@ Read the count block A's insert wrote against the deployment's `admissionCap` be
 Set `admissionCap` back to the value it had before the upgrade in the same change that pins the earlier image, since this release's value counts issues and the earlier one's counts trees.
 
 The way back publishes no state event, since an edit by SQL never does.
-A daemon of a release before the one that publishes state events publishes none at all, so roll Dispatch back first, to the release before that one, and then roll back the daemon ([Rolling out and rolling back the release that publishes the daemon's state events](../20261126163320_state_events.md#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)).
+A daemon of a release before the one that publishes state events publishes none at all, and Dispatch's whole read of it fails, since it serves no `daemon.stateSeq`.
+So its board in Dispatch shows no current state until the daemon rolls forward and somebody `PUT`s the project's Legion setting again ([Rolling out and rolling back the release that publishes the daemon's state events](../20261126163320_state_events.md#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)).
 
 A root in `todo` is left out because it holds a slot under neither release: it goes back into the earlier release's waiting line, whose own admission pass gives it a slot and opens its tree when the line reaches it.
 Giving it one here would be the opposite of a rollback.

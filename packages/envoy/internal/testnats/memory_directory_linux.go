@@ -3,7 +3,9 @@
 package testnats
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,11 +13,6 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
-)
-
-const (
-	unlockedDirectory = "testnats-unlocked-"
-	ownedDirectory    = "testnats-owned-"
 )
 
 var abandoned sync.Once
@@ -38,7 +35,7 @@ func removeAbandoned(t testing.TB) {
 		} else {
 			t.Logf("testnats: removed %s, which a killed test left", dir)
 		}
-		_ = lock.Close()
+		_ = unix.Close(lock)
 	}
 }
 
@@ -56,26 +53,35 @@ func ownMemoryDirectory(t testing.TB) (string, error) {
 	owned := filepath.Join(memoryRoot, ownedDirectory+strings.TrimPrefix(filepath.Base(unlocked), unlockedDirectory))
 	if err := os.Rename(unlocked, owned); err != nil {
 		_ = os.Remove(unlocked)
-		_ = lock.Close()
+		_ = unix.Close(lock)
 		return "", fmt.Errorf("gives no locked directory: %w", err)
 	}
 	t.Cleanup(func() {
-		if err := os.RemoveAll(owned); err != nil {
+		if lock < 0 {
+			return
+		}
+		err := os.Remove(owned)
+		if errors.Is(err, unix.ENOTEMPTY) {
+			t.Logf("testnats: %s stays, with its lock, since a server's directory in it stays", owned)
+			return
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("testnats: remove the stores' directory in memory: %v", err)
 		}
-		_ = lock.Close()
+		_ = unix.Close(lock)
+		lock = -1
 	})
 	return owned, nil
 }
 
-func lockDirectory(dir string) (*os.File, error) {
-	directory, err := os.Open(dir)
+func lockDirectory(dir string) (int, error) {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return -1, &fs.PathError{Op: "open", Path: dir, Err: err}
 	}
-	if err := unix.Flock(int(directory.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = directory.Close()
-		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("lock %s: %w", dir, err)
 	}
-	return directory, nil
+	return fd, nil
 }
