@@ -398,6 +398,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
     rebind(next) {
       if (control.stopped || next === session) return
+      work.stop(now())
       hold.release()
       session = next
       publisher.reset()

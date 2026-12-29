@@ -551,6 +551,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
     stopTranscript()
+    if (!sameSubject) work.stop(now())
     runtimeSession = next
     options.paneCards?.move(next)
     if (options.followsSessionId) session = next

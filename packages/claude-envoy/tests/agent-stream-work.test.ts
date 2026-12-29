@@ -194,29 +194,32 @@ test("a new Claude Code session sends both frames empty, and a moved session dro
   }
 })
 
-test("a stopping Claude Code host sends each subagent still running as incomplete", async () => {
+test("a Claude Code host that stops, or whose session moves, sends each subagent still running as incomplete", async () => {
   const lines = fixture("claude/work-2.1.311-tasks.jsonl")
   const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
-  const live = running(undefined, SESSION, {
-    now: () => BEFORE_ROWS,
-    transcript: { configDir, sessionId: SESSION },
-  })
-  try {
-    await live.control(SESSION, watchRequest)
-    await until(
-      "the running background subagent",
-      () => shown(workFrames(live.nats, SESSION)).subagents?.[1]?.state === "running",
-    )
-    live.runner.stop()
-    expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toMatchObject({
-      endedAt: BEFORE_ROWS,
-      id: "toolu_msg_007_1",
-      state: "incomplete",
+  for (const how of ["stops", "moves"]) {
+    const live = running(undefined, SESSION, {
+      now: () => BEFORE_ROWS,
+      transcript: { configDir, sessionId: SESSION },
     })
-  } finally {
-    live.runner.stop()
-    live.mod.close()
+    try {
+      await live.control(SESSION, watchRequest)
+      await until(
+        "the running background subagent",
+        () => shown(workFrames(live.nats, SESSION)).subagents?.[1]?.state === "running",
+      )
+      if (how === "stops") live.runner.stop()
+      else live.mod.moveSession(CLEARED)
+      expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toMatchObject({
+        endedAt: BEFORE_ROWS,
+        id: "toolu_msg_007_1",
+        state: "incomplete",
+      })
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
   }
 })
 
@@ -486,39 +489,42 @@ test("a subagent record among a turn's opening rows changes no row", async () =>
   expect(withRecord.paged).toEqual(withRecord.live)
 })
 
-test("a stopping Codex host sends each subagent still running as incomplete", async () => {
+test("a Codex host that stops, or that binds another session, sends each subagent still running as incomplete", async () => {
   const lines = fixture("codex/work-0.174.0-collaboration.jsonl").filter(
     (line) => !line.includes('"kind":"completed"'),
   )
   const rollout = await codexRollout(lines)
-  const nats = new FakeNats()
-  const stream = startCodexAgentStream({
-    connection: nats,
-    now: () => BEFORE_ROWS,
-    sessionId: CODEX_SESSION,
-  })
-  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
-  try {
-    nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
-    await follower.read()
-    await until(
-      "the running Codex subagent",
-      () => shown(workFrames(nats, CODEX_SESSION)).subagents?.[0]?.state === "running",
-    )
-    stream.stop()
-    expect(shown(workFrames(nats, CODEX_SESSION)).subagents).toEqual([
-      {
-        endedAt: BEFORE_ROWS,
-        id: "01a2be8c-3403-70a3-985b-6200990553ea",
-        startedAt: 1_798_493_189_132,
-        state: "incomplete",
-        title: "notes_checker",
-      },
-    ])
-  } finally {
-    follower.stop()
-    stream.stop()
-    await nats.close()
+  for (const how of ["stops", "binds another session"]) {
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({
+      connection: nats,
+      now: () => BEFORE_ROWS,
+      sessionId: CODEX_SESSION,
+    })
+    const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+    try {
+      nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
+      await follower.read()
+      await until(
+        "the running Codex subagent",
+        () => shown(workFrames(nats, CODEX_SESSION)).subagents?.[0]?.state === "running",
+      )
+      if (how === "stops") stream.stop()
+      else stream.rebind(`${CODEX_SESSION}-moved`)
+      expect(shown(workFrames(nats, CODEX_SESSION)).subagents).toEqual([
+        {
+          endedAt: BEFORE_ROWS,
+          id: "01a2be8c-3403-70a3-985b-6200990553ea",
+          startedAt: 1_798_493_189_132,
+          state: "incomplete",
+          title: "notes_checker",
+        },
+      ])
+    } finally {
+      follower.stop()
+      stream.stop()
+      await nats.close()
+    }
   }
 })
 
