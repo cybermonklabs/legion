@@ -92,15 +92,30 @@ A batch failure closes the session because a lock can be granted before the stat
 Lock expressions other than the three owner-lock templates retain their search-path resolution across builds, including key derivation, overload selection, try, shared, release, held-lock inspection and ordering operations.
 Transaction waits whose resolution is not proved relation-free take the conservative preparation split, including pull-request heads and the single-owner write-phase retake.
 
+## A preparation that fails after its Parse
+
+pgx prepares a statement with a Parse and a Describe.
+Where the Describe fails, PostgreSQL keeps the name that the Parse made, and pgx closes it only at the connection's next `Conn.Prepare`.
+A batch prepares under the same name without that step, so a batch of the same text fails with SQLSTATE 42P05, and a later `Conn.Prepare` closes a name that is in use again, after which the text fails with 26000.
+The store's pools therefore close the name before the failed statement answers (`withFailedPreparationCleanup`), with one Close and one Sync.
+Request pools detach that cleanup under `AbortedStatementBound`.
+Pools configured with `closeWhenContextEnds` keep the statement's context and deadline, so a failed Describe cannot extend a health probe's bound.
+A connection whose name PostgreSQL does not close is retired by closing its raw transport before pgx's state, so TLS shutdown cannot add a fresh close-notify wait.
+
+The cleanup is a second `Conn.Prepare`, since that call alone clears pgx's own record of the name.
+It depends on the order inside that call: pgx closes the failed name, calls `TracePrepareStart`, and then refuses an ended context before it sends a Parse.
+The tracer returns an ended context there, so it wraps every other prepare tracer of the pool; a tracer composed around it that replaces the context would let the cleanup send a Parse.
+
 ## Wire-observed test fixtures
 
-The raw socket observers used by session-lock tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
+The raw socket observers used by session-lock and failed-preparation tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
 They refuse primary or fallback TLS settings before dialing, without changing certificate verification or authentication settings.
 The observers validate the entire original host and fallback set before dialing and pin any resolved `localhost` addresses; plaintext TCP destinations must resolve only to loopback addresses, and Unix sockets are local fixtures too.
 The cancel proxy retains the original upstream configuration separately from the pool configuration that it rewrites to reach its listener, binds each backend's protocol cancel identity to the peer that carried its connection, and forwards held cancels only to that peer under its bound.
 Its optional client-facing TLS protects the test client leg, not the upstream leg.
 The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
 A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.
+The failed-preparation TLS retirement test injects protocol faults through `BuildFrontend` without wrapping the established TLS connection.
 
 ## Migration guardrails
 
@@ -201,7 +216,7 @@ With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each 
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
 
-The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
+The files the baseline names stay in the set, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 `baseline_prove_test` runs in the full suite.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
