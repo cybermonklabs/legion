@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,8 +57,8 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Fatal("the merge window test needs its declared database")
 	}
 	t.Parallel()
-	t.Run("repository_named", func(t *testing.T) {
-		t.Parallel()
+	for _, hold := range []string{"none", "rules", "list", "direct"} {
+	t.Run("repository_named_hold_"+hold, func(t *testing.T) {
 		process, github, _ := startWindowOffRun(t, true, false)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
@@ -68,7 +69,10 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
 			t.Fatalf("with %s named, merge-window evaluator running = %t, reconcile running = %t; want both", windowOffRepo, evaluator, reconcile)
 		}
+		testwait.Span(t, 12*time.Second, "diag: later reads")
+		t.Logf("DIAG %s all requests: %q", hold, github.requests(false))
 	})
+	}
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github, database := startWindowOffRun(t, false, false)
@@ -272,7 +276,10 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
 	handled := make(chan struct{})
-	github := &windowOffGitHub{t: t, handled: handled}
+	github := &windowOffGitHub{t: t, handled: handled, began: time.Now()}
+	if _, hold, ok := strings.Cut(t.Name(), "_hold_"); ok {
+		github.hold = hold
+	}
 	subjectHead := windowOffHead
 	if brokerRead {
 		github.broker = newWindowOffBrokerFixture(t)
@@ -352,6 +359,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
+	if l := pprofListening.FindStringSubmatch(process.Output.String()); l != nil {
+		github.pprof.Store(&l[1])
+	}
 	consumer := func() (bound bool, acknowledged uint64) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		if err != nil {
@@ -428,6 +438,9 @@ type windowOffGitHub struct {
 	broker  *windowOffBrokerFixture
 	mu      sync.Mutex
 	seen    []windowOffRequest
+	hold    string
+	began   time.Time
+	pprof   atomic.Pointer[string]
 	refused []string
 }
 
@@ -589,6 +602,24 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		status, answer = http.StatusCreated, `{"id":1}`
 	}
 	g.recordRequest(label, window)
+	g.t.Logf("DIAG %s +%.2fs %s", g.hold, time.Since(g.began).Seconds(), label)
+	if g.hold == "rules" && strings.Contains(label, "/rules/") || g.hold == "list" && strings.Contains(label, "open pull request list") ||
+		g.hold == "direct" && strings.Contains(label, "direct pull request read") {
+		time.Sleep(12 * time.Second)
+	}
+	if strings.HasSuffix(label, "/pulls/7") {
+		if at := g.pprof.Load(); at != nil {
+			if response, err := http.Get("http://" + *at + "/debug/pprof/goroutine?debug=2"); err == nil {
+				body, _ := io.ReadAll(response.Body)
+				response.Body.Close()
+				for _, stack := range strings.Split(string(body), "\n\n") {
+					if strings.Contains(stack, "fetchPullRequestPayload") || strings.Contains(stack, "readNamedPull") {
+						g.t.Logf("DIAG SENDER %s\n%s", g.hold, stack)
+					}
+				}
+			}
+		}
+	}
 	if answer == "" {
 		githubtest.Unexpected(g.t, w, r)
 		return
