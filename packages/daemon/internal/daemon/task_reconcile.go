@@ -2568,6 +2568,6 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 				return err
 			}
 		}
-		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
+		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status, snapshot.Revision)
 	})
 }

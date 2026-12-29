@@ -1246,8 +1246,40 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
 		}
-		if dispatch.Parked(issue.Status) && issue.Status != payload.ObservedStatus {
-			return nil
+		if dispatch.Parked(issue.Status) {
+			if issue.Status != payload.ObservedStatus || payload.CloseReadSeq == 0 {
+				return nil
+			}
+			if issue.LastSeq < payload.CloseReadSeq {
+				continue
+			}
+			if issue.LastSeq > payload.CloseReadSeq {
+				reader, ok := r.dispatch.(interface {
+					WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+				})
+				if !ok {
+					return errors.New("the close request executor has no Dispatch workflow read")
+				}
+				snapshot, err := reader.WorkflowSnapshot(ctx, row.Issue)
+				if err != nil {
+					return fmt.Errorf("read the standing Dispatch status of %s before closing: %w", row.Issue, err)
+				}
+				if snapshot.Revision != issue.LastSeq || snapshot.Status != issue.Status {
+					continue
+				}
+				if snapshot.People == nil {
+					return fmt.Errorf("Dispatch names no status transition for %s at revision %d", row.Issue, issue.LastSeq)
+				}
+				standing := snapshot.People.Status
+				change := standing.Changed
+				if standing.Value != issue.Status || standing.IssueRevision != issue.LastSeq || change == nil ||
+					change.EventID <= 0 || change.Sequence <= 0 || change.Sequence > issue.LastSeq {
+					return fmt.Errorf("Dispatch names no current status transition for %s at revision %d", row.Issue, issue.LastSeq)
+				}
+				if change.Sequence > payload.CloseReadSeq {
+					return nil
+				}
+			}
 		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)
