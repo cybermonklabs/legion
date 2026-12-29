@@ -13,15 +13,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -42,11 +42,11 @@ type repairRig struct {
 
 func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.HandlerFunc) *repairRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := &repairRig{js: client.JS(), runs: map[int64]string{}}
 	config := ciEventsConfig(t)
 	if change != nil {
@@ -103,7 +103,7 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.Ha
 
 func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	t.Helper()
-	config := bus.StreamConfig()
+	config := envoybustest.StreamConfig()
 	config.Replicas, config.MaxBytes = 1, 1<<20
 	return config
 }
@@ -115,13 +115,13 @@ type stored struct {
 
 func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var held []stored
 	for seq := max(from, info.State.FirstSeq); seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
-		msg, err := r.js.GetMsg(bus.Stream, seq, testnats.MaxWait(t))
+		msg, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("read the message at %d: %v", seq, err)
 		}
@@ -140,11 +140,11 @@ func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 
 func (r *repairRig) state(t *testing.T) (uint64, int64) {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.State.LastSeq, bus.StreamEpoch(info.Created)
+	return info.State.LastSeq, envoybustest.StreamEpoch(info.Created)
 }
 
 func (r *repairRig) seed(t *testing.T, n int) {
@@ -422,7 +422,7 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 50, nats.DiscardNew })
 		read := listing(120)
 		type result struct {
-			acks []bus.StoredAck
+			acks []envoybustest.StoredAck
 			err  error
 		}
 		done := make(chan result, 1)
