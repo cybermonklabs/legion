@@ -1787,13 +1787,10 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	}
 	var launches stepModelsTaskLaunches
 	r.workflowOf(issue, &launches)
-	stopping, found := launches.attempt(before.Attempt)
-	if !found || len(stopping.Launches) == 0 || stopping.Launches[len(stopping.Launches)-1].Number != before.Launch ||
-		stopping.Launches[len(stopping.Launches)-1].Session != before.Session {
-		r.fails("the stop of the task", "before the stop, %s's workflow does not hold launch %d of attempt %s bound to session %s as its read just did", issue.key, before.Launch, before.Attempt, before.Session)
+	stopping, binding, outside, why := stepModelsStopNamed(issue.key, before, launches)
+	if why != "" {
+		r.fails("the stop of the task", "%s", why)
 	}
-	binding := stopping.Launches[len(stopping.Launches)-1].BindingID
-	outside := stopping.TeamIssue != "" && stopping.TeamIssue != issue.key
 	grant := r.architectGrant(issue)
 	asked := time.Now().UTC()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
@@ -1815,6 +1812,20 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	}
 	r.note("the stop names launch %d of attempt %s, bound to session %s (binding %q); its team issue is %q: %s",
 		before.Launch, before.Attempt, before.Session, binding, stopping.TeamIssue, needs)
+}
+
+func stepModelsStopNamed(key string, before stepModelsObservation, launches stepModelsTaskLaunches) (stepModelsTaskAttempt, string, bool, string) {
+	stopping, found := launches.attempt(before.Attempt)
+	if !found || len(stopping.Launches) == 0 || stopping.Launches[len(stopping.Launches)-1].Number != before.Launch ||
+		stopping.Launches[len(stopping.Launches)-1].Session != before.Session {
+		return stopping, "", false, fmt.Sprintf("before the stop, %s's workflow does not hold launch %d of attempt %s bound to session %s as its read just did", key, before.Launch, before.Attempt, before.Session)
+	}
+	binding := stopping.Launches[len(stopping.Launches)-1].BindingID
+	outside := stopping.TeamIssue != "" && stopping.TeamIssue != key
+	if outside && binding == "" {
+		return stopping, "", true, fmt.Sprintf("before the stop, launch %d of %s's attempt %s does outside work for %s but Dispatch serves no binding for it", before.Launch, key, before.Attempt, stopping.TeamIssue)
+	}
+	return stopping, binding, outside, ""
 }
 
 type stepModelsStop struct {
@@ -1883,7 +1894,16 @@ func (r *stepModelsLive) stoppedLaunchRead(stop stepModelsStop) (stepModelsObser
 	var snapshot stepModelsTaskLaunches
 	r.workflowOf(stop.issue, &snapshot)
 	answered := time.Now().UTC()
-	seen := stepModelsObservation{Kind: "launch", Issue: stop.issue.key, Task: stop.task, Claim: string(stop.token), AskedAt: asked, AnsweredAt: answered}
+	seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
+	if assertion != "" {
+		r.fails(assertion, "%s", why)
+	}
+	seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
+	return seen, state
+}
+
+func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunches) (stepModelsObservation, string, string, string) {
+	seen := stepModelsObservation{Kind: "launch", Issue: stop.issue.key, Task: stop.task}
 	var held *stepModelsTaskAttempt
 	ordinal := 0
 	for i, attempt := range snapshot.Attempts {
@@ -1897,16 +1917,16 @@ func (r *stepModelsLive) stoppedLaunchRead(stop stepModelsStop) (stepModelsObser
 		}
 	}
 	if held == nil {
-		r.fails("the stopped launch's identity", "after the stop, %s's workflow holds no launch of the stopped attempt %s", stop.issue.key, stop.attempt)
+		return seen, "", "the stopped launch's identity", fmt.Sprintf("after the stop, %s's workflow holds no launch of the stopped attempt %s", stop.issue.key, stop.attempt)
 	}
 	if len(held.Launches) != 1 || held.Launches[0].Number != stop.launch || held.Launches[0].Session != stop.session ||
-		(stop.binding != "" && held.Launches[0].BindingID != stop.binding) {
-		r.fails("the stopped launch's identity", "after the stop, the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
+		held.Launches[0].BindingID != stop.binding {
+		return seen, "", "the stopped launch's identity", fmt.Sprintf("after the stop, the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
 			stop.attempt, stop.issue.key, stepModelsLaunchList(held.Launches), stop.launch, stop.session, stop.binding)
 	}
 	launch := held.Launches[0]
 	if launch.EndedAt != nil && launch.EndedAt.Before(stop.asked) {
-		r.fails("the stopped launch's end", "launch %d of the stopped attempt %s of %s ended at %s, before the stop request at %s, so that end is not the stop's",
+		return seen, "", "the stopped launch's end", fmt.Sprintf("launch %d of the stopped attempt %s of %s ended at %s, before the stop request at %s, so that end is not the stop's",
 			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), stop.asked.Format(time.RFC3339Nano))
 	}
 	seen.Attempt, seen.Launch, seen.Session = held.ID, launch.Number, launch.Session
@@ -1916,7 +1936,77 @@ func (r *stepModelsLive) stoppedLaunchRead(stop stepModelsStop) (stepModelsObser
 		state = "retired, no scope end"
 	}
 	seen.Why = "after the stop: " + state
-	return seen, state
+	return seen, state, "", ""
+}
+
+func TestStepModelsStopJudgesOutsideWork(t *testing.T) {
+	asked := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	ended, early := asked.Add(time.Second), asked.Add(-time.Second)
+	issue := &stepModelsIssue{key: "SRC-1"}
+	workflow := func(team string, launches ...stepModelsLaunchRead) stepModelsTaskLaunches {
+		return stepModelsTaskLaunches{Attempts: []stepModelsTaskAttempt{{ID: "attempt-1", Task: stepModelsTask, TeamIssue: team, Launches: launches}}}
+	}
+	before := stepModelsObservation{Attempt: "attempt-1", Launch: 1, Session: "session-1"}
+	live := stepModelsLaunchRead{Number: 1, Session: "session-1", BindingID: "binding-1"}
+	stopping, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow("TEAM-7", live))
+	if why != "" || !outside || binding != "binding-1" || stopping.TeamIssue != "TEAM-7" {
+		t.Fatalf("the stop's read of an outside launch bound to binding-1 = team issue %q, binding %q, outside %t, refusal %q; want TEAM-7, binding-1, outside, no refusal",
+			stopping.TeamIssue, binding, outside, why)
+	}
+	unbound := live
+	unbound.BindingID = ""
+	if _, _, _, why := stepModelsStopNamed(issue.key, before, workflow("TEAM-7", unbound)); why == "" {
+		t.Fatal("the stop's read accepted an outside launch that Dispatch serves no binding for")
+	}
+	if _, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow("", unbound)); why != "" || outside || binding != "" {
+		t.Fatalf("the stop's read of a same-issue launch = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
+	}
+	if _, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow(issue.key, unbound)); why != "" || outside || binding != "" {
+		t.Fatalf("the stop's read of a launch whose team issue is its own source issue = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
+	}
+	away := stepModelsStop{issue: issue, task: stepModelsTask, attempt: "attempt-1", launch: 1, session: "session-1", binding: "binding-1", outside: true, asked: asked}
+	home := away
+	home.binding, home.outside = "", false
+	stopped := func(stop stepModelsStop, change func(*stepModelsLaunchRead)) stepModelsLaunchRead {
+		launch := stepModelsLaunchRead{Number: 1, Session: "session-1", BindingID: stop.binding, EndedAt: &ended, Retired: true}
+		if stop.outside {
+			launch.ScopeEndedAt = &ended
+		}
+		change(&launch)
+		return launch
+	}
+	keep := func(*stepModelsLaunchRead) {}
+	later := stepModelsLaunchRead{Number: 2, Session: "session-2", BindingID: "binding-2", EndedAt: &ended, ScopeEndedAt: &ended, Retired: true}
+	for _, c := range []struct {
+		name, team       string
+		stop             stepModelsStop
+		launches         []stepModelsLaunchRead
+		state, assertion string
+	}{
+		{name: "the outside launch ended, scope ended and retired", team: "TEAM-7", stop: away,
+			launches: []stepModelsLaunchRead{stopped(away, keep)}, state: "retired"},
+		{name: "the outside launch retired with no scope end", team: "TEAM-7", stop: away,
+			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.ScopeEndedAt = nil })}, state: "retired, no scope end"},
+		{name: "the outside launch ended, not retired", team: "TEAM-7", stop: away,
+			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.Retired = false })}, state: "ended"},
+		{name: "the outside launch under another binding", team: "TEAM-7", stop: away,
+			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.BindingID = "binding-2" })}, assertion: "the stopped launch's identity"},
+		{name: "the outside launch with its binding no longer served", team: "TEAM-7", stop: away,
+			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.BindingID = "" })}, assertion: "the stopped launch's identity"},
+		{name: "a later launch on the stopped attempt", team: "TEAM-7", stop: away,
+			launches: []stepModelsLaunchRead{stopped(away, keep), later}, assertion: "the stopped launch's identity"},
+		{name: "an outside end before the stop request", team: "TEAM-7", stop: away,
+			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.EndedAt = &early })}, assertion: "the stopped launch's end"},
+		{name: "the same-issue launch ended and retired, with no scope end", stop: home,
+			launches: []stepModelsLaunchRead{stopped(home, keep)}, state: "retired"},
+		{name: "the same-issue launch with a binding it did not have at the stop", stop: home,
+			launches: []stepModelsLaunchRead{stopped(home, func(l *stepModelsLaunchRead) { l.BindingID = "binding-2" })}, assertion: "the stopped launch's identity"},
+	} {
+		_, state, assertion, why := stepModelsStoppedLaunch(c.stop, workflow(c.team, c.launches...))
+		if state != c.state || assertion != c.assertion {
+			t.Errorf("%s: state %q, refused at %q (%s); want state %q, refused at %q", c.name, state, assertion, why, c.state, c.assertion)
+		}
+	}
 }
 
 func stepModelsLaunchList(launches []stepModelsLaunchRead) string {
