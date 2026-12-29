@@ -255,8 +255,21 @@ test("each thread type's mark draws in a browser that has no font installed", as
       document.body.append(probe);
     });
     const probe = page.locator("[data-font-probe]");
+    writeFileSync(testInfo.outputPath("page.png"), await page.screenshot());
+    const facts = await probe.evaluate((element) => ({
+      family: getComputedStyle(element).fontFamily,
+      box: element.getBoundingClientRect().toJSON(),
+      over: document.elementsFromPoint(8, 8).map((e) => `${e.tagName}.${e.className}`),
+      faces: [...document.fonts].map((f) => `${f.family} ${f.weight} ${f.status}`),
+    }));
+    const drawn = await probe.screenshot();
+    const empty = await drawnBlank(probe);
+    writeFileSync(testInfo.outputPath("drawn.png"), drawn);
+    writeFileSync(testInfo.outputPath("empty.png"), empty);
+    writeFileSync(testInfo.outputPath("facts.json"), JSON.stringify(facts, null, 1));
+    console.log("FONT-FACTS", JSON.stringify(facts));
     expect(
-      (await probe.screenshot()).equals(await drawnBlank(probe)),
+      drawn.equals(empty),
       "this browser draws text, so it has a font"
     ).toBe(true);
     await probe.evaluate((element) => element.remove());
