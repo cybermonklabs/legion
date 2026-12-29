@@ -216,7 +216,9 @@ func (s *fullShelf) request(session int, place, reach uint64, serve func(ctx con
 	if page, err = serve(ctx, request, place, newest); err != nil {
 		return page, err
 	}
-	if page.notYet && (page.more || len(page.texts) != 0 || page.gone != 0) || !page.notYet && page.more && len(page.texts) == 0 && page.gone == 0 || page.more && page.wait != 0 {
+	// The reader of old copies can have nothing for a session yet but the loss of the oldest ones. A walk goes on until it has a copy.
+	onlyLoss := page.read && page.gone != 0
+	if page.notYet && (page.more || len(page.texts) != 0 || page.gone != 0) || !page.notYet && page.more && len(page.texts) == 0 && !onlyLoss || page.more && page.wait != 0 {
 		s.t.Errorf("a page says %+v", page)
 	}
 	return page, nil

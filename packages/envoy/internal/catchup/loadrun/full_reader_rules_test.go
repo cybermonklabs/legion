@@ -34,14 +34,14 @@ func fullDeskTest(t *testing.T, run func(t *testing.T, d *fullDesk)) {
 		d.ways.reader = func(ctx context.Context, request fullOldRequest) (fullOldAnswer, error) {
 			d.mu.Lock()
 			d.questions++
-			silent := d.silent
+			silent, reader := d.silent, d.reader
 			d.mu.Unlock()
 			if silent {
 				<-ctx.Done()
 				return fullOldAnswer{}, ctx.Err()
 			}
-			answer, _ := d.reader.answer(ctx, request)
-			d.reader.answered(len(answer.Texts))
+			answer, _ := reader.answer(ctx, request)
+			reader.answered(len(answer.Texts))
 			return answer, nil
 		}
 		d.open()
@@ -58,6 +58,8 @@ func (d *fullDesk) open() {
 	ctx, stop := context.WithCancel(context.Background())
 	var serving sync.WaitGroup
 	serving.Go(func() { reader.serve(ctx) })
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.reader, d.stop = reader, func() {
 		stop()
 		serving.Wait()
