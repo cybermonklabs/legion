@@ -84,7 +84,7 @@ test("the project List's View menu offers every grouping it had, and each one ba
   await page.goto("/projects/CORE/issues");
   await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
   const groupings = (await openDisplayMenu(page))
-    .getByRole("group", { exact: true, name: "Group by" })
+    .getByRole("radiogroup", { exact: true, name: "Group by" })
     .locator('input[type="radio"]');
   await expect(groupings).toHaveCount(9);
   expect(
