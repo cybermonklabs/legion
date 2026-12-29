@@ -36,6 +36,7 @@ type serverSearchState struct {
 	cutStatementBound      time.Duration
 	meaningStatementBound  time.Duration
 	relatedRecordRetrying  atomic.Int32
+	bm25PassLimits         searchBM25PassLimits
 	// searchReadSettled is how a search of the present finds its keyword candidates, once a search
 	// has read that no index of the database's ranking is missing (searchRead): nothing drops one
 	// at run time, and a process that ranks with BM25 or that will never rank with it changes no

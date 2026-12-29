@@ -40,9 +40,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
-			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
+			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides " +
+			"(wide and wide-fallback both read the shared index over every kind; wide-fallback means at least one kind " +
+			"ran its fallback scan, even if that scan returned no row. The first " + strconv.Itoa(searchBM25RescoreDepth) +
+			" candidates of each kind in score order are scored again from their text. narrow means candidates were " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
