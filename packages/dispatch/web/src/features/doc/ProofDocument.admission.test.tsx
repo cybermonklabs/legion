@@ -1327,6 +1327,63 @@ test.each([
   }
 );
 
+test("a rebuild reports its saved-version result when window focus already admitted the page before its answer", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactRebuildReport>();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const rebuild = spyOn(api, "rebuildArtifact").mockReturnValue(answer.promise);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = createQueryClient();
+  const { connections, view } = renderProofDocument({ queryClient });
+  try {
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    await user.click(pressed);
+    await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(1));
+    getText.mockResolvedValue({
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      version: 4,
+      unsettled: false,
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(connections).toHaveLength(1));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    const result =
+      "Dispatch rebuilt this document from version 4, its latest saved version. Any edits made after that version are gone.";
+    expect(screen.queryByText(result)).not.toBeInTheDocument();
+    const readsBeforeAnswer = getText.mock.calls.length;
+
+    jest.useFakeTimers();
+    await act(async () => {
+      answer.resolve({ ...rebuiltReport, source: "saved_version", source_version: 4 });
+    });
+    await onRealTurns(
+      () =>
+        getText.mock.calls.length > readsBeforeAnswer &&
+        queryClient.isFetching({ queryKey: ["artifact", artifact.id] }) === 0,
+      "the rebuild answer's document reads have settled"
+    );
+    await tick(0);
+    expect(screen.getByText(result)).toBeInTheDocument();
+    expect(connections).toHaveLength(1);
+  } finally {
+    view.unmount();
+    await act(async () => {
+      answer.resolve(rebuiltReport);
+    });
+    queryClient.clear();
+    jest.useRealTimers();
+    confirm.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
 test.each([
   ["gains the focus", "focus"],
   ["is shown again", "visibilitychange"],
@@ -1386,6 +1443,73 @@ test.each([
     }
   }
 );
+
+test("window focus asks only the page's current connection to reconnect", async () => {
+  const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "The live document",
+    token: "sha256:live-document",
+    version: 1,
+    unsettled: false,
+  });
+  const { connections, refuseUpdate, status, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    const previous = connections[0];
+    if (previous === undefined) throw new Error("the page opened a connection");
+    await act(async () => {
+      refuseUpdate(Promise.resolve({ changed: true, dropped: 0, kept: 0, keptInTab: 0 }));
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    const current = connections[1];
+    if (current === undefined) throw new Error("the page opened a replacement connection");
+    expect(previous.destroyed).toBe(true);
+    const readsBeforeFocus = getText.mock.calls.length;
+
+    for (const [state, reconnects] of [
+      ["offline", 1],
+      ["connecting", 2],
+      ["connecting", 3],
+    ] as const) {
+      act(() => status(state));
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(current.reconnected).toBe(reconnects);
+      expect(previous.reconnected).toBe(0);
+    }
+    expect(getText).toHaveBeenCalledTimes(readsBeforeFocus);
+    expect(connections).toHaveLength(2);
+    expect(current.destroyed).toBe(false);
+
+    getText.mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    await act(async () => {
+      refuseUpdate(Promise.resolve({ changed: true, dropped: 0, kept: 0, keptInTab: 0 }));
+    });
+    const prompt = await screen.findByRole("button", { name: "Rebuild this document" });
+    const readsBeforeBlockedFocus = getText.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await afterFrameAndTasks();
+    expect(getText).toHaveBeenCalledTimes(readsBeforeBlockedFocus + 1);
+    expect(prompt).toBeInTheDocument();
+    expect(current.reconnected).toBe(3);
+    expect(previous.reconnected).toBe(0);
+    expect(connections).toHaveLength(2);
+
+    view.unmount();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(current.reconnected).toBe(3);
+    expect(previous.reconnected).toBe(0);
+  } finally {
+    view.unmount();
+    getText.mockRestore();
+  }
+});
 
 for (const inside of [false, true]) {
   describe(inside ? "inside NoTooltips" : "outside NoTooltips", () => {

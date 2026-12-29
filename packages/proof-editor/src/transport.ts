@@ -68,6 +68,7 @@ export interface DocumentConnection {
   readonly doc: Doc;
   destroy(): void;
   readmit(): void;
+  reconnect(): void;
   saved(): Promise<SaveOutcome>;
   onUnsavedChanged(listener: () => void): () => void;
   unsavedRows(): UnloadRow[];
@@ -309,6 +310,13 @@ export function createDocumentConnection({
       if (admitted.readOnly) {
         socket.close();
       }
+    },
+    reconnect() {
+      if (!websocket.shouldConnect || websocket.webSocket !== null) {
+        return;
+      }
+      websocket.setConfiguration({ initialDelay: 0 });
+      void websocket.connect();
     },
     onUnsavedChanged(listener: () => void) {
       unsavedListeners.add(listener);

@@ -442,26 +442,26 @@ export function ProofDocument({
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
   const [, holdThroughRecovery] = useReadBound(recoveryKey);
-  const recoveryCommit = useRef<(() => void) | null>(null);
+  const awaitingRecovery = repairError !== undefined || rebuildError !== undefined;
+  const recoveryDrawn = useRef<Promise<void> | undefined>(undefined);
   useEffect(() => {
-    if (repairError === undefined && rebuildError === undefined) recoveryCommit.current?.();
-  }, [repairError, rebuildError]);
-  useEffect(() => () => recoveryCommit.current?.(), []);
-  const recoverAfterWrite = async (press: WritePress) => {
+    if (!awaitingRecovery) return;
     const drawn = Promise.withResolvers<void>();
-    recoveryCommit.current = drawn.resolve;
-    try {
-      await holdThroughRecovery(
-        invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
-          queryClient.getQueryState(recoveryKey)?.status === "success" ? drawn.promise : undefined
-        ),
-        press
-      );
-    } finally {
+    recoveryDrawn.current = drawn.promise;
+    return () => {
       drawn.resolve();
-      if (recoveryCommit.current === drawn.resolve) recoveryCommit.current = null;
-    }
-  };
+      if (recoveryDrawn.current === drawn.promise) recoveryDrawn.current = undefined;
+    };
+  }, [awaitingRecovery]);
+  const recoverAfterWrite = (press: WritePress) =>
+    holdThroughRecovery(
+      invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
+        queryClient.getQueryState(recoveryKey)?.status === "success"
+          ? recoveryDrawn.current
+          : undefined
+      ),
+      press
+    );
   const repairUpload = useArtifactUpload(uploadOwner, {
     name: artifact.name,
     refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
@@ -1254,11 +1254,15 @@ export function ProofDocument({
 
   const { refetch: readTextAgain } = liveTextQuery;
   useEffect(() => {
-    const readBlockedText = () => {
-      if (readmitRef.current !== undefined) void readTextAgain({ cancelRefetch: false });
+    const refreshConnection = () => {
+      if (readmitRef.current !== undefined) {
+        void readTextAgain({ cancelRefetch: false });
+      } else {
+        connectionRef.current?.reconnect();
+      }
     };
-    window.addEventListener("focus", readBlockedText);
-    return () => window.removeEventListener("focus", readBlockedText);
+    window.addEventListener("focus", refreshConnection);
+    return () => window.removeEventListener("focus", refreshConnection);
   }, [readTextAgain]);
 
   useEffect(() => {

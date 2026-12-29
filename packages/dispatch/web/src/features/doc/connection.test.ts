@@ -123,6 +123,10 @@ class OpenSocket extends EventTarget {
   constructor(readonly url: string) {
     super();
     OpenSocket.opened.push(this);
+    this.answerHandshake();
+  }
+
+  protected answerHandshake(): void {
     queueMicrotask(() => this.dispatchEvent(new Event("open")));
   }
 
@@ -151,6 +155,22 @@ class ClosingSocket extends OpenSocket {
   override close(): void {
     this.closes += 1;
     queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1000 })));
+  }
+}
+
+class HandshakeSocket extends OpenSocket {
+  override readyState = 0;
+
+  protected override answerHandshake(): void {}
+
+  accept(): void {
+    this.readyState = 1;
+    this.dispatchEvent(new Event("open"));
+  }
+
+  refuse(): void {
+    this.dispatchEvent(new Event("error"));
+    this.drop();
   }
 }
 
@@ -1070,6 +1090,179 @@ test("a close with another code reconnects and tells the host nothing", async ()
   } finally {
     jest.useRealTimers();
   }
+});
+
+function handshake(index: number): HandshakeSocket {
+  const socket = OpenSocket.opened[index];
+  if (!(socket instanceof HandshakeSocket)) {
+    throw new Error(
+      "the harness's sockets are HandshakeSockets: withProvider was handed that class"
+    );
+  }
+  return socket;
+}
+
+async function expectOneDial(connection: DocumentConnection, dialled: number): Promise<void> {
+  expect(OpenSocket.opened, "the page waits to redial").toHaveLength(dialled);
+  connection.reconnect();
+  expect(OpenSocket.opened, "it dials with no time passed").toHaveLength(dialled + 1);
+  connection.reconnect();
+  await jump(60_000);
+  connection.reconnect();
+  expect(OpenSocket.opened, "it dials no more while that handshake is out").toHaveLength(
+    dialled + 1
+  );
+}
+
+async function expectKeptEditSent(
+  { connection, socket }: ProviderHarness,
+  index: number,
+  server: Y.Doc,
+  artifact: string
+): Promise<void> {
+  expect(await rowsOf(artifact)).toHaveLength(1);
+  handshake(index).accept();
+  const next = await socket(index);
+  serveInYgoOrder(next, server, "read-write", artifact);
+  await waitFor(() => expect(syncPayloads(next, artifact, 2)).toHaveLength(1));
+  answerUpdates(next, server, artifact);
+  await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+  expect(paragraphText(connection.doc).toString()).toBe("shared kept");
+  expect(paragraphText(server).toString()).toBe("shared kept");
+}
+
+test.each([
+  ["its socket dropped", false],
+  ["its redial was refused", true],
+] as const)(
+  "a page that waits to redial after %s dials at once when it is asked to reconnect, and sends the edit typed meanwhile",
+  async (_name, redialRefused) => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    await withProvider(
+      artifact,
+      async (harness) => {
+        const { connection, pending, socket, synced } = harness;
+        handshake(0).accept();
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+
+        await onFakeClock(async () => {
+          first.drop();
+          typeInto(connection.doc, " kept");
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
+          if (redialRefused) {
+            await jump(1000);
+            handshake(1).refuse();
+            await settle();
+          }
+          await expectOneDial(connection, redialRefused ? 2 : 1);
+        });
+
+        await expectKeptEditSent(harness, redialRefused ? 2 : 1, server, artifact);
+      },
+      0.5,
+      HandshakeSocket
+    );
+  }
+);
+
+test("a page whose first handshake was refused dials at once when it is asked to reconnect, still retries when that dial is refused too, and sends the edit an earlier page saved", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  await savedChanges(artifact, server, (browser) => typeInto(browser, " kept"));
+  await withProvider(
+    artifact,
+    async (harness) => {
+      await onFakeClock(async () => {
+        handshake(0).refuse();
+        await settle();
+        await expectOneDial(harness.connection, 1);
+
+        handshake(1).refuse();
+        await settle();
+        await jump(1000);
+        expect(OpenSocket.opened).toHaveLength(3);
+      });
+
+      await expectKeptEditSent(harness, 2, server, artifact);
+    },
+    0.5,
+    HandshakeSocket
+  );
+});
+
+test("a connected page that is asked to reconnect keeps its socket, and its next redial waits its draw of the spread", async () => {
+  const artifact = artifactId();
+  await withProvider(
+    artifact,
+    async (harness) => {
+      const first = await closingSocket(harness, 0);
+      first.receive(authenticatedFrame("read-write", artifact));
+
+      await onFakeClock(async () => {
+        harness.connection.reconnect();
+        expect(first.closes).toBe(0);
+
+        first.drop();
+        await jump(998);
+        expect(OpenSocket.opened).toHaveLength(1);
+        await jump(0);
+        expect(OpenSocket.opened).toHaveLength(2);
+      });
+    },
+    0.5,
+    ClosingSocket
+  );
+});
+
+test.each([
+  ["the deleted code", DOCUMENT_DELETED_CLOSE_CODE, ""],
+  ["the schema code", DOCUMENT_SCHEMA_CLOSE_CODE, ""],
+  ["the rebuilt reason", DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON],
+  ["a refused update", DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON],
+] as const)(
+  "a page whose connection ended with %s dials nothing when it is asked to reconnect",
+  async (_name, code, reason) => {
+    const artifact = artifactId();
+    await withProvider(
+      artifact,
+      async ({ connection, socket }) => {
+        const first = await socket(0);
+        first.receive(authenticatedFrame("read-write", artifact));
+
+        await onFakeClock(async () => {
+          first.closeWith(code, reason);
+          await settle();
+          connection.reconnect();
+          await jump(60_000);
+          expect(OpenSocket.opened).toHaveLength(1);
+        });
+      },
+      0.5
+    );
+  }
+);
+
+test("a connection destroyed while it waits to redial dials nothing when it is asked to reconnect", async () => {
+  const artifact = artifactId();
+  await withProvider(
+    artifact,
+    async ({ connection, socket }) => {
+      const first = await socket(0);
+      first.receive(authenticatedFrame("read-write", artifact));
+
+      await onFakeClock(async () => {
+        first.drop();
+        connection.destroy();
+        connection.reconnect();
+        await jump(60_000);
+        expect(OpenSocket.opened).toHaveLength(1);
+      });
+    },
+    0.5
+  );
 });
 
 test("the notice of an update refusal says the last edit was not saved and is kept in this browser, and how many later edits built on it", () => {

@@ -139,6 +139,7 @@ function scriptedTransport(seed?: Y.Doc): {
         doc,
         onUnsavedChanged: () => () => {},
         readmit() {},
+        reconnect() {},
         saved: async () => ({ unsaved: [] }),
         unsavedRows: () => [],
       };
