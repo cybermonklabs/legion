@@ -271,8 +271,9 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 		if unsettled = m.unsettledStarts(t, m.unstarted); unsettled != "" {
 			return false
 		}
+		took := r.tookItsDelivery()
 		for token, c := range r.claimsByToken() {
-			if token == turn || token == unstarted || idleRigTookItsDelivery(c) {
+			if token == turn || token == unstarted || took(c) {
 				continue
 			}
 			unsettled = fmt.Sprintf("the claim %s, %s, holding the delivery %s of %q", token, c.State, c.Pending.ID, c.Pending.Task)
@@ -280,6 +281,11 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 		}
 		return true
 	})
+}
+
+func moveEventually(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	idleRigWaiting(t, what, movePoll, condition)
 }
 
 func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
@@ -315,6 +321,30 @@ func (m *projectMove) unsettledStarts(t *testing.T, held ...idleRigIssue) string
 		t.Fatalf("read the move's queued lifecycle rows: %v", err)
 	}
 	return fmt.Sprintf("the outbox row %d, the %s of %s, queued", row, op, issue)
+}
+
+func (m *projectMove) issues() []idleRigIssue {
+	return []idleRigIssue{m.push, m.answer, m.silent, m.clean, m.turn, m.stopped, m.old, m.unstarted, m.restarting}
+}
+
+func (m *projectMove) askCounts() map[string]int {
+	counts := map[string]int{}
+	for _, issue := range m.issues() {
+		for _, role := range issue.roles {
+			counts[idleRigKey(issue.key, string(role))] = len(m.rig.releaseAsks(issue.key, role))
+		}
+	}
+	counts[idleRigControllerPod] = len(m.rig.releaseAsks(idleRigControllerPod, claim.RoleController))
+	return counts
+}
+
+type moveClaim struct {
+	issue, state, session, pod, pending, pendingTask string
+	generation                                       uint64
+	releaseStopped                                   bool
+	launchFailures, deaths                           int
+	registered, prompts                              int
+	registeredAt                                     time.Time
 }
 
 func (m *projectMove) claimsNow() map[claim.Token]moveClaim {

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -174,4 +175,27 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
 		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: string(role)}})
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+}
+
+func (r *idleWakeRig) tookItsDelivery() func(api.OperatorClaim) bool {
+	r.t.Helper()
+	held := map[string]bool{}
+	rows, err := r.pool.Query(context.Background(), `select claim_token from pending_task_deliveries where task_launch is not null`)
+	if err != nil {
+		r.t.Fatalf("read the claims holding the delivery of a task launch: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			r.t.Fatalf("read the claims holding the delivery of a task launch: %v", err)
+		}
+		held[token] = true
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the claims holding the delivery of a task launch: %v", err)
+	}
+	return func(c api.OperatorClaim) bool {
+		return c.Pending == nil || held[string(c.Token)] && idleRigWorking(c)
+	}
 }
