@@ -280,7 +280,10 @@ func (w *loginWire) listen(t *testing.T, hub string) {
 	}
 }
 
-type signedLogin struct{ asked, ends time.Time }
+type signedLogin struct {
+	asked, ends time.Time
+	user        *jwt.UserClaims
+}
 
 func (w *loginWire) login(t *testing.T, s *pathStand, session string, number int) signedLogin {
 	t.Helper()
@@ -327,7 +330,7 @@ func (w *loginWire) signed(t *testing.T, key nkeys.KeyPair, session string) []si
 			t.Fatal(err)
 		}
 		if user.Name == "session/"+session {
-			logins = append(logins, signedLogin{time.Unix(request.IssuedAt, 0), time.Unix(user.Expires, 0)})
+			logins = append(logins, signedLogin{time.Unix(request.IssuedAt, 0), time.Unix(user.Expires, 0), user})
 		}
 	}
 	return logins
@@ -404,7 +407,7 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 			if !in.admittedWithin(t, pathLimit) {
 				return "the sign-in was held too long", false
 			}
-			if got, err := pathOf(in.conn, p.name); err != nil || got != "legacy" {
+			if got, err := p.pathOf(in.conn); err != nil || got != "legacy" {
 				t.Fatalf("the held sign-in has the rights of %q (%v), want the path that it read, legacy", got, err)
 			}
 			if login := wire.login(t, s, p.name, 2); login.ends.After(fromPathEnds) {
