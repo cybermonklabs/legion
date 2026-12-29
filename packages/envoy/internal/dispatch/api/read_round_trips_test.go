@@ -357,7 +357,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 			if filter == "me" {
 				read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument("alice"))
 			}
-			read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(""))))
+			read.visibleTo(nil)
 			sql, _ := askV2RowsQuery(read, &pageQuery{})
 			add("askV2RowsQuery("+filter+")", sql)
 			add("askV2Read.countsQuery("+filter+")", read.countsQuery())
