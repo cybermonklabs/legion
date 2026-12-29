@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -231,12 +232,16 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 	return read
 }
 
-// writtenExpiry is read as it may be written now. It does not say that the session has caught up where the walk has passed
-// a message that read counts as young, unless the session has answered all that the walk has passed. The walk of a
-// listener whose clock runs ahead records an earlier message for that one too, and once the session answers the earlier
-// one, the open set alone stands for the other.
-func (m *sessionRelays) writtenExpiry(read session.ExpiryRead) session.ExpiryRead {
-	written := read.WrittenAt(m.clk().Now())
+// writtenExpiry is read as it may be written now, at one try of the write: a message that the session has answered since
+// waits no more. It does not say that the session has caught up where the walk has passed a message that read counts as
+// young, unless the session has answered all that the walk has passed. The walk of a listener whose clock runs ahead
+// records an earlier message for that one too, and once the session answers the earlier one, the open set alone stands
+// for the other.
+func (m *sessionRelays) writtenExpiry(sessionID string, read session.ExpiryRead) session.ExpiryRead {
+	written, answered := read.WrittenAt(m.clk().Now()), m.answeredExpiry(sessionID, read.StreamID)
+	written.Unanswered = slices.DeleteFunc(slices.Clone(read.Unanswered), func(message session.ExpiryCandidate) bool {
+		return answered(message.Sequence)
+	})
 	walk, placed := m.expiryWalkOf(read.StreamID)
 	if placed && read.Proof.Through < walk.Through && time.UnixMilli(walk.PassedAt).After(expiryOld(read.Now, read.MaxAge)) {
 		written.Proof.CaughtUp = false
