@@ -37,6 +37,24 @@ tool_harness_test(
     ],
 )
 
+harness_test(
+    name = "card_questions_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "card_questions_launcher_test",
+    ],
+    data = [
+        "card-questions.sh",
+        "card_questions.py",
+        "card_questions_launcher_test.py",
+        "lib/pg-url.sh",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    tags = ["block-network"],
+)
+
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
