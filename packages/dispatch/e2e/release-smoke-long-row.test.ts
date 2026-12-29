@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { earlierRow, releaseSmokeFixture, tag, verdict } from "./release-smoke.fixture";
+import { earlierRow, releaseSmokeFixture, rowLimit, tag, verdict } from "./release-smoke.fixture";
 
 describe.concurrent("release-smoke.sh", () => {
   const { earlier, smoke } = releaseSmokeFixture();
@@ -18,6 +18,6 @@ describe.concurrent("release-smoke.sh", () => {
       });
       expect(failed.record?.rows[0]?.detail).toContain("the row failed");
     },
-    55_000
+    rowLimit("delayed")
   );
 });

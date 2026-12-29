@@ -226,60 +226,75 @@ describe.concurrent("release-smoke.sh", () => {
     ["server", "RELEASE_SMOKE_EXPECTED_SERVER_COMMIT"],
     ["page", "RELEASE_SMOKE_EXPECTED_PAGE_COMMIT"],
   ] as const) {
-    test(`a self-consistent Dispatch B ${kind} cannot replace the selected release`, async () => {
-      const run = await smoke([tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly], {
-        inherited: { [input]: otherCommit },
-      });
-      expect(run.code, run.stderr).toBe(2);
-      expect(run.stderr).toContain(`Dispatch B's ${kind} commit differs from ${input}`);
-      expect(run.harness).toBeUndefined();
-      expect(run.rowsRun).toEqual([]);
-    }, 25_000);
+    test(
+      `a self-consistent Dispatch B ${kind} cannot replace the selected release`,
+      async () => {
+        const run = await smoke(
+          [tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly],
+          {
+            inherited: { [input]: otherCommit },
+          }
+        );
+        expect(run.code, run.stderr).toBe(2);
+        expect(run.stderr).toContain(`Dispatch B's ${kind} commit differs from ${input}`);
+        expect(run.harness).toBeUndefined();
+        expect(run.rowsRun).toEqual([]);
+      },
+      rowLimit("short")
+    );
   }
 
-  test("Dispatch B runs the named release and serves an independent earlier page", async () => {
-    const pair = {
-      ...writablePair(),
-      verdict: "read-only",
-      reason: "the earlier page cannot read the serving schema's creatable version",
-      page: { version: 16, creatable: 16 },
-    };
-    const run = await smoke([tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly], {
-      schemaPairs: [JSON.stringify(pair)],
-    });
-    expect(verdict(run), run.stderr).toMatchObject({ code: 0, result: "PASS" });
-    expect(run.record?.build_b).toEqual({
-      server_commit: release.earlierCommit,
-      server_exe_sha256: createHash("sha256")
-        .update(readFileSync(join(earlier, "envoy-dispatch")))
-        .digest("hex"),
-      page_commit: release.pageCommit,
-    });
-    expect(run.record?.rows[0]?.schema_pair).toEqual(pair);
-  }, 25_000);
+  test(
+    "Dispatch B runs the named release and serves an independent earlier page",
+    async () => {
+      const pair = {
+        ...writablePair(),
+        verdict: "read-only",
+        reason: "the earlier page cannot read the serving schema's creatable version",
+        page: { version: 16, creatable: 16 },
+      };
+      const run = await smoke([tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly], {
+        schemaPairs: [JSON.stringify(pair)],
+      });
+      expect(verdict(run), run.stderr).toMatchObject({ code: 0, result: "PASS" });
+      expect(run.record?.build_b).toEqual({
+        server_commit: release.earlierCommit,
+        server_exe_sha256: createHash("sha256")
+          .update(readFileSync(join(earlier, "envoy-dispatch")))
+          .digest("hex"),
+        page_commit: release.pageCommit,
+      });
+      expect(run.record?.rows[0]?.schema_pair).toEqual(pair);
+    },
+    rowLimit("short")
+  );
 
-  test("the tagged page cannot satisfy the independent earlier page while the B executable still matches", async () => {
-    const run = await smoke([
-      tag,
-      earlierRow,
-      "--earlier",
-      earlier,
-      "--earlier-page",
-      pageOnly,
-      "--no-earlier-page",
-    ]);
-    expect(verdict(run), run.stderr).toMatchObject({ code: 2, result: "UNKNOWN" });
-    expect(differing(run.record?.earlier_served, run.record?.earlier_files)).toEqual({
-      binary: false,
-      commit: false,
-      web: true,
-    });
-    expect(run.record?.build_b).toMatchObject({
-      server_commit: release.earlierCommit,
-      page_commit: release.pageCommit,
-    });
-    expect(run.rowsRun).toEqual([]);
-  }, 25_000);
+  test(
+    "the tagged page cannot satisfy the independent earlier page while the B executable still matches",
+    async () => {
+      const run = await smoke([
+        tag,
+        earlierRow,
+        "--earlier",
+        earlier,
+        "--earlier-page",
+        pageOnly,
+        "--no-earlier-page",
+      ]);
+      expect(verdict(run), run.stderr).toMatchObject({ code: 2, result: "UNKNOWN" });
+      expect(differing(run.record?.earlier_served, run.record?.earlier_files)).toEqual({
+        binary: false,
+        commit: false,
+        web: true,
+      });
+      expect(run.record?.build_b).toMatchObject({
+        server_commit: release.earlierCommit,
+        page_commit: release.pageCommit,
+      });
+      expect(run.rowsRun).toEqual([]);
+    },
+    rowLimit("short")
+  );
 
   for (const { reading, args, server } of [
     { reading: "binary", args: [], server: () => ({ binary: join(unrelated, "envoy-dispatch") }) },
@@ -347,28 +362,32 @@ describe.concurrent("release-smoke.sh", () => {
     );
   }
 
-  test("the smoke hands its stack, its Playwright runs and the pair recheck only the variables each needs", async () => {
-    const canary = "GH_TOKEN=release-smoke-canary";
-    const database = "DATABASE_URL=postgresql://smoke@127.0.0.1/smoke";
-    const handed = await smoke([tag, earlierRow, "--earlier", earlier], {
-      inherited: { GH_TOKEN: "release-smoke-canary" },
-    });
-    expect(verdict(handed), handed.stderr).toMatchObject({
-      code: 0,
-      result: "PASS",
-      rows: [`${earlierRow} PASS`],
-    });
-    expect(handed.contractBuilds).toBe(1);
-    expect(handed.contractsEnv).not.toContain(canary);
-    expect(handed.harness?.DISPATCH_E2E_BINARY_B).toBe(join(earlier, "envoy-dispatch"));
-    expect(handed.harness?.GH_TOKEN).toBeUndefined();
-    const listed = (prefix: string) => handed.childEnv.filter((line) => line.startsWith(prefix));
-    // Two Playwright runs, the earlier page's and the row's, and one pair recheck.
-    expect(listed("PLAYWRIGHT_JSON_OUTPUT_NAME=")).toHaveLength(2);
-    expect(listed("DATABASE_URL=")).toEqual([database, database, database]);
-    expect(listed("GH_TOKEN=")).toEqual([]);
-    expect(listed("DISPATCH_TOKEN=")).toEqual([]);
-  }, 55_000);
+  test(
+    "the smoke hands its stack, its Playwright runs and the pair recheck only the variables each needs",
+    async () => {
+      const canary = "GH_TOKEN=release-smoke-canary";
+      const database = "DATABASE_URL=postgresql://smoke@127.0.0.1/smoke";
+      const handed = await smoke([tag, earlierRow, "--earlier", earlier], {
+        inherited: { GH_TOKEN: "release-smoke-canary" },
+      });
+      expect(verdict(handed), handed.stderr).toMatchObject({
+        code: 0,
+        result: "PASS",
+        rows: [`${earlierRow} PASS`],
+      });
+      expect(handed.contractBuilds).toBe(1);
+      expect(handed.contractsEnv).not.toContain(canary);
+      expect(handed.harness?.DISPATCH_E2E_BINARY_B).toBe(join(earlier, "envoy-dispatch"));
+      expect(handed.harness?.GH_TOKEN).toBeUndefined();
+      const listed = (prefix: string) => handed.childEnv.filter((line) => line.startsWith(prefix));
+      // Two Playwright runs, the earlier page's and the row's, and one pair recheck.
+      expect(listed("PLAYWRIGHT_JSON_OUTPUT_NAME=")).toHaveLength(2);
+      expect(listed("DATABASE_URL=")).toEqual([database, database, database]);
+      expect(listed("GH_TOKEN=")).toEqual([]);
+      expect(listed("DISPATCH_TOKEN=")).toEqual([]);
+    },
+    rowLimit("short")
+  );
 
   test(
     "a skipped row fails the smoke, and a row that matched no test is UNKNOWN",
@@ -389,15 +408,19 @@ describe.concurrent("release-smoke.sh", () => {
     rowLimit("short", "short")
   );
 
-  test("a requested row whose result cannot be read is UNKNOWN, and the run does not pass on the rows left", async () => {
-    const second = "e2e/smoke.e2e.ts:a second row";
-    const damaged = await smoke([tag, row, second], { damage: true });
-    expect(verdict(damaged), damaged.stderr).toMatchObject({
-      code: 2,
-      result: "UNKNOWN",
-      rows: [`${row} UNKNOWN`, `${second} PASS`],
-    });
-  }, 55_000);
+  test(
+    "a requested row whose result cannot be read is UNKNOWN, and the run does not pass on the rows left",
+    async () => {
+      const second = "e2e/smoke.e2e.ts:a second row";
+      const damaged = await smoke([tag, row, second], { damage: true });
+      expect(verdict(damaged), damaged.stderr).toMatchObject({
+        code: 2,
+        result: "UNKNOWN",
+        rows: [`${row} UNKNOWN`, `${second} PASS`],
+      });
+    },
+    rowLimit("short")
+  );
 
   test(
     "a contracts build that fails reads UNKNOWN and starts no stack",

@@ -251,7 +251,7 @@ _RELEASE_SMOKE_ADMISSION = "(schema|precondition|read-only|writable|socket recei
 [
     bun_test(
         name = name,
-        size = "small",
+        size = "medium",
         srcs = [spec],
         bun_args = [
             "--max-concurrency=4",

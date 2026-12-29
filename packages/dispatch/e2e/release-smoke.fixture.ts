@@ -17,9 +17,24 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { withoutReadCredentials } from "./acceptance/production-read-receipt";
 
 const repository = join(import.meta.dir, "../../..");
-const shortChildSeconds = 15;
-export const rowLimit = (...children: readonly "short"[]) =>
-  (children.length * shortChildSeconds + 5) * 1_000;
+// The cap a child of a row gets. A child's own work measured 5-15 s at a 1-minute load of 4-11 on
+// this 4-CPU quota and grew past 15 s above that, so a 15 s cap read a loaded machine as a hung
+// child. 45 s is three times the measured p90 and above every child seen to finish, and still ends
+// a child that has stopped making progress.
+const shortChildSeconds = 45;
+// A child whose row sleeps carries that delay on top of the same work, so it gets its own cap.
+const delayedChildSeconds = 48;
+// The work of a row outside its children: the directory and stand-ins the fixture writes for each
+// run and the result files it reads back, measured at up to 7 s under load.
+const rowSlackSeconds = 15;
+export type SmokeChild = "short" | "delayed";
+export const rowLimit = (...children: readonly SmokeChild[]) => {
+  const seconds = children.reduce(
+    (total, child) => total + (child === "delayed" ? delayedChildSeconds : shortChildSeconds),
+    0
+  );
+  return (seconds + rowSlackSeconds) * 1_000;
+};
 
 async function runSmokeChild(
   argv: string[],
@@ -620,7 +635,7 @@ export function releaseSmokeFixture() {
           : {}),
         ...stub.inherited,
       },
-      stub.rowDelay === undefined ? shortChildSeconds : 48
+      stub.rowDelay === undefined ? shortChildSeconds : delayedChildSeconds
     );
     const lines = (name: string) =>
       readFileSync(join(dir, name), "utf8").split("\n").filter(Boolean);
