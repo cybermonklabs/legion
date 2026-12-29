@@ -1150,7 +1150,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    So each owed message has its turn, also where new messages keep coming and `num_deleted` changes before every cycle, as it can under interest retention.
    A read that gets no answer ends its cycle's reads and leaves that cycle without the final observation (step 4).
    Where messages of that cycle had answered and are not settled, the next cycle repeats them alone, as far as they are still selected, so a read that fails keeps no other message from its proof.
-   A repeat that ends so too is followed by another without the message that failed, which keeps those that had answered and those not yet read.
+   A repeat that ends so too loses the message that failed, and where others are left that had answered or were not yet read, the next cycle repeats those.
    Once every read of a repeat got an answer, the sweep goes on where it stopped, also where the final observation failed: what that leaves unresolved waits for the next sweep.
    A cycle with nothing to read ends a repeat too.
    `bus.Client.ReadSequencePresence` collects those exact GETs before taking at most one final `STREAM.INFO {"deleted_details":true}` observation for ambiguous not-found candidates.
