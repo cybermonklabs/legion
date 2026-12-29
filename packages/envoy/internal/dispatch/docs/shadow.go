@@ -12,12 +12,13 @@ import (
 )
 
 type roomShadow struct {
-	cursor  *roomCursor
-	load    *roomLoad
-	from    uint64
-	until   uint64
-	repairs []shadowRepair
-	logger  *slog.Logger
+	cursor     *roomCursor
+	load       *roomLoad
+	generation int64
+	from       uint64
+	until      uint64
+	repairs    []shadowRepair
+	logger     *slog.Logger
 
 	service   *Service
 	room      string
@@ -47,7 +48,7 @@ func (w *liveWrite) newShadow(service *Service) *roomShadow {
 		prefix, updates, replayed = 0, w.updates[w.rebuiltAt:], max(0, w.replayed-w.rebuiltAt)
 	}
 	w.shadow = &roomShadow{
-		cursor: w.point.cursor, from: w.point.seq, service: service, room: w.artifactID,
+		cursor: w.point.cursor, generation: w.generation, from: w.point.seq, service: service, room: w.artifactID,
 		readBound: shadowReadBound, prefix: prefix, parked: w.parked, updates: updates,
 		replayed: replayed, renders: w.shadowRenders(),
 	}
@@ -61,6 +62,10 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 	}
 	if shadow.cursor == nil {
 		if live := s.srv.GetDoc(room); live != nil {
+			if !s.roomAtGeneration(room, live, shadow.generation) {
+				shadow.release()
+				return
+			}
 			shadow.cursor = s.cursorOf(live)
 		} else if loading, ok := s.roomLoads.Load(room); ok {
 			shadow.load = loading.(*roomLoad)
@@ -78,7 +83,9 @@ func (sh *roomShadow) cursorLocked() *roomCursor {
 	if sh.cursor == nil && sh.load != nil {
 		sh.load.mu.Lock()
 		if instance := sh.load.instance; instance != nil {
-			sh.cursor = &instance.cursor
+			if instance.cursor.historyGeneration() == sh.generation {
+				sh.cursor = &instance.cursor
+			}
 		}
 		sh.load.mu.Unlock()
 		if sh.cursor != nil {

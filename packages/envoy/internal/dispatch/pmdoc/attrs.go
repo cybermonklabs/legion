@@ -390,6 +390,19 @@ type attrEntry struct {
 
 func valueAs[T any](v any) (T, bool) { out, ok := v.(T); return out, ok }
 
+func appendTokenEntry[T any](dst []attrEntry, name string, value T) []attrEntry {
+	entry := attrEntry{name: name}
+	switch held := any(value).(type) {
+	case string:
+		entry.kind, entry.text = tokenString, held
+	case float64:
+		entry.kind, entry.number = tokenNumber, held
+	default:
+		entry.value = value
+	}
+	return append(dst, entry)
+}
+
 func coreNumber(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
@@ -455,6 +468,7 @@ const (
 	rewriteAttrs
 	checkNul
 	matchAttrs
+	rawTokenEntries
 )
 
 type attrVisit struct {
@@ -470,6 +484,8 @@ type attrVisit struct {
 	object       map[string]any
 	decls        []attrDecl
 	change       func(string) string
+	display      *displayJSONAttrs
+	block        BlockValues
 }
 
 func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(any) (T, bool)) {
@@ -522,26 +538,37 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 		case attrNull:
 			v.entries = append(v.entries, attrEntry{name: decl.name, core: true})
 		}
+	case rawTokenEntries:
+		raw, ok := v.raw[decl.name]
+		if !ok || raw == nil {
+			return
+		}
+		decoded, ok := decode(raw)
+		if !ok {
+			v.entries = append(v.entries, attrEntry{name: decl.name, value: raw})
+			return
+		}
+		switch held := raw.(type) {
+		case string:
+			v.entries = append(v.entries, attrEntry{name: decl.name, kind: tokenString, text: held})
+		case float64:
+			v.entries = append(v.entries, attrEntry{name: decl.name, kind: tokenNumber, number: held})
+		case bool:
+			v.entries = append(v.entries, attrEntry{name: decl.name, value: raw})
+		default:
+			v.entries = appendTokenEntry(v.entries, decl.name, decoded)
+		}
 	case tokenAttrsOnly:
 		if attr.state == attrHeld {
-			e := attrEntry{name: decl.name}
-			switch value := any(attr.value).(type) {
-			case string:
-				e.kind, e.text = tokenString, value
-			case float64:
-				e.kind, e.number = tokenNumber, value
-			default:
-				e.value = attr.value
-			}
-			v.entries = append(v.entries, e)
+			v.entries = appendTokenEntry(v.entries, decl.name, attr.value)
 		}
 	case mapAttrs:
 		if attr.state == attrHeld {
 			if !v.omitDefaults || !decl.omit || any(attr.value) != decl.editorDefault {
-				putAttr(&v.object, decl.name, attr.value)
+				v.mapAttr(decl.name, attr.value)
 			}
 		} else if attr.state == attrNull && (!v.omitDefaults || !decl.omit || decl.editorDefault != nil) {
-			putAttr(&v.object, decl.name, nil)
+			v.mapAttr(decl.name, nil)
 		}
 	case fillAttrs:
 		if _, carried := v.carried[decl.name]; !carried && decl.omit && attr.state == attrAbsent {
@@ -602,6 +629,20 @@ func putAttr(out *map[string]any, name string, value any) {
 		*out = make(map[string]any)
 	}
 	(*out)[name] = value
+}
+
+func (v *attrVisit) mapAttr(name string, value any) {
+	if v.display == nil {
+		putAttr(&v.object, name, value)
+		return
+	}
+	if _, carried := v.carried[name]; carried {
+		return
+	}
+	if _, overridden := v.block[name]; overridden {
+		return
+	}
+	v.display.add(name, value)
 }
 
 func headingFields(a HeadingAttrs, v attrVisit) (HeadingAttrs, attrVisit) {

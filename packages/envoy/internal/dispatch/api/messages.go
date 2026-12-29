@@ -106,7 +106,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	WriteJSON(w, http.StatusCreated, withAdvice(issueMessageResponse{
-		shapedMessage: newShapedMessage(message, wantsDisplayTrees(r)), People: people,
+		shapedMessage: newShapedMessage(r.Context(), message, wantsDisplayTrees(r)), People: people,
 	}, advice))
 }
 
@@ -161,7 +161,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.liveView)
-	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusCreated, newShapedMessage(r.Context(), message, wantsDisplayTrees(r)))
 }
 
 func noteAgentSend(ctx context.Context, message *model.Message) {
@@ -218,7 +218,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		return
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
-	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusCreated, newShapedMessage(r.Context(), message, wantsDisplayTrees(r)))
 }
 
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, stored []byte) {
@@ -279,7 +279,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, status, stored, newShapedMessage(reply, wantsDisplayTrees(r)))
+	s.writeRefreshed(w, r, status, stored, newShapedMessage(r.Context(), reply, wantsDisplayTrees(r)))
 }
 
 func planMessageNode(

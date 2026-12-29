@@ -36,11 +36,11 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err != nil {
 		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
-	head, err := transactionHead(ctx, op.tx, artifactID)
+	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
 	if err != nil {
 		return nil, 0, err
 	}
-	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(head), seed)
+	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -54,7 +54,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}); err != nil {
 		return nil, 0, err
 	}
-	fork, err := op.write.reseatRebuilt(seed)
+	fork, err := op.write.reseatRebuilt(seed, stored.generation+1)
 	if err != nil {
 		return nil, 0, err
 	}

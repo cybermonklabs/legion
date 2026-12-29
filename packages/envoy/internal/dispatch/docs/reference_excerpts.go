@@ -25,6 +25,9 @@ import (
 
 const deferBlockIndexBlocks = 2000
 
+const wholeCauseOwedIndex = "owed index"
+const indexWholeSite = "indexDocument"
+
 func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {

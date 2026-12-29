@@ -119,7 +119,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the texts of the page", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			reader := builtDisplayTrees(true)
+			reader := builtDisplayTrees(b.Context(), true)
 			attachEventTrees(events, reader)
 			if len(reader.texts) != len(keys) {
 				b.Fatalf("the page registered %d texts, want %d", len(reader.texts), len(keys))
@@ -159,7 +159,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		}
 		for b.Loop() {
 			copy(shaped, events)
-			reader := builtDisplayTrees(true)
+			reader := builtDisplayTrees(b.Context(), true)
 			attachEventTrees(shaped, reader)
 			reader.resolve()
 		}
@@ -167,7 +167,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 
 	withTrees := make([]model.Event, len(events))
 	copy(withTrees, events)
-	shaping := builtDisplayTrees(true)
+	shaping := builtDisplayTrees(b.Context(), true)
 	attachEventTrees(withTrees, shaping)
 	shaping.resolve()
 	plain, err := encodeListAnswer(events)

@@ -140,6 +140,9 @@ func (s *Service) retakeReadPoint(write *liveWrite, room *roomRendering) {
 }
 
 func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	if write.rebuilt {
+		return s.rebuiltWriteState(write)
+	}
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -174,6 +177,18 @@ func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt
 		return nil, fmt.Errorf("%w: rebuild a live write's stored state: %w", ErrServiceUnavailable, err)
 	}
 	write.clientID = doc.ClientID()
+	write.storedState = doc
+	return doc, nil
+}
+
+func (s *Service) rebuiltWriteState(write *liveWrite) (*crdt.Doc, error) {
+	doc, err := buildFork(write.clientID, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyWriteUpdates(doc, write.priors(), max(0, write.replayed-write.rebuiltAt)); err != nil {
+		return nil, fmt.Errorf("%w: rebuild a rebuilt write's state: %w", ErrServiceUnavailable, err)
+	}
 	write.storedState = doc
 	return doc, nil
 }

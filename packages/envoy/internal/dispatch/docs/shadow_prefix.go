@@ -34,7 +34,6 @@ func ledgerRead(ctx context.Context) prefixRead {
 }
 
 func (sh *roomShadow) readPrefix(read prefixRead) ([]byte, error) {
-	versioned := sh.service.persistence.pgVersioned()
 	if read.conn == nil {
 		ctx, cancel := context.WithTimeout(read.ctx, sh.readBound)
 		defer cancel()
@@ -47,17 +46,28 @@ func (sh *roomShadow) readPrefix(read prefixRead) ([]byte, error) {
 			return nil, fmt.Errorf("begin shadow prefix read: %w", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		return versioned.materializeAt(ctx, tx, sh.room, sh.prefix)
+		return sh.materializePrefix(ctx, tx)
 	}
 	budgeted := budgetedRead{conn: read.conn, deadline: time.Now().Add(sh.readBound)}
 	if _, err := read.conn.Exec(read.ctx, "savepoint "+shadowSavepoint); err != nil {
 		return nil, fmt.Errorf("open shadow prefix savepoint: %w", err)
 	}
-	stored, err := versioned.materializeAt(read.ctx, budgeted, sh.room, sh.prefix)
+	stored, err := sh.materializePrefix(read.ctx, budgeted)
 	if _, undo := read.conn.Exec(read.ctx, "rollback to savepoint "+shadowSavepoint+"; release savepoint "+shadowSavepoint); undo != nil {
 		return nil, errors.Join(err, fmt.Errorf("roll back shadow prefix savepoint: %w", undo))
 	}
 	return stored, err
+}
+
+func (sh *roomShadow) materializePrefix(ctx context.Context, q store.Queryer) ([]byte, error) {
+	history, err := readHistoryHead(ctx, q, sh.room)
+	if err != nil {
+		return nil, err
+	}
+	if history.generation != sh.generation || history.head < int64(sh.prefix) {
+		return nil, errPrefixFolded
+	}
+	return sh.service.persistence.pgVersioned().materializeThrough(ctx, q, sh.room, sh.prefix)
 }
 
 var errPrefixReadPastBound = errors.New("the read of the write's prefix ran past its bound")

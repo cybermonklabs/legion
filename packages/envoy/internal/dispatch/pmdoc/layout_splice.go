@@ -17,6 +17,7 @@ const (
 	causeSpansPastTheBudget = "table spans past their budget"
 	causeBlankEmptyCode     = "a blank empty code block"
 	causeBlockRefused       = "a block does not read, validate or render"
+	causeRefusedContent     = "content the transaction reader refuses"
 	causeFirstBlockChanged  = "the document's first block changed"
 )
 
@@ -41,6 +42,9 @@ func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []Bloc
 
 func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error), agent bool) (string, []BlockOffset, *Layout, bool, string, []int) {
 	if agent && l != nil {
+		if l.TransactionReaderRefused() {
+			return "", nil, nil, false, causeRefusedContent, nil
+		}
 		if l.holdsFlaggedBlock() {
 			return "", nil, nil, false, verbatimTextCause, nil
 		}
@@ -157,6 +161,10 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next := newLayout(blocks)
 	keptCells := l.keptSpanCells(runs)
+	next.records.schema = l.Schema()
+	if l.records != nil {
+		next.records.rootEmpty, next.records.readAlone, next.records.bareEmptyCode = l.records.rootEmpty, l.records.readAlone, l.records.bareEmptyCode
+	}
 	next.spanCells, next.footnotes = keptCells, footnotes
 	keepIndexes := blocksKeepTheirIndexes(runs)
 	keptLabels := change.labelsKept && keepIndexes
@@ -246,9 +254,11 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	next.compactStructure()
-	written := s.r.b.Bytes()
+	out := s.r.b.Bytes()
+	rendered := unsafe.String(unsafe.SliceData(out), len(out))
+	l.carryMeasurements(next, rendered, runs, read, s.rendered)
 	return &splicedRendering{
-		markdown: unsafe.String(unsafe.SliceData(written), len(written)),
+		markdown: rendered,
 		offsets:  answered, layout: next, rendered: s.rendered,
 	}, nil
 }

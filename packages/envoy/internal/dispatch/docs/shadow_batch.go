@@ -48,7 +48,7 @@ func (sh *roomShadow) measureBatch(read prefixRead, room string, classes []*queu
 			switch {
 			case errors.Is(err, errPrefixFolded):
 				cause = shadowCausePrefixFolded
-				logTo(sh.logger).Info("dispatch: a compaction folded a shadow's stored prefix; keeping the room's observed class",
+				logTo(sh.logger).Info("dispatch: the shadow's stored prefix was folded or its history was replaced; keeping the room's observed class",
 					"room", room, "prefix", int64(sh.prefix), "seq", class.seq)
 			case err != nil:
 				cause = shadowCauseRebuildFailed
@@ -109,7 +109,7 @@ func (sh *roomShadow) keepMeasuredLocked(class *queuedClass) {
 	sh.measured = slices.Insert(sh.measured, at, shadowRepair{seq: class.seq, update: class.update})
 }
 
-var errPrefixFolded = errors.New("a compaction folded the rows below a live write's prefix")
+var errPrefixFolded = errors.New("the shadow's stored prefix was folded or its history was replaced")
 
 func (sh *roomShadow) rebuilt(read prefixRead, room string) (*crdt.Doc, error) {
 	if sh.rebuild != nil {

@@ -111,6 +111,13 @@ func projectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
+func statusProjectSeen(ctx context.Context) func(project string) bool {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	return projectSeen(ctx)
+}
+
 func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
@@ -448,7 +455,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
+				writeError(w, r, notFound, noun)
 				return
 			}
 			next(w, r)
@@ -545,12 +552,16 @@ type sightRow struct {
 func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	row, held := sightStatements[of]
 	if !held {
-		return apicode.NotFound, "row"
+		return apicode.NotFound, "row not found"
 	}
+	code, message := row.code, row.noun+" not found"
 	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
-		return ids.NotFound, row.noun
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
 	}
-	return row.code, row.noun
+	return code, message
 }
 
 func (s *server) sightOf(of projectPath) (sightResolver, bool) {

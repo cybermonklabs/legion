@@ -35,7 +35,7 @@ func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 	const frame = `{"type":"doc","text":""}`
 	tree := json.RawMessage(`{"type":"doc","text":"` + strings.Repeat("a", 1000-len(frame)) + `"}`)
 	key := keyOf("A text whose tree this test stores itself.", pmdoc.DisplayLatest)
-	if err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Tree: tree}}); err != nil {
+	if err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Schema: pmdoc.ServedSchema(), Tree: tree}}); err != nil {
 		t.Fatalf("store the tree: %v", err)
 	}
 	stored, err := table.ReadKeys(ctx, []texttrees.Key{key})
@@ -234,7 +234,7 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 		trees := make([]texttrees.ModeTree, size)
 		for index := range trees {
 			text := fmt.Sprintf("Round %d, text %d: the *store* lands.", round, index)
-			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Tree: pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest)}
+			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Schema: pmdoc.ServedSchema(), Tree: pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest)}
 		}
 		reversed := slices.Clone(trees)
 		slices.Reverse(reversed)

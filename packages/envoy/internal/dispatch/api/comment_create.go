@@ -905,7 +905,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	comment.Deliveries = attempts
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{
-		shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn, People: people,
+		shapedComment: newShapedComment(r.Context(), comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn, People: people,
 		JoinedThread: joinedThread,
 	}, advice))
 }

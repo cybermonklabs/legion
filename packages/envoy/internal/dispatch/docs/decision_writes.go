@@ -26,36 +26,42 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 	dropped := func(node *pmdoc.Node) bool {
 		return drop[node.ID()]
 	}
+	facts, err := r.readSectionFacts(ctx)
+	if err != nil {
+		return graphstore.NoEvent, err
+	}
 	// kept for one release: stored-ask-state
 	reads := newAskReads(r.decisions.id, nil, false)
-	err := readingAskSources(ctx, r.tx, func() error {
-		return r.applyDecisionsStep(ctx, r.decisions.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
-			tree := current.Node()
-			if tree == nil {
-				return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
-			}
-			// kept for one release: stored-ask-state
-			withAsk, err := reads.withAsk(tree)
-			if err != nil {
-				return err
-			}
-			if drop, err = r.planSections(ctx, tree); err != nil {
-				return err
-			}
-			r.decisionsDropped = drop
-			left, _ := withoutBlocks(tree, dropped)
-			r.decisionsHoldAsks = pmdoc.HoldsAskBlock(left)
-			if len(drop) == 0 {
-				return nil
-			}
-			return rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
-				next, took := withoutBlocksFilled(live, dropped)
-				if !took {
-					return false
+	err = r.readingSectionFacts(ctx, facts, func() error {
+		return readingAskSources(ctx, r.tx, func() error {
+			return r.applyDecisionsStep(ctx, r.decisions.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+				tree := current.Node()
+				if tree == nil {
+					return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
 				}
-				live.Children = next.Children
-				withoutAsklessAskAttributes(live, withAsk)
-				return true
+				// kept for one release: stored-ask-state
+				withAsk, err := reads.withAsk(tree)
+				if err != nil {
+					return err
+				}
+				if drop, err = r.planSections(tree, facts); err != nil {
+					return err
+				}
+				r.decisionsDropped = drop
+				left, _ := withoutBlocks(tree, dropped)
+				r.decisionsHoldAsks = pmdoc.HoldsAskBlock(left)
+				if len(drop) == 0 {
+					return nil
+				}
+				return rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
+					next, took := withoutBlocksFilled(live, dropped)
+					if !took {
+						return false
+					}
+					live.Children = next.Children
+					withoutAsklessAskAttributes(live, withAsk)
+					return true
+				})
 			})
 		})
 	})

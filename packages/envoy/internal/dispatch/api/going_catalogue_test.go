@@ -41,15 +41,6 @@ func servedRef(t *testing.T, routes []apiRoute, name string) RouteRef {
 	return RouteRef{}
 }
 
-func goingRowName(routes []apiRoute, version apiVersion, row goingToolRoute) string {
-	for _, route := range routes {
-		if route.ref == row.Route && route.Version == version {
-			return route.Method + " " + route.Pattern
-		}
-	}
-	return ""
-}
-
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()

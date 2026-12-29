@@ -406,10 +406,6 @@ func issueAskStateWritesOf(
 	return found, nil
 }
 
-// askReads holds the ask rows an ask block write reads, so that the write's live operation, which
-// holds the room's write lock while it runs, queries nothing: where it meets a block whose rows
-// it lacks, it answers unreadAskSources, readingAskSources reads them outside the operation, and
-// the operation runs again.
 type askReads struct {
 	artifactID string
 	owner      *artifactOwner
