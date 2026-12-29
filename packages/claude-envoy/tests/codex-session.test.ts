@@ -949,7 +949,7 @@ describe("the Codex router of a person's messages", () => {
     expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
   })
 
-  test("answerBtw: resolving ask after Codex shutdown produces no reply, no take, no unhandled rejection", async () => {
+  test("answerBtw: a late Codex answer after shutdown still leaves its reply and note", async () => {
     const askHold = Promise.withResolvers<string>()
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
     const takeDirectory = `${stateFile}.takes`
@@ -992,12 +992,15 @@ describe("the Codex router of a person's messages", () => {
     await router.answersPosted()
     await router.idle()
     askHold.resolve("late answer")
-    await settled("the late-ask microtasks", Promise.resolve())
-    expect(replies).toHaveLength(0)
-    expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set())
+    await until("the late reply", () => replies.length > 0)
+    expect(replies).toHaveLength(1)
+    expect(replies[0]?.body).toBe("late answer")
+    await until("the note of the late answer", async () =>
+      (await recordedTakes(takeDirectory, "s1")).has("33333333-3333-4333-8333-333333333333"),
+    )
   })
 
-  test("answerBtw: rejecting ask after Codex shutdown produces no reply, no take, no unhandled rejection", async () => {
+  test("answerBtw: a late Codex rejection after shutdown still leaves its error reply", async () => {
     const askHold = Promise.withResolvers<string>()
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
     const takeDirectory = `${stateFile}.takes`
@@ -1040,8 +1043,9 @@ describe("the Codex router of a person's messages", () => {
     await router.answersPosted()
     await router.idle()
     askHold.reject(new Error("ask failed after shutdown"))
-    await settled("the late-ask microtasks", Promise.resolve())
-    expect(replies).toHaveLength(0)
+    await until("the error reply", () => replies.length > 0)
+    expect(replies).toHaveLength(1)
+    expect(replies[0]?.error).toContain("ask failed after shutdown")
     expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set())
   })
 })

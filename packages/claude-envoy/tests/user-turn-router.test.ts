@@ -2957,7 +2957,7 @@ test("answerBtw: an unresolved ask does not stall idle", async () => {
   }
 })
 
-test("answerBtw: resolving ask after shutdown produces no reply, no take, no unhandled rejection", async () => {
+test("answerBtw: a late answer after shutdown still leaves its reply and note", async () => {
   const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
   const session = await harness({
     link: fakeMod({ "model.fork": () => askHold.promise }).link,
@@ -2967,12 +2967,15 @@ test("answerBtw: resolving ask after shutdown produces no reply, no take, no unh
   await session.router.answersPosted()
   await session.close()
   askHold.resolve({ isAnswered: true, text: "late answer" })
-  await settled()
-  expect(session.replies).toHaveLength(0)
-  expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+  await waitFor(
+    async () => (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    "the note of the late answer",
+  )
+  expect(session.replies).toHaveLength(1)
+  expect(session.replies[0]?.body).toBe("late answer")
 })
 
-test("answerBtw: rejecting ask after shutdown produces no reply, no take, no unhandled rejection", async () => {
+test("answerBtw: a late rejection after shutdown still leaves its error reply", async () => {
   const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
   const session = await harness({
     link: fakeMod({ "model.fork": () => askHold.promise }).link,
@@ -2982,8 +2985,9 @@ test("answerBtw: rejecting ask after shutdown produces no reply, no take, no unh
   await session.router.answersPosted()
   await session.close()
   askHold.reject(new Error("ask failed after shutdown"))
-  await settled()
-  expect(session.replies).toHaveLength(0)
+  await waitFor(async () => session.replies.length > 0, "the error reply of the late rejection")
+  expect(session.replies).toHaveLength(1)
+  expect(session.replies[0]?.error).toContain("ask failed after shutdown")
   expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
 })
 
