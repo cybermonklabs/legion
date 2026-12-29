@@ -251,7 +251,7 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 			for _, job := range jobs {
 				remember(&answer.attempts, job.CheckRunID, job.RunAttempt)
 			}
-			if seen += len(jobs); err == nil && seen < total {
+			if seen += len(jobs); false && err == nil && seen < total {
 				r.pace(ctx, c)
 			}
 			return len(jobs), total, err
