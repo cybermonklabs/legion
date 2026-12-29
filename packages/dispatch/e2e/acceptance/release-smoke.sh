@@ -43,6 +43,11 @@ usage: release-smoke.sh <tag> <row>... [--earlier <server directory> [--earlier-
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
 
+With --earlier, set RELEASE_SMOKE_EXPECTED_SERVER_COMMIT to the full commit of the
+selected Dispatch B server release. With --earlier-page, also set
+RELEASE_SMOKE_EXPECTED_PAGE_COMMIT to the earlier release that supplies the page.
+Use the commits from the smoke's release selection record.
+
 Each row's JSON record includes its schema_pair reading and its document socket readings.
 
 exit statuses: 0 every reading matches and every row passed; 1 another image served, or a row
@@ -515,6 +520,12 @@ if [[ -n $earlier ]]; then
   [[ -x $earlier/envoy-dispatch && -f $earlier/web/index.html && -f $earlier/COMMIT &&
     $(<"$earlier/COMMIT") =~ ^[0-9a-f]{40}$ ]] ||
     refuse "--earlier $earlier holds no build: an executable envoy-dispatch, web/index.html and a COMMIT"
+  earlier_server_commit=${RELEASE_SMOKE_EXPECTED_SERVER_COMMIT:-}
+  [[ $earlier_server_commit =~ ^[0-9a-f]{40}$ ]] ||
+    refuse "--earlier needs RELEASE_SMOKE_EXPECTED_SERVER_COMMIT with a full commit"
+  [[ $(<"$earlier/COMMIT") == "$earlier_server_commit" ]] ||
+    refuse "Dispatch B's server commit differs from RELEASE_SMOKE_EXPECTED_SERVER_COMMIT ($earlier_server_commit)"
+  earlier_page_commit=$earlier_server_commit
   if [[ -n $earlier_page ]]; then
     [[ -d $earlier_page ]] || refuse "--earlier-page $earlier_page is no directory"
     earlier_page=$(cd "$earlier_page" && pwd -P)
@@ -525,9 +536,14 @@ if [[ -n $earlier ]]; then
     [[ -s $earlier_page/COMMIT && $(<"$earlier_page/COMMIT") =~ ^[0-9a-f]{40}$ &&
       -s $earlier_page_schema && -s $earlier_page/web/index.html && ! -e $earlier_page/envoy-dispatch ]] ||
       refuse "--earlier-page must name a web-only build with COMMIT, a source manifest and web/index.html"
+    earlier_page_commit=${RELEASE_SMOKE_EXPECTED_PAGE_COMMIT:-}
+    [[ $earlier_page_commit =~ ^[0-9a-f]{40}$ ]] ||
+      refuse "--earlier-page needs RELEASE_SMOKE_EXPECTED_PAGE_COMMIT with a full commit"
+    [[ $(<"$earlier_page/COMMIT") == "$earlier_page_commit" ]] ||
+      refuse "Dispatch B's page commit differs from RELEASE_SMOKE_EXPECTED_PAGE_COMMIT ($earlier_page_commit)"
     floor=$(awk -F= '$1 == "ROLLBACK_FLOOR_COMMIT" { print $2 }' "$root/packages/envoy/scripts/dispatch-build-pins.txt")
     [[ $floor =~ ^[0-9a-f]{40}$ ]] &&
-      env -i "${child_env[@]}" git -C "$root" merge-base --is-ancestor "$floor" "$(<"$earlier/COMMIT")" ||
+      env -i "${child_env[@]}" git -C "$root" merge-base --is-ancestor "$floor" "$earlier_server_commit" ||
       refuse "Dispatch B's server commit cannot be proved at or above the rollback floor"
   else
     earlier_page=$earlier
@@ -553,8 +569,8 @@ printf '%s' "$earlier_page_schema" >"$work/earlier-page-schema"
 if [[ -n $earlier ]]; then
   server_sha=$(sha256sum <"$earlier/envoy-dispatch" | cut -d ' ' -f 1)
   [[ $server_sha =~ ^[0-9a-f]{64}$ ]] || refuse "cannot read Dispatch B's executable digest"
-  build_b=$(jq -cn --arg server_commit "$(<"$earlier/COMMIT")" --arg server_exe_sha256 "$server_sha" \
-    --arg page_commit "$(<"$earlier_page/COMMIT")" \
+  build_b=$(jq -cn --arg server_commit "$earlier_server_commit" --arg server_exe_sha256 "$server_sha" \
+    --arg page_commit "$earlier_page_commit" \
     '{server_commit: $server_commit, server_exe_sha256: $server_exe_sha256, page_commit: $page_commit}') ||
     refuse "cannot record Dispatch B's selected release and page"
 else

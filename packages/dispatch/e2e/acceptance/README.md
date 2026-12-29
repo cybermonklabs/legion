@@ -990,8 +990,10 @@ The browser suite starts its stacks through Playwright's own global setup, which
 can reach.
 
 `e2e/acceptance/release-smoke.sh` runs selected browser rows against an Envoy release.
-For `--earlier`, include the schema manifest from the commit in the build directory's `COMMIT` file.
-The released image does not include that file. The smoke checks its bytes against that commit in the checkout.
+For `--earlier`, pass the selected server release's full commit in `RELEASE_SMOKE_EXPECTED_SERVER_COMMIT`.
+For `--earlier-page`, pass the earlier page release's full commit in `RELEASE_SMOKE_EXPECTED_PAGE_COMMIT` as well.
+Supply both commits from the release selection record. The smoke checks them against each directory's `COMMIT` file.
+Include the schema manifest from the server commit in the build directory. The released image omits that file, so the smoke checks its bytes against the manifest at that commit in the checkout.
 With `--earlier`, the registry must contain exactly the two running processes that the smoke checked.
 The smoke matches each registry instance to the process that logged it and checks its schema numbers against its build's manifest.
 The earlier page must match its build and send no capability.

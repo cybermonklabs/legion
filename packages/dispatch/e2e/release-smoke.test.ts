@@ -201,6 +201,21 @@ describe.concurrent("release-smoke.sh", () => {
     }
   });
 
+  for (const [kind, input] of [
+    ["server", "RELEASE_SMOKE_EXPECTED_SERVER_COMMIT"],
+    ["page", "RELEASE_SMOKE_EXPECTED_PAGE_COMMIT"],
+  ] as const) {
+    test(`a self-consistent Dispatch B ${kind} cannot replace the selected release`, async () => {
+      const run = await smoke([tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly], {
+        inherited: { [input]: otherCommit },
+      });
+      expect(run.code, run.stderr).toBe(2);
+      expect(run.stderr).toContain(`Dispatch B's ${kind} commit differs from ${input}`);
+      expect(run.harness).toBeUndefined();
+      expect(run.rowsRun).toEqual([]);
+    }, 25_000);
+  }
+
   test("Dispatch B runs the named release and serves an independent earlier page", async () => {
     const pair = {
       ...writablePair(),

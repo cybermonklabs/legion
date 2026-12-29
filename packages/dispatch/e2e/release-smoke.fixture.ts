@@ -616,6 +616,12 @@ export function releaseSmokeFixture() {
         PATH: `${runBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
         RELEASE_SMOKE_TAG_MANIFEST: stub.inheritedTagManifest,
         TMPDIR: tmp,
+        ...(args.includes("--earlier")
+          ? { RELEASE_SMOKE_EXPECTED_SERVER_COMMIT: release.earlierCommit }
+          : {}),
+        ...(args.includes("--earlier-page")
+          ? { RELEASE_SMOKE_EXPECTED_PAGE_COMMIT: release.pageCommit }
+          : {}),
         ...stub.inherited,
       },
       stub.rowDelay === undefined ? shortChildSeconds : 48

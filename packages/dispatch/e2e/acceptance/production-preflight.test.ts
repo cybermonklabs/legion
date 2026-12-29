@@ -67,7 +67,7 @@ interface Fixture {
   preflight(): Promise<unknown>;
 }
 
-async function withFixture(check: (fixture: Fixture) => Promise<void>) {
+async function withFixture(check: (fixture: Fixture) => Promise<void>, deleteMode = "project") {
   const directory = mkdtempSync(join(realOs.tmpdir(), "safe-delete-pod-reader-"));
   const calls = join(directory, "calls");
   const podFile = join(directory, "pods.json");
@@ -85,7 +85,7 @@ async function withFixture(check: (fixture: Fixture) => Promise<void>) {
           return Response.json({
             commit,
             fleet_commit: commit,
-            document_delete: "project",
+            document_delete: deleteMode,
             fleet_pods: fleet,
           });
         }
@@ -187,6 +187,18 @@ test("production reads the roster with the approved profile and authenticated ac
     expect(fixture.requests).toEqual(["/healthz", "/api/v1/whoami"]);
   });
 });
+
+test.each(["project:FIXTURE", "future-mode"])(
+  "production refuses top-level /healthz document_delete=%s",
+  async (mode) => {
+    await withFixture(async (fixture) => {
+      await expect(fixture.preflight()).rejects.toThrow(
+        "/healthz does not report an allowed document-delete mode"
+      );
+      expect(fixture.requests).toEqual(["/healthz"]);
+    }, mode);
+  }
+);
 
 test("the served release lookup strips credentials before starting Git and GitHub CLI", () => {
   const checkout = mkdtempSync(join(realOs.tmpdir(), "safe-delete-release-credentials-"));
