@@ -1,6 +1,8 @@
 ---
 name: dispatch-first
 description: "Use when the Dispatch command is available."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Dispatch first
@@ -15,6 +17,9 @@ description: "Use when the Dispatch command is available."
    Read `skill://dispatch-decision-support` in a fresh reader before asking a person, and put its linked list into the ask; `dispatch ask` and `dispatch issue` print a pointer to it.
    Read `skill://asking-well` before asking a person.
    Use an ask when work needs their answer or approval.
+   A terminal `ask` form holds the session's turn until someone answers it at that terminal.
+   It has no timeout unless Oh My Pi's `ask.timeout` is set, and a timeout submits the preselected answers unread.
+   People answer in Dispatch.
 
 3. **Keep answered asks for the person.**
    After a person answers an ask, use its thread only for:

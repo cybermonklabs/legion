@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
@@ -37,18 +38,22 @@ const (
 const testPGInterval = 15 * time.Second
 
 type testPGConfig struct {
-	program, dsn                string
-	interval, bound, resetBound time.Duration
-	space                       func(dir string) (free, size uint64, err error)
-	env                         []string
+	program, dsn    string
+	interval, bound time.Duration
+	space           func(dir string) (free, size uint64, err error)
+	env             []string
+	clock           clock.Clock
 }
 
 func (c testPGConfig) withDefaults() testPGConfig {
 	c.program, c.dsn = cmp.Or(c.program, testPGProgram), cmp.Or(c.dsn, TestPGDSN)
 	c.interval = cmp.Or(c.interval, testPGInterval)
-	c.bound, c.resetBound = cmp.Or(c.bound, testPGBound), cmp.Or(c.resetBound, testPGResetBound)
+	c.bound = cmp.Or(c.bound, testPGBound)
 	if c.space == nil {
 		c.space = testPGDiskSpace
+	}
+	if c.clock == nil {
+		c.clock = clock.Real()
 	}
 	return c
 }
@@ -137,7 +142,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 		ensureTestPG(ctx, cfg, log, guard)
 		return
 	}
-	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size, pg.resetBound)); err != nil {
+	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size)); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 }
@@ -166,10 +171,10 @@ func ensureRun(cfg Config) testPGRun {
 	return testPGRun{command: "ensure", bound: cfg.testPG.withDefaults().bound}
 }
 
-func resetRun(free, size uint64, bound time.Duration) testPGRun {
+func resetRun(free, size uint64) testPGRun {
 	return testPGRun{
 		command: "reset",
-		bound:   bound,
+		bound:   testPGResetBound,
 		env: []string{
 			testPGFreeVariable + "=" + strconv.FormatUint(free, 10),
 			testPGSizeVariable + "=" + strconv.FormatUint(size, 10),
@@ -192,7 +197,7 @@ func killGroupAtBound(cmd *exec.Cmd) {
 
 func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, run testPGRun) error {
 	pg := cfg.testPG.withDefaults()
-	bounded, cancel := context.WithTimeout(ctx, run.bound)
+	bounded, cancel := pg.clock.WithTimeout(ctx, run.bound)
 	defer cancel()
 	out, _ := log.writers(testPGProgram)
 	cmd := exec.CommandContext(bounded, pg.program, run.command)

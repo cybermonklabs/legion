@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Broker: a login alias written with `"replacesSource": true` takes its source's name. The source is
+  no longer served by its own name, only by the names of its aliases. A request of the old name is
+  refused with HTTP 403 `SERVED_ONLY_AS_PROFILES`, whose message names the profiles of the source
+  that are served, to ask for, or says that the load refuses each of them, and a grant of the old
+  name releases nothing. When the load leaves the source no profile, as once a GitHub App of its
+  only alias's name is stored, the old name answers HTTP 400 `UNKNOWN_SECRET`. The old name stays
+  unserved while the load refuses the alias, unless a profile of that name holds it. The release
+  still reads the source's stored value and mints under the source's name, so a Slack login keeps
+  its one refresh chain. A person's login can be renamed for every caller without moving its stored
+  secret. Setting the flag ends the alias's grants once, as any edit of a profile's entry does. The
+  profiles file refuses `replacesSource` on a profile that is no login alias. `profiles check`
+  reports each profile's `loginAlias` (`no`, `yes`, or `yes, in place of its source's name`), so
+  `--against` shows a change of either flag.
+time: 2026-12-27T18:11:14Z
+custom:
+  Issue: INFRA-9191

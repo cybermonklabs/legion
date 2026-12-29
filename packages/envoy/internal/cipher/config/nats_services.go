@@ -40,6 +40,9 @@ const (
 	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
 	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
 	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
+	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
+	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
+	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -48,12 +51,18 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSCaptureRead: false,
+	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
 func (kind NATSServiceKind) RequiresKubernetes() bool {
-	return kind == NATSProofFrontier || kind == NATSCaptureRead
+	switch kind {
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl:
+		return true
+	default:
+		return false
+	}
 }
 
 func onlyOne(kind NATSServiceKind) bool {
@@ -81,8 +90,8 @@ func (s NATSService) User() string {
 	switch s.Kind {
 	case NATSStepDown:
 		return natscred.StepDownUser
-	case NATSCaptureRead:
-		return string(NATSCaptureRead)
+	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl:
+		return string(s.Kind)
 	default:
 		return natscred.ServiceUser
 	}
@@ -113,7 +122,16 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
-	for _, text := range strings.Fields(raw) {
+	entries := strings.Fields(raw)
+	for index, text := range entries {
+		if bus.HoldsSeed(text) {
+			return nil, fmt.Errorf("%s entry %d holds an nkey seed; the value it holds is not printed", NATSServicesVariable, index+1)
+		}
+	}
+	if bus.HoldsSeed(strings.Join(entries, "")) {
+		return nil, fmt.Errorf("%s: the entries hold parts of one nkey seed; the values they hold are not printed", NATSServicesVariable)
+	}
+	for _, text := range entries {
 		entry, err := parseNATSService(text, identities)
 		if err != nil {
 			return nil, err
@@ -138,7 +156,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, audit-read, audit-drill, audit-drill-control, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -200,6 +218,10 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s job to its exchange projects, which its grant cannot be held to: it reads the notification stream, which serves every project, so write *", NATSServicesVariable, text, entry.Kind)
 		case NATSCaptureRead:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes capture reads to exchange projects; the notification stream serves all projects, so write *", NATSServicesVariable, text)
+		case NATSAuditRead:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the audit reader to its exchange projects, which its grant cannot be held to: it reads the audit event of every project's JetStream API answers, so write *", NATSServicesVariable, text)
+		case NATSAuditDrill, NATSAuditDrillControl:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it names one stream that cannot exist and no project's messages, so write *", NATSServicesVariable, text, entry.Kind)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

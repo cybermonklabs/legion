@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const serviceTokenAccount = "system:serviceaccount:example-ns:example-listener"
@@ -55,9 +56,12 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	serviceLog := &logtest.Buffer{}
 	services, err := config.ParseNATSServices("listener/example-hub/*="+serviceTokenAccount, boot.Settings{})
 	require.NoError(t, err)
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"example-hub"})
+	require.NoError(t, err)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
+		Protected: protected,
 	}, natscallout.Deps{
 		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			mu.Lock()

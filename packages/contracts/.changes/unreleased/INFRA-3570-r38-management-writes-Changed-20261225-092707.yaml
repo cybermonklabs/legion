@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch_issue_update` says that, in a project whose proven sessions are on, an agent other than
+  the project's controller cannot move Legion work to `triage`, `icebox`, `backlog` or `done` or
+  change its parent (`STATUS_WRITE_NOT_PERMITTED`), and that the managing architect can still move
+  work under another issue of its own tree and, in a project the parent-status rule does not list,
+  move its child in `todo` or in flight to `backlog`.
+time: 2026-12-25T09:27:07Z
+custom:
+  Issue: INFRA-3570

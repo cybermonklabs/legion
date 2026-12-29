@@ -64,6 +64,7 @@ func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 	user, issuer, curve, _ := natsSeeds(t)
 	e := introspectorsEnv()
 	e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+	e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 	e["BROKER_NATS_SEED_FILE"] = user
 	e["BROKER_NATS_ISSUER_SEED_FILE"] = issuer
 	e["BROKER_NATS_XKEY_SEED_FILE"] = curve

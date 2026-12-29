@@ -75,16 +75,21 @@ session is no longer the open session.
 
 A session pod's launch names the role its session holds in `ENVOY_SESSION_ROLE`, and that
 session in `ENVOY_SESSION_ROLE_SESSION`: the id the pod starts the agent with (`omp
---session-id`). The deployment repository's sessions workload sets both once t-e-32 lands (it sets
-`AGENT_SESSION_ROLE` today). While the named session's own records name no other role, every
-pass that registers it — its start, each session event and each heartbeat — claims that role for
-it outright, last-claim-wins, under the session's own credential, which the listener holds to
-that very session. A holder that is another session is stale or wrong, such as an evicted pod's
-session the registry still lists as live for some minutes, so the role comes back to the live
-session at its next registration. The claim writes its transcript record once: a later claim the
-newest record already names writes none. A move the model makes with `envoy_role_set` is a
-record of its own, which no pass undoes. Without the variables no pass claims a role the
-session's records do not name.
+--session-id`). The deployment repository's sessions workload sets both. Unless the named
+session's newest record is its own move to another role, made while it ran under that role, every
+pass that registers the session — its start, each session event and each heartbeat — claims that
+role for it outright, last-claim-wins, under the session's own credential, which the listener holds
+to that very session. Any other record does not outrank the launch: a session moved into a pod
+(`theorem-session launch --move ... --role <role>`) whose transcript's newest record names another
+role, or a release, claims the launch's role, and so does a fork launched into the role whose
+copied branch records its parent's move. A holder that is another session is stale or wrong, such
+as an evicted pod's session the registry still lists as live for some minutes, so the role comes
+back to the live session at its next registration. The claim writes its transcript record once: a
+later claim the newest record already names writes none. A move the model makes with
+`envoy_role_set` is a record of its own, which names the session and the launch's role
+(`launch_role`), and no pass undoes it: a restart, or a relaunch of the same session under the
+same role, keeps it. A record another process wrote on the same transcript leaves this process's
+own move standing. Without the variables no pass claims a role the session's records do not name.
 
 The role is that one session's alone, and each pass compares the session open then. Nothing
 takes the variables out of the environment, so every process the agent starts in the pod gets
@@ -231,6 +236,9 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
+When Dispatch stored no try of a side question's answer or of a command's outcome in a direct post,
+the session gets a notice with its text and the command that sends it again; the notice starts no
+turn. For a message on an issue only the log says so.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
@@ -275,6 +283,11 @@ text. Other messages stay cards unless the recipient check stops an accept for a
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
 
+A post of the session's direct conversation can also be a comment, in a `comment.created` frame that names the session in `direct_session_id`, or that names no issue and no document.
+It is taken the same way, at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`.
+While a Dispatch process without that route answers, the take is sent again after about 1, 2 and 4 s, and then the post arrives as a card.
+Every other comment stays a card.
+
 If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.
@@ -282,7 +295,8 @@ without a second accept.
 If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
 clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
 not returned at the deadline and Pi is still running, the original session replies that the
-command did not run. A later return neither runs it nor posts another reply.
+command did not run. A later return does not run it. It posts that reply only if Dispatch did not
+store it before, so a reply that waits for the return brings the session no notice.
 
 When the relay closes before a confirmed `/` reaches the host, the original session replies
 that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
@@ -321,14 +335,18 @@ On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
 started.
-A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
-since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the
-host after the stop, and the stopped answer does not name it.
+A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is withdrawn once
+Dispatch accepts it. The turn is aborted at once, and the stopped answer waits for the accept,
+within the accept's own time limit, and names the message. If Dispatch refuses the accept, the
+message is not withdrawn and the answer does not name it. If the abort throws, the message is not
+withdrawn either and runs as the next turn. The live view shows the turn's end at once, and a run
+that starts during that wait is a turn of its own, with its own Stop.
 The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
-so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
-with the turn id, message ids and time. That entry reaches neither the model nor a card.
+so they do not return as cards, and writes a private `envoy-stop-withdrawn` transcript entry with
+the turn id, message ids and time: one for what it withdrew at once, and one for each message
+whose accept was answered after it. No such entry reaches the model or a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
@@ -400,8 +418,22 @@ The host roster or transcript ancestry identifies the parent, including after it
 Worker threads ask the main thread to register the address and pass replies to them.
 The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
 The parent can revive a parked subagent to deliver a reply.
+The parent records each direct message a subagent took in its own session file (`envoy-replay-delivered`), so a redelivered copy of that message is dropped without reviving the subagent.
 The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
 Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
+
+A subagent that cannot be woken is given up when it has taken none of its direct messages for 30 seconds, counted from the first one it could not take.
+So is one that ends for good while a message for it waits.
+A subagent that is at work and slow to write a message keeps its address, and the listener sends the message again.
+The parent then gets one card with the subagent's name, each sender and what they wrote, and the plugin answers those messages as delivered only once the card is in the conversation.
+Later mail for the address reaches the parent in short cards.
+Mail that comes in the first 30 seconds after the end shares one card at the end of that time, because the listener can hold a refused message back that long.
+Once no mail has come for 60 seconds of one unbroken connection, the plugin takes the address out of the registration, and the listener answers a send to it with 404.
+A subagent that comes back to work ends the count.
+One that comes back later takes its address back, and with it the mail that no card to its parent holds.
+A text the card had to cut is whole in the session file, in an `envoy-ended-subagent-mail` entry.
+After a restart the plugin keeps the addresses of the subagents that ran before it until each comes back, or until its waiting mail has reached the parent the same way.
+That card names the subagent by its address when it has not been back since the restart, since names are not recorded.
 
 `envoy_publish` uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
@@ -543,9 +575,19 @@ Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for 
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
 (the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
+Each starts from `omp_test_cache`, which Bazel builds once for them all: that Oh My Pi's unpacked
+natives and its parse of the plugin's sources, which a first start would otherwise make inside the
+test's time.
+Oh My Pi stores the parsed files in the order its parses end, so the build sorts them: two builds of
+the same sources on processors of one kind (with or without AVX2) give the same bytes, and Bazel can
+reuse the tests' results. The build starts Oh My Pi twice, to unpack its natives and to load the
+plugin, and kills either start after 300 s. The load took 23 s in a busy pod and the unpacking less,
+so only a hang reaches that.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
-linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
-three targets, each a part of its rows by name:
+linux-x64), so Bazel skips these targets on another machine. Every test file that no other target
+names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
+one 60 s target does not hold them all on a busy machine. The three are `small`, with
+`--timeout 50000`. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
@@ -584,10 +626,10 @@ without it fails to load naming the file. The Legion skills and the task agents 
 dispatch ship in `@sjawhar/pi-legion`.
 Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and says which
-skills each ships: a new skill of this package joins its list there, and a Legion skill joins a
-row of `packages/pi-shared/src/role-skills.json`. It builds this
-package's one entry, writes the notices, stages this package's partition into `dist/skills`,
+`scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`. This
+package ships the skills its list there names and each skill whose front matter names `pi-envoy`
+(`skills/AGENTS.md`). It builds this
+package's one entry, writes the notices, stages this package's skills into `dist/skills`,
 and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes

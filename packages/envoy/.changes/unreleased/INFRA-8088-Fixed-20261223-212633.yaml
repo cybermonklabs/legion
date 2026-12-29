@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The three one-day budget simulations of `internal/cipher/secretstore/onepassword` run side by
-  side in a target of their own, `onepassword_simulation_test`, and the steady-state one reads its
-  moving request sum once per simulated hour, so `onepassword_test_shard_2` no longer reaches its
-  test binary's give-up while they run.
-time: 2026-12-23T21:26:33Z
-custom:
-  Issue: INFRA-8088

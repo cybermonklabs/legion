@@ -114,6 +114,9 @@ Only a person or the project's controller can park a Legion child, or move a Leg
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
 Removing the `legion` label from any issue also needs a person or the project's controller.
+In a project whose proven sessions are on, listed or not, only a person or the project's controller can take work away from Legion.
+That means moving an issue Legion runs to Triage, Icebox, Backlog or Done, or changing its parent in any way, clearing it included, and so each open child that **Unlink them** would take off when its parent closes.
+Three exceptions remain: in a project that is not listed, the managing architect can move its child in Todo, In progress, Testing, Needs review or Retro to Backlog; the managing architect can move work under another issue of its own tree; and only the listed-project rule above judges the daemon's status writes, so outside a listed project the daemon still makes them all, among them the controller's and the operator's moves to Backlog and Icebox.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
@@ -364,9 +367,16 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
-  to one and tells it so.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here.
+- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
+  program to end its subscription, after you confirm, and the program tells the agent. The agent
+  moves to the front of the list and reads **Unsubscribe requested** until its program reports that
+  it ended the subscription, or until Envoy no longer knows the agent. You cannot take a request
+  back, and it also ends a subscription that the agent makes later, before its program acts. No
+  released agent program can confirm a request yet, so it stays even after the agent has stopped
+  listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
+  never comes back, you need do nothing. A project document lists its subscribers the same way.
+- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
+  button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
 - **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
@@ -433,7 +443,12 @@ corner lists it as it lists a change you stopped, **Not confirmed: … — it ma
 … — this page was closed before it went out.** Either comes with **Retry** and **Discard**. A
 Retry of a stopped or interrupted change asks again under its first name, so it is saved at most
 once if you retry within 24 hours of the first try; after that Dispatch no longer knows the name,
-and the change may be made twice. The corner says so.
+and the change may be made twice. The corner says so. A change whose answer was lost can also be
+refused on its next try before Dispatch has looked for the first one, for example because you may no
+longer see the issue. The first try may have been saved then, so the corner lists the change as
+**Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
+some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
+refusal shown after a lost answer reads that way.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
@@ -571,6 +586,13 @@ time; that Retry is offered for three days, after which a fresh comment is the w
 role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent
 receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
+
+A failed delivery says to whom it went, why it failed, when Dispatch first tried it, and after how long and when Dispatch gave up, in your own time zone.
+If Dispatch gave up within a minute, it gives one time.
+If Dispatch never tried to send it, the delivery says so, and when Dispatch gave up.
+A comment's mention, a message to an agent and each recipient of a broadcast all read this way.
+A delivery that Dispatch had recorded as sent or kept before it failed shows its reason alone.
+A failed mention offers no **Retry** once a later attempt was sent.
 
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.

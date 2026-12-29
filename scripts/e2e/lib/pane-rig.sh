@@ -318,17 +318,22 @@ pane_rig_start_daemon() {
   note "the daemon serves on $daemon_url; its private tmux server is $daemon_socket under $tmux_tmpdir"
 }
 
+pane_rig_sh_quote() {
+  local quoted=${1//"'"/"'\\''"}
+  printf "'%s'" "$quoted"
+}
+
 pane_rig_launch_daemon() {
   local command
   pane_rig_daemon_environment
-  command="exec python3 $(printf '%q' "$root/scripts/e2e/lib/held-port.py") exec"
-  command+=" --from $(printf '%q' "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
-  command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
-  command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
-  command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"
+  command="exec python3 $(pane_rig_sh_quote "$root/scripts/e2e/lib/held-port.py") exec"
+  command+=" --from $(pane_rig_sh_quote "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
+  command+=" --env TMUX_TMPDIR=$(pane_rig_sh_quote "$tmux_tmpdir") --"
+  command+=" $(pane_rig_sh_quote "$legion") start --config $(pane_rig_sh_quote "$work/legion.yaml")"
+  command+=" >>$(pane_rig_sh_quote "$evidence/logs/daemon.log") 2>&1"
   read_exec_env
   (exec_with_env "${pane_rig_environment[@]}" -- \
-    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon "$command") ||
+    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon /bin/sh -c "$command") ||
     fail "the outer tmux server did not start the daemon's session"
   daemon_pid=$(TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" display-message -p -t daemon '#{pane_pid}') ||
     fail "the outer tmux server names no process for the daemon's session"

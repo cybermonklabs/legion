@@ -1496,3 +1496,47 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
+func TestRateReadingWritesEachResetsOwnUsedCount(t *testing.T) {
+	earlier := rateInstallation{id: "50", owner: "acme", repository: "acme/widgets", coreAhead: 59 * time.Minute}
+	github := rateStandIn(t, earlier)
+	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+	later := earlier
+	later.coreAhead, later.workflowsUsed = 63*time.Minute, 2
+
+	_, passes := rig.passes(t, 2, func(int) { github.list("1", later) })
+
+	for i, want := range []struct {
+		used  int
+		reset time.Time
+	}{{500, github.coreReset(earlier)}, {2, github.coreReset(later)}} {
+		if len(passes[i]) != 1 {
+			t.Fatalf("pass %d wrote %d lines, want one", i+1, len(passes[i]))
+		}
+		line, reset := passes[i][0], want.reset.UTC().Format(time.RFC3339)
+		if line.Error != "" || line.CoreUsed == nil || *line.CoreUsed != want.used || line.CoreReset != reset {
+			used := "no count"
+			if line.CoreUsed != nil {
+				used = strconv.Itoa(*line.CoreUsed)
+			}
+			t.Errorf("pass %d's line says core_used %s under %s (error %q), want %d under %s", i+1, used, line.CoreReset, line.Error, want.used, reset)
+		}
+	}
+	var core []githubrate.Window
+	for _, window := range rig.counter.Windows("50") {
+		if window.Resource == githubrate.Core {
+			core = append(core, window)
+		}
+	}
+	want := []githubrate.Window{
+		{Resource: githubrate.Core, Limit: readingLimit, Remaining: readingLimit - 500, Used: 500, Reset: github.coreReset(earlier).UTC()},
+		{Resource: githubrate.Core, Limit: readingLimit, Remaining: readingLimit - 2, Used: 2, Reset: github.coreReset(later).UTC()},
+	}
+	if !slices.EqualFunc(core, want, func(a, b githubrate.Window) bool {
+		return a.Resource == b.Resource && a.Limit == b.Limit && a.Remaining == b.Remaining && a.Used == b.Used && a.Reset.Equal(b.Reset)
+	}) {
+		t.Errorf("the github_rate message's core windows are %+v, want %+v", core, want)
+	}
+}

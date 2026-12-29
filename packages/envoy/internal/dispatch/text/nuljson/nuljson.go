@@ -2,8 +2,9 @@ package nuljson
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
-	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -32,40 +33,32 @@ func NulInJSON(prefix string, data []byte) (place, value string, found bool) {
 			}
 			continue
 		}
-		at := prefix
 		if len(open) > 0 {
 			frame := &open[len(open)-1]
 			switch frame.next {
 			case nextElement:
-				at = fmt.Sprintf("%s[%d]", frame.path, frame.elements)
 				frame.elements++
 			case nextName:
-				name, _ := token.(string)
-				frame.member, frame.next = NulEscaped(name), nextValue
-				if frame.path != "" {
-					frame.member = frame.path + "." + frame.member
-				}
-				if strings.IndexByte(name, 0) >= 0 {
-					return frame.member, name, true
+				frame.member, _ = token.(string)
+				frame.next = nextValue
+				if strings.IndexByte(frame.member, 0) >= 0 {
+					return jsonPlace(prefix, open), frame.member, true
 				}
 				continue
 			case nextValue:
-				at, frame.next = frame.member, nextName
+				frame.next = nextName
 			}
 		}
 		switch token := token.(type) {
 		case json.Delim:
-			frame := jsonFrame{path: at, next: nextElement}
+			frame := jsonFrame{next: nextElement}
 			if token == '{' {
 				frame.next = nextName
 			}
 			open = append(open, frame)
 		case string:
 			if strings.IndexByte(token, 0) >= 0 {
-				if at == "" {
-					at = "body"
-				}
-				return at, token, true
+				return cmp.Or(jsonPlace(prefix, open), "body"), token, true
 			}
 		}
 		if len(open) == 0 {
@@ -74,8 +67,23 @@ func NulInJSON(prefix string, data []byte) (place, value string, found bool) {
 	}
 }
 
+func jsonPlace(prefix string, open []jsonFrame) string {
+	var place strings.Builder
+	place.WriteString(prefix)
+	for _, frame := range open {
+		if frame.next == nextElement {
+			place.WriteString("[" + strconv.Itoa(frame.elements-1) + "]")
+			continue
+		}
+		if place.Len() > 0 {
+			place.WriteByte('.')
+		}
+		place.WriteString(NulEscaped(frame.member))
+	}
+	return place.String()
+}
+
 type jsonFrame struct {
-	path     string
 	next     jsonNext
 	elements int
 	member   string

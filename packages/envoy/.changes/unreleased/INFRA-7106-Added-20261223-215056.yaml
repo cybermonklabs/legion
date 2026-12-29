@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Read a visible issue tree one branch at a time at `GET /api/v2/issues/{key}/tree`. Each row gives its visible child count and a continuation for that row. The child-issue selection reads at most 20 direct children per page.
-time: 2026-12-23T21:50:56Z
-custom:
-    Issue: INFRA-7106

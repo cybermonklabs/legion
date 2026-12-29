@@ -30,12 +30,12 @@ The cutover, in this order:
    Under the earlier daemon, still running, list the issues it has pods for: `kubectl -n legion get pods -l
    'legion.dev/project=<project>,legion.dev/issue' -L legion.dev/issue`.
    Each one holds a live claim, so each is one the boot would cut over.
-   Ask the role that has work in hand on each, through Dispatch, to push it to `legion/<KEY>`, letting a role mid-turn finish first;
-   a role between phases pushed when it completed.
-   Then confirm rather than trust the answer: take the commit id the role reports, and in any clone of the repository `git fetch
-   https://github.com/<owner>/<repo> legion/<KEY> && git merge-base --is-ancestor <commit>
-   FETCH_HEAD` exits 0 only when the branch carries it.
-   The pushed branch is the one copy of the issue's work that survives the cutover.
+   Ask each role with work in hand, through Dispatch, to finish its turn and push its own deliverable changes to its assigned branch when safe and permitted.
+   If it cannot, have it save only its own work from a separate checkout on a new recovery branch.
+   Have the role record each pushed copy's repository, full branch ref and exact commit on the Dispatch task.
+   Verify each receipt with `git fetch --no-tags https://github.com/<owner>/<repo> refs/heads/<branch>` in any clone of that repository.
+   For an assigned branch, `git merge-base --is-ancestor <commit> FETCH_HEAD` must exit 0.
+   For a recovery branch, `git rev-parse FETCH_HEAD` must print the exact recorded commit.
 
 2. **Stop those issues.**
    A person moves each out of the workflow (`backlog`, from the Dispatch dashboard or with that earlier release's own `legion issue status <KEY> backlog --operator-token-file <file>`, since the earlier daemon refuses the `expectedSequence` that a later `legion issue status --sequence` sends);
@@ -71,7 +71,8 @@ The cutover, in this order:
 
 7. **Start each stopped issue again.**
    A person moves it back into the workflow (`todo`, the same two ways).
-   Its launch deletes the Sandbox of the previous shape and the volume it owns, creates a Sandbox of the new shape, and its pod brings a disk of its own, provisioned from the pushed branch step 1 confirmed.
+   Its launch deletes the Sandbox of the previous shape and the volume it owns, creates a Sandbox of the new shape, and provisions the new pod's disk from the issue branch on origin, or the default branch if the issue branch is absent.
+   Fetch each recovery ref separately from the repository in its receipt and verify its exact commit before using the saved work.
 
 8. **Delete the old-shape Sandboxes no issue will start again.**
    A `Suspended` Sandbox whose issue nobody launches keeps its volume indefinitely, so the operator deletes each by name once its issue is one no person intends to resume:
@@ -95,15 +96,15 @@ The cutover, in this order:
      awk -F'\t' '$2 !~ /^Pod\// { print }'
    ```
 
-   The script prints nothing when the cutover is complete and no issue keeps its volume under `keep_volume`.
-   With `keep_volume`, it also prints each kept-volume claim, which is right as it is.
+   The script prints nothing when the cutover is complete and no issue keeps its volume under `keep_volume` or `codex_issues`.
+   Where an issue keeps its volume, it also prints each kept-volume claim, which is right as it is.
    Every printed line names a claim no pod owns.
    It is an old-shape issue volume (step 8), a valid kept-volume claim, or something that is not Legion's.
    The three names it passes over are exceptions, each owned by a Sandbox or by nothing and each right as it is:
    every repository cache's claim, `cache-legion-<project>-cache-<owner>-<repo>-<hash>` ([The repository cache](the-repository-cache.md#the-repository-cache));
    the project controller's, `issue-legion-<project>-controller` ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), which is there only under `controller: daemon`;
    and the claim the daemon's own Deployment mounts for its `state_dir`, whose name is the deployment's own.
-   Under `keep_volume`, `issue-legion-<project>-<issue>` is the fourth valid exception.
+   Under `keep_volume`, or for an issue admitted under `codex_issues`, `issue-legion-<project>-<issue>` is the fourth valid exception.
    The script prints it because its issue's Sandbox owns it, not a Pod.
    It carries `legion.dev/volume=kept` ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
    That label distinguishes a valid kept-volume claim from an old-shape issue volume with the same name and owner.

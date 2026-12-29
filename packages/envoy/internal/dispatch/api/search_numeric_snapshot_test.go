@@ -111,7 +111,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 			t.Fatalf("read the numeric fixture's keyword versions at %s: %v", world.cut, err)
 		}
 		parameters.versions = &versions
-		world.meaning, _ = meaningStatementAtACut(parameters, false)
+		world.meaning, _ = meaningStatementAtACut(parameters)
 	} else {
 		read, err := database.SearchRead(t.Context(), database.Pool)
 		if err != nil {
@@ -136,10 +136,10 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 			bound = time.Second
 		}
 		if arm.historical {
-			splitSearchStatementsAtACut(t, served, time.Hour, searchKeywordBudgetAtACut)
+			splitSearchStatementsAtACut(t, served, time.Hour, pastTheRun)
 		} else {
 			endSearchStatementsAt(t, served, time.Hour)
-			served.searchFallbackBudget = searchKeywordBudgetAtACut
+			served.searchFallbackBudget = pastTheRun
 		}
 		trace.boundStart(world.meaning, bound)
 	}

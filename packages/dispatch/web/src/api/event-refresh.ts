@@ -1193,7 +1193,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   appendMyAnswers(targets, event);
   appendPersonPages(targets, event);
   appendDocumentPanel(targets, event);
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
@@ -1315,9 +1315,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "merge_bot.group_recorded" ||
     event.type === "merge_window.stack_lending_changed"
   ) {
-    return [];
-  }
-  if (event.type === "subscription.remove_requested") {
     return [];
   }
   if (
@@ -1573,7 +1570,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
     return targets;
   }
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", key] });
     return targets;
   }
@@ -1622,7 +1619,10 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
         node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
     ),
   ],
-  issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
+  issue: [
+    { queryKey: ["issue"], when: (_data, query) => query.queryKey[2] === "references" },
+    referencePanels(({ node }) => node.kind === "issue"),
+  ],
 };
 
 const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
@@ -1641,8 +1641,6 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "full"] },
         { queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

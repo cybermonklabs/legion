@@ -6,9 +6,11 @@ set -euo pipefail
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide a test outputs directory}"
 export DISPATCH_E2E_PG_BIN=$PGBIN
 
-work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
+real_work=$(mktemp -d "${TEST_TMPDIR:?Bazel must provide a private test directory}/dispatch-visual.XXXXXX")
+work=${TMPDIR:?the Bun runner must supply a short private temporary directory}/s
+trap 'rm -f -- "$work" || :; rm -rf -- "$real_work"' EXIT
+ln -s -- "$real_work" "$work"
 export TMPDIR="$work"
-trap 'rm -rf -- "$work"' EXIT
 
 runtime=${TEST_SRCDIR:?Bazel must provide the runfiles directory}/${1:?missing visual runtime archive}
 export DISPATCH_E2E_VISUAL_RUNTIME="$work/browser"

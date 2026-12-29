@@ -103,7 +103,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}
 	_, natsURL := testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
-	if err := ci.Record(t.Context(), contracts.CIObservation{
+	if _, err := ci.Record(t.Context(), contracts.CIObservation{
 		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
 		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
 	}); err != nil {
@@ -217,6 +217,9 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
 		// The CI-results repair lists these runs whether or not the merge window runs.
 		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
+	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml":
+		window, answer = false, `{"state":"active"}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":

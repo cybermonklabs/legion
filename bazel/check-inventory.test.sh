@@ -81,14 +81,27 @@ cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 set -euo pipefail
 [[ $# == 2 && $1 == --rules ]]
 echo '::error::both trees have this finding'
-if grep -qF '//a:candidate_test' "$2"; then
-  echo '::error file=bazel/query-input.py::only the candidate has this finding'
-fi
 echo "test inventory: complete"
 exit 1
 INVENTORY
 git -C "$root" commit -q -am "base without finding records"
 annotation_base=$(git -C "$root" rev-parse HEAD)
+
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 2 && $1 == --rules ]]
+{
+  echo '{"file":"","message":"both trees have this finding"}'
+  if grep -qF '//a:candidate_test' "$2"; then
+    echo '{"file":"bazel/query-input.py","message":"only the candidate has this finding"}'
+  fi
+} > "$LEGION_INVENTORY_FINDINGS"
+echo "test inventory: complete"
+exit 1
+INVENTORY
+git -C "$root" commit -q -am "base with a finding in the candidate alone"
+finding_base=$(git -C "$root" rev-parse HEAD)
 
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
@@ -110,7 +123,7 @@ from pathlib import Path
 def label(path):
     return json.loads(Path(path).read_text())["rule"]["name"]
 
-print(Path.cwd().name, label(sys.argv[1]), label(sys.argv[2]), sep="\t")
+sys.stdout.write("\t".join([Path.cwd().name, label(sys.argv[1]), label(sys.argv[2])]) + "\n")
 PY
 "$BAZEL" build //bazel/bun:typescript
 "$BAZEL" info bazel-bin
@@ -171,14 +184,24 @@ check "the current checker runs in the candidate checkout" "$(is "$(commands can
 check "the check completes without new findings" "$(is "$status" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-echo "case: an older base's checker writes its findings as error annotations alone"
+echo "case: the base's checker finds a fault in the candidate alone"
 status=0
-output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$annotation_base" \
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$finding_base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 check "the finding only in the candidate is new, and the finding in both trees is not" \
   "$(is "$(grep '^::error::' <<< "$output")" \
-    "::error::The checker of the change base ($annotation_base) finds in this tree: bazel/query-input.py: only the candidate has this finding")"
+    "::error::The checker of the change base ($finding_base) finds in this tree: bazel/query-input.py: only the candidate has this finding")"
 check "the new finding fails the check" "$(is "$status" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: an older base's checker writes no finding records"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$annotation_base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the check names the base whose inventory writes no records" "$(contains "$output" \
+  "::error::The checker of the change base: the inventory of $annotation_base writes no finding records; comparison UNKNOWN.")"
+check "no inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
+check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"

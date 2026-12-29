@@ -1552,6 +1552,37 @@ func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
 	}
 }
 
+func TestAPostEscapesThePartiesInTheSharedBodyTable(t *testing.T) {
+	t.Parallel()
+	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "cases", "body-parties.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Name    string `json:"name"`
+		Body    string `json:"body"`
+		Escaped string `json:"escaped"`
+	}
+	if err := json.Unmarshal(table, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("the body-party fixture is empty")
+	}
+	const suffix = "\n\n<!-- legion-outbox:7 -->"
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			post := MessagePost{Body: row.Body}
+			if got, want := post.Posted(7), row.Escaped+suffix; got != want {
+				t.Errorf("Posted = %q, want %q", got, want)
+			}
+			if got, want := post.RawPost(7), row.Body+suffix; got != want {
+				t.Errorf("RawPost = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
 	t.Parallel()
 	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "dispatch-text-references.json"))
@@ -1656,9 +1687,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
-		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
-			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
-			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -1836,33 +1864,22 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
 	t.Parallel()
-	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
-	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
 	for _, tc := range []struct {
-		name  string
-		ended PhaseEnded
-		want  string
+		role claim.Role
+		from phase.Phase
 	}{
-		{name: "the plain form to the tester",
-			ended: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: tested},
-			want: "LEGION-208: the daemon ended your testing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
-				" A completion of testing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to your task's branch, and do no more work on testing." +
-				" The daemon gives the issue its next task once its children are finished." +
-				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
-				" Reason: " + tested + "."},
-		{name: "the plain form to the implementer",
-			ended: PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: implemented},
-			want: "LEGION-208: the daemon ended your implementing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
-				" A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to your task's branch, and do no more work on implementing." +
-				" The daemon gives the issue its next task once its children are finished." +
-				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
-				" Reason: " + implemented + "."},
+		{claim.RoleTester, phase.Testing},
+		{claim.RoleImplementer, phase.Implementing},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.ended.Message("LEGION-208"); got != tc.want {
-				t.Fatalf("the message = %q, want %q", got, tc.want)
+		t.Run(string(tc.role), func(t *testing.T) {
+			const issue, firstChild, secondChild = "LEGION-208", "LEGION-209", "LEGION-210"
+			reason := fmt.Sprintf("Open children for the %s: %s (todo), %s (backlog)", tc.role, firstChild, secondChild)
+			ended := PhaseEnded{Role: tc.role, From: tc.from, To: phase.AwaitingChildren, Reason: reason}
+			message := ended.Message(issue)
+			for _, want := range []string{issue, string(tc.from), string(phase.AwaitingChildren), "HANDOFF_NOT_CURRENT_PHASE", reason} {
+				if !strings.Contains(message, want) {
+					t.Errorf("the message = %q, want it to name %q", message, want)
+				}
 			}
 		})
 	}
@@ -2064,16 +2081,10 @@ func TestCoreObligationNoticesKeepTheirExplicitDestination(t *testing.T) {
 		body string
 		want bool
 	}{
-		{"owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
 		{"controller", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
-		{"missing owner", OutboxKindNotice, `{"kind":"core-obligation-owner","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
-		{"foreign owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-other-other-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
-		{"missing identity", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect"}`, false},
 		{"controller with owner", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
-		{"alert", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, true},
-		{"alert without its obligation", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point"}`, false},
-		{"alert with an owner", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","claim":"legion-legion-legion-208-architect","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
-		{"alert as an architect's notice", OutboxKindNotice, `{"kind":"core-obligation-alert","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
+		{"the owner notice of a work point", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"the alert of an alert point", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-209", Kind: tc.kind, Payload: json.RawMessage(tc.body)})

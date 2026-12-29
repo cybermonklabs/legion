@@ -26,7 +26,6 @@ var (
 	searchAuthorInvalidRefusal      = apicode.Refusal{Condition: apicode.SearchAuthorInvalid, Code: apicode.InvalidAuthor}
 	numberProjectMalformedRefusal   = apicode.Refusal{Condition: apicode.NumberProjectMalformed, Code: apicode.InvalidNumberProject}
 	searchCoverageTimedOutRefusal   = apicode.Refusal{Condition: apicode.SearchCoverageTimedOut, Code: apicode.SearchCoverageTimeout}
-	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
 	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
@@ -63,9 +62,8 @@ type sessionAnswersV2 struct {
 }
 
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)
@@ -125,9 +123,13 @@ type blockLinksV2 struct {
 }
 
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	caller, err := s.graphReader(r.Context(), caller)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := v2Query[blockLinksV2Query](r)
@@ -136,7 +138,7 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Recorded(), documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -150,14 +152,13 @@ type referenceTargetsV2Query struct {
 }
 
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -346,14 +347,11 @@ type goingActionsV2Query struct {
 }
 
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))
 }
 
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
+	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -365,9 +363,6 @@ type usersV2Query struct {
 }
 
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	users, err := s.signedInUsers(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -386,9 +381,6 @@ type dashboardBuildV2 struct {
 }
 
 func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	entries, err := s.liveDashboardEntries(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -402,16 +394,10 @@ func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerMarkdownRoundTrip(w, r, v2Body[markdownRoundTripInput](r))
 }
 
 func (s *server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerFileRoundTrip(w, r, v2Body[fileRoundTripInput](r))
 }
 
@@ -422,9 +408,6 @@ type ciReconcilePassesV2Query struct {
 }
 
 func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {

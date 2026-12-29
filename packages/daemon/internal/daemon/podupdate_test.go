@@ -35,6 +35,7 @@ import (
 )
 
 const (
+	podUpdateContract       = 46
 	podUpdateProject        = "legion"
 	podUpdateIssue          = "LEGION-484"
 	podUpdatePod            = "9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22"
@@ -74,28 +75,29 @@ func readyWorker(role claim.Role) podUpdateRole {
 }
 
 type podUpdateRig struct {
-	t         *testing.T
-	ctx       context.Context
-	s         *supervision
-	sup       *supervisor
-	rt        *fake.Runtime
-	pool      *store.Pool
-	records   record.Store
-	clock     *heldClock
-	conns     *fake.Conns
-	workers   map[claim.Role]*fake.Conn
-	tokens    map[claim.Role]claim.Token
-	st        *store.Store
-	logs      *syncBuffer
-	log       *slog.Logger
-	engine    *workflow.Engine
-	listener  *holderPublisher
-	lane      *outbox
-	asked     map[int64]askedRow
-	second    map[string]bool
-	keptSince time.Time
-	wakePace  func(supervise.Clock) supervise.WakePace
-	pod       podFacts
+	t          *testing.T
+	ctx        context.Context
+	s          *supervision
+	sup        *supervisor
+	rt         *fake.Runtime
+	pool       *store.Pool
+	records    record.Store
+	clock      *heldClock
+	conns      *fake.Conns
+	workers    map[claim.Role]*fake.Conn
+	tokens     map[claim.Role]claim.Token
+	st         *store.Store
+	logs       *syncBuffer
+	log        *slog.Logger
+	engine     *workflow.Engine
+	listener   *holderPublisher
+	lane       *outbox
+	asked      map[int64]askedRow
+	second     map[string]bool
+	keptSince  time.Time
+	wakePace   func(supervise.Clock) supervise.WakePace
+	pod        podFacts
+	podAwaited bool
 }
 
 type askedRow struct {
@@ -275,6 +277,7 @@ func (r *podUpdateRig) drifts(texts ...string) {
 
 func (r *podUpdateRig) driftsBy(reasons ...runtime.DriftReason) {
 	r.t.Helper()
+	r.podAwaited = true
 	for _, token := range r.tokens {
 		r.rt.ScriptPodDrift(token, reasons...)
 	}
@@ -305,7 +308,26 @@ func (r *podUpdateRig) tick() {
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
+	if r.podAwaited {
+		claims = withPodsAwaited(r.t, claims)
+	}
 	r.s.reconcilePodUpdates(r.ctx, claims)
+}
+
+func withPodsAwaited(t *testing.T, claims []supervise.Claim) []supervise.Claim {
+	t.Helper()
+	awaited := map[string]bool{}
+	for _, c := range claims {
+		if pod := podOf(c.Locator); pod != "" && !awaited[c.Issue] {
+			awaited[c.Issue] = true
+			token := mustClaimToken(t, c.Issue, "waiter")
+			claims = append(claims, supervise.Claim{
+				Token: token, Project: c.Project, Tree: c.Tree, Issue: c.Issue, Role: "waiter", State: supervise.StateFailed,
+				AwaitsPod: podUpdateLocator(token, c.Issue, pod), AwaitsPodSince: podUpdateStart,
+			})
+		}
+	}
+	return claims
 }
 
 func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
@@ -758,7 +780,7 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 
 func TestPodUpdateReplacesThePodWithoutWaitingForAFailedClaim(t *testing.T) {
 	t.Parallel()
-	behind := supervise.PodUpdateContract - 1
+	behind := podUpdateContract - 1
 	answering := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
 	roles := []podUpdateRole{{role: claim.RolePlanner, state: supervise.StateFailed, session: true, contract: 41}}
 	for _, role := range answering {
@@ -920,21 +942,19 @@ func TestPodUpdateWritesOnTheIssueWhenThePodWentWithoutItsRound(t *testing.T) {
 
 func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 	t.Parallel()
-	moved := keptVolumeMovedTo(podUpdateCorrectedRepo)
 	before, after := podUpdateStart.Add(-time.Hour), podUpdateStart.Add(time.Minute)
 	for _, tc := range []struct {
 		name               string
 		created            time.Time
 		drifted, corrected bool
-		disk               string
+		kept               bool
 	}{
-		{"a kept volume made before the round opened", before, true, false, podUpdateKeptVolumeStays},
-		{"a kept volume made after the round opened", after, true, false, podUpdateDiskLost},
-		{"an ephemeral volume", time.Time{}, true, false, podUpdateDiskLost},
-		{"a kept volume of a repository the issue has left", before, false, true, moved},
-		{"a kept volume of a repository the issue has left, with another drift",
-			before, true, true, moved},
-		{"an ephemeral volume of a repository the issue has left", time.Time{}, false, true, podUpdateDiskLost},
+		{"a kept volume made before the round opened", before, true, false, true},
+		{"a kept volume made after the round opened", after, true, false, false},
+		{"an ephemeral volume", time.Time{}, true, false, false},
+		{"a kept volume of a repository the issue has left", before, false, true, true},
+		{"a kept volume of a repository the issue has left, with another drift", before, true, true, true},
+		{"an ephemeral volume of a repository the issue has left", time.Time{}, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -950,11 +970,10 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 			if !tc.created.IsZero() {
 				rig.rt.ScriptKeptVolume(podUpdateIssue, tc.created)
 			}
-			pushed := podUpdateAtOrigin
+			destination := podUpdateRepo
 			if tc.corrected {
-				pushed = pushedMovedTo(podUpdateCorrectedRepo)
+				destination = podUpdateCorrectedRepo
 			}
-			want := implementerLostWith(runtime.RoundReasons(reasons), tc.disk, pushed)
 
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
@@ -962,65 +981,86 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 			rig.signal(claim.RoleTester, "a1b2c3d")
 			rig.tickBackIn(podUpdateReplacementPod)
 
-			messages := rig.messages()
-			if len(messages) != 1 {
-				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
-			}
-			if messages[0] != want {
-				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
-			}
-			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-				rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-			}
+			assertImplementerLost(t, rig, strings.Join(reasons, ", "), tc.kept, destination)
 		})
 	}
 }
 
 const podUpdateOldWorkspace = "/legion/workspaces/acme/widgets/legion-484"
 
-const (
-	podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
-		"Work that these roles did not push is on that volume. " +
-		"The next pod of this issue mounts the volume."
-	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
-	podUpdateAtOrigin = "Each role must read its issue branch at origin " +
-		"to see the work that it pushed."
-)
+const podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
+	"Work that these roles did not push is on that volume. " +
+	"The next pod of this issue mounts the volume."
 
-func implementerLostWith(reasons, disk, pushed string) string {
-	return "The pod that ran this issue's roles is gone. " +
-		"The daemon opened an update round over that pod (" + podUpdateRound + "). " +
-		"The reasons were: " + reasons + ". " +
-		"The pod went before the round was over.\n\n" +
-		"These roles did not answer the update round before the pod went: " +
-		"implementer legion-legion-legion-484-implementer (ready). " + disk +
-		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
+const podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
+
+func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
+	t.Helper()
+	remaining := notice
+	for _, fact := range facts {
+		_, after, found := strings.Cut(remaining, fact)
+		if !found {
+			t.Fatalf("notice is missing or misorders %q:\n%s", fact, notice)
+		}
+		remaining = after
+	}
 }
 
-func keptVolumeMovedTo(to string) string {
-	return "The pod's disk is a kept volume, and the volume is still there. " +
-		keptWorkMovedTo("Work that these roles did not push", to)
-}
+func assertImplementerLost(t *testing.T, rig *podUpdateRig, reasons string, kept bool, destination string) {
+	t.Helper()
+	rows := rig.rows(record.OutboxKindDispatchMessage)
+	if len(rows) != 1 || rows[0].Issue != podUpdateIssue {
+		t.Fatalf("Dispatch messages = %+v, want one on %s", rows, podUpdateIssue)
+	}
+	payload, err := record.DecodeOutboxPayload(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := payload.(record.MessagePost).Body
+	implementer := string(rig.tokens[claim.RoleImplementer])
+	assertNoticeFacts(t, notice, podUpdateRound, reasons, implementer)
+	if strings.Contains(notice, string(rig.tokens[claim.RoleTester])) {
+		t.Errorf("the notice includes the tester that answered: %s", notice)
+	}
 
-func keptWorkMovedTo(unpushed, to string) string {
-	return "This issue moved from the repository `" + podUpdateRepo + "` " +
-		"to the repository `" + to + "`. " +
-		unpushed + " is on that volume, " +
-		"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
-		"The next pod of this issue mounts the volume. " +
-		"That pod makes a new workspace of `" + to + "`. " +
-		"Every role works in that new workspace. " +
-		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
-		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod. " +
-		"Put that work on the issue branch in the new workspace. Then push the issue branch."
-}
+	_, recovery, _ := strings.Cut(notice, implementer)
+	switch {
+	case destination == podUpdateRepo:
+		if strings.Contains(recovery, podUpdateRepo) {
+			t.Errorf("the notice reports a repository change for a pod that used %s: %s", podUpdateRepo, notice)
+		}
+	case destination == "":
+		if kept {
+			assertNoticeFacts(t, recovery, podUpdateRepo, podUpdateOldWorkspace, podUpdateRepo)
+		} else {
+			assertNoticeFacts(t, recovery, podUpdateRepo)
+		}
+	default:
+		if kept {
+			assertNoticeFacts(t, recovery, podUpdateRepo, destination, podUpdateOldWorkspace, destination, podUpdateRepo)
+		} else {
+			assertNoticeFacts(t, recovery, destination, podUpdateRepo)
+		}
+	}
+	if (!kept || destination == podUpdateRepo) && strings.Contains(recovery, podUpdateOldWorkspace) {
+		t.Errorf("the notice directs recovery to %s without a retained checkout in another or unknown repository: %s", podUpdateOldWorkspace, notice)
+	}
 
-func pushedMovedTo(to string) string {
-	return "Work that each role pushed before the pod went " +
-		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
-		"In the new pod, origin is the repository `" + to + "`. " +
-		"To see that work, each role must read the issue branch of the repository `" +
-		podUpdateRepo + "`."
+	event := podWentLostLine
+	if kept {
+		event = podWentKeptOnVolumeLine
+	}
+	lines := loggedMessages(t, rig.logs.String(), event)
+	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdateReplacementPod {
+		t.Fatalf("departure log = %+v, want round %s with observed pod %s and retained disk %t", lines, podUpdateRound, podUpdateReplacementPod, kept)
+	}
+	wantField(t, lines[0], "lost", claim.RoleImplementer)
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Errorf("ReplacePod called for an already departed pod: %+v", calls)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	}
 }
 
 func (r *podUpdateRig) tickBackIn(pod string) {
@@ -1353,7 +1393,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	}
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
-		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod}
+		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod, podAwaited: r.podAwaited}
 	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	next.s = s
 	return next
@@ -1431,7 +1471,7 @@ func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateLaunching, session: true,
-			contract: supervise.PodUpdateContract - 1},
+			contract: podUpdateContract - 1},
 	)
 	rig.drifts(podUpdateDrift)
 
@@ -1455,7 +1495,7 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
-			contract: supervise.PodUpdateContract - 1},
+			contract: podUpdateContract - 1},
 	)
 	clocks := rig.replacementClocks()
 	rig.drifts(podUpdateDrift)
@@ -1502,7 +1542,7 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-			contract: supervise.PodUpdateContract - 1, round: podUpdateRound, reasons: podUpdateDrift},
+			contract: podUpdateContract - 1, round: podUpdateRound, reasons: podUpdateDrift},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
 			contract: api.DaemonAPIVersion() + 1, round: podUpdateRound, reasons: podUpdateDrift},
 	)
@@ -1668,9 +1708,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 		t.Run(tc.runtimeName, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
 				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-					contract: supervise.PodUpdateContract - 1},
+					contract: podUpdateContract - 1},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-					contract: supervise.PodUpdateContract - 1},
+					contract: podUpdateContract - 1},
 			)
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
@@ -1812,7 +1852,7 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-			contract: supervise.PodUpdateContract - 1},
+			contract: podUpdateContract - 1},
 		readyWorker(claim.RoleTester),
 	)
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
@@ -1839,7 +1879,7 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	before := rig.claimOf(claim.RoleImplementer)
 	if err := m.Handle(rig.ctx, supervise.RequestRegister{
 		Claim: before.Token, Generation: before.Generation, Session: before.Session, SessionFile: before.SessionFile,
-		CapabilityHash: []byte(claim.RoleImplementer), PluginContract: supervise.PodUpdateContract - 1,
+		CapabilityHash: []byte(claim.RoleImplementer), PluginContract: podUpdateContract - 1,
 	}); err != nil {
 		t.Fatalf("the registration of a worker no launch can take past the contract = %v, want it accepted", err)
 	}

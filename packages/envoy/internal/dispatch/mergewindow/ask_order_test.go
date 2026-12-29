@@ -454,7 +454,6 @@ func runAskCase(t *testing.T, c askCase) {
 	var prepared mergewindow.PreparedAsk
 	lastJudged, firstJudged := map[int]int{}, map[int]int{}
 	sentAt := map[conflicts.Question]int{}
-	unjudged := false
 	for pass := 1; pass <= c.passes; pass++ {
 		if pass == 1 || c.moveEvery > 0 && (pass-1)%c.moveEvery == 0 {
 			base++
@@ -466,7 +465,6 @@ func runAskCase(t *testing.T, c askCase) {
 				k.Base = s.BaseSHA
 				cutAnswers[k] = deadlineError(a.Question)
 			}
-			unjudged = true
 		}
 		order := prepared.Sequence(e, s.Repo, memo)
 		sent := order[:min(len(order), c.budget+c.cut)]
@@ -491,7 +489,6 @@ func runAskCase(t *testing.T, c askCase) {
 				memo[k] = a
 				if needed {
 					cutAnswers[k] = a
-					unjudged = true
 				}
 			}
 			if _, ok := sentAt[q]; !ok {
@@ -499,15 +496,12 @@ func runAskCase(t *testing.T, c askCase) {
 			}
 		}
 		prepared.Served(e, s.Repo, held, sent, len(order))
-		if unjudged {
-			unjudged = false
-			cutEval := mergewindow.Evaluate(s, cutAnswers)
-			requireCutVerdicts(t, fmt.Sprintf("%s, pass %d", c.name, pass), s, wholeEval, cutEval, func(n int) bool {
-				return slices.ContainsFunc(sets[n], func(q conflicts.Question) bool {
-					return cutAnswers[key(s.BaseSHA, q)].Verdict == conflicts.VerdictError
-				})
+		cutEval := mergewindow.Evaluate(s, cutAnswers)
+		requireCutVerdicts(t, fmt.Sprintf("%s, pass %d", c.name, pass), s, wholeEval, cutEval, func(n int) bool {
+			return slices.ContainsFunc(sets[n], func(q conflicts.Question) bool {
+				return cutAnswers[key(s.BaseSHA, q)].Verdict == conflicts.VerdictError
 			})
-		}
+		})
 		for n, qs := range sets {
 			if !slices.ContainsFunc(qs, func(q conflicts.Question) bool { _, ok := memo[key(s.BaseSHA, q)]; return !ok }) {
 				lastJudged[n] = pass
@@ -708,9 +702,7 @@ func TestTheAskOrderServesEverySubjectOfRandomWindowsPart4(t *testing.T) {
 	runRandomAskWindows(t, 3)
 }
 
-// runRandomAskWindows runs every randomAskWindowParts-th window from part on. The windows vary the
-// budget, cuts, failing questions and base moves. Each part draws them all, so a window is the same
-// whichever part runs it.
+// Each part draws every window, so a window is the same whichever part runs it.
 func runRandomAskWindows(t *testing.T, part int) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(12464, 7964))

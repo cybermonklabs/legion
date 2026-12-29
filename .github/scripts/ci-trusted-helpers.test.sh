@@ -95,6 +95,11 @@ print(found[0])
 PY
 }
 
+job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base')
+for i in "${!job_steps[@]}"; do
+  step_script "${job_steps[i]}" > "$work/step-$i.sh"
+done
+
 checkout() {
   local directory=$1 want=$2
   rm -rf "$directory"
@@ -106,15 +111,15 @@ checkout() {
 
 cases=()
 run_job() {
-  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed name line status=0
+  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed i name line status=0
   cases+=("$case")
   proposed=$(git -C "$origin" rev-parse "$tested^2")
   mkdir -p "$work/$case/temp"
   checkout "$root" "$event_base"
   checkout "$root/source" "refs/pull/$number/merge"
   : > "$work/$case/env"
-  for name in 'Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base'; do
-    step_script "$name" > "$work/$case/step.sh"
+  for i in "${!job_steps[@]}"; do
+    name=${job_steps[i]}
     (
       export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested"
       export GITHUB_BASE_REF=main GITHUB_WORKSPACE="$root" GITHUB_ENV="$work/$case/env"
@@ -122,7 +127,7 @@ run_job() {
       export PR_HEAD="$proposed" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=
       while IFS= read -r line; do export "${line?}"; done < "$work/$case/env"
       cd "$root/source"
-      exec bash -e "$work/$case/step.sh"
+      exec bash -e "$work/step-$i.sh"
     ) >> "$work/$case/output" 2>&1 || status=$?
     [[ "$status" == 0 ]] || break
   done
@@ -140,11 +145,11 @@ tested_tree_kept() {
   check "the tested tree keeps its own proposed.txt" "$(is "$(<"$work/$1/root/source/proposed.txt")" 'proposed source')"
 }
 refused() {
-  local case=$1 reason=$2 event_base=$3
+  local case=$1 reason=$2 want_root=$3
   check "the job fails" "$(is "$([[ "$(<"$work/$case/status")" != 0 ]] && echo failed)" failed)"
   check "it stops before the inventory check" "$(is "$(<"$work/$case/last-step")" 'Verify CI helper paths')"
   check "it says why" "$(contains "$(<"$work/$case/output")" "$reason")"
-  check "the root keeps the event's base" "$(is "$(root_commit "$case")" "$event_base")"
+  check "the root holds the expected commit" "$(is "$(root_commit "$case")" "$want_root")"
   tested_tree_kept "$case"
 }
 ran='the trusted helper ran with the trusted module on the proposed source'
@@ -180,17 +185,21 @@ run_job source-event 7 "$source_base" "$merge"
 refused source-event "::error::Commit $source_base tracks a top-level source" "$source_base"
 
 echo "case: the tested base tracks a top-level source"
-run_job source-tested 11 "$old_base" "$source_merge"
+run_job source-tested 12 "$old_base" "$removes_source_merge"
 refused source-tested "::error::Commit $source_base tracks a top-level source" "$old_base"
 
 echo "case: the pull request removes a top-level source from the tested base, which the root already holds"
-run_job source-still 12 "$source_base" "$removes_source_merge"
-check "the job passes" "$(is "$(<"$work/source-still/status")" 0)"
-tested_tree_kept source-still
+run_job source-removed 12 "$source_base" "$removes_source_merge"
+check "the job passes" "$(is "$(<"$work/source-removed/status")" 0)"
+tested_tree_kept source-removed
 
 echo "case: the pull request adds a top-level source"
 run_job source-added 13 "$new_base" "$adds_source_merge"
 refused source-added "::error::The pull request's merge tracks a top-level source" "$new_base"
+
+echo "case: the pull request adds a top-level source, and the event names a base from before the helper"
+run_job source-added-stale 13 "$old_base" "$adds_source_merge"
+refused source-added-stale "::error::The pull request's merge tracks a top-level source" "$new_base"
 
 for case in "${cases[@]}"; do
   check "no helper from outside the target ran ($case)" \

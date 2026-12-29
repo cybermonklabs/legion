@@ -18,8 +18,9 @@ const (
 )
 
 type suiteGap struct {
-	suite  string
-	reason heldReason
+	suite   string
+	reason  heldReason
+	attempt int
 }
 
 // SettlementReady reports whether st can settle: every check it holds is terminal, one check has
@@ -31,17 +32,6 @@ type suiteGap struct {
 // listener settles.
 func SettlementReady(st State) bool {
 	return settlementReady(st, "")
-}
-
-// HeldOnlyForSuites reports whether st is ready to settle by every rule but the whole-suite one,
-// and held by that one alone (suitesWhole, read with no verdict App): every run ended, and a
-// GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt. The
-// listener settles such a record once the missing fact arrives, by GitHub's own order (a suite's
-// completed delivery comes after its last run's) or by a repair answer, so a reader that acts on
-// the listener's settlement waits for it, as it waits through the listener's quiet period. It is
-// exported for Dispatch's record watch, which marks no issue for such a write.
-func HeldOnlyForSuites(st State) bool {
-	return readyButSuites(st) && !suitesWhole(st, "")
 }
 
 func settlementReady(st State, verdictApp string) bool {
@@ -81,11 +71,24 @@ func suiteGaps(st State, verdictApp string) []suiteGap {
 		case n > 1 && !completionCurrent(st, suite, n, runs[id]):
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteRunning})
 		case heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
-			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort})
+			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort, attempt: n})
 		}
 	}
 	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
+}
+
+func shortReruns(gaps []suiteGap) []string {
+	var suites []string
+	for _, gap := range gaps {
+		if gap.reason != heldSuiteShort {
+			return nil
+		}
+		if gap.attempt > 1 {
+			suites = append(suites, gap.suite)
+		}
+	}
+	return suites
 }
 
 func suiteRuns(st State, verdictApp string) map[string][]Check {

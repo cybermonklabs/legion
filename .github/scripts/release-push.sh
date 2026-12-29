@@ -538,7 +538,7 @@ genuine_pin() {
     git fetch -q --no-tags --no-write-fetch-head origin "${objects[$ref]}:$ref" > /dev/null 2>&1 ||
       fail_error "fetching a release tag that names $held from origin failed, so $pin_branch stays at $head"
     # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
-    # the list it holds, and a copy holding push-pin's key directory would delete the key on exit.
+    # the list it holds, and the subshell's exit must remove none of the caller's directories.
     expected=$( (exit_removes=(); pin_commit_for "${ref#refs/tags/}" "$held" && printf '%s\n' "$pin_commit") 2> /dev/null) ||
       fail_error "making the pin commit of a release tag that names $held failed, so $pin_branch stays at $head"
     [ "$expected" = "$head" ] && return 0
@@ -607,12 +607,6 @@ fragments_of() {
   fi
 }
 
-# unlisted_files <package-dir>...: set unlisted to every path HEAD's tree holds
-# under the .changes/ of a package no <package-dir> names, sorted; an empty
-# array when there is none. fold-orphans refuses them (the header's paragraph
-# for it). It reads HEAD's tree, as fragments_of does, never the working tree,
-# and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspec is packages/, which holds no magic.
 unlisted_files() {
   local dir path listed=' '
   unlisted=()
@@ -621,16 +615,16 @@ unlisted_files() {
   done
   # pipefail gives git's status: a listing git could not make read no file, and
   # is refused rather than taken for a tree holding none.
-  if ! git ls-tree -r -z --name-only HEAD -- packages/ |
+  if ! git ls-tree -r -z --name-only HEAD -- packages/ plugins/ |
     while IFS= read -r -d '' path; do
-      [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
+      [[ $path =~ ^((packages|plugins)/[^/]+)/\.changes/ ]] || continue
       [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
     done; then
-    fail_error "listing the files HEAD holds under packages/ failed, so none of them was read"
+    fail_error "listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read"
   fi
   if [ ${#unlisted[@]} -gt 0 ]; then
     printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unlisted ||
-      fail_error "sorting the files under packages/ failed"
+      fail_error "sorting the files under packages/ and plugins/ failed"
   fi
 }
 
@@ -843,15 +837,16 @@ case "$command" in
     # this write puts on GitHub beside the moved line.
     leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
-    deploy_key_env
     # A re-run of an older release's job must not move the pin back. main is protected, so a main
     # that already pins a commit this release's commit is an ancestor of (as after the pin pull
     # request merged and the branch was deleted) means no move. The branch is not protected, so it
     # is believed only when its head is the pin commit of the release it names (genuine_pin);
     # any other head is replaced, but one that cannot be checked is left and the push refused.
-    main_head=$(git ls-remote "$remote" refs/heads/main | cut -f1) || fail_error "reading main's head failed"
+    # Both heads are read from origin, never from the address the push goes to: the job's clone lacks
+    # the folders of other commits, and git fetches a missing one from origin alone.
+    main_head=$(git ls-remote origin refs/heads/main | cut -f1) || fail_error "reading main's head failed"
     if [ -n "$main_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head "$remote" "$main_head" ||
+      git fetch -q --no-tags --no-write-fetch-head origin "$main_head" ||
         fail_error "fetching main's head $main_head failed"
       main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') ||
         fail_error "reading $pins_file at main's head $main_head failed"
@@ -860,10 +855,10 @@ case "$command" in
         exit 0
       fi
     fi
-    branch_head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1) ||
+    branch_head=$(git ls-remote origin "refs/heads/$pin_branch" | cut -f1) ||
       fail_error "reading the head of $pin_branch failed"
     if [ -n "$branch_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head "$remote" "$branch_head" ||
+      git fetch -q --no-tags --no-write-fetch-head origin "$branch_head" ||
         fail_error "fetching $pin_branch's head $branch_head failed"
       held_file=$(git ls-tree "$branch_head" -- "$pins_file") ||
         fail_error "reading $pins_file at $pin_branch's head $branch_head failed"
@@ -878,6 +873,7 @@ case "$command" in
         exit 0
       fi
     fi
+    deploy_key_env
     # One branch for every release, moved to each, so no release leaves a branch nobody merges:
     # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
     # moves the pins").

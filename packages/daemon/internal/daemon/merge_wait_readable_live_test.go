@@ -253,7 +253,17 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 
 func (r *mergeWaitReadableLive) aConfirmingReadMovesTheStamp() {
 	t := r.t
-	time.Sleep(liveSettle)
+	reads, readAt, since := 0, time.Time{}, time.Now()
+	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+		answered, stamped := r.github.answeredReads(r.stuckNumber), *r.mergeWaitOf(r.stuck).StateReadAt
+		if answered != reads || !stamped.Equal(readAt) {
+			reads, readAt, since = answered, stamped, time.Now()
+		}
+		return time.Since(since) >= liveSettle
+	}) {
+		t.Fatalf("a minute after step 1 the reads of #%d still move: GitHub has answered %d, and %s's stateReadAt is %s; want neither to move for %s",
+			r.stuckNumber, reads, r.stuck, readAt.Format(time.RFC3339Nano), liveSettle)
+	}
 	before := r.mergeWaitOf(r.stuck)
 	beforeAnswered := r.github.answeredReads(r.stuckNumber)
 	r.note("the stamp step 1 left: stateReadAt %s, mergeState %q, waiting on %s, with %d reads of the pull request answered so far",

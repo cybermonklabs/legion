@@ -23,9 +23,15 @@ import (
 
 func readFixture[T any](t *testing.T, sub, name string) T {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", sub, name+".json"))
-	if err != nil {
-		t.Fatal(err)
+	var b []byte
+	if sub == "verdict-time" {
+		b = verdictFixtureData(t, name)
+	} else {
+		var err error
+		b, err = os.ReadFile(filepath.Join("testdata", sub, name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	var value T
 	if err := json.Unmarshal(b, &value); err != nil {
@@ -276,7 +282,8 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "failed.json")
 	var stdout, stderr bytes.Buffer
 	before := filepath.Join("testdata", "required-set", "profile-cutover.json")
-	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
+	args := []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}
+	if code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	if _, err := os.Stat(record); err != nil {

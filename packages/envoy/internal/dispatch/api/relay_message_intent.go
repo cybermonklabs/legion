@@ -115,7 +115,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := supersededByModeChangeText
+		failure := replacedInAnotherModeText(m.intent.FirstTriedAt == nil)
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -173,6 +173,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 			m.pending = renewed
 			outcome, answer.cutoff = m.s.queueForUnknownSession(
 				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			answer.secondarySend = true
 		}
 		answer.handOn = held
 	}
@@ -228,6 +229,23 @@ func (m *messageRelay) settled(row model.MessageDelivery) settledAttempt {
 		state: row.State, error: row.Error, replied: row.ReplyID != nil, sessionID: row.SessionID,
 		createdAt: row.CreatedAt, receipt: messageDeliveryReceipt(m.message, m.actor, row, m.title), reached: true,
 	}
+}
+
+func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	err = tx.QueryRow(ctx, `
+		with ended as (
+			update message_deliveries
+			set state = 'failed', error = $2, claimed_at = null
+			where message_id = $3 and attempt = $4 and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from message_deliveries
+		where message_id = $3 and attempt = $4 and not exists (select 1 from ended)
+	`,
+		m.intent.ID, failure, m.intent.PostID, m.intent.Attempt).Scan(&state, &lastError)
+	return state, lastError, err
 }
 
 func (s *server) prepareMessageIntentSend(

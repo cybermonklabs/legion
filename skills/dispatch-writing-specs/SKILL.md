@@ -1,6 +1,8 @@
 ---
 name: dispatch-writing-specs
 description: "Use when writing or changing a spec (including its verification) or its implementation plan in a session with Dispatch."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Writing specs
@@ -42,6 +44,9 @@ Part | Content
   In `negative_control`, state what to break and what failure the check must show.
   When `run` names tests, name specific tests or files.
   One model run is no check.
+
+- When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version.
+  Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.
 
 - **Keep `ci_check` job-specific.**
   Put one pull-request job name in `ci_check`, not `ci-ok`. Omit `run`.
