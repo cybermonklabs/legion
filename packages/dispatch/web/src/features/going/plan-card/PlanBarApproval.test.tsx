@@ -20,6 +20,7 @@ import {
   showPlan,
   threeRows,
   ticks,
+  typeWords,
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
@@ -231,6 +232,39 @@ test("an approval refused for the sign-in says what to do, and Start over plans 
         .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
         .map((one) => wordsOf(one.body))
     ).toEqual([ASKED, ASKED]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Start over after a correction plans the words of every turn, under the first request", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-2/plan-review", () => {
+    throw new ApiError(409, {
+      code: "GOING_PLAN_CHANGED",
+      error: "the run's original credential no longer permits approval",
+    });
+  });
+  try {
+    await planSeen(bar);
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
+    await tick(700, 100);
+    const heading = runView().querySelector<HTMLElement>("[data-plan-turn]");
+    if (heading === null) throw new Error("the turn has no heading");
+    expect(heading.textContent).toContain(ASKED);
+    expect(heading.querySelector("[data-plan-corrections]")?.textContent).toBe("and DEMO-16 too");
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Start over" }));
+    await flush();
+    expect(
+      bar.sent
+        .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
+        .map((one) => wordsOf(one.body))
+    ).toEqual([ASKED, "and DEMO-16 too", `${ASKED}\nand DEMO-16 too`]);
   } finally {
     bar.restore();
   }

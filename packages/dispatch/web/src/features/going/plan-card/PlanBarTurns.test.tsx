@@ -374,6 +374,31 @@ test("a run that failed is drawn as a failure", async () => {
   }
 });
 
+test("a correction keeps the first request in the heading, with the correction below, also after the bar opens again", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    await typeWords(bar, "and tell nobody");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
+    const heading = () => {
+      const found = runView().querySelector<HTMLElement>("[data-plan-turn]");
+      if (found === null) throw new Error("the turn has no heading");
+      return found;
+    };
+    expect(heading().querySelector("h2")?.textContent).toBe(ASKED);
+    expect(heading().querySelector("[data-plan-corrections]")?.textContent).toBe("and tell nobody");
+    bar.reopen();
+    await flush();
+    await openKept(bar);
+    expect(heading().querySelector("h2")?.textContent).toBe(ASKED);
+    expect(heading().querySelector("[data-plan-corrections]")?.textContent).toBe("and tell nobody");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a correction carries unticked rows and an edited title to the same rows of the new plan", async () => {
   const bar = openBar();
   try {

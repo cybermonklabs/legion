@@ -72,6 +72,7 @@ export interface RunModel {
   readonly busy: RunBusy | undefined;
   readonly carried: string | undefined;
   readonly changed: ReadonlySet<number>;
+  readonly corrections: readonly string[];
   readonly edits: RowEdits;
   readonly ended: boolean;
   readonly failure:
@@ -959,9 +960,11 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
 }
 
 function RequestHeading({
+  corrections,
   now = false,
   words,
 }: {
+  readonly corrections: readonly string[];
   readonly now?: boolean;
   readonly words: string;
 }): ReactNode {
@@ -979,27 +982,41 @@ function RequestHeading({
     return () => watch.disconnect();
   }, [words]);
   return (
-    <div className="relative shrink-0" data-plan-turn={now ? "" : undefined}>
-      <h2
-        className={`whitespace-pre-line break-words text-sm ${whole ? "" : "line-clamp-4"} ${textPrimaryOnSurface}`}
-        ref={heading}
-      >
-        {words}
-      </h2>
-      {cut || whole ? (
-        // biome-ignore lint/plugin/native-control: a tap anywhere on the request's words opens or closes it; the button lies over the words and draws nothing.
-        <button
-          aria-expanded={whole}
-          className="absolute inset-0 cursor-pointer"
-          data-plan-request=""
-          onClick={() => setWhole(!whole)}
-          type="button"
+    <div className="flex shrink-0 flex-col gap-1" data-plan-turn={now ? "" : undefined}>
+      <div className="relative">
+        <h2
+          className={`whitespace-pre-line break-words text-sm ${whole ? "" : "line-clamp-4"} ${textPrimaryOnSurface}`}
+          ref={heading}
         >
-          <span className="sr-only">
-            {whole ? "Show less of the request" : "Show the whole request"}
-          </span>
-        </button>
-      ) : null}
+          {words}
+        </h2>
+        {cut || whole ? (
+          // biome-ignore lint/plugin/native-control: a tap anywhere on the request's words opens or closes it; the button lies over the words and draws nothing.
+          <button
+            aria-expanded={whole}
+            className="absolute inset-0 cursor-pointer"
+            data-plan-request=""
+            onClick={() => setWhole(!whole)}
+            type="button"
+          >
+            <span className="sr-only">
+              {whole ? "Show less of the request" : "Show the whole request"}
+            </span>
+          </button>
+        ) : null}
+      </div>
+      {corrections.length === 0 ? null : (
+        <ol className="flex min-w-0 flex-col gap-1" data-plan-corrections="">
+          {corrections.map((correction, at) => (
+            <li
+              className={`whitespace-pre-line break-words text-sm ${textSecondaryOnSurface}`}
+              key={at}
+            >
+              {correction}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }
@@ -1013,7 +1030,7 @@ export function TurnView({
 }): ReactNode {
   return (
     <div className="flex min-w-0 flex-col gap-3" data-plan-earlier={turn} tabIndex={-1}>
-      <RequestHeading words={model.words} />
+      <RequestHeading corrections={model.corrections} words={model.words} />
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
       {model.note === undefined ? null : (
         <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
@@ -1039,7 +1056,7 @@ export function RunView({
       ref={viewRef}
     >
       {earlier}
-      <RequestHeading now words={model.words} />
+      <RequestHeading corrections={model.corrections} now words={model.words} />
       <Steps model={model} />
       {model.carried === undefined ? null : (
         <p className={`text-sm ${inlineWarningText}`} data-plan-carried="">

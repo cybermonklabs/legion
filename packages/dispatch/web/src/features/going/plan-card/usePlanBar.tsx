@@ -38,6 +38,7 @@ import {
   keepChoices,
   keepDraft,
   keepRun,
+  keptRun,
   keptRuns,
   type KeptRun as StoredRun,
   subscribeKeptRuns,
@@ -110,6 +111,7 @@ interface Shown {
   readonly opened: boolean;
   readonly retryKey: string | undefined;
   readonly ticket: Ticket;
+  readonly turns: readonly string[];
 }
 
 interface Start {
@@ -118,6 +120,7 @@ interface Start {
   readonly earlier: readonly string[];
   readonly key?: string;
   readonly line: RunLine;
+  readonly turns: readonly string[];
   readonly typed: string;
   readonly words: string;
 }
@@ -208,7 +211,12 @@ function undoOpenOf(live: Run): boolean {
   return live.phase === "result" && live.run?.undoable === true && live.local.undo === undefined;
 }
 
-function restingModel(live: Run, login: string | undefined, toBox: () => void): RunModel {
+function restingModel(
+  live: Run,
+  login: string | undefined,
+  toBox: () => void,
+  turns: readonly string[]
+): RunModel {
   const { local, plan, run } = live;
   return {
     approve: live.approve,
@@ -216,6 +224,7 @@ function restingModel(live: Run, login: string | undefined, toBox: () => void): 
     busy: local.busy,
     carried: undefined,
     changed: live.changed,
+    corrections: turns.slice(1),
     edit: live.edit,
     edits: live.edits,
     ended: live.ended,
@@ -237,7 +246,7 @@ function restingModel(live: Run, login: string | undefined, toBox: () => void): 
     undo: local.undo,
     undoRun: live.undoRun,
     undoable: run?.undoable === true,
-    words: run?.words ?? "",
+    words: turns[0] ?? run?.words ?? "",
     worked: run?.used.working_ms,
   };
 }
@@ -271,7 +280,8 @@ function EarlierTurn({
     onUndo();
     live.undoRun();
   };
-  return <TurnView model={{ ...restingModel(live, login, toBox), undoRun }} turn={id} />;
+  const turns = keptRun(id)?.turns ?? [];
+  return <TurnView model={{ ...restingModel(live, login, toBox, turns), undoRun }} turn={id} />;
 }
 
 export function usePlanBar(input: PlanBarInput): PlanBar {
@@ -338,6 +348,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     earlier,
     key = newSendKey(),
     line,
+    turns,
     typed,
     words,
   }: Start) => {
@@ -350,6 +361,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       opened: false,
       retryKey: undefined,
       ticket,
+      turns,
     });
     startChangeRun({ context: input.context, continues, key, line, words }, input.login).then(
       (made) => {
@@ -359,7 +371,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         }
         if (choices !== undefined) keepChoices(made.id, choices);
         if (input.login !== undefined) {
-          keepRun({ draft: draftNow.current, id: made.id, login: input.login, typed });
+          keepRun({ draft: draftNow.current, id: made.id, login: input.login, turns, typed });
         }
         setShown((current) => (current?.ticket === ticket ? { ...current, id: made.id } : current));
       },
@@ -410,14 +422,17 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         continues: shown.ticket.continues,
         earlier: shown.earlier,
         line: "do",
+        turns: [...shown.turns.slice(0, -1), words],
         typed: shown.ticket.typed,
         words,
       });
       return;
     }
     setDraft("");
-    next({ choices: carryable(), continues: gone ? undefined : shown.id, line: "do", words }, () =>
-      setDraft((current) => (current === "" ? words : current))
+    const turns = undoOpen ? [words] : [...shown.turns, words];
+    next(
+      { choices: carryable(), continues: gone ? undefined : shown.id, line: "do", turns, words },
+      () => setDraft((current) => (current === "" ? words : current))
     );
   };
 
@@ -449,6 +464,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         typed: kept.typed,
         words: "",
       },
+      turns: kept.turns ?? [],
     });
     setDraft(kept.draft ?? "");
     toBox();
@@ -464,7 +480,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           line,
           select: () => {
             setDraft("");
-            start({ continues: undefined, earlier: [], line, typed: input.typed, words });
+            start({
+              continues: undefined,
+              earlier: [],
+              line,
+              turns: [words],
+              typed: input.typed,
+              words,
+            });
           },
           words,
         }
@@ -528,7 +551,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }
 
   const startFailed = shown.error;
-  const { ticket } = shown;
+  const { ticket, turns } = shown;
+  const asked = ticket.words === "" ? (run?.words ?? "") : ticket.words;
+  const everyTurn = turns.length > 1 ? turns.join("\n") : (run?.words ?? ticket.words);
   const shownFailure =
     startFailed !== undefined
       ? {
@@ -542,6 +567,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 earlier: shown.earlier,
                 key: shown.retryKey,
                 line: ticket.line,
+                turns,
                 typed: ticket.typed,
                 words: ticket.words,
               }),
@@ -564,7 +590,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                           choices: carryable(),
                           continues: failure.action === "new" ? undefined : id,
                           line: ticket.line,
-                          words: run?.words ?? ticket.words,
+                          turns,
+                          words:
+                            failure.action === "new" ? everyTurn : (run?.words ?? ticket.words),
                         }),
                     },
               own: live.own,
@@ -578,6 +606,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     busy: local.busy,
     carried: notKept,
     changed: live.changed,
+    corrections: turns.slice(1),
     edit: live.edit,
     edits: live.edits,
     ended,
@@ -596,7 +625,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 choices: carryable(),
                 continues: undefined,
                 line: ticket.line,
-                words: run?.words ?? ticket.words,
+                turns,
+                words: everyTurn,
               }),
           }
         : local.stuck === "leave"
@@ -617,7 +647,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     undo: local.undo,
     undoRun,
     undoable: run?.undoable === true,
-    words: ticket.words === "" ? (run?.words ?? "") : ticket.words,
+    words: turns[0] ?? asked,
     worked: run?.used.working_ms,
   };
   const earlier = shown.earlier.map((one) => (
