@@ -1,8 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  type FSWatcher,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  watch,
+  writeFileSync,
+} from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { HostAbiClient, HostAbiError } from "../../src/client";
 import { discoverSocketPath } from "../../src/discover";
@@ -66,6 +74,72 @@ async function readFirstLine(stream: ReadableStream<Uint8Array>): Promise<string
   return text;
 }
 
+async function waitForFile(
+  filePath: string,
+  deadlineMs: number,
+  abortSignal?: { aborted: boolean }
+): Promise<boolean> {
+  if (existsSync(filePath)) return true;
+
+  const dir = dirname(filePath);
+  const base = basename(filePath);
+
+  // Wait for directory to appear
+  while (!existsSync(dir) && Date.now() < deadlineMs && !abortSignal?.aborted) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  if (!existsSync(dir)) return existsSync(filePath);
+  if (existsSync(filePath)) return true;
+
+  return new Promise<boolean>((resolve) => {
+    let watcher: FSWatcher | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abortTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (found: boolean) => {
+      if (watcher) {
+        watcher.close();
+        watcher = undefined;
+      }
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (abortTimer) {
+        clearTimeout(abortTimer);
+        abortTimer = undefined;
+      }
+      resolve(found);
+    };
+
+    watcher = watch(dir, (_, filename) => {
+      if (filename === base && existsSync(filePath)) {
+        cleanup(true);
+      }
+    });
+    watcher.on("error", () => cleanup(existsSync(filePath)));
+
+    timer = setTimeout(() => cleanup(existsSync(filePath)), Math.max(0, deadlineMs - Date.now()));
+
+    // Poll for abort signal
+    if (abortSignal) {
+      const checkAbort = () => {
+        if (abortSignal.aborted) {
+          cleanup(existsSync(filePath));
+        } else {
+          abortTimer = setTimeout(checkAbort, 50);
+        }
+      };
+      abortTimer = setTimeout(checkAbort, 50);
+    }
+
+    // Post-watch read: file may have appeared between our check and watch setup
+    if (existsSync(filePath)) {
+      cleanup(true);
+    }
+  });
+}
+
 async function waitForFiles(
   paths: string[],
   deadlineMs: number,
@@ -73,12 +147,8 @@ async function waitForFiles(
 ): Promise<string[]> {
   const missing: string[] = [];
   for (const p of paths) {
-    while (Date.now() < deadlineMs) {
-      if (existsSync(p)) break;
-      if (abortSignal?.aborted) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    if (!existsSync(p)) missing.push(p);
+    const found = await waitForFile(p, deadlineMs, abortSignal);
+    if (!found) missing.push(p);
   }
   return missing;
 }
