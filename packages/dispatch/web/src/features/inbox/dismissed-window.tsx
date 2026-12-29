@@ -80,7 +80,7 @@ function useDismissedWindowOptions(
     estimateSize: () => rowHeight,
     gap: DISMISSED_ROW_GAP,
     getItemKey,
-    overscan: WINDOW_OVERSCAN - 1,
+    overscan: rows.length,
     scrollMargin: margin,
     useCachedMeasurements: hidden,
   };

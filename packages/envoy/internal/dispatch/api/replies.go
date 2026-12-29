@@ -477,7 +477,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		response.Total = len(rows)
 	}
 	if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
-		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
+		response.NextCursor = myRepliesCursorOf(rows[len(rows)-2])
 	}
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
