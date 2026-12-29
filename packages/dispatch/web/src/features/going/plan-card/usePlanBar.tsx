@@ -1,4 +1,3 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -8,37 +7,21 @@ import {
   useState,
 } from "react";
 
-import { ApiError } from "../../../api/client";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { nextStep } from "../../search/next-step";
 import type { OfferRow } from "../../search/offer";
-import { useWrites } from "../../writes/write-store";
-import { type EndAction, type EndWords, endWords, failureWords, reasonCode } from "../run-states";
+import type { EndAction } from "../run-states";
 import {
   PLAN_TICK_ATTRIBUTE,
-  type RunBusy,
   type RunModel,
   type RunPhase,
   RunView,
   resultWords,
 } from "./PlanCard";
-import { approveHeld, changedRows, reviewOf, setTick, type Ticks } from "./plan-review";
-import { planCount, type RowEdits } from "./plan-rows";
-import {
-  type ChangePlan,
-  type ChangeRun,
-  followChangeRun,
-  planMovedOn,
-  type RunContext,
-  readChangeRun,
-  reviewChangePlan,
-  runEnded,
-  startChangeRun,
-  stopChangeRun,
-  type UndoAnswer,
-  undoChangeRun,
-} from "./run-api";
+import { planCount } from "./plan-rows";
+import { type ChangePlan, type RunContext, startChangeRun, stopChangeRun } from "./run-api";
 import { forgetRun, keepRun, keptRun } from "./run-store";
+import { errorWords, type RunLocal, useRun } from "./useRun";
 
 export const DO_OPTION_ID = "search-option-do";
 export const ASK_OPTION_ID = "search-option-ask";
@@ -97,99 +80,16 @@ interface Shown {
   readonly ticket: Ticket;
 }
 
-interface Local {
-  readonly busy: RunBusy | undefined;
-  readonly changed: ReadonlySet<number>;
-  readonly edits: RowEdits;
-  readonly end: { readonly reason: string; readonly state: string } | undefined;
-  readonly id: string | undefined;
-  readonly note: string | undefined;
-  readonly reply: string | undefined;
-  readonly steps: readonly string[];
-  readonly ticks: Ticks;
-  readonly undo: UndoAnswer | undefined;
-}
-
-function freshLocal(id: string | undefined): Local {
-  return {
-    busy: undefined,
-    changed: new Set(),
-    edits: {},
-    end: undefined,
-    id,
-    note: undefined,
-    reply: undefined,
-    steps: [],
-    ticks: {},
-    undo: undefined,
-  };
-}
-
-const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
-
-const BOUND_CODES: Readonly<Record<string, true>> = {
-  CALL_BUDGET: true,
-  MODEL_CONTENT_FILTER: true,
-  OUTPUT_TOKEN_BUDGET: true,
-  TIME_BUDGET: true,
-};
-
 const ACTION_LABELS: Readonly<Record<NonNullable<EndAction>, string>> = {
   continue: "Continue",
   new: "Start over",
   retry: "Try again",
 };
 
-function errorWords(error: unknown, whenSilent: string): string {
-  if (!(error instanceof ApiError)) return whenSilent;
-  if (error.code === NEEDS_SIGN_IN) return "Changes need your own sign-in in this browser.";
-  const message = error.message.trim();
-  if (message === "") return whenSilent;
-  const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
-  return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
-}
-
-interface Phase {
-  readonly ended: boolean;
-  readonly failure: EndWords | undefined;
-  readonly phase: RunPhase;
-}
-
-function phaseOf(run: ChangeRun | undefined, local: Local): Phase {
-  if (run === undefined) return { ended: false, failure: undefined, phase: "working" };
-  const ended = runEnded(run.state) || local.end !== undefined;
-  const plan = run.plan;
-  if (!ended) {
-    const phase =
-      plan?.state === "waiting" ? "review" : plan?.state === "approved" ? "landing" : "working";
-    return { ended, failure: undefined, phase };
-  }
-  const state = runEnded(run.state) ? run.state : (local.end?.state ?? run.state);
-  const reason = run.stop_reason ?? local.end?.reason ?? "";
-  const code = reasonCode(reason);
-  if (plan?.state === "rejected" || (state === "stopped" && code === "PLAN_REJECTED")) {
-    return { ended, failure: undefined, phase: "rejected" };
-  }
-  if (plan !== undefined && (plan.state === "done" || plan.state === "approved")) {
-    return { ended, failure: undefined, phase: "result" };
-  }
-  if (state === "done") return { ended, failure: undefined, phase: "question" };
-  const failure =
-    state === "failed"
-      ? failureWords(reason)
-      : endWords(
-          BOUND_CODES[code] === true ? "stopped_bound" : "stopped_person",
-          reason,
-          run.level,
-          ""
-        );
-  return { ended, failure, phase: "failure" };
-}
-
 function statusOf(
   phase: RunPhase,
   plan: ChangePlan | undefined,
-  local: Local,
+  local: RunLocal,
   failure: string | undefined
 ): string {
   if (local.note !== undefined) return local.note;
@@ -212,8 +112,6 @@ function statusOf(
 }
 
 export function usePlanBar(input: PlanBarInput): PlanBar {
-  const queryClient = useQueryClient();
-  const writes = useWrites();
   const viewRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
   const firstShown = useRef<{ readonly at: number; readonly key: string } | undefined>(undefined);
@@ -234,54 +132,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         };
   });
   const id = shown?.id;
-  const [held, setLocal] = useState<Local>(() => freshLocal(id));
-  let local = held;
-  if (held.id !== id) {
-    local = freshLocal(id);
-    setLocal(local);
-  }
-  const patch = (forId: string, change: (current: Local) => Partial<Local>) =>
-    setLocal((current) => (current.id === forId ? { ...current, ...change(current) } : current));
+  const live = useRun(id, input.login);
+  const { approve, ended, failure, local, phase, plan, readFailed, reject, run, undoRun } = live;
 
-  const read = useQuery({
-    enabled: id !== undefined,
-    gcTime: 0,
-    queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
-    queryKey: ["going-run", id ?? ""],
-    retry: false,
-  });
-  const run = id === undefined ? undefined : read.data;
-
-  useEffect(() => {
-    if (id === undefined) return;
-    const controller = new AbortController();
-    const key = ["going-run", id];
-    const reread = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
-    const update = (change: (current: Local) => Partial<Local>) =>
-      setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
-    void followChangeRun(
-      id,
-      (event) => {
-        if (event.kind === "call")
-          update((current) => ({ steps: [...current.steps, event.label] }));
-        else if (event.kind === "reply") update(() => ({ reply: event.text }));
-        else if (event.kind === "end")
-          update(() => ({ end: { reason: event.reason, state: event.state } }));
-        if (event.kind !== "call" && event.kind !== "reply") reread();
-      },
-      controller.signal,
-      async () => {
-        const answer = await queryClient
-          .fetchQuery({ queryFn: () => readChangeRun(id), queryKey: key, staleTime: 0 })
-          .catch(() => undefined);
-        return answer === undefined || runEnded(answer.state);
-      }
-    ).catch(() => undefined);
-    return () => controller.abort();
-  }, [id, queryClient]);
-
-  const { ended, failure, phase } = phaseOf(run, local);
-  const readFailed = id !== undefined && read.isError;
   useEffect(() => {
     if (id !== undefined && (ended || readFailed)) forgetRun(id);
   }, [ended, id, readFailed]);
@@ -295,13 +148,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     firstShown.current = { at: Date.now(), key: planKey };
     if (viewRef.current !== null) viewRef.current.scrollTop = 0;
   }, [phase, planKey]);
-
-  const plan = run?.plan;
-  const rows = plan?.rows ?? [];
-  const reread = () => {
-    if (id !== undefined)
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
-  };
 
   const start = (words: string, continues: string | undefined, typed: string, line: RunLine) => {
     const ticket: Ticket = { cancelled: false, continues, line, typed, words };
@@ -324,65 +170,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     );
   };
 
-  const failedWith = (forId: string, whenSilent: string) => (error: unknown) => {
-    patch(forId, () => ({
-      busy: undefined,
-      note: planMovedOn(error) ? undefined : errorWords(error, whenSilent),
-    }));
-    reread();
-  };
-
-  const approve = () => {
-    if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
-    if (approveHeld(rows, local.ticks, local.edits) !== undefined) return;
-    const shownPlan = plan;
-    patch(id, () => ({ busy: "approve", note: undefined }));
-    reviewChangePlan(writes, id, reviewOf(plan, local.ticks, local.edits)).then(
-      (next) => {
-        const again = next?.state === "waiting";
-        patch(id, () => ({
-          busy: undefined,
-          changed: again ? changedRows(shownPlan, next) : new Set(),
-        }));
-        if (again) {
-          queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
-            old === undefined ? old : { ...old, plan: next }
-          );
-        }
-        reread();
-      },
-      failedWith(id, "The approval did not reach Dispatch.")
-    );
-  };
-
-  const reject = () => {
-    if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
-    patch(id, () => ({ busy: "reject", note: undefined }));
-    reviewChangePlan(writes, id, {
-      decision: "reject",
-      plan: plan.plan,
-      version: plan.version,
-    }).then(
-      () => {
-        patch(id, () => ({ busy: undefined }));
-        reread();
-      },
-      failedWith(id, "The rejection did not reach Dispatch.")
-    );
-  };
-
-  const undoRun = () => {
-    if (id === undefined || local.busy !== undefined) return;
-    patch(id, () => ({ busy: "undo", note: undefined }));
-    undoChangeRun(writes, id).then(
-      (answer) => {
-        patch(id, () => ({ busy: undefined, undo: answer ?? { lines: [], run: id } }));
-        reread();
-      },
-      failedWith(id, "The undo did not reach Dispatch.")
-    );
-  };
-
   const followUp = (words: string) => {
     if (shown === undefined || local.busy !== undefined || phase === "landing") return;
     const { typed } = shown.ticket;
@@ -390,24 +177,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       if (shown.error !== undefined) start(words, shown.ticket.continues, typed, "do");
       return;
     }
-    const ending =
-      phase === "review" && plan !== undefined
-        ? reviewChangePlan(writes, id, {
-            decision: "reject",
-            plan: plan.plan,
-            version: plan.version,
-          })
-        : ended || readFailed
-          ? Promise.resolve()
-          : stopChangeRun(id, input.login);
-    patch(id, () => ({ busy: "follow", note: undefined }));
-    ending.then(
-      () => {
-        forgetRun(id);
-        start(words, readFailed ? undefined : id, typed, "do");
-      },
-      failedWith(id, "Dispatch could not end the change before the next one.")
-    );
+    void live.endBeforeNext().then((done: boolean) => {
+      if (!done) return;
+      forgetRun(id);
+      start(words, readFailed ? undefined : id, typed, "do");
+    });
   };
 
   const stopAndReturn = () => {
@@ -526,9 +300,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     asker: input.login,
     busy: local.busy,
     changed: local.changed,
-    edit: (at, words) => {
-      if (id !== undefined) patch(id, (current) => ({ edits: { ...current.edits, [at]: words } }));
-    },
+    edit: live.edit,
     edits: local.edits,
     ended,
     failure: shownFailure,
@@ -541,10 +313,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     steps: local.steps,
     ticks: local.ticks,
     toBox: () => input.inputRef.current?.focus(),
-    toggle: (at, tick) => {
-      if (id !== undefined)
-        patch(id, (current) => ({ ticks: setTick(rows, current.ticks, at, tick) }));
-    },
+    toggle: live.toggle,
     undo: local.undo,
     undoRun,
     undoable: run?.undoable === true,
