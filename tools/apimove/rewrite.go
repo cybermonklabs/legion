@@ -13,12 +13,12 @@ import (
 )
 
 type rewriter struct {
-	p           *pkg
-	fset        *token.FileSet
-	dest        map[*decl]string
-	names       map[types.Object]string
-	server      *decl
-	upper       *upperServerState
+	p      *pkg
+	fset   *token.FileSet
+	dest   map[*decl]string
+	names  map[types.Object]string
+	server *decl
+	upper  *upperServerState
 }
 
 func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewriter, error) {
@@ -284,17 +284,17 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 
 type fragmentRewrite struct {
 	*rewriter
-	d                    *decl
-	result               *renderedDecl
-	pkg                  string
-	reserved             map[string]bool
-	omitted              map[*ast.Ident]bool
-	coreTypes            map[*ast.Ident]bool
-	coreValues           map[types.Object]bool
-	coreExpressions      map[*ast.SelectorExpr]bool
-	coreCallees          map[types.Object]bool
-	coreFunctions        map[*ast.Ident]bool
-	err                  error
+	d               *decl
+	result          *renderedDecl
+	pkg             string
+	reserved        map[string]bool
+	omitted         map[*ast.Ident]bool
+	coreTypes       map[*ast.Ident]bool
+	coreValues      map[types.Object]bool
+	coreExpressions map[*ast.SelectorExpr]bool
+	coreCallees     map[types.Object]bool
+	coreFunctions   map[*ast.Ident]bool
+	err             error
 }
 
 func (f *fragmentRewrite) edit(start, end token.Pos, text string) {

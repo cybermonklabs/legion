@@ -1341,7 +1341,7 @@ go_control_test(
 go_control_test(
     name = "control_composed_workflows_management_fence",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":api",
+    library = "//packages/envoy/internal/dispatch/api/core",
     patch = "//scripts:e2e/controls/composed-workflows/management-fence.patch",
 )
 
