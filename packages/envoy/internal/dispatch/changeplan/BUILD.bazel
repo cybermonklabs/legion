@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "decisions.go",
         "held.go",
+        "marks.go",
         "operations.go",
         "planner.go",
         "settings.go",
@@ -30,6 +31,7 @@ go_test(
         "conversation_test.go",
         "counts_test.go",
         "faults_test.go",
+        "marks_test.go",
         "messages_test.go",
         "operations_test.go",
         "planner_test.go",
