@@ -120,6 +120,37 @@ pub struct Withdrawn {
 }
 
 impl Withdrawn {
+    /// Reads those of a store that came since the last look, because none ever changes.
+    fn read(seen: &mut Rc<Self>, store: &Path) -> Result<()> {
+        let dir = store.join("withdrawals");
+        let names = fs::read_dir(&dir).on(dir.display())?.map(|entry| entry.map(|entry| entry.file_name()));
+        let names = names.collect::<io::Result<Vec<_>>>().on(dir.display())?;
+        let numbers = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok());
+        let numbers: BTreeSet<u64> = numbers.filter(|number| *number > seen.number).collect();
+        for number in numbers {
+            let path = dir.join(number.to_string());
+            let withdrawal = match fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error).on(path.display()),
+            };
+            let withdrawn = Rc::make_mut(seen);
+            if number != withdrawn.number + 1 {
+                withdrawn.lost = Some(withdrawn.number + 1);
+            }
+            withdrawn.number = number;
+            match withdrawal {
+                Some(Withdrawal::Record { id, why }) => {
+                    withdrawn.records.insert(id, why);
+                }
+                Some(Withdrawal::Off { why }) => withdrawn.off = Some(why),
+                Some(Withdrawal::On) => (withdrawn.off, withdrawn.lost) = (None, None),
+                None => withdrawn.lost = Some(withdrawn.number),
+            }
+        }
+        Ok(())
+    }
+
     /// Why this record may not be used.
     pub fn forbids(&self, record: &str) -> Option<String> {
         let one = self.records.get(record).map(|why| format!("it was withdrawn: {why}"));
@@ -133,6 +164,8 @@ impl Withdrawn {
 /// A store in a directory.
 pub struct Store {
     dir: PathBuf,
+    /// The stores whose results serve here too ([`Store::also_from`]).
+    others: Vec<PathBuf>,
     records: HashMap<String, Vec<Rc<Record>>>,
     newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
@@ -160,6 +193,7 @@ impl Store {
         let dir = dir.canonicalize().on(dir.display())?;
         let mut store = Self {
             dir,
+            others: Vec::new(),
             records: HashMap::new(),
             newest: 0,
             withdrawn: RefCell::default(),
@@ -170,9 +204,32 @@ impl Store {
             facts: Facts::default(),
             refused: Vec::new(),
         };
+        for (name, records) in store.read_all(&store.dir.clone())? {
+            store.files.insert(name);
+            records.into_iter().for_each(|record| store.add(record));
+        }
+        Ok(store)
+    }
+
+    /// Lets the results of another store serve here too, as those of another machine or of a run that writes apart. That
+    /// store is only read: what is written goes here. What was withdrawn there until now does not serve.
+    pub fn also_from(&mut self, dir: &Path) -> Result<()> {
+        let mut withdrawn = Rc::default();
+        Withdrawn::read(&mut withdrawn, dir)?;
+        for (_, records) in self.read_all(dir)? {
+            let records = records.into_iter().filter(|record| withdrawn.forbids(record.first()).is_none());
+            records.for_each(|record| self.add(record));
+        }
+        self.others.push(dir.to_owned());
+        Ok(())
+    }
+
+    /// The records in each file of a store. One that is refused is noted.
+    fn read_all(&mut self, dir: &Path) -> Result<Vec<(String, Vec<Record>)>> {
         let _span = Span::new(Class::Records);
-        for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
-            let path = entry.on(store.dir.display())?.path();
+        let mut all = Vec::new();
+        for entry in fs::read_dir(dir.join("records")).on(dir.display())? {
+            let path = entry.on(dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             // Another engine can collect at this moment.
             let bytes = match fs::read(&path) {
@@ -182,15 +239,12 @@ impl Store {
             if let Ok(bytes) = &bytes {
                 profile::bytes(Class::Records, bytes.len());
             }
-            match bytes.and_then(|bytes| file::read_records(&mut store.facts, &name, &bytes).on(path.display())) {
-                Ok(records) => {
-                    store.files.insert(name);
-                    records.into_iter().for_each(|record| store.add(record));
-                }
-                Err(error) => store.refused.push(error),
+            match bytes.and_then(|bytes| file::read_records(&mut self.facts, &name, &bytes).on(path.display())) {
+                Ok(records) => all.push((name, records)),
+                Err(error) => self.refused.push(error),
             }
         }
-        Ok(store)
+        Ok(all)
     }
 
     /// Notes that the result of the record with this name was used.
@@ -336,35 +390,10 @@ impl Store {
         moment_in(&dir).on(dir.display())
     }
 
-    /// The withdrawals as they are now. Only those that came since the last look are read, because none ever changes.
+    /// The withdrawals as they are now.
     pub fn withdrawn(&self) -> Result<Rc<Withdrawn>> {
         let mut seen = self.withdrawn.borrow_mut();
-        let dir = self.dir.join("withdrawals");
-        let names = fs::read_dir(&dir).on(dir.display())?.map(|entry| entry.map(|entry| entry.file_name()));
-        let names = names.collect::<io::Result<Vec<_>>>().on(dir.display())?;
-        let numbers = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok());
-        let numbers: BTreeSet<u64> = numbers.filter(|number| *number > seen.number).collect();
-        for number in numbers {
-            let path = self.withdrawal(number);
-            let withdrawal = match fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
-                Err(error) => return Err(error).on(path.display()),
-            };
-            let withdrawn = Rc::make_mut(&mut seen);
-            if number != withdrawn.number + 1 {
-                withdrawn.lost = Some(withdrawn.number + 1);
-            }
-            withdrawn.number = number;
-            match withdrawal {
-                Some(Withdrawal::Record { id, why }) => {
-                    withdrawn.records.insert(id, why);
-                }
-                Some(Withdrawal::Off { why }) => withdrawn.off = Some(why),
-                Some(Withdrawal::On) => (withdrawn.off, withdrawn.lost) = (None, None),
-                None => withdrawn.lost = Some(withdrawn.number),
-            }
-        }
+        Withdrawn::read(&mut seen, &self.dir)?;
         Ok(seen.clone())
     }
 
@@ -393,10 +422,18 @@ impl Store {
         self.dir.join("objects").join(digest)
     }
 
+    /// Where an object with this digest is to be read: in this store, or in one of the others where only that has it.
+    fn object_of_any(&self, digest: &str) -> PathBuf {
+        let own = self.object(digest);
+        let of_others =
+            || self.others.iter().map(|dir| dir.join("objects").join(digest)).find(|object| object.exists());
+        if own.exists() { own } else { of_others().unwrap_or(own) }
+    }
+
     /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
-        let object = self.object(digest);
+        let object = self.object_of_any(digest);
         if kind == Kind::Tree || !object.exists() {
             return None;
         }
@@ -494,7 +531,7 @@ impl Store {
 
     fn has_whole(&self, content: &str) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
-        let object = self.object(digest);
+        let object = self.object_of_any(digest);
         if !object.exists() {
             return Ok(false);
         }
@@ -601,7 +638,7 @@ impl Store {
 
     fn build(&self, content: &str, path: &Path) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
-        let object = self.object(digest);
+        let object = self.object_of_any(digest);
         if !object.exists() {
             return Ok(false);
         }

@@ -421,6 +421,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
             None => 0,
             Some(Observer::Engine) => 1,
             Some(Observer::PlugIn) => 2,
+            Some(Observer::User) => 3,
         });
         rest.count(record.outputs.len());
         for (name, kept) in &record.outputs {
@@ -489,6 +490,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             0 => None,
             1 => Some(Observer::Engine),
             2 => Some(Observer::PlugIn),
+            3 => Some(Observer::User),
             _ => return None,
         };
         let outputs = from.all(|from| {

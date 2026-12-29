@@ -906,6 +906,9 @@ impl<'a> Engine<'a> {
                 };
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
                 let on_load = on_load && kept.is_some();
+                if kept.is_none() {
+                    self.watch_ways(&candidate, &seen, at);
+                }
                 let Candidate { unit, asker, asks, before, standpoint, .. } = candidate;
                 let (turn, number) = (self.turn, withdrawn.number);
                 // A unit that is held again before it has a record may run already, since the first time.
@@ -939,6 +942,22 @@ impl<'a> Engine<'a> {
             if self.store.withdrawn()?.number == withdrawn.number {
                 return Ok(verdicts);
             }
+        }
+    }
+
+    /// Looks after the directories on the way to what this unit is known to use, while it runs.
+    fn watch_ways(&self, candidate: &Candidate, seen: &Map<QuestionNo, Answer>, at: Moment) {
+        let facts = &self.store.facts;
+        let known = candidate.before.iter().map(|note| facts.question(*note));
+        for question in known.chain(seen.keys().map(|question| facts.questions.get(*question))) {
+            let of_output = match question {
+                Question::Output(unit, name) => match self.settled.get(unit).and_then(|one| one.outputs.get(name)) {
+                    Some(Kept::Path(path, content)) => Some(self.world.question(path, content)),
+                    _ => continue,
+                },
+                _ => None,
+            };
+            self.world.watch_way(of_output.as_ref().unwrap_or(question), at);
         }
     }
 

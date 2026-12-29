@@ -445,6 +445,7 @@ fn seen(by: Observer) -> &'static str {
     match by {
         Observer::Engine => "nothing that it used changed; the engine saw its run",
         Observer::PlugIn => "nothing that it used changed; the plug-in vouches that this is all",
+        Observer::User => "nothing that it names changed; nobody ran it, the user gave its result",
     }
 }
 

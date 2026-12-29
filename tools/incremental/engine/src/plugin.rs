@@ -529,7 +529,7 @@ pub fn watched(
 ) -> Event {
     // A unit for which no process did anything, such as one that only says which units there are. Its record says that
     // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
-    if ran.observed_by == Some(Observer::PlugIn) && !process.is_marked(&ran.unit) {
+    if matches!(ran.observed_by, Some(Observer::PlugIn | Observer::User)) && !process.is_marked(&ran.unit) {
         return Event::Ran(ran);
     }
     let made = |output: &Output| match output {

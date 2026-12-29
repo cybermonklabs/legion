@@ -489,6 +489,9 @@ pub enum Observer {
     Engine,
     /// `"plug-in"`: the plug-in, or the language, knows of no way in which this unit can use something unseen.
     PlugIn,
+    /// `"user"`: nobody ran the unit. The user gave these outputs as its result, for the answers of that moment, and nobody
+    /// knows what else a run would use.
+    User,
 }
 
 /// How a unit ran.
@@ -525,7 +528,8 @@ pub struct Ran<Q = Question> {
     #[serde(default)]
     pub complete: Complete,
     /// Who saw everything that the process did, and vouches that no use is missing. A plug-in can say only
-    /// [`Observer::PlugIn`], and the engine says the other. Where it is left out nobody did, and the record is never used.
+    /// [`Observer::PlugIn`], or [`Observer::User`] for a result that no run made, and the engine says the other. Where it is
+    /// left out nobody did, and the record is never used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_by: Option<Observer>,
     /// How long it took.

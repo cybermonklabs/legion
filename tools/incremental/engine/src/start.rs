@@ -437,6 +437,7 @@ pub fn host(name: &str) -> Answer {
 pub fn never_compared(observed_by: Option<Observer>) -> Vec<&'static str> {
     let seen: &[&str] = match observed_by {
         Some(Observer::Engine) => watched::NEVER_SEEN,
+        Some(Observer::User) => &["what a run would use beside what the unit names, since nobody ran it"],
         _ => &[
             "permission bits other than execute, and the owner, of a path",
             "the time of a file whose content is the same, and the time of a directory",

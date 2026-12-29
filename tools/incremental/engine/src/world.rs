@@ -8,6 +8,7 @@ use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_writing, variables};
+use crate::stays::Stays;
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, Ref, RefCell};
@@ -61,6 +62,8 @@ pub struct World {
     loads: RefCell<BTreeMap<String, Answer>>,
     /// The questions about files that were there and not read when they were looked at, each with why ([`World::why_not_read`]).
     not_read: RefCell<HashMap<Question, String>>,
+    /// The directories of which it is known whether they left their place ([`World::watch_way`]).
+    stays: RefCell<Stays>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -99,7 +102,7 @@ pub struct Stamp {
 pub type Stamps = HashMap<PathBuf, (Stamp, String)>;
 
 impl Stamp {
-    fn of(there: &Metadata) -> Self {
+    pub(crate) fn of(there: &Metadata) -> Self {
         Self {
             file: (there.dev(), there.ino()),
             size: there.size(),
@@ -167,6 +170,16 @@ impl Moment {
         self.time < other.time
     }
 
+    /// Whether it is later than this time, for the files.
+    pub(crate) fn is_after(&self, time: SystemTime) -> bool {
+        self.time > time
+    }
+
+    /// Whether what had these times changed at it or later.
+    pub(crate) fn is_changed(&self, stamp: &Stamp) -> bool {
+        stamp.since(self.time)
+    }
+
     /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
     fn is_lost(&self) -> bool {
         // In this order a pause between the two looks like no clock that was put back.
@@ -198,6 +211,8 @@ struct Walk<'a> {
     is_known: bool,
     links: u32,
     is: Since,
+    /// Whether the directories on the way are only given to [`Stays::put`].
+    puts: bool,
 }
 
 impl Walk<'_> {
@@ -253,7 +268,15 @@ impl Walk<'_> {
                 self.links -= 1;
                 at.pop();
                 at = self.follow(at, &to, true)?;
-            } else if there.is_dir() && !is_made_up && self.changed(&there) {
+            } else if self.puts {
+                if there.is_dir() && !is_made_up {
+                    self.world.stays.borrow_mut().put(&at);
+                }
+            } else if there.is_dir()
+                && !is_made_up
+                && self.changed(&there)
+                && !self.world.stays.borrow_mut().stayed(&at, &there, &self.moment)
+            {
                 // A new entry gives a directory two equal times. A new name for the directory gives it only one, until an
                 // entry after it gives it two equal ones again. So where its parent changed too, it may have been another
                 // directory for a while, whatever the answer is now.
@@ -302,6 +325,7 @@ impl World {
             learned: Cell::new(false),
             loads: RefCell::default(),
             not_read: RefCell::default(),
+            stays: RefCell::default(),
         }
     }
 
@@ -589,6 +613,30 @@ impl World {
         self.not_read.borrow().get(question).cloned()
     }
 
+    /// Looks from now on after each directory on the way to what this question asks about, so that [`World::since`] can tell
+    /// one that only got an entry from one that was away for a while.
+    pub fn watch_way(&self, question: &Question, at: Moment) {
+        let (Question::Link(path)
+        | Question::File(path)
+        | Question::Dir(path)
+        | Question::DirWithout(path, _)
+        | Question::OthersIn(path, _)
+        | Question::Tree(path)) = question
+        else {
+            return;
+        };
+        let place = self.place(path);
+        let is_in_a_dir = matches!(question, Question::Link(_) | Question::File(_));
+        let way = if is_in_a_dir { place.parent().unwrap_or(&place) } else { &place };
+        if self.stays.borrow().has_way(way) {
+            return;
+        }
+        let mut walk = Walk { world: self, moment: at, is_known: false, links: LINKS, is: Since::Same, puts: true };
+        if walk.follow(self.root().to_owned(), Path::new(path), true).is_some() {
+            self.stays.borrow_mut().put_way(way);
+        }
+    }
+
     /// How what the question asks is since a moment. `is_known` says that its answer was looked up at that moment and is the
     /// same now. That shows no more than that: what was not there may have come and gone, and nobody can tell. For what the
     /// kernel makes up when it is read it is all that can be known, and this then says [`Since::Same`].
@@ -607,7 +655,7 @@ impl World {
         if moment.is_lost() {
             return Since::CannotTell;
         }
-        let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same };
+        let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same, puts: false };
         match question {
             // An interface or a limit can change, and no time shows it.
             Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}

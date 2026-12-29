@@ -10,7 +10,7 @@ mod unchanged;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Do, Given, Handed, Observer, Question, Ran, Why};
+use incremental::message::{Answer, Do, Given, Handed, Kept, Observer, Question, Ran, Why};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -306,6 +306,8 @@ struct Asked {
     version: String,
     /// What the host read of the project before, and since when.
     loaded: (Instant, SystemTime, Vec<Question>),
+    /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
+    keep_from: Vec<PathBuf>,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -318,11 +320,13 @@ fn whole(
     clock: Times,
 ) -> Result<Vec<Told>> {
     let open = Span::new(Class::Open);
-    let store = Store::open(&asked.store)?;
+    let mut store = Store::open(&asked.store)?;
+    for other in &asked.keep_from {
+        store.also_from(other)?;
+    }
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }
-    let mut store = store;
     let root = asked
         .root
         .canonicalize()
@@ -409,7 +413,7 @@ fn whole(
 /// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
 /// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new()))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -430,6 +434,7 @@ fn settle(
     host: Py<PyAny>,
     loaded: Bound<PyAny>,
     loaded_since: (u64, u64),
+    keep_from: Vec<PathBuf>,
 ) -> PyResult<Vec<Told>> {
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
@@ -455,6 +460,7 @@ fn settle(
         name,
         version,
         loaded,
+        keep_from,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {
@@ -516,6 +522,51 @@ fn noted(
         Ok(units
             .into_iter()
             .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run
+/// (`"observed_by": "user"`). Each other unit is left out.
+#[pyfunction]
+fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, u64>> {
+    let found = py.detach(|| {
+        let store = Store::open(&store)?;
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|at| (unit, at)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Whether the outputs of the newest record of each of these units are in their places as that run left them, also where the
+/// unit has to run for another reason. A unit without a record is left out.
+#[pyfunction]
+fn outputs_in_place(
+    py: Python,
+    store: PathBuf,
+    root: PathBuf,
+    units: Vec<String>,
+) -> PyResult<HashMap<String, bool>> {
+    let found = py.detach(|| {
+        let (store, world) = (Store::open(&store)?, World::new(root));
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let has = |kept: &Kept| match kept {
+                Kept::Path(path, content) => world.has(path, content),
+                Kept::Text(_) => true,
+            };
+            Some(record.outputs.values().all(has))
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|is| (unit, is)))
             .collect())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
@@ -624,6 +675,7 @@ fn seen(by: Observer) -> &'static str {
     match by {
         Observer::Engine => "nothing that it used changed; the engine saw its run",
         Observer::PlugIn => "nothing that it used changed; the plug-in vouches that this is all",
+        Observer::User => "nothing that it names changed; nobody ran it, the user gave its result",
     }
 }
 
@@ -688,6 +740,8 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
+    module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
+    module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
     module.add_function(wrap_pyfunction!(never_open, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;

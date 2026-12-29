@@ -20,6 +20,7 @@ pub mod plugin;
 pub mod profile;
 pub mod reads;
 pub mod start;
+pub mod stays;
 pub mod store;
 pub mod today;
 pub mod world;
