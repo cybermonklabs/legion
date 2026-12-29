@@ -1,3 +1,3 @@
-["TestBackgroundRunsHoldNoMemory"]	300
-["TestRunsLeaveTheServerItsSpeed"]	300
-["TestTheServerHeapWithEveryRunPlaceInUse"]	300
+["TestBackgroundRunsHoldNoMemory"]	540
+["TestRunsLeaveTheServerItsSpeed"]	240
+["TestTheServerHeapWithEveryRunPlaceInUse"]	480

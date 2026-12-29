@@ -341,18 +341,25 @@ func seedRunRows(t *testing.T, memory *memoryHarness, seed runSeed) {
 		runBoundsPeople); err != nil {
 		t.Fatalf("seed the runs' people: %v", err)
 	}
-	if more := seed.roster - len(runBoundsPeople); more > 0 {
-		if _, err := pool.Exec(ctx, `insert into people (email, name, member_kind)
-			select 'roster-' || n || '@example.com', 'Roster Person ' || n, 'full' from generate_series(1, $1) n`, more); err != nil {
-			t.Fatalf("seed %d more people: %v", more, err)
-		}
-	}
 	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
 		select 'MEM-' || n, 'MEM', n, 'Repaint the harbour hull, part ' || n, '{"kind":"user","id":"alice"}', 'U' || n
 		from generate_series(100000, 100000 + $1 - 1) n`, seed.issues); err != nil {
 		t.Fatalf("seed %d issues: %v", seed.issues, err)
 	}
+	// The roster goes in batches, so a roster of millions (c26's negative control) stays within the
+	// statement timeout of the server's role.
+	more := seed.roster - len(runBoundsPeople)
+	for from := 1; from <= more; from += runBoundsRosterBatch {
+		to := min(more, from+runBoundsRosterBatch-1)
+		if _, err := pool.Exec(ctx, `insert into people (email, name, member_kind)
+			select 'roster-' || n || '@example.com', 'Roster Person ' || n, 'full' from generate_series($1::int, $2::int) n`, from, to); err != nil {
+			t.Fatalf("seed people %d to %d of %d more: %v", from, to, more, err)
+		}
+	}
 }
+
+// runBoundsRosterBatch is the most people one statement of seedRunRows inserts.
+const runBoundsRosterBatch = 200_000
 
 // runBoundsProse is plain prose of length bytes, in paragraphs of about a kilobyte, which a JSON
 // answer carries unescaped.

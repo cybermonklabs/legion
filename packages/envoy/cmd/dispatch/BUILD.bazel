@@ -1083,19 +1083,29 @@ go_tagged_test(
 ]
 
 # keep
-go_test_part(
-    name = "dispatch_run_bounds_memory_test",
-    size = "large",
-    timeout = "long",
-    of = "dispatch_memory_test",
-    args = [
-        "-test.run",
-        anchored(_RUN_BOUNDS_MEMORY),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_memory_test.tsv",
-    deadline = 840,
-    shared = True,
-)
+# One part for each run-bounds test: each measures one server alone, and their times (on a pod
+# of 8 CPUs, 2026-12-29: 258 s, 110 s, 221 s) would fill one part's deadline. Each case cap is
+# about twice its time, and each deadline the cap and a minute for the binary's start.
+[
+    go_test_part(
+        name = name,
+        size = "large",
+        timeout = "long",
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_memory_test.tsv",
+        deadline = deadline,
+        shared = True,
+    )
+    for name, case, deadline in [
+        ("dispatch_run_bounds_soak_test", _RUN_BOUNDS_MEMORY[0], 600),
+        ("dispatch_run_bounds_speed_test", _RUN_BOUNDS_MEMORY[1], 300),
+        ("dispatch_run_bounds_heap_test", _RUN_BOUNDS_MEMORY[2], 540),
+    ]
+]
 
 # keep
 go_test_part(
