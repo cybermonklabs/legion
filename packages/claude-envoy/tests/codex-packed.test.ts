@@ -252,7 +252,7 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
         groups.flatMap((group) => group.hooks).length,
       ]),
     ),
-  ).toEqual({ SessionStart: 3, SessionEnd: 1, PostToolUse: 1, Stop: 1 })
+  ).toEqual({ SessionStart: 3, SessionEnd: 1, PostToolUse: 1, UserPromptSubmit: 1, Stop: 1 })
   const stopEntries = (hooksJson.hooks["Stop"] ?? []).flatMap((group) => group.hooks)
   expect(stopEntries).toHaveLength(1)
   const stopEntry = stopEntries[0]
