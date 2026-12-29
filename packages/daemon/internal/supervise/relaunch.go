@@ -113,7 +113,7 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork
-	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
+	if !ended.Tells() || ended.TaskWait != "" || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
 		return nil
 	}
 	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",

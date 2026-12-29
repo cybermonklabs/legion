@@ -105,6 +105,7 @@
 ["TestADeliveryStopsWaitingForAStoppedClaimThatWillNotComeBack"]	120
 ["TestADeploymentWithNoPlanGuidanceGivesItsOwnerNone"]	120
 ["TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim"]	120
+["TestADisconnectedTaskWaitRetriesTheOriginalSession"]	120
 ["TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt"]	120
 ["TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease"]	120
 ["TestADoneWriteWithAReasonPostsItFirstAndOnce"]	120
@@ -451,6 +452,7 @@
 ["TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce"]	120
 ["TestASubArchitectsCatchUpGoesToItAlone"]	120
 ["TestASubArchitectsStartIsQueuedForItsAcceptingChild"]	120
+["TestASupersededTaskWaitDeadlineDeliversNothing"]	120
 ["TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused"]	120
 ["TestASuspendOfALeftTreeStopsTheClaimItReaches"]	120
 ["TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability"]	120
@@ -467,6 +469,7 @@
 ["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
+["TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck"]	120
 ["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120
 ["TestAWorkerStartRunsOnItsLaneWithoutASweep"]	120
 ["TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns"]	120

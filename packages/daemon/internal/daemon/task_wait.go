@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -159,6 +163,11 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 	if r.reportSender == nil {
 		return fmt.Errorf("cannot deliver task wait %s without a session sender", taskWait.ID)
 	}
+	if r.taskWaitProcess != nil {
+		if ready, err := r.taskWaitProcess(ctx, taskWait, launch); !ready || err != nil {
+			return err
+		}
+	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
 	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 		Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
@@ -166,4 +175,134 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 	}
 	_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
 	return err
+}
+
+func (w *workflowRuntime) taskWaitProcess(ctx context.Context, due report.TaskWait, launch store.SavedTaskLaunch) (bool, error) {
+	sup := w.outbox.supervisor
+	m, unpin, found, err := sup.MachineOf(ctx, launch.Claim)
+	if err != nil || !found {
+		return false, err
+	}
+	defer unpin()
+	c := m.View().Claim
+	if c.Issue != launch.Issue || c.Session != launch.Session || c.StopHolds() || supervise.ClaimOver(&c) || c.State == supervise.StateFailed {
+		return false, nil
+	}
+	if allowed, err := w.taskLaunchAllowed(ctx, launch.Issue); err != nil || !allowed {
+		if err == nil {
+			err = wait.Errorf("task wait %s waits for its issue's launch authority", due.ID)
+		}
+		return false, err
+	}
+	resuming := c.NativeTaskStartBinding == launch.BindingID && c.EndedWork.TaskWait == due.ID
+	if resuming && c.UnfinishedLaunch() {
+		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
+		if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
+			return false, err
+		}
+		return false, wait.Errorf("task wait %s waits for the resumed process to register", due.ID)
+	}
+	sameProcess := c.Generation == launch.ProcessGeneration && reflect.DeepEqual(c.Locator, launch.ProcessLocator)
+	if sameProcess && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		if supervise.SaidReady(c.State) {
+			return true, nil
+		}
+		return false, wait.Errorf("task wait %s waits for the worker to be ready", due.ID)
+	}
+	if !taskWaitCanResume(c, launch, due.ID) {
+		return false, nil
+	}
+	client := w.dispatch.(dispatch.TaskWorkflowClient)
+	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+	if taskCustodyRefusal(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	attempt, found := taskAttemptOf(snapshot, due.Attempt)
+	if !found || len(attempt.Launches) == 0 {
+		return false, nil
+	}
+	// The exact binding was authorized in deliverTaskWait. Same-issue
+	// workflow reads omit it from the public launch snapshot.
+	confirmed := attempt.Launches[len(attempt.Launches)-1]
+	if confirmed.Number != launch.Launch || confirmed.Retired || confirmed.Session != launch.Session || confirmed.Placement == nil ||
+		confirmed.BindingID != "" && confirmed.BindingID != launch.BindingID {
+		return false, nil
+	}
+	spec, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, c.Issue, *confirmed.Placement)
+	if err != nil {
+		return false, err
+	}
+	if taskUsesReviewRange(attempt.Definition) {
+		placement := confirmed.Placement
+		binding := report.Binding{TeamRun: launch.TeamRun, BindingID: launch.BindingID, AgentKey: confirmed.Agent, Session: c.Session,
+			Repository: placement.Repository, Revision: placement.Revision, PullRequest: placement.PullRequest, RoleType: c.SessionRun.RoleType}
+		review, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
+		if taskCustodyRefusal(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		spec.ConfirmedReviewBase, spec.ReviewComparison = &review.ReviewBase, review.ReviewComparison
+	}
+	check := func(ctx context.Context, _ string) error {
+		current, err := client.WorkflowSnapshot(ctx, launch.Issue)
+		if taskCustodyRefusal(err) {
+			return store.ErrTaskCustodyChanged
+		}
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(current.TaskWaits(), func(wait report.TaskWait) bool {
+			return wait.Current && wait.ID == due.ID && wait.Task == launch.Task &&
+				wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session
+		}) {
+			return store.ErrTaskCustodyChanged
+		}
+		allowed, err := w.taskLaunchAllowed(ctx, launch.Issue)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return wait.Errorf("task wait %s waits for its issue's launch authority", due.ID)
+		}
+		return nil
+	}
+	matches := func(current supervise.Claim) bool {
+		return current.Generation == c.Generation && current.SessionFile == c.SessionFile && taskWaitCanResume(current, launch, due.ID)
+	}
+	prepare := func(ctx context.Context, generation uint64, roleType string) error {
+		if err := check(ctx, roleType); err != nil {
+			return err
+		}
+		return w.bootStore.BindTaskWaitProcess(ctx, launch, generation)
+	}
+	if err := m.StartTaskProcessForWait(withTaskLaunch(ctx, spec), due.ID, launch.BindingID, matches, check, prepare); err != nil {
+		if errors.Is(err, supervise.ErrStopHolds) || errors.Is(err, store.ErrTaskCustodyChanged) {
+			return false, nil
+		}
+		return false, err
+	}
+	return false, wait.Errorf("task wait %s waits for the resumed worker", due.ID)
+}
+
+func taskWaitCanResume(c supervise.Claim, launch store.SavedTaskLaunch, id string) bool {
+	if c.State != supervise.StateQueued || !c.EndKeptTask || c.Issue != launch.Issue || c.Token != launch.Claim || c.Session != launch.Session ||
+		c.ProjectReleased() || supervise.ClaimOver(&c) || c.StopHolds() {
+		return false
+	}
+	if p := c.Pending; p != nil && !p.Relaunch() && (p.TaskLaunch == nil || *p.TaskLaunch != launch.TaskLaunch || p.TaskLaunchProof != launch.TaskLaunchProof) {
+		return false
+	}
+	if _, turning := c.OpenTurn(); turning {
+		return false
+	}
+	if c.Locator == nil {
+		return c.NativeTaskStartBinding == launch.BindingID && c.EndedWork.TaskWait == id && c.Generation >= launch.ProcessGeneration
+	}
+	return c.Generation == launch.ProcessGeneration && !c.ProcessEndedAt().IsZero() &&
+		reflect.DeepEqual(c.Locator, launch.ProcessLocator)
 }

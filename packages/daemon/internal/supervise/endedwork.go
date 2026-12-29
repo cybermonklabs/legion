@@ -30,6 +30,7 @@ type EndedWork struct {
 	Reported                   bool                   `json:"reported"`
 	Told                       bool                   `json:"told,omitempty"`
 	ToldBy                     string                 `json:"toldBy,omitempty"`
+	TaskWait                   string                 `json:"taskWait,omitempty"`
 }
 
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }

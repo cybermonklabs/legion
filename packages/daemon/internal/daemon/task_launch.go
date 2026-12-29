@@ -274,6 +274,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				launch.ProcessGeneration = 0
 			}
 		}
+		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && c.NativeTaskStartBinding == launch.BindingID &&
+			c.EndedWork.TaskWait != "" && c.Session == launch.Session && c.Locator != nil && c.ProcessEndedAt().IsZero() &&
+			reflect.DeepEqual(c.Locator, launch.ProcessLocator) {
+			return nil
+		}
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
 			outside := isOutsideTaskLaunch(launch)
 			if outside {

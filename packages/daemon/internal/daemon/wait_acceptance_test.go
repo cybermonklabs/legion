@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,14 +33,20 @@ import (
 )
 
 type acceptedTaskWaits struct {
-	t       *testing.T
-	d       *daemon
-	client  *dispatch.HTTPClient
-	pool    *store.Pool
-	issue   string
-	held    outboxHold
-	sent    chan acceptedWaitDelivery
-	workers map[string]waitWorker
+	board        *scratchDispatch
+	runtime      *fake.Runtime
+	mounted      *built
+	envoy        string
+	t            *testing.T
+	d            *daemon
+	client       *dispatch.HTTPClient
+	pool         *store.Pool
+	issue        string
+	held         outboxHold
+	sent         chan acceptedWaitDelivery
+	workers      map[string]waitWorker
+	watchSession atomic.Pointer[string]
+	watchReady   atomic.Bool
 }
 
 type acceptedWaitDelivery struct {
@@ -49,9 +57,25 @@ type acceptedWaitDelivery struct {
 type waitWorker struct {
 	request api.WaitRequest
 	launch  store.SavedTaskLaunch
+	shim    *shim
+	prompt  shimwire.Prompt
 }
 
 func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
+	t.Helper()
+	var tasks []dispatch.WorkflowTask
+	for _, id := range ids {
+		tasks = append(tasks, dispatch.WorkflowTask{ID: id, Role: "tester", Type: "testing", Agent: "tester-" + id, Needs: []string{}, Merges: new(false)})
+	}
+	walk := newAcceptedTaskWorkflow(t, dispatch.TaskPlanWrite{Generation: 1, Source: "default", Group: "owner", Tasks: tasks}, true)
+	walk.start()
+	for _, id := range ids {
+		walk.startWorker(id)
+	}
+	return walk
+}
+
+func newAcceptedTaskWorkflow(t *testing.T, plan dispatch.TaskPlanWrite, inPod bool) *acceptedTaskWaits {
 	t.Helper()
 	ctx := t.Context()
 	natsURL := testnats.URL(t)
@@ -59,7 +83,10 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
 	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
 	cfg.Gates.Design = config.DesignGateOff.Steps()
-	walk := &acceptedTaskWaits{t: t, sent: make(chan acceptedWaitDelivery, 8), workers: make(map[string]waitWorker)}
+	rt, mounted := fake.NewRuntime(), &built{}
+	rt.InPod = inPod
+	walk := &acceptedTaskWaits{t: t, board: board, runtime: rt, mounted: mounted,
+		sent: make(chan acceptedWaitDelivery, 8), workers: make(map[string]waitWorker)}
 	listener := newNoticeListener()
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
@@ -71,13 +98,21 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if strings.HasPrefix(message.Message, "The time of your wait ") {
+		session := walk.watchSession.Load()
+		watching := session != nil && message.TargetSession == *session
+		if watching || strings.HasPrefix(message.Message, "The time of your wait ") {
+			token := claim.Token(strings.TrimPrefix(message.TargetSession, "ses_"))
+			if !mounted.connected(token) || watching && !walk.watchReady.Load() {
+				http.Error(w, `{"error":"no live session","state":"gone"}`, http.StatusNotFound)
+				return
+			}
 			walk.sent <- acceptedWaitDelivery{request: message, at: time.Now()}
 		}
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	t.Cleanup(envoy.Close)
 	cfg.EnvoyURL = envoy.URL
+	walk.envoy = envoy.URL
 	scratchProject(t, board.base, cfg.Project, "acme/widgets")
 	var issue scratchIssue
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
@@ -96,72 +131,81 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var tasks []dispatch.WorkflowTask
-	for _, id := range ids {
-		tasks = append(tasks, dispatch.WorkflowTask{ID: id, Role: "tester", Type: "testing", Agent: "tester-" + id, Needs: []string{}, Merges: new(false)})
-	}
-	if _, err := walk.client.PutTaskPlan(ctx, walk.issue, workflow.PlanID(walk.issue, 1), dispatch.TaskPlanWrite{
-		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
-	}); err != nil {
+	if _, err := walk.client.PutTaskPlan(ctx, walk.issue, workflow.PlanID(walk.issue, 1), plan); err != nil {
 		t.Fatalf("select the typed plan for %s: %v", walk.issue, err)
 	}
-	rt, mounted := fake.NewRuntime(), &built{}
 	rt.InPod = true
 	o := fakeRuntime(rt, mounted)
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.holdOutbox = walk.held.holds
 	o.outboxSweep = 100 * time.Millisecond
 	walk.d = startDaemon(t, cfg, o)
-	// The daemon's own pool is gated: it sends a statement only inside a transaction. The fixture's
-	// trigger, timer schedule and reads are raw statements, so they take a pool of their own.
 	walk.pool = openGuardedPool(t, cfg.PostgresDSN)
 	recordOutboxWrites(t, walk.pool)
-	setDispatchStatus(t, board.base, walk.issue, "todo")
-	for _, id := range ids {
-		var saved store.SavedTaskLaunch
-		testwait.Eventually(t, "confirmed Dispatch custody and a live process for task "+id, func() bool {
-			snapshot, err := walk.client.WorkflowSnapshot(ctx, walk.issue)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, slot := range snapshot.Tasks {
-				if slot.ID != id || slot.Attempt == "" {
-					continue
-				}
-				launch, found, err := mounted.store.LatestTaskLaunch(ctx, walk.issue, slot.Key, slot.Attempt)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if found && launch.ProcessGeneration != 0 && slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == launch.Claim }) {
-					saved = launch
-					return true
-				}
-			}
-			return false
-		})
-		launch := lastLaunch(t, rt, saved.Claim)
-		sh := dialShim(t, mounted.address, launch.BootToken)
-		session, secret := registerLaunch(t, walk.d, launch)
-		status, body := walk.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: saved.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-		}, false)
-		if status != http.StatusNoContent {
-			t.Fatalf("ready %s = %d %s", saved.Claim, status, body)
-		}
-		prompt := sh.prompt()
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-		testwait.Eventually(t, "the working claim of task "+id, func() bool {
-			worker, found, err := mounted.store.ReadClaim(ctx, saved.Claim)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return found && worker.State == supervise.StateWorking
-		})
-		saved.Session = session
-		walk.workers[id] = waitWorker{launch: saved, request: api.WaitRequest{ClaimToken: saved.Claim, SessionID: session, Secret: secret}}
-	}
 	return walk
+}
+
+func (w *acceptedTaskWaits) start() {
+	w.t.Helper()
+	setDispatchStatus(w.t, w.board.base, w.issue, "todo")
+}
+
+func (w *acceptedTaskWaits) startWorker(id string) waitWorker {
+	t := w.t
+	t.Helper()
+	ctx := t.Context()
+	var saved store.SavedTaskLaunch
+	testwait.Eventually(t, "confirmed Dispatch custody and a live process for task "+id, func() bool {
+		snapshot, err := w.client.WorkflowSnapshot(ctx, w.issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, slot := range snapshot.Tasks {
+			if slot.ID != id || slot.Attempt == "" {
+				continue
+			}
+			launch, found, err := w.mounted.store.LatestTaskLaunch(ctx, w.issue, slot.Key, slot.Attempt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found && launch.ProcessLocator != nil && slices.ContainsFunc(launchesOf(w.runtime, launch.Claim), func(call fake.Call) bool {
+				return call.Spec.Generation == launch.ProcessGeneration
+			}) {
+				saved = launch
+				return true
+			}
+		}
+		return false
+	})
+	launch := lastLaunch(t, w.runtime, saved.Claim)
+	sh := dialShim(t, w.mounted.address, launch.BootToken)
+	session, secret := registerLaunch(t, w.d, launch)
+	w.readyWorker(saved.Claim, session, secret, launch.Generation)
+	prompt := sh.prompt()
+	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	testwait.Eventually(t, "the working claim of task "+id, func() bool {
+		worker, found, err := w.mounted.store.ReadClaim(ctx, saved.Claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && worker.State == supervise.StateWorking
+	})
+	saved.Session = session
+	worker := waitWorker{launch: saved, request: api.WaitRequest{ClaimToken: saved.Claim, SessionID: session, Secret: secret},
+		shim: sh, prompt: prompt}
+	w.workers[id] = worker
+	return worker
+}
+
+func (w *acceptedTaskWaits) readyWorker(token claim.Token, session, secret string, generation uint64) {
+	w.t.Helper()
+	status, body := w.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: secret, Generation: generation,
+	}, false)
+	if status != http.StatusNoContent {
+		w.t.Fatalf("ready %s = %d %s", token, status, body)
+	}
 }
 
 func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) report.TaskWait {
@@ -230,14 +274,19 @@ func (w *acceptedTaskWaits) newsWithSignal(worker, id string, signal *api.WaitNe
 	}
 }
 
+func (w *acceptedTaskWaits) snapshot() dispatch.WorkflowSnapshot {
+	w.t.Helper()
+	snapshot, err := w.client.WorkflowSnapshot(w.t.Context(), w.issue)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return snapshot
+}
+
 func (w *acceptedTaskWaits) read(id string) report.TaskWait {
 	t := w.t
 	t.Helper()
-	snapshot, err := w.client.WorkflowSnapshot(t.Context(), w.issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, wait := range snapshot.TaskWaits() {
+	for _, wait := range w.snapshot().TaskWaits() {
 		if wait.ID == id {
 			return wait
 		}
@@ -386,4 +435,32 @@ func (w *acceptedTaskWaits) timerFinished(wait report.TaskWait) {
 		}
 		return !queued
 	})
+}
+
+func requireNoAdditionalWorkerPrompt(t *testing.T, sh *shim, why string) {
+	t.Helper()
+	if err := sh.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		line, err := sh.lines.ReadBytes('\n')
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("%s: worker stream ended: %v", why, err)
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			sh.answerState(f.ID, sh.inTurn.Load())
+		case shimwire.Prompt:
+			t.Fatalf("%s: worker received prompt %q", why, f.Message)
+		}
+	}
 }

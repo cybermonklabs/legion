@@ -1110,6 +1110,13 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 
 type taskProcessPreparation struct{}
 
+type taskWaitStartKey struct{}
+
+func taskWaitStart(ctx context.Context) string {
+	id, _ := ctx.Value(taskWaitStartKey{}).(string)
+	return id
+}
+
 var errTaskPreparation = runtime.ErrTaskPreparation
 
 func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
@@ -1132,6 +1139,13 @@ func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startB
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	return m.startTaskProcess(ctx, startBinding, matches, confirm, prepare)
+}
+
+// StartTaskProcessForWait resumes the recorded session with the task wait as its next input.
+func (m *Machine) StartTaskProcessForWait(ctx context.Context, id, binding string, matches func(Claim) bool,
+	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
+) error {
+	return m.startTaskProcess(context.WithValue(ctx, taskWaitStartKey{}, id), binding, matches, confirm, prepare)
 }
 
 func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, matches func(Claim) bool,
@@ -1210,6 +1224,11 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	}
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
+	}
+	if taskWaitStart(starting) != "" && m.claim.Pending != nil {
+		if err := m.retirePending(starting); err != nil {
+			return err
+		}
 	}
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
@@ -2770,6 +2789,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
+	m.claim.EndedWork.TaskWait = taskWaitStart(starting)
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
@@ -3093,6 +3113,9 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	if m.claim.Start.AcceptingResume.Session != "" && spec.TaskScope {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, ErrStartLeft
 	}
+	if taskWaitStart(ctx) != "" && (spec.TaskScope || m.claim.Session == "") {
+		return runtime.Locator{}, wayNone, spec.Repository, errors.Join(errTaskPreparation, errors.New("the task wait requires its recorded session"))
+	}
 	if spec.TaskScope && (m.claim.Session != "" || m.claim.SessionFile != "") {
 		m.forgetSession("the outside task requires a new session in its own workspace")
 		if err := m.persist(ctx); err != nil {
@@ -3261,6 +3284,9 @@ var errForgetUnwritten = errors.New("the session forget was not written before i
 func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	if m.claim.Start.AcceptingResume.Session != "" {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("the retained acceptance requires its original session: %w", ErrStartLeft)
+	}
+	if id := taskWaitStart(ctx); id != "" {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, errors.Join(errTaskPreparation, fmt.Errorf("the recorded session of task wait %s cannot resume: %s", id, cause), answer)
 	}
 	line, kept := forgetLine(cause), ""
 	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)

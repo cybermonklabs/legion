@@ -437,7 +437,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		abandoned = encoded
 	}
 	var endedWork []byte
-	if c.EndedWork.Cause != "" {
+	if c.EndedWork.Cause != "" || c.EndedWork.TaskWait != "" {
 		encoded, err := json.Marshal(c.EndedWork)
 		if err != nil {
 			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode what its last let-go ended: %w", c.Token, err)

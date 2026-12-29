@@ -687,6 +687,27 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
 	})
 }
 
+// BindTaskWaitProcess keeps custody in the same session while changing its process generation.
+func (s *Store) BindTaskWaitProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $9, process_locator = null
+			from claims c join task_issue_custody t on t.issue = c.issue
+			where c.token = l.claim_token and c.issue = l.issue and c.state = 'launching' and c.generation = $9
+			  and c.native_task_start_binding = l.binding_id and c.session = l.session and t.team_run = l.team_run
+			  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
+			  and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7 and l.session = $8
+			  and l.ended_at is null and l.scope_end is null
+			  and ((l.process_generation = $10 and l.process_locator is not distinct from $11::jsonb)
+			    or (l.process_generation = $9 and l.process_locator is null))`,
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, saved.Session,
+			generation, saved.ProcessGeneration, saved.ProcessLocator)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
+		return err
+	})
+}
+
 func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return s.bindTaskProcess(ctx, saved, generation, nil)
 }
