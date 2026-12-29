@@ -635,8 +635,9 @@ seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHEC
 below), 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first.
-After `429 EDIT_QUEUE_FULL`, a refusal that stores nothing, the command does not stop at the fifth attempt.
-It keeps waiting 8 seconds between attempts, or the answer's `Retry-After` if that is longer, and the last attempt starts within 48 seconds of the command's start.
+A keyed document edit can continue after the fifth attempt when it receives a 429.
+It waits 8 seconds between later attempts, or the answer's `Retry-After` if longer, and the last attempt starts within 48 seconds of the command's start.
+The 429 leaves the write uncertain until the key's stored outcome settles it.
 Once an attempt got no answer for 20 seconds or was told `409 KEY_IN_FLIGHT`, Dispatch may still
 be running the write, and it finishes it whatever the command does, so the command keeps asking
 under the same key to collect the answer: every 3 seconds or less (longer only when Dispatch's
@@ -654,7 +655,6 @@ and the same request under that key collects the outcome once Dispatch's run end
 An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
 attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
 check an upload runs first of a text near a megabyte given inline, in `--content-file` or on stdin.
-After `429 EDIT_QUEUE_FULL` each of these is also sent past the fifth attempt, whole each time, until the same 48 seconds.
 A call that writes nothing with a request under a megabyte (`dispatch related`,
 `dispatch result --dry-run`, and the check an upload runs first of text given inline, in
 `--content-file` or on stdin) keeps only the in-flight asking once an attempt may still be
@@ -708,30 +708,25 @@ prints that refusal and none of those words: the write did not take effect.
 Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT` and `DELETE` of `dispatch config` settings, the `DELETE` of
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
 `dispatch delete-comment` and `dispatch delete-message`, carry no key.
-Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
-passes, at most three sends within the command's deadline.
+Reads retry `429 OVERLOADED` and `429 EDIT_QUEUE_FULL`. A `GET` also retries `503 DATABASE_BUSY` and `503 REQUEST_TIMEOUT`.
+These retries wait for `Retry-After` and send at most three times within the deadline.
 A `GET` or a delivery-rank `POST` that gets no answer goes out once more, on a new connection: after 10 s without
 progress, while the first request goes on, or at once when its connection breaks. The first whole answer
 counts, and a read gets this one repeat however often it is sent.
 Otherwise each goes again only where Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
 old build's "no route" during a rolling release.
-Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
-broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
-own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
-so and to check whether it did before retrying. A document `DELETE` that returns
+An ordinary 429 leaves an unkeyed `PUT` or `DELETE` uncertain.
+The outcome can also be uncertain after a transport failure, a partial response, an in-flight deadline or Dispatch's own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`.
+Check what changed before retrying.
+A document `DELETE` that returns
 `503 TRANSACTION_TIMEOUT` wrote nothing. `503 TRANSACTION_OUTCOME_UNKNOWN` says that the outcome
 is unknown and that sending the delete again is safe.
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
-`dispatch api`'s request, a write too, carries no key either: it is sent again after
-`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
-passes, at most three sends within the command's deadline, and once more after Dispatch calls the
-token it presented dead. A `GET` that gets no answer also goes out once more, as every read does.
-Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
-the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
-`503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`, and the
-command says so: read what the write would have changed before you send it again.
+`dispatch api` sends no key. A `GET` has the same overload and silence retries as other reads.
+A raw document edit with a whole-document precondition can retry after a 429 using `Retry-After`, at most three sends within the deadline.
+The command can refresh an inactive credential once.
+An ordinary 429 on a write leaves its outcome uncertain, as can a transport failure, a partial response, an in-flight deadline or a Dispatch server error.
+Read what the write would have changed before sending it again.
 A `test` handoff it sends that a Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
 command prints that refusal with none of those words; the same holds for a write Dispatch answers
 `503 TRANSACTION_TIMEOUT`, which wrote nothing.

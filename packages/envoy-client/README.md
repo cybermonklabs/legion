@@ -1448,7 +1448,9 @@ failure, any 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 and Dispatch's `
 key, `DISPATCH_WRITE_RETRY`'s
 pace: at most five attempts, 1, 2, 4 and 8 s apart, a longer `Retry-After` waited instead, and no
 attempt started more than 30 s after the first.
-After `429 EDIT_QUEUE_FULL`, a refusal that stores nothing, the fifth attempt is not the last: the pause stays 8 s, or a longer `Retry-After`, and no attempt starts more than 48 s after the client was made (`queueFullWithinMs`).
+After a 429 on a keyed document edit, later attempts keep the 8 s pause or a longer `Retry-After`.
+The last attempt starts within 48 s of client creation (`queueFullWithinMs`).
+The 429 leaves the write uncertain until the key's stored outcome settles it.
 An attempt that goes 20 s without progress before
 its answer begins (`silenceMs`) is cut off and asked again the same way, so a write Dispatch is
 slow to finish is answered `409 KEY_IN_FLIGHT` and then replayed rather than waited on for the
@@ -1477,7 +1479,6 @@ Neither a later request nor another run wait renews it.
 For each write that waits, the `dispatch` command prints one line on stderr saying that it waits, under which key and for how long at most.
 It says the write is still running only after Dispatch answered `409 KEY_IN_FLIGHT`; after silence alone it says it may still be running.
 A body of a megabyte or more keeps the five-attempt schedule, since each repeat sends it whole again: an upload, and a call that stores nothing with such a body, such as the round trip of text near a megabyte or of a file of about 768 KiB or more, which goes as base64 inside JSON.
-After `429 EDIT_QUEUE_FULL` such a body is also sent past the fifth attempt, whole each time, until the same 48 s.
 A call that stores nothing with a body under a megabyte, such as a conversion, a related-item check or a dry run, keeps only the in-flight asking: once an attempt may still be running it asks every 3 s at most until 55 s, with no run window, no deadline extension and no run-wait notice.
 Without evidence of a running write, no ask starts more than 55 s after the client was made.
 
