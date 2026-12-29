@@ -403,6 +403,7 @@ func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation in
 type commitPullPacing struct {
 	pool    *store.Pool
 	refused atomic.Bool
+	at      time.Time
 }
 
 func (p *commitPullPacing) permit(ctx context.Context, installation int64) error {
@@ -410,7 +411,7 @@ func (p *commitPullPacing) permit(ctx context.Context, installation int64) error
 		p.refused.Store(true)
 		return ErrCommitPullPaced
 	}
-	allowed, err := TakeCommitPullRead(ctx, p.pool, installation)
+	allowed, err := takeCommitPullReadAt(ctx, p.pool, installation, p.at)
 	if err != nil {
 		slog.Warn("dispatch delivery: the commit-pulls budget was not read; the request is not sent",
 			"installation", installation, "error", err)
