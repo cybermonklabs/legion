@@ -81,6 +81,8 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		writeOutsideTaskTestJSON(w.rig.t, rw, map[string]any{"eligible": true})
 	case ours && !execution && req.Method == http.MethodPut:
 		w.confirmLaunch(issue, rw, req)
+	case ours && !execution && req.Method == http.MethodDelete:
+		writeOutsideTaskTestJSON(w.rig.t, rw, report.Retirement{Result: req.URL.Query().Get("result"), Retired: true})
 	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
 		w.serveWorkflow(key, rw, req)
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
