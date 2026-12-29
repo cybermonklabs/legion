@@ -1400,7 +1400,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+	if err := s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
 		return advanced, err
 	}
 	ledger.countRoomSyncSends()
