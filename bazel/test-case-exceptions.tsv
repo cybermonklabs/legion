@@ -17723,7 +17723,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnEmptyCompleteVerifyReadAnswersTheRequest"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound"]	300	-
@@ -17756,11 +17755,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheStopIsInThePassLine"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyAnswersOpenHeadsFirst"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyRequestsListsARequestWrittenAgainDuringTheRead"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifySkipsFormerHeadReadAndMarksHoldingIssues"]	300	-
@@ -22620,7 +22616,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/prioritystore:prioritystore_test	go	["TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt"]	300	-
 //packages/envoy/internal/dispatch/prioritystore:prioritystore_test	go	["TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestADeletedBucketWaitsForProvisioning"]	300	-
-//packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAKeyOfAProjectThatIsNotPrivateIsRemoved"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAMissingBucketIsRetriedAndLoggedOncePerChange"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAPrivateProjectGetsItsKeyInTheProvisionedBucket"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAProjectSwitchedPublicLosesItsKey"]	300	-

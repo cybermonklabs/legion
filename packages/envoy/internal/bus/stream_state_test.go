@@ -37,6 +37,7 @@ func TestStreamStateUnchanged(t *testing.T) {
 		{"first sequence", StreamState{Created: base.Created, FirstSeq: 3, LastSeq: 5, Msgs: 3}, false},
 		{"last sequence", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 6, Msgs: 3}, false},
 		{"messages", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 2}, false},
+		{"last message written again after a loss", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 3, LastTime: base.Created.Add(time.Minute)}, false},
 		{"unrelated metadata", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 3, Name: "other", MaxAge: time.Hour, FromLeader: true}, true},
 	}
 	for _, row := range rows {
