@@ -13,8 +13,7 @@
       "sha": "2222222222222222222222222222222222222222",
       "ref": "acceptance-driver",
       "repo": {
-        "full_name": "example-org/example-repo",
-        "id": 1296269
+        "full_name": "example-org/example-repo"
       }
     },
     "base": {

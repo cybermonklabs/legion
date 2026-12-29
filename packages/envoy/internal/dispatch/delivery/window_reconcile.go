@@ -1726,14 +1726,11 @@ func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, numb
 	return err
 }
 
-// windowLinkRead is one owed read of a pull request: linked says an issue link names that
-// repository's own pull request of the number, which the read must then name too.
 type windowLinkRead struct {
 	repo       string
 	number     int
 	generation int64
 	headRepo   string
-	linked     bool
 }
 
 const parkableLinkReads = `
@@ -1788,8 +1785,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		return err
 	}
 	rows, err := r.pool.Query(ctx, `
-		select l.repo, l.number, l.generation, case when h.state = 'open' then h.repo else '' end,
-			exists (select from (`+allIssueLinkPullRequests+`) link where link.repo = l.repo and link.number = l.number)
+		select l.repo, l.number, l.generation, case when h.state = 'open' then h.repo else '' end
 		from pull_request_link_reads l
 		join lateral (
 			select h.repo, h.state from pull_request_heads h
@@ -1804,7 +1800,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 	}
 	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowLinkRead, error) {
 		var read windowLinkRead
-		err := row.Scan(&read.repo, &read.number, &read.generation, &read.headRepo, &read.linked)
+		err := row.Scan(&read.repo, &read.number, &read.generation, &read.headRepo)
 		return read, err
 	})
 	if err != nil {
@@ -1817,9 +1813,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 			}
 			continue
 		}
-		// A link read names the repository's own pull request of the number; a read owed because a
-		// url-target read refused does not, and keeps that target (readOwnRepository).
-		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now(), true, read.linked)
+		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now(), true)
 		if _, limited := githubapp.AsRateLimit(err); limited {
 			return err
 		}
