@@ -11,6 +11,7 @@ import {
   readCorpus,
   recordOf,
 } from "./corpus-io";
+import { withholdEmbeddedDispatchAsks } from "./judge-replay";
 import { recommendedOptions } from "./owner-eval";
 import { cachedCliSource, readIssueEvents } from "./owner-evidence";
 import { issueOwnerWords } from "./owner-history";
@@ -125,7 +126,7 @@ async function prepareCase(
         ? [
             {
               link: `dispatch://${issueKey}/artifact/${document.artifactId}@v${document.version}`,
-              text: renderDocument(document.markdown, at),
+              text: withholdEmbeddedDispatchAsks(renderDocument(document.markdown, at)),
             },
           ]
         : []

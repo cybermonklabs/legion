@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { outDirectory, pool } from "./corpus-io";
@@ -93,6 +94,7 @@ export async function runProductionRound(argv: string[]) {
   if (dirty.exitCode !== 0 || dirty.stdout.toString().trim())
     throw new Error("The production judge checkout has uncommitted skill changes");
   const destination = await outDirectory(out);
+  await mkdir(destination, { recursive: true, mode: 0o700 });
   const inputs = await Bun.file(cases).text();
   const privateLabels = await Bun.file(labels).text();
   const docket: PreparedReplay[] = JSON.parse(inputs);
@@ -139,25 +141,41 @@ export async function runProductionRound(argv: string[]) {
   const readings: Record<string, ProductionAttempt[]> = Object.fromEntries(
     selected.map(({ input }) => [input.caseId, []])
   );
+  const faults: { caseId: string; kind: string; repeat: number; reason: string }[] = [];
   await pool(
     selected.flatMap((row) => Array.from({ length: k }, (_, repeat) => ({ ...row, repeat }))),
     concurrency,
     async ({ input, label, repeat }) => {
       const packet = principles ? { ...input, principles: principles.get(input.caseId) } : input;
-      const result = await runProductionAttempt(packet, {
-        checkout,
-        output: destination,
-        model,
-        omp,
-        answerSentinels: label.words?.trim() ? [label.words] : [],
-      });
-      readings[input.caseId][repeat] = result;
+      try {
+        readings[input.caseId][repeat] = await runProductionAttempt(packet, {
+          checkout,
+          output: destination,
+          model,
+          omp,
+          answerSentinels: label.words?.trim() ? [label.words] : [],
+        });
+      } catch (error) {
+        faults.push({
+          caseId: input.caseId,
+          kind: input.facts.item.kind,
+          repeat,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
+  );
+  const incomplete = new Set(faults.map(({ kind }) => kind));
+  await writeFile(
+    join(destination, "production-attempts.json"),
+    JSON.stringify({ revision, model, cut, readings, faults }, null, 2),
+    { mode: 0o600 }
   );
   let grader: OwnerRuntime | undefined;
   const scored: PolicyCase[] = [];
   for (const { input, label } of selected) {
     const { facts, item } = input.facts;
+    if (incomplete.has(item.kind)) continue;
     if (item.kind === "questions" && label.words?.trim() && !grader) {
       grader = await prepareOwnerRun({
         out: join(destination, "scorer"),
@@ -242,12 +260,20 @@ export async function runProductionRound(argv: string[]) {
     principles: principlesText ? createHash("sha256").update(principlesText).digest("hex") : null,
     measuredAt: new Date().toISOString(),
     readings,
+    faults,
+    registration: "unregistered",
     rounds: [
-      scorePolicyRound(scored, "approvals", approvalMinimum),
-      scorePolicyRound(scored, "questions", questionMinimum),
+      ...(!incomplete.has("approvals")
+        ? [scorePolicyRound(scored, "approvals", approvalMinimum)]
+        : []),
+      ...(!incomplete.has("questions")
+        ? [scorePolicyRound(scored, "questions", questionMinimum)]
+        : []),
     ],
   };
-  await Bun.write(join(destination, "production-round.json"), JSON.stringify(report, null, 2));
+  await writeFile(join(destination, "production-round.json"), JSON.stringify(report, null, 2), {
+    mode: 0o600,
+  });
   console.log(
     JSON.stringify(
       report.rounds.map(
@@ -274,7 +300,8 @@ export async function runProductionRound(argv: string[]) {
       )
     )
   );
-  return 0;
+  if (incomplete.size) console.error(`Incomplete kinds: ${[...incomplete].sort().join(", ")}`);
+  return incomplete.size ? 2 : 0;
 }
 
 if (import.meta.main) {

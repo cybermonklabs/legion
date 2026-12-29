@@ -1,5 +1,9 @@
 import { ReplayRead, type ReplayVersion } from "./replay-read";
 
+export function withholdEmbeddedDispatchAsks(markdown: string): string {
+  return markdown.replace(/^(:{3,})(?:ask|decision)\b[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "");
+}
+
 type DatedRead = { operation: string; at: string; value: unknown };
 export interface DispatchReplay {
   askedAt: string;
@@ -44,9 +48,15 @@ export function makeReplayDispatch(
         const url = new URL(value, "https://example.invalid");
         const date = url.searchParams.getAll("as_of");
         const until = url.searchParams.getAll("until");
-        if (date.length !== 1 || !date[0] || until.length > 1)
-          throw new Error("A replay API read needs one as_of time");
-        servedAt = date[0];
+        const historyRoute = /^\/api\/v1\/me\/(?:answers|reviews)$/.test(url.pathname);
+        if (historyRoute && date.length === 0 && until.length === 1 && until[0]) {
+          servedAt = until[0];
+          url.searchParams.delete("until");
+        } else {
+          if (date.length !== 1 || !date[0] || until.length > 1)
+            throw new Error("A replay API read needs one as_of time");
+          servedAt = date[0];
+        }
         if (
           until.length &&
           (!Number.isFinite(Date.parse(until[0])) || Date.parse(until[0]) > Date.parse(servedAt))

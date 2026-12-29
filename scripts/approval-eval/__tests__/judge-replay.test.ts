@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { makeReplayDispatch, verifyJudgeReads } from "../judge-replay";
+import {
+  makeReplayDispatch,
+  verifyJudgeReads,
+  withholdEmbeddedDispatchAsks,
+} from "../judge-replay";
 
 const requestedAt = "2026-02-01T00:00:00Z";
 const fixedAt = "2026-02-02T00:00:00Z";
@@ -30,6 +34,26 @@ test("the Dispatch command serves only a certified dated read", () => {
   );
 });
 
+test("the decision reader can page dated owner history with the route's until bound", () => {
+  const operation = "/api/v1/me/answers?limit=50&offset=0&project=TEST";
+  const earlier = "2026-01-31T23:59:59Z";
+  const page = { rows: [{ at: earlier, id: "prior-decision" }], total: 1, offset: 0 };
+  const dispatch = makeReplayDispatch({
+    askedAt: requestedAt,
+    whoami: { email: "owner@example.test" },
+    reads: [{ operation, at: earlier, value: page }],
+  });
+  expect(dispatch(["api", "--path", `${operation}&until=${encodeURIComponent(earlier)}`])).toEqual(
+    page
+  );
+  expect(() =>
+    dispatch(["api", "--path", `${operation}&until=${encodeURIComponent(fixedAt)}`])
+  ).toThrow(/later/);
+  expect(() => dispatch(["api", "--path", `${path}?until=${encodeURIComponent(earlier)}`])).toThrow(
+    /as_of/
+  );
+});
+
 test("the same checks observe verdict disclosure in a packet, a tool response and the early argument", () => {
   const audit = (packet: unknown, value: unknown, at = fixedAt) =>
     verifyJudgeReads({
@@ -53,4 +77,24 @@ test("the same checks observe verdict disclosure in a packet, a tool response an
     /owner_proxy_facts: asker's argument/
   );
   expect(() => audit(item, { as_of: "2026-02-01T00:00:01Z" })).toThrow(/later/);
+});
+
+test("the facts projection withholds the actual argument when its ask is also embedded in a requested document", () => {
+  const text = `Keep the budget at 4 GB.\n\n:::ask{id="the-case"}\n${argument}\n:::\n\nThe cache uses 3 GB.`;
+  const check = (packet: string) =>
+    verifyJudgeReads({
+      caseId: "embedded-case",
+      requestedAt,
+      fixedAt,
+      packet,
+      dispatch: [],
+      tools: [],
+      answer: [],
+      argument: [argument],
+    });
+  expect(() => check(text)).toThrow(/embedded-case: asker's argument/);
+  const facts = withholdEmbeddedDispatchAsks(text);
+  expect(facts).toContain("Keep the budget at 4 GB.");
+  expect(facts).toContain("The cache uses 3 GB.");
+  expect(check(facts)).toEqual([]);
 });
