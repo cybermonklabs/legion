@@ -98,6 +98,15 @@ class RegistrationComparisonTest(TestCase):
         head = receipt(current, scopes=head_scopes)
         return compare_target(before, head, default, default, before_anchors or {}, head_anchors or {})
 
+    def test_a_new_row_uses_the_existing_actions_base_default(self):
+        before = receipt([row(5000)])
+        new_row = {**row(30000, name="new case"), "operand": None, "default": 30000}
+        after = receipt([row(5000), new_row])
+        self.assertEqual(compare_target(before, after, 5000, 30000, {}, {}), [
+            f"{ENTRY}:30: Bun case new case in {TARGET}: timeout rose from 5000 to 30000 ms",
+        ])
+        self.assertEqual(compare_target(before, after, 30000, 30000, {}, {}), [])
+
     def compare_process_move(self, retained_limit, inline_limit, moved_limit, *, root_limit=None,
                              another_retained_limit=None, default=5000):
         prior_site = [PROCESS_ROW, 14, 3]

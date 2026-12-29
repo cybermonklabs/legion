@@ -9,7 +9,7 @@ source "$script_dir/sh/test-lib.sh"
 work=$(mktemp -d)
 trap 'chmod -R u+w -- "$work"; rm -rf -- "$work"' EXIT
 root=$work/candidate
-export STUB_LOG=$work/commands RULE_LOG=$work/rules TMPDIR="$work/tmp #1"
+export STUB_LOG=$work/commands RULE_LOG=$work/rules QUERY_LOG=$work/queries TMPDIR="$work/tmp #1"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
@@ -29,7 +29,7 @@ check "punctuation in a reason cannot change the patterns" "$(is "$patterns" "$e
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-cache=shared command= format= query_file=
+cache=shared command= format= query_file= output_base= persistent=false
 for arg in "$@"; do
   case $arg in
     --bazelrc=*)
@@ -37,6 +37,8 @@ for arg in "$@"; do
 print(shlex.split(open(sys.argv[1]).read(), comments=True)[1].removeprefix("--repo_contents_cache="))' "${arg#*=}")
       ;;
     --repo_contents_cache=*) cache=${arg#*=} ;;
+    --output_base=*) output_base=${arg#*=} ;;
+    --max_idle_secs=60) persistent=true ;;
     --output=*) format=${arg#*=} ;;
     --query_file=*) query_file=${arg#*=} ;;
     -*) ;;
@@ -52,6 +54,11 @@ fi
 if [[ $command == query ]]; then
   [[ $format == streamed_jsonproto && $(<"$query_file") == '//...' ]]
   read -r _ version < bazel/query-input.py
+  if [[ ${PWD##*/} == tree ]]; then
+    [[ ! -e .inventory-query-marker ]]
+    : > .inventory-query-marker
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$PWD" "$version" "$cache" "$output_base" "$persistent" >> "$QUERY_LOG"
   printf '{"type":"RULE","rule":{"name":"//a:%s_test","ruleClass":"sh_test"}}\n' "$version"
 fi
 STUB
@@ -169,6 +176,7 @@ printf '# dirty\n' > "$root/bazel/query-input.py"
 
 : > "$STUB_LOG"
 : > "$RULE_LOG"
+: > "$QUERY_LOG"
 status=0
 output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
@@ -178,15 +186,20 @@ caches() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $3 }' "
 scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 
 echo "case: a change to a checker file"
-check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
+check "the base checker uses the saved graph without querying again" "$(is "$(commands base-tree)" "build info")"
 check "the candidate checker uses a detached tree without querying again" "$(is "$(commands candidate-tree)" build)"
-check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
+check "the trusted head checker uses the saved graph without querying again" "$(is "$(commands head-tree)" "build info")"
+check "the capture workspace queries once per exact snapshot and shuts down once" "$(is "$(commands tree)" "query query shutdown")"
+check "the queries read the base and the candidate in order" "$(is "$(cut -f2 "$QUERY_LOG" | paste -sd ' ' -)" "base candidate")"
+check "both queries use the same checkout and server startup" "$(is "$(cut -f1,4,5 "$QUERY_LOG" | sort -u | wc -l)" 1)"
+check "both queries use a persistent Bazel server" "$(is "$(cut -f5 "$QUERY_LOG" | sort -u)" true)"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
 check "the base tree's contents cache is in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the base tree names no second contents cache" "$(is "$(caches base-tree | wc -l)" 1)"
 check "the candidate checker names the shared contents cache" "$(is "$(caches candidate-tree)" shared)"
-check "the candidate's snapshot names the shared contents cache" "$(is "$(caches head-tree)" shared)"
+check "the candidate query uses the shared contents cache" "$(is "$(awk -F '\t' '$2 == "candidate" { print $3 }' "$QUERY_LOG")" shared)"
+check "the base query uses a contents cache in scratch" "$(scratch_cache "$(awk -F '\t' '$2 == "base" { print $3 }' "$QUERY_LOG")")"
 check "a finding that names Bazel is the same finding in both trees" "$(is "$status" 0)"
 check "the candidate checker accepts the committed source despite the dirty checkout" "$(is "$status" 0)"
 check "the dirty checkout itself was left intact" "$(is "$(<"$root/bazel/query-input.py")" '# dirty')"
@@ -200,7 +213,8 @@ output=$(GITHUB_WORKSPACE="$work/trusted" LEGION_TARGET_BAZEL="$work/bazel" \
   LEGION_INVENTORY_BAZEL="$work/bazel" BAZEL="$work/inventory-bazel" LEGION_BASE_SHA="$old_base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 check "both replays build and find the compiler in the trusted checkout" "$(is "$(commands trusted)" "build build info info")"
-check "the comparison capture and replay both run a graph query" "$(is "$(commands base-tree)" "query query")"
+check "the capture workspace prepares both snapshots once" "$(is "$(commands tree)" "query query shutdown")"
+check "the older checker still performs its own comparison query" "$(is "$(commands base-tree)" query)"
 check "the comparison queries use a contents cache in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the comparison queries do not also use the shared cache" "$(is "$(caches base-tree | wc -l)" 1)"
 check "the candidate checker runs in its detached tree" "$(is "$(commands candidate-tree)" build)"

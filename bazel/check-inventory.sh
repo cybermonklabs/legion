@@ -128,28 +128,6 @@ run_inventory() {
   inventory_status=$status
 }
 
-capture_graph() {
-  local tree=$1 output=$2
-  (cd "$tree" && python3 -I - "$scratch/base-graph-reader.py" "$output") <<'PY'
-import runpy
-import hashlib
-from pathlib import Path
-import subprocess
-import sys
-
-reader = runpy.run_path(sys.argv[1])["RuleGraph"]
-reader.FLAGS = tuple(flag + ",local" if flag.startswith("--proto:output_rule_attrs=") else flag
-                     for flag in reader.FLAGS)
-if not reader.load(sys.argv[2]).tests():
-    raise SystemExit("the rule graph contains no runnable tests")
-graph = Path(sys.argv[2])
-snapshot = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
-with graph.open("rb") as stream:
-    digest = hashlib.file_digest(stream, "sha256").hexdigest()
-graph.with_suffix(".snapshot").write_text(f"{snapshot} {digest} {reader.QUERY}\n", encoding="utf-8")
-PY
-}
-
 finish_jobs() {
   local failed=0 pid
   for pid in "${replay_pids[@]}"; do
@@ -177,10 +155,6 @@ head_tree=$scratch/head-tree
 graph_for_head=$scratch/candidate.rules
 graph_for_base=$scratch/comparison.rules
 base_tree=$scratch/base-tree
-git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
-own_trees+=("$head_tree")
-git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
-own_trees+=("$base_tree")
 base_bazel=$scratch/base-bazel
 printf 'common "--repo_contents_cache=%s"\n' "$scratch/base-repo-contents" > "$scratch/base.bazelrc"
 {
@@ -216,21 +190,18 @@ git show "$driver_revision:$driver" > "$scratch/capture-bun-registrations.py" ||
 receipts=$scratch/registrations
 receipt_packages=$scratch/registration-packages.json
 graph_started=$SECONDS
-capture_graph "$head_tree" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
-replay_pids+=("$!")
-BAZEL=$base_bazel capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
-replay_pids+=("$!")
-if ! finish_jobs; then
-  cat "$scratch/candidate-query.log" "$scratch/comparison-query.log"
-  unknown 'could not prepare both full rule graphs'
-fi
 if ! python3 -I "$scratch/capture-bun-registrations.py" --base "$base" --head "$head" --out "$receipts" \
-  --base-rules "$graph_for_base" --head-rules "$graph_for_head" \
+  --prepare-rules --base-rules "$graph_for_base" --head-rules "$graph_for_head" \
+  --base-repo-contents-cache "$scratch/base-repo-contents" \
   --changed-packages-out "$receipt_packages"; then
-  unknown 'could not prepare Bun registrations for the affected actions'
+  unknown 'could not prepare both full rule graphs and Bun registrations'
 fi
 printf 'test inventory: prepared both full rule graphs and scoped Bun registrations in %s s\n' \
   "$((SECONDS - graph_started))"
+git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
+own_trees+=("$head_tree")
+git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
+own_trees+=("$base_tree")
 graph_compatible=false
 if [[ -f $head_tree/bazel/bazel_patterns.py ]] && cmp -s "$head_tree/bazel/bazel_patterns.py" "$scratch/base-graph-reader.py"; then
   graph_compatible=true
