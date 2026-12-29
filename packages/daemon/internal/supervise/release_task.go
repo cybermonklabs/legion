@@ -102,8 +102,6 @@ func (m *Machine) UnprovenLaunch(ctx context.Context) string {
 	}
 	_, found, err := finder.FindTaskProcess(ctx, c.Token, c.Generation)
 	switch {
-	case err != nil:
-		return fmt.Sprintf("its launch at generation %d records no process, and the runtime could not say none runs: %v", c.Generation, err)
 	case found:
 		return fmt.Sprintf("its launch at generation %d records no process, but the runtime holds a process of that generation", c.Generation)
 	}
