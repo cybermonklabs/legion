@@ -12,7 +12,7 @@
 ["TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch"]	300
 ["TestAPushToAComponentSourceStartsItsImport"]	300
 ["TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo"]	300
-["TestAPushWhoseReadFailsOnTheDatabaseKeepsItsSourceOwedUntilItsRetry"]	300
+["TestAPushWhoseReadFailsOnTheDatabaseKeepsItsMarkAndLeavesItsClaimToItsLease"]	300
 ["TestAReadRecordsAReadOfGitHubItGaveUpAsFailed"]	300
 ["TestAReadStoppedByCloseLeavesItsSourceOwedAndUnclaimed"]	300
 ["TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup"]	300

@@ -19205,7 +19205,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushToAComponentSourceStartsItsImport"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushWhoseReadFailsOnTheDatabaseKeepsItsSourceOwedUntilItsRetry"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue"]]
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushWhoseReadFailsOnTheDatabaseKeepsItsMarkAndLeavesItsClaimToItsLease"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAReadRecordsAReadOfGitHubItGaveUpAsFailed"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAReadStoppedByCloseLeavesItsSourceOwedAndUnclaimed"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup"]	300	-
