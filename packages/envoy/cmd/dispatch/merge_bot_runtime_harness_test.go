@@ -24,7 +24,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -589,7 +588,7 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 		Run: mergebot.BuildTargetRun(s, push), Commit: s.SHA,
 		Reports: []mergebot.BuildTargetReport{{
 			Target: target, Result: "PASSED", Members: members,
-			Cases: []cievidence.BuildTestCase{{Name: "TestLanding", Status: "PASSED"}},
+			Cases: []mergebot.BuildTestCase{{Name: "TestLanding", Status: "PASSED"}},
 		}},
 		Selection: &mergebot.BuildTargetSelection{
 			Commit: s.SHA, Base: s.BaseSHA, Reached: []string{target}, Universe: []string{target},

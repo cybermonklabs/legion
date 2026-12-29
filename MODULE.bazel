@@ -519,7 +519,6 @@ change_base(
         "packages/envoy/internal/dispatch/text/",
         "packages/envoy/internal/fold/",
         "packages/envoy/internal/id/",
-        "packages/envoy/internal/junit/",
         "packages/envoy/internal/logtest/",
         "packages/envoy/internal/prtext/",
         "packages/envoy/internal/stacktest/",

@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
@@ -1030,7 +1029,7 @@ func testerBuildResult(t *testing.T, r *stagingRig, records *testerMainFailureSt
 		}
 		expected.Reports = append(expected.Reports, mergebot.BuildTargetReport{
 			Target: target, Result: status, Members: members,
-			Cases: []cievidence.BuildTestCase{{Name: "fixture.WorkerTest.TestReportCase", Status: status}},
+			Cases: []mergebot.BuildTestCase{{Name: "fixture.WorkerTest.TestReportCase", Status: status}},
 		})
 	}
 	if !reflect.DeepEqual(batch, expected) {
