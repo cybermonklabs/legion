@@ -118,7 +118,7 @@ func ruleHeaders(header http.Header) LimitKind {
 // beside it; and any other answer is none. A refusal's kind is primary for X-RateLimit-Remaining 0,
 // else secondary for any Retry-After, else the limit its messages name, else unclassified.
 func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
-	if body.read && body.topNonRate != "" && status == http.StatusForbidden {
+	if body.read && body.topNonRate != "" && (status == http.StatusForbidden || status == http.StatusUnprocessableEntity) {
 		return NoLimit
 	}
 	switch status {
