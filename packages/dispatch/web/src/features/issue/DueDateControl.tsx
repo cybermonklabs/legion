@@ -1,17 +1,12 @@
+import { Field, Input, PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  focusBorder,
-  pageHairBorder,
-  pagePaperBg,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+import { textSecondaryHoverToPrimary } from "../../theme/classes";
 import {
   focusVisibleRing,
-  inputClasses,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -25,7 +20,6 @@ import { useIssueDueDate } from "./useIssueDueDate";
 type DueDateLayoutMode = "page-details" | "today";
 
 interface DueDateLayout {
-  readonly box: string;
   readonly clear: string;
   readonly line: string;
   readonly place: string;
@@ -33,13 +27,11 @@ interface DueDateLayout {
 
 const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {
   today: {
-    box: "w-full min-w-0",
-    clear: "absolute inset-y-0 right-0 inline-flex w-8",
+    clear: "inline-flex w-8 shrink-0 self-stretch",
     line: "w-full min-w-0 flex-wrap",
     place: "inline-flex w-full min-w-0 max-w-md",
   },
   "page-details": {
-    box: "w-full min-w-0",
     clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",
@@ -49,7 +41,6 @@ const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {
 const TEXT_PLACE = "inline-flex min-w-0 max-w-full";
 
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
   clear: `${pageMutedText} hover:text-page-ink`,
   day: pageInkText,
   none: `${pageQuietText} hover:text-page-muted`,
@@ -117,7 +108,7 @@ export function DueDateControl({
   };
   const showsText = inDetails && !opened && draft === null && !write.pending;
   const textControl = useRef<HTMLButtonElement>(null);
-  const place = useRef<HTMLSpanElement>(null);
+  const place = useRef<HTMLDivElement>(null);
   const focusHeld = useRef(false);
   const wasText = useRef(showsText);
   useEffect(() => {
@@ -141,7 +132,7 @@ export function DueDateControl({
     <div className={`flex ${layout.line} items-center gap-2 text-sm ${lineText}`}>
       {}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role. */}
-      <span
+      <div
         className={`relative ${showsText ? TEXT_PLACE : layout.place} items-center`}
         onKeyDown={
           page === null || showsText
@@ -161,55 +152,63 @@ export function DueDateControl({
             {text}
           </span>
         ) : showsText ? (
-          <button
-            aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}
-            className={`min-h-11 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
-            onBlur={() => {
-              focusHeld.current = false;
-            }}
-            onClick={() => {
-              focusHeld.current = true;
-              setOpened(true);
-            }}
-            onFocus={() => {
-              focusHeld.current = true;
-            }}
-            ref={textControl}
-            type="button"
-            {...textMark}
+          <span
+            className={`flex min-h-9 min-w-0 max-w-full md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day}`}
           >
-            {text}
-          </button>
-        ) : (
-          <>
-            <input
-              aria-label={dueDateControlName(issueKey)}
-              className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 text-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
-              disabled={disabled}
-              onBlur={(event) => {
-                if (leavesPlace(event.relatedTarget)) {
-                  focusHeld.current = false;
-                  setOpened(false);
-                }
-                commit();
+            <TextButton
+              aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}
+              onBlur={() => {
+                focusHeld.current = false;
               }}
-              onChange={(event) => setDraft(event.target.value)}
+              onClick={() => {
+                focusHeld.current = true;
+                setOpened(true);
+              }}
               onFocus={() => {
                 focusHeld.current = true;
               }}
-              onKeyDown={(event) => {
-                if (inputMethodKey(event)) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commit();
-                } else if (event.key === "Escape" && page === null) {
-                  setDraft(null);
-                }
-              }}
-              ref={box}
-              type="date"
-              value={draft ?? dueDate ?? ""}
-            />
+              ref={textControl}
+              tone="inherit"
+              wrap
+              {...textMark}
+            >
+              {text}
+            </TextButton>
+          </span>
+        ) : (
+          <>
+            <div className={`w-full min-w-0 ${disabled ? "opacity-50" : ""}`} {...page?.pageChrome}>
+              <PaletteScope name={page === null ? null : "page"}>
+                <Field label={dueDateControlName(issueKey)} labelHidden>
+                  <Input
+                    disabled={disabled}
+                    onBlur={(event) => {
+                      if (leavesPlace(event.relatedTarget)) {
+                        focusHeld.current = false;
+                        setOpened(false);
+                      }
+                      commit();
+                    }}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onFocus={() => {
+                      focusHeld.current = true;
+                    }}
+                    onKeyDown={(event) => {
+                      if (inputMethodKey(event)) return;
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commit();
+                      } else if (event.key === "Escape" && page === null) {
+                        setDraft(null);
+                      }
+                    }}
+                    ref={box}
+                    type="date"
+                    value={draft ?? dueDate ?? ""}
+                  />
+                </Field>
+              </PaletteScope>
+            </div>
             {dueDate === null ? null : (
               <button
                 aria-label={`Clear the due date of ${issueKey}`}
@@ -246,7 +245,7 @@ export function DueDateControl({
             )}
           </>
         )}
-      </span>
+      </div>
       {sayFailure === undefined && write.failed ? (
         <QueryError message={message} onRetry={retry} retrying={write.pending} />
       ) : null}

@@ -14,6 +14,7 @@ import { ApiError, NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -472,6 +473,25 @@ test("a day whose save the reader stopped says what the stopped save may have do
     view.unmount();
   }
 });
+
+test.each([
+  ["today's page", "today", null, false],
+  ["the new page", "page", "page", true],
+] as const)(
+  "on %s the due date's box draws the page's colours, and its hidden name is marked as the page's word",
+  async (_, layout, palette, marked) => {
+    const view = renderControl(layout, { due_date: HELD });
+    try {
+      if (layout === "page") expect(textControl(HELD)).toHaveAttribute(AUTHOR_TEXT_ATTRIBUTE);
+      await openBox(view.user, layout, HELD);
+      expect(box().getAttribute("data-palette")).toBe(palette);
+      const name = screen.getByText(dueDateControlName(KEY));
+      expect(name.closest(`[${PAGE_CHROME_ATTRIBUTE}]`) !== null).toBe(marked);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a day another writer sets draws on the new page's row, and sends nothing", async () => {
   const view = renderControl("page", { due_date: HELD });
