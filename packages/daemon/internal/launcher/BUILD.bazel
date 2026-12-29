@@ -206,6 +206,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         ":testpg_cluster",  # keep
+        "//packages/contracts:fixtures/claude-pane/moved-sources.ndjson",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
