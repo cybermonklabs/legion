@@ -53,6 +53,7 @@ export interface Call {
   readonly connection: string;
   readonly verb: Verb;
   readonly request: Frame;
+  refusal?: { readonly mailbox_id: string; readonly seq: bigint; readonly message_id?: string };
   readonly arrivals: number[];
   readonly answers: Delivery[];
 }

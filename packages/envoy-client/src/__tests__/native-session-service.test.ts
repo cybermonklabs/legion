@@ -1348,6 +1348,26 @@ describe("what a caller broke", () => {
     expect(rules(service)).toEqual([]);
   });
 
+  test("a late refusal answer stays bound to the request's mailbox and message", async () => {
+    const { service, program, store, pass } = bench();
+    await program.signIn();
+    const empty = service.moment().mailboxes;
+    service.planLive(program.connection, "lost");
+    store(1);
+    await program.page();
+    service.plan("refuse", { answer: { lateBy: 10_000 } });
+    program.send("refuse", program.refuseBody(1, { kind: "host_refused" }));
+    await pass(0);
+    service.restore({ mailboxes: empty }, { mailboxes: "mailbox-2" });
+    service.planLive(program.connection, "lost");
+    store(2);
+    await program.page();
+    await pass(10_000);
+    await program.receipt({ mailbox_id: "mailbox-2", place: at(1, 3) });
+    expect(rules(service)).toEqual(["unfinished"]);
+    expect(service.broken[0]?.seq).toBe(1n);
+  });
+
   test("a copy that ended while the host has it open still holds the place", async () => {
     const { service, program } = await opened();
     service.loseCopy(SESSION, 2n);
@@ -1360,6 +1380,19 @@ describe("what a caller broke", () => {
     await other.program.page();
     await other.program.receipt({ place: at(3, 4) });
     expect(rules(other.service)).toEqual(["unfinished"]);
+  });
+
+  test("an open host call still holds the receipt's place after its project is hidden", async () => {
+    const { service, clock, program, store } = bench();
+    const base = await program.signIn();
+    store(1);
+    await program.page();
+    service.hostHas(SESSION, digest(1));
+    const shrunk = new Program(service, clock, program.name, rightsTo());
+    await shrunk.stored({ start: false, base });
+    expect((await shrunk.page()).copies).toEqual([]);
+    await shrunk.receipt({ place: at(1, 2) });
+    expect(rules(service)).toEqual(["unfinished"]);
   });
 
   test("a receipt before the first page, or beyond what came on this connection", async () => {
@@ -1487,6 +1520,19 @@ describe("what a caller broke", () => {
     await pass(5_000);
     program.send("mail", program.mailBody());
     expect(rules(service)).toEqual(["one_at_a_time"]);
+  });
+
+  test("a regular heartbeat after bad_request is the permitted recovery call", async () => {
+    const { service, program, pass } = bench();
+    await program.signIn();
+    service.plan("heartbeat", { answer: "bad_request" });
+    const request = encodeHeartbeatRequest({ request_id: program.id(), presence: program.presence, mail: {} });
+    expect(decodeHeartbeatAnswer(await program.ask("heartbeat", request))).toMatchObject({
+      refusal: { code: "bad_request" },
+    });
+    await pass(90_000);
+    await program.beat();
+    expect(rules(service)).toEqual([]);
   });
 
   test("a call without its rights is a fault also where the request is lost", async () => {
