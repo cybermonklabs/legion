@@ -122,7 +122,7 @@ function entryRow(binding: Binding, entry: object, ordinal: number): RowReferenc
 }
 
 /** When the entry was written, which is when the agent saw it, or nothing where it names no time. */
-export function entryTime(entry: unknown): number | undefined {
+function entryTime(entry: unknown): number | undefined {
   const at = Date.parse(stringField(entry, "timestamp") ?? "");
   return Number.isNaN(at) ? undefined : at;
 }
