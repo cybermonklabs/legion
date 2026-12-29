@@ -305,10 +305,33 @@ function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
-function linesOf(words: unknown, kind: DiffLine["kind"]): readonly DiffLine[] {
-  return typeof words === "string" && words !== ""
-    ? words.split("\n").map((line) => ({ kind, text: line }))
-    : [];
+function blockLines(words: unknown): readonly string[] {
+  return typeof words === "string" ? words.split("\n").filter((line) => line.trim() !== "") : [];
+}
+
+function linesAs(kind: DiffLine["kind"], lines: readonly string[]): readonly DiffLine[] {
+  return lines.map((line) => ({ kind, text: line }));
+}
+
+function blockDiff(was: unknown, now: unknown): readonly DiffLine[] {
+  const before = blockLines(was);
+  const after = blockLines(now);
+  const shortest = Math.min(before.length, after.length);
+  let lead = 0;
+  while (lead < shortest && before[lead] === after[lead]) lead += 1;
+  let tail = 0;
+  while (
+    tail < shortest - lead &&
+    before[before.length - 1 - tail] === after[after.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  return [
+    ...linesAs("same", before.slice(0, lead)),
+    ...linesAs("removed", before.slice(lead, before.length - tail)),
+    ...linesAs("added", after.slice(lead, after.length - tail)),
+    ...linesAs("same", after.slice(after.length - tail)),
+  ];
 }
 
 export function documentDiff(after: Values): readonly DiffLine[] {
@@ -316,7 +339,7 @@ export function documentDiff(after: Values): readonly DiffLine[] {
     return after.edits.flatMap((edit: unknown, at: number) => {
       const { after: now, before: was } = valuesOf(edit);
       const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
-      return [...gap, ...linesOf(was, "removed"), ...linesOf(now, "added")];
+      return [...gap, ...blockDiff(was, now)];
     });
   }
   if (typeof after.diff !== "string") return [];
@@ -425,7 +448,10 @@ export function rowView(
       return {
         ...base,
         diff: documentDiff(after),
-        sentence: [text(title === undefined ? "Edit a document of" : `${title} on`), subject],
+        sentence: [
+          text(title === undefined ? "Suggest a change to a document of" : `${title} on`),
+          subject,
+        ],
         summary: textOf(after.summary),
       };
     }

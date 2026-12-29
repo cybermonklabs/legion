@@ -752,6 +752,33 @@ test("a document change gives its summary, and its lines out and in under Show t
   }
 });
 
+test("a suggestion that only adds lines says how many it puts in, and no lines out", async () => {
+  const bar = openBar();
+  const added = planRow(0, {
+    after: {
+      edits: [{ after: "The list.\n\nNew line.", before: "The list.", block: "b1" }],
+      summary: "Adds a line.",
+    },
+    before: { token: "sha256:0", version: 2 },
+    class: "document",
+    fields: ["document"],
+    item: "artifact-1",
+    tool: "dispatch_suggest",
+  });
+  try {
+    await planSeen(bar, changePlan([added]));
+    const row = planRowElement(0);
+    expect(row.textContent).toContain(
+      "Suggest a change to a document of “Export the board as CSV” DEMO-15"
+    );
+    expect(row.querySelector("details summary")?.textContent).toBe("Show the change: 1 line in");
+    expect(row.querySelector("del")).toBeNull();
+    expect(row.querySelector("ins")?.textContent).toBe("New line.");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a question from the bar is said beside the drawn mark, and the box asks for the answer", async () => {
   const bar = openBar();
   try {

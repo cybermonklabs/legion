@@ -394,11 +394,67 @@ test("a document change gives its summary and the lines it takes out and puts in
     class: "document",
     item: "artifact-1",
   });
-  expect(shown(blocks).sentence).toBe("Edit a document of “Footnotes in documents” DEMO-1");
+  expect(shown(blocks).sentence).toBe(
+    "Suggest a change to a document of “Footnotes in documents” DEMO-1"
+  );
   expect(shown(blocks).view.diff).toEqual([
     { kind: "removed", text: "Old first." },
     { kind: "added", text: "New first." },
     { kind: "same", text: "…" },
     { kind: "added", text: "New second." },
+  ]);
+});
+
+test("a new section suggested after a paragraph shows the paragraph once and only the lines it adds", () => {
+  const anchor = "The export runs as a background job and emails a link when the file is ready.";
+  const section = planRow(0, {
+    ...BOARD,
+    after: {
+      edits: [
+        {
+          after: `${anchor}\n\n## Progress\n\nThe export shows a progress bar while the job runs.`,
+          before: anchor,
+          block: "b1",
+        },
+      ],
+      summary: "This adds a Progress section.",
+    },
+    before: { token: "sha256:0", version: 1 },
+    class: "document",
+    fields: ["document"],
+    item: "artifact-1",
+    tool: "dispatch_suggest",
+  });
+  expect(shown(section).view.diff).toEqual([
+    { kind: "same", text: anchor },
+    { kind: "added", text: "## Progress" },
+    { kind: "added", text: "The export shows a progress bar while the job runs." },
+  ]);
+});
+
+test("a changed word in one line of a document block shows that line out and in, and the lines around it as they are", () => {
+  const block = planRow(0, {
+    ...BOARD,
+    after: {
+      edits: [
+        {
+          after: "- Deploy to staging-west.\n- Run the smoke tests.\n- Watch the errors.",
+          before: "- Deploy to staging-eu.\n- Run the smoke tests.\n- Watch the errors.",
+          block: "b1",
+        },
+      ],
+      summary: "This moves the deploy to staging-west.",
+    },
+    before: { token: "sha256:0", version: 1 },
+    class: "document",
+    fields: ["document"],
+    item: "artifact-1",
+    tool: "dispatch_suggest",
+  });
+  expect(shown(block).view.diff).toEqual([
+    { kind: "removed", text: "- Deploy to staging-eu." },
+    { kind: "added", text: "- Deploy to staging-west." },
+    { kind: "same", text: "- Run the smoke tests." },
+    { kind: "same", text: "- Watch the errors." },
   ]);
 });

@@ -401,6 +401,16 @@ function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
   }
 }
 
+function lineCount(count: number, way: string): string | undefined {
+  return count === 0 ? undefined : `${count} ${count === 1 ? "line" : "lines"} ${way}`;
+}
+
+function changeCount(removed: number, added: number): string {
+  return [lineCount(removed, "out"), lineCount(added, "in")]
+    .filter((part) => part !== undefined)
+    .join(", ");
+}
+
 function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
   const added = view.diff.filter((line) => line.kind === "added").length;
   const removed = view.diff.filter((line) => line.kind === "removed").length;
@@ -414,8 +424,7 @@ function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
       {view.diff.length === 0 ? null : (
         <details className="min-w-0 text-sm">
           <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>
-            Show the change: {removed} {removed === 1 ? "line" : "lines"} out, {added}{" "}
-            {added === 1 ? "line" : "lines"} in
+            Show the change: {changeCount(removed, added)}
           </summary>
           <div
             className={`mt-1 flex min-w-0 flex-col overflow-hidden whitespace-pre-wrap break-words rounded-md border leading-prose ${borderDefault}`}
