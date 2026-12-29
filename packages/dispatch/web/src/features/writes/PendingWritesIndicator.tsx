@@ -281,11 +281,19 @@ export function PendingWritesIndicator(): ReactNode {
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
                       {conflict === undefined && !notHeld ? (
-                        <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
+                        <Button
+                          data-acts-at-once=""
+                          onClick={() => writes.retry(row.id)}
+                          variant="secondary-compact"
+                        >
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>
                       ) : null}
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
+                      <Button
+                        data-acts-at-once=""
+                        onClick={() => discardWrite(writes, row)}
+                        variant="secondary-compact"
+                      >
                         {DISCARD_LABEL}
                       </Button>
                     </>
@@ -306,6 +314,7 @@ export function PendingWritesIndicator(): ReactNode {
                       </span>
                       {waitingToSend(row) ? (
                         <Button
+                          data-acts-at-once=""
                           onClick={() => discardWrite(writes, row)}
                           variant="secondary-compact"
                         >
@@ -318,7 +327,11 @@ export function PendingWritesIndicator(): ReactNode {
                       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                         {row.label} — Waiting to send
                       </span>
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
+                      <Button
+                        data-acts-at-once=""
+                        onClick={() => discardWrite(writes, row)}
+                        variant="secondary-compact"
+                      >
                         {DISCARD_LABEL}
                       </Button>
                     </>

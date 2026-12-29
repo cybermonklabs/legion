@@ -1,8 +1,19 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { causedByReader, focusLost, pressMadeIn, pressOfWrite } from "../../components/focus-place";
+import {
+  afterSavesOfPage,
+  causedByReader,
+  focusableIn,
+  focusLost,
+  focusNoScroll,
+  landFirstInSight,
+  pressMadeIn,
+  pressOfWrite,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
+import { takesText } from "../shell/keymap";
 import { pressStillReaders } from "../writes/write-store";
 import { answerFormOf } from "./answer-form-element";
 import { useSendFormRef } from "./own-send-landing";
@@ -20,20 +31,57 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
   return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
 }
 
+function controlsIn(place: Element | null | undefined): HTMLElement[] {
+  if (place?.isConnected !== true) return [];
+  return focusableIn(place).filter((control) => !takesText(control));
+}
+
+function landWithQuestion(form: HTMLElement, lost: HTMLElement, main: HTMLElement, shown: string) {
+  const row = form.closest(ROW_SELECTOR);
+  const beside = [row?.nextElementSibling, row?.previousElementSibling];
+  const toNearest = returnFromPlaceOf(lost);
+  const card = () => (form.isConnected ? form : main.querySelector(shown));
+  const acts = new AbortController();
+  const land = () => {
+    const acted = acts.signal.aborted;
+    acts.abort();
+    if (acted || document.activeElement !== main) return;
+    const own = controlsIn(card());
+    if (landFirstInSight(own) !== null || own.some(focusNoScroll)) return;
+    if (landFirstInSight(beside.flatMap(controlsIn)) === null) toNearest();
+  };
+  queueMicrotask(() => {
+    if (card() === null) {
+      land();
+      return;
+    }
+    for (const act of ["keydown", "pointerdown"]) {
+      window.addEventListener(act, () => acts.abort(), { capture: true, signal: acts.signal });
+    }
+    afterSavesOfPage(land);
+  });
+}
+
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
-  if (lost === null || answerFormOf(lost) !== form) return;
+  if (lost !== null && answerFormOf(lost) === form) handOffFrom(form, lost, byReader);
+}
+
+export function handOffFrom(form: HTMLElement, lost: Element, byReader: boolean): void {
   const own =
     byReader ||
     (handOffPlace(form) === null && causedByReader(lost) && pressStillReaders(pressOfWrite()));
   const place = own ? focusableAroundCard(form) : handOffPlace(form);
   if (place === null) return;
+  const id = CSS.escape(form.getAttribute("data-ask-answer-form") ?? "");
+  const shown = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
   if (own || !place.matches(PANE_SCROLLER_SELECTOR)) {
+    if (place.matches("main") && lost instanceof HTMLElement) {
+      landWithQuestion(form, lost, place, shown);
+    }
     place.focus({ preventScroll: true });
     return;
   }
-  const id = CSS.escape(form.getAttribute("data-ask-answer-form") ?? "");
-  const shown = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
   queueMicrotask(() => {
     const stillLost = document.activeElement === lost || focusLost();
     if (stillLost && place.isConnected && place.querySelector(shown) !== null) {

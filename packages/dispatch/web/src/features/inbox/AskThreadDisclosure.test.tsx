@@ -1,16 +1,25 @@
 import { beforeAll, expect, test } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { savePriority } from "../../__tests__/save-priority";
+import { answerIssueComments } from "../../__tests__/send-answers";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AskRead } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askQuery } from "../refs/reference-target";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { postedComment } from "./inbox-fixture";
 
 installAskCardApiMocks();
 beforeAll(warmMarkdownRenderer);
@@ -60,7 +69,7 @@ async function deferredQuote() {
   let reads = 0;
   const load = async () => {
     reads += 1;
-    if (reads === 1) throw new Error("Thread unavailable");
+    if (reads === 1) throw new ApiError(404, { error: "Thread unavailable" });
     return recovery.promise;
   };
   const drawn = (control: "shown" | "removed" | "disabled" | "hidden" = "shown") => (
@@ -374,5 +383,219 @@ test("a quiet recovered quote holds only its turn list through intake", async ()
   } finally {
     act(cleanup);
     frames.restore();
+  }
+});
+
+test("Reply keeps the focus, and the replies, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk();
+  answerIssueComments().mockResolvedValue(postedComment("CORE-1", ask.id, "Raise it."));
+  const stopFixup = emulateChromiumFocusFixup();
+  const { view } = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={() => Promise.reject(noAnswer())}
+      initialThread={thread(ask)}
+      thread="collapsed"
+    />
+  );
+  try {
+    await user.click(await view.findByRole("button", { name: "Write a reply" }));
+    const box = await view.findByRole("textbox", { name: "Reply" });
+    act(() => box.focus());
+    await user.paste("Raise it.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await view.findByText("Could not refresh the replies. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("the replies", box, "Reply");
+  } finally {
+    act(cleanup);
+    stopFixup();
+  }
+});
+
+test("replies that Dispatch refuses after a save hand the focus of a control among them to their retry", async () => {
+  const ask = answeredAsk();
+  const stopFixup = emulateChromiumFocusFixup();
+  let read = (): Promise<AskRead> => Promise.resolve(thread(ask));
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={() => read()}
+      initialThread={thread(ask)}
+      thread="collapsed"
+    />,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const write = await view.findByRole("button", { name: "Write a reply" });
+    act(() => write.focus());
+    await savePriority(queryClient);
+    read = () => Promise.reject(new ApiError(403, { error: "Not yours" }));
+    await act(() => queryClient.refetchQueries({ queryKey: ["ask-thread", ask.id] }));
+    const retry = await view.findByRole("button", { name: "Replies unavailable — retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    act(cleanup);
+    queryClient.clear();
+    stopFixup();
+  }
+});
+
+async function refusedReplies() {
+  const ask = answeredAsk({ question: QUESTION });
+  const answers = [Promise.withResolvers<AskRead>(), Promise.withResolvers<AskRead>()];
+  let reads = 0;
+  const load = () => {
+    reads += 1;
+    return answers[reads - 1]?.promise ?? Promise.reject(noAnswer());
+  };
+  const stopFixup = emulateChromiumFocusFixup();
+  const card = renderCard(
+    <KeymapProvider>
+      <QuotePage>
+        <main>
+          <button type="button">Before the question</button>
+          <section data-turn={`ask:${ask.id}`}>
+            <AskCard ask={ask} getAskThread={load} thread="collapsed" />
+          </section>
+        </main>
+      </QuotePage>
+    </KeymapProvider>,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  await act(async () => answers[0]?.reject(new ApiError(403, { error: "Not yours" })));
+  const retry = await card.view.findByRole("button", { name: "Replies unavailable — retry" });
+  return {
+    answer: () => act(async () => answers[1]?.resolve(thread(ask))),
+    fail: () => act(async () => answers[1]?.reject(noAnswer())),
+    reads: () => reads,
+    restore: () => {
+      act(() => onlineManager.setOnline(true));
+      act(cleanup);
+      card.queryClient.clear();
+      stopFixup();
+    },
+    retry,
+    view: card.view,
+  };
+}
+
+test.each([
+  ["with its read out", true],
+  ["with no network", false],
+])(
+  "Replies unavailable — retry, pressed %s, is held with busy words, sends one read, and gives the focus to Write a reply once it is answered",
+  async (_how, online) => {
+    const user = userEvent.setup();
+    const replies = await refusedReplies();
+    const { retry } = replies;
+    try {
+      act(() => onlineManager.setOnline(online));
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(retry).toHaveAccessibleName("Replies unavailable — retrying…");
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      await user.click(retry);
+      expect(retry).toHaveFocus();
+      expect(replies.reads()).toBe(online ? 2 : 1);
+
+      act(() => onlineManager.setOnline(true));
+      await replies.answer();
+      expect(retry).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(replies.reads()).toBe(2);
+      expect(replies.view.getByRole("button", { name: "Write a reply" })).toHaveFocus();
+    } finally {
+      replies.restore();
+    }
+  }
+);
+
+test("Replies unavailable — retry keeps the focus and takes a press again when its read gets no answer", async () => {
+  const user = userEvent.setup();
+  const replies = await refusedReplies();
+  try {
+    act(() => replies.retry.focus());
+    await user.keyboard("{Enter}");
+    await replies.fail();
+    await afterFrameAndTasks();
+    expect(replies.retry).toHaveFocus();
+    expect(replies.retry).toHaveAccessibleName("Replies unavailable — retry");
+    expect(replies.retry).not.toHaveAttribute("aria-disabled");
+  } finally {
+    replies.restore();
+  }
+});
+
+test.each(["one tap", "a second tap while its read is out"])(
+  "a quote taken while the replies are refused gets the focus in the reply box once %s on Retry brings them back",
+  async (taps) => {
+    const user = userEvent.setup();
+    const replies = await refusedReplies();
+    const { retry, view } = replies;
+    const tap = () =>
+      act(() => {
+        const at = { bubbles: true, button: 0, pointerType: "touch" };
+        retry.dispatchEvent(new PointerEvent("pointerdown", at));
+        retry.dispatchEvent(retryTouch(retry, "touchstart"));
+        retry.dispatchEvent(retryTouch(retry, "touchend"));
+        retry.dispatchEvent(new PointerEvent("pointerup", at));
+        retry.click();
+      });
+    try {
+      const record = view.getByText(QUESTION, { exact: true });
+      act(() => {
+        const range = document.createRange();
+        range.selectNodeContents(record);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+      });
+      await user.keyboard("q");
+      act(() => retry.focus());
+      tap();
+      await waitFor(() => expect(replies.reads()).toBe(2));
+      if (taps !== "one tap") tap();
+      await replies.answer();
+      const field = await view.findByRole("textbox", { name: "Reply" });
+      await waitFor(() => expect(field).toHaveValue(QUOTE));
+      await afterFrameAndTasks();
+      expect(field).toHaveFocus();
+    } finally {
+      replies.restore();
+    }
+  }
+);
+
+test("a question whose own read was refused draws the replies that came with its row only once its thread's read answers", async () => {
+  const ask = answeredAsk({ question: QUESTION });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await client
+    .fetchQuery({
+      queryFn: () => Promise.reject(new ApiError(403, { error: "Not yours" })),
+      queryKey: askQuery(ask.id).queryKey,
+    })
+    .catch(() => undefined);
+  const answer = Promise.withResolvers<AskRead>();
+  const reply = postedComment("CORE-1", ask.id, "Kept from the reader.");
+  const { view } = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={() => answer.promise}
+      initialThread={{ ...thread(ask), replies: [reply] }}
+      thread="collapsed"
+    />,
+    client
+  );
+  try {
+    expect(view.queryByText("Kept from the reader.")).toBeNull();
+    await act(async () => answer.reject(new ApiError(403, { error: "Not yours" })));
+    await view.findByRole("button", { name: "Replies unavailable — retry" });
+    expect(view.queryByText("Kept from the reader.")).toBeNull();
+  } finally {
+    act(cleanup);
+    client.clear();
   }
 });

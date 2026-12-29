@@ -1,7 +1,9 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import { armAcceptedPress } from "../../components/focus-place";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusOutline } from "../../components/list/status";
@@ -82,7 +84,10 @@ export function IssuePropertiesRow({
           aria-label={PROPERTY_LABELS.status}
           className={`min-w-0 cursor-pointer appearance-none font-inherit outline-none [field-sizing:content] disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${focusVisibleRing}`}
           disabled={isClosed}
-          onChange={(event) => writes.pickStatus(event.target.value)}
+          onChange={(event) => {
+            armAcceptedPress(event.currentTarget);
+            writes.pickStatus(event.target.value);
+          }}
           value={status}
         >
           {selectableStatuses.map((choice) => (
@@ -132,6 +137,7 @@ export function IssuePropertiesRow({
           artifact={documentArtifact}
           keepActionsTogether
           layout="contents"
+          read={issueQuery(issue.key, true).queryKey}
           showActions={requested.includes(documentArtifact.id)}
           size="compact"
           variant="header"
@@ -143,6 +149,7 @@ export function IssuePropertiesRow({
           entries={entries}
           layout="contents"
           primaryArtifactId={issue.primary_artifact_id}
+          read={issueQuery(issue.key, true).queryKey}
           reasons={false}
           size="compact"
         />

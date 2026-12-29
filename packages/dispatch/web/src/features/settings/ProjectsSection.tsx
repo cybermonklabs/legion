@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import {
   projectDefaultAssigneesQuery,
@@ -19,10 +20,12 @@ import type {
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
-import { heldField, heldPress } from "../../components/held-press";
+import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -62,6 +65,7 @@ export function ProjectsSection(): ReactNode {
   const [projectAssignee, setProjectAssignee] = useState<string | null>(null);
   const projectSubmitGuard = useSubmitGuard();
   const projects = useQuery(projectsQuery());
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const createProject = useKeyedWrite({
     inline: true,
     label: (input: CreateProjectInput) => `New project ${input.key}`,
@@ -104,18 +108,17 @@ export function ProjectsSection(): ReactNode {
         Native issues are grouped under a project key, such as CORE-1.
       </p>
 
-      {projects.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p> : null}
-      {projects.isError ? (
+      {projectsRead.kind === "loading" ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p>
+      ) : null}
+      {projectsRead.replaced ? (
         <div className="mt-6">
-          <QueryError
-            message="Couldn't load projects."
-            onRetry={() => void projects.refetch()}
-            retrying={projects.isFetching}
-          />
+          <PageError message="Couldn't load projects." reads={[projectsRead]} />
         </div>
       ) : null}
-      {projects.isSuccess ? (
+      {projectsRead.replaced || projects.data === undefined ? null : (
         <>
+          <RefreshFailed className="mt-6" reads={[projectsRead]} what="the projects" />
           <TableShell className="mt-6" holdsControls={projects.data.length > 0} label="Projects">
             <TableHead>
               <TableHeadCell>Key</TableHeadCell>
@@ -140,7 +143,7 @@ export function ProjectsSection(): ReactNode {
                         onReach={() => setWantUsers(true)}
                         people={users.status}
                         project={candidate.key}
-                        readFailed={defaults.isError}
+                        readFailed={readFailed(defaults)}
                         stored={defaultAssignees.get(candidate.key)}
                       />
                     </TableCell>
@@ -166,12 +169,12 @@ export function ProjectsSection(): ReactNode {
             repository is optional. An issue takes it when it and its parent issues name no
             repository.
           </p>
-          {defaults.isError ? (
+          {readFailed(defaults) ? (
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."
                 onRetry={() => void defaults.refetch()}
-                retrying={defaults.isFetching}
+                reads={[defaults]}
               />
             </div>
           ) : null}
@@ -230,7 +233,7 @@ export function ProjectsSection(): ReactNode {
               />
             </div>
             <button
-              aria-disabled={createProject.isPending || undefined}
+              {...heldOrDisabled(createProject.isPending, false)}
               className={settingsSubmitButton}
               type="submit"
             >
@@ -255,7 +258,7 @@ export function ProjectsSection(): ReactNode {
             </div>
           ) : null}
         </>
-      ) : null}
+      )}
     </section>
   );
 }
@@ -543,6 +546,7 @@ function DefaultRepositoryCell({
           aria-label={`Default repository of ${project}`}
           autoComplete="off"
           className={`w-48 min-w-0 ${settingsMonoInput}`}
+          {...heldField(false)}
           onChange={(event) => {
             setDraft(event.target.value);
             setRefused(false);
@@ -555,6 +559,7 @@ function DefaultRepositoryCell({
         <button
           aria-label={`Save the default repository of ${project}`}
           className={`font-medium ${linkText} ${linkHoverText}`}
+          {...heldOrDisabled(false, false)}
           type="submit"
         >
           Save

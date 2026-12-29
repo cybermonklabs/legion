@@ -3,9 +3,11 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { readFailed, usePageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { dangerText } from "../../theme/shell-classes";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { SectionError } from "../../components/SectionError";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
@@ -22,13 +24,14 @@ import { buildDispatchReference, documentRoute as documentReferenceRoute } from 
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
-import { useProjectArtifact } from "./useProjectArtifact";
+import { projectArtifactQuery, useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
+  const subscribersRead = usePageRead(["subscribers", artifact.id], subscribers);
   const unsubscribe = useUnsubscribe(
     subscribedDocument(artifact.id, artifact.name),
     subscribers.data
@@ -39,15 +42,14 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       <SubscribedAgents
         onUnsubscribe={unsubscribe.mutate}
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        subscribers={readFailed(subscribers) ? [] : (subscribers.data ?? [])}
         unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
-      {subscribers.isError ? (
-        <QueryError
+      {readFailed(subscribers) ? (
+        <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          reads={[subscribersRead]}
         />
       ) : null}
       {unsubscribe.isError ? (
@@ -75,21 +77,22 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
+  const read = usePageRead(projectArtifactQuery(documentRoute).queryKey, artifact);
   usePageReadsPending(documentRoute !== undefined && artifact.isPending);
   useSelectionBarKeys("document");
   const query = new URLSearchParams(location.search);
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
   const project = documentRoute?.project;
   useDocumentTitle(
-    artifact.data === undefined || project === undefined
-      ? "Document · Dispatch"
+    artifact.data === undefined || read.replaced || project === undefined
+      ? "Dispatch"
       : `${artifact.data.name} · ${project} · Dispatch`
   );
 
   if (documentRoute === undefined) {
     return null;
   }
-  if (artifact.isPending || artifact.isError) {
+  if (artifact.data === undefined || read.replaced) {
     const notFoundLinkText = `Back to ${documentRoute.project} documents`;
     const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
     const keptEdits = (
@@ -103,6 +106,7 @@ export function DocumentPage(): ReactNode {
               <ArtifactNotFound
                 label="Document not found"
                 linkText={notFoundLinkText}
+                reads={[read]}
                 to={notFoundTo}
               >
                 {keptEdits}
@@ -118,12 +122,9 @@ export function DocumentPage(): ReactNode {
         notFoundLabel="Document not found"
         notFoundLinkText={notFoundLinkText}
         notFoundTo={notFoundTo}
-        query={artifact}
+        query={read}
       />
     );
-  }
-  if (artifact.data === undefined) {
-    return <p className={dangerText}>Could not load this document.</p>;
   }
 
   const owner = {
@@ -148,11 +149,13 @@ export function DocumentPage(): ReactNode {
 
   return (
     <section className="space-y-6">
+      <RefreshFailed reads={[read]} what="this document" />
       <ArtifactHeader
         artifact={artifact.data}
         highlight={false}
         isClosed={false}
         onShowDiffChange={setShowDiff}
+        read={projectArtifactQuery(documentRoute).queryKey}
         showDiff={showDiff}
         showVersionPicker
         toolbar={artifact.data.kind === "doc" ? toolbar : undefined}

@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { armAcceptedPress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -68,6 +69,7 @@ export function ChangedMeanwhile({
           <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
           <span className="flex flex-wrap items-center gap-3 xl:any-pointer-coarse:gap-y-6">
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onUse(mine[0]);
@@ -76,6 +78,7 @@ export function ChangedMeanwhile({
               Use my text
             </Button>
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onKeepTheirs();
@@ -96,6 +99,7 @@ export function ChangedMeanwhile({
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
               <span className="flex items-center xl:any-pointer-coarse:min-h-11">
                 <Button
+                  data-acts-at-once=""
                   onClick={(event) => {
                     armHeldClick(event);
                     onUse(text);
@@ -108,6 +112,7 @@ export function ChangedMeanwhile({
           ))}
           <span className="flex items-center xl:any-pointer-coarse:min-h-11">
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onKeepTheirs();
@@ -204,9 +209,10 @@ export function InPlaceField({
       sent.current = answered(sent.current, entry, answer);
     });
   };
+  const typed = () => heldText(currentDraft.current, base.current, latest.current.required);
   const save = () => {
     stopTimer(timer);
-    const text = heldText(currentDraft.current, base.current, latest.current.required);
+    const text = typed();
     if (text !== base.current) write(text);
   };
   const saveNow = useRef(save);
@@ -288,7 +294,13 @@ export function InPlaceField({
   const took = (text: string) => {
     changeDraft(oneLine(text));
     stopTimer(timer);
-    timer.current = window.setTimeout(save, SAVE_AFTER_MS);
+    timer.current = window.setTimeout(() => {
+      const typing = box.current;
+      if (typing !== null && typing === document.activeElement && typed() !== base.current) {
+        armAcceptedPress(typing);
+      }
+      save();
+    }, SAVE_AFTER_MS);
   };
   const headingBox = useTextareaHistory({
     hostRef: box,
@@ -309,6 +321,7 @@ export function InPlaceField({
       if (closed === undefined) {
         event.currentTarget.blur();
       } else {
+        armAcceptedPress(event.currentTarget);
         returningFocus.current = true;
         saveAndClose();
       }

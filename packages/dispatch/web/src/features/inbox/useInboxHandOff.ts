@@ -23,6 +23,7 @@ import {
   pressMadeIn,
   pressOfWrite,
   pressOnRowMark,
+  stopFollowing,
   useFocusLossOwner,
   useFocusPlace,
   type WritePress,
@@ -253,6 +254,7 @@ export function useInboxHandOff({
         return false;
       }
       passiveLoss.current = press;
+      stopFollowing(press);
       return true;
     }
     if (pressOnRowMark()) return false;

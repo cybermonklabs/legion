@@ -3,9 +3,9 @@ import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
+import { noAnswer } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -14,8 +14,10 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { savePriority } from "../../__tests__/save-priority";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Ask,
@@ -25,6 +27,7 @@ import type {
   Version,
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -742,10 +745,10 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
 
   try {
     await sync();
-    const version = await within(view.container).findByTestId("version-view");
     expect(
-      await within(version).findByText("Could not load this document version.")
+      await within(view.container).findByText(`Could not load version 1 of ${artifact.name}.`)
     ).toBeInTheDocument();
+    expect(within(view.container).queryByTestId("version-view")).not.toBeInTheDocument();
     expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
     expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
     expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
@@ -887,7 +890,7 @@ test("a focus in the editor reveals its target until a run has found it, and its
 
 test("ProofDocument links to the current version when a historic version is unavailable", async () => {
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
-    new Error("version not found")
+    new ApiError(404, { error: "version not found" })
   );
   const { view } = renderProofDocument({ version: 9 });
 
@@ -896,6 +899,82 @@ test("ProofDocument links to the current version when a historic version is unav
     expect(
       within(view.container).getByRole("link", { name: "View current version" })
     ).toHaveAttribute("href", "/issues/CORE-1/spec");
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+test("an older version that Dispatch refuses after a save hands the focus of a control in it to View current version", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view } = renderProofDocument({ queryClient, version: 9 });
+  try {
+    const retry = await within(view.container).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await savePriority(queryClient);
+    getArtifactVersion.mockRejectedValue(new ApiError(404, { error: "version not found" }));
+    await act(() => queryClient.refetchQueries({ type: "active" }));
+    const current = await within(view.container).findByRole("link", {
+      name: "View current version",
+    });
+    await waitFor(() => expect(current).toHaveFocus());
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    stopFocusFixup();
+  }
+});
+
+test("an older version keeps its text, with Retry, when its read gets no answer, and goes when Dispatch refuses it", async () => {
+  const text = {
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "The barges leave at dawn.",
+    named: false,
+    number: 1,
+    summary: null,
+  };
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(text);
+  const { view } = renderProofDocument({ queryClient, version: 1 });
+  const page = within(view.container);
+  const readAgain = () =>
+    act(() => queryClient.refetchQueries({ queryKey: ["artifact", artifact.id, "version", 1] }));
+  try {
+    await page.findByTestId("version-view");
+
+    getArtifactVersion.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(page.getByTestId("version-view")).toBeInTheDocument();
+    expect(page.queryByText("No version 1 of spec.md.")).toBeNull();
+    page.getByText("Could not refresh version 1. Showing what was last loaded.");
+    getArtifactVersion.mockResolvedValue(text);
+    await userEvent.setup().click(page.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(page.queryByText(/Could not refresh version 1/)).toBeNull());
+    expect(page.getByTestId("version-view")).toBeInTheDocument();
+
+    getArtifactVersion.mockRejectedValue(new ApiError(404, { error: "version not found" }));
+    await readAgain();
+    expect(page.getByText("No version 1 of spec.md.")).toBeInTheDocument();
+    expect(page.queryByTestId("version-view")).toBeNull();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+test("an older version whose first read gets no answer says so, with Retry, and not that there is no such version", async () => {
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const { view } = renderProofDocument({ version: 1 });
+  try {
+    await within(view.container).findByText("Could not load version 1 of spec.md.");
+    expect(within(view.container).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(view.container).queryByText("No version 1 of spec.md.")).toBeNull();
   } finally {
     view.unmount();
     getArtifactVersion.mockRestore();

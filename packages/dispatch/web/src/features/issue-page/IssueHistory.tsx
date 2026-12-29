@@ -465,7 +465,9 @@ export function IssueHistory({
             readOlderPage();
           } else void retryRead(log)();
         }}
-        retrying={nextPageFailed ? log.isFetchingNextPage : log.isFetching}
+        retrying={
+          nextPageFailed ? log.isFetchingNextPage || log.isPaused : log.fetchStatus !== "idle"
+        }
       />
     </div>
   ) : null;

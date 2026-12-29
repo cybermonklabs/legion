@@ -1,10 +1,29 @@
-import { expect, type Mock, spyOn, test } from "bun:test";
-import { act, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+// biome-ignore lint/style/noRestrictedImports: a file picked in the browser's own dialog sends its input a change alone, which user-event has no form for
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { ApiError, api, NetworkError } from "../../api/client";
+import type { Artifact } from "../../api/types";
+import { heldLanding, SAVED_BEFORE } from "../inbox/held-landing-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { issue, specArtifact } from "../margin/margin-fixture";
+import {
+  errorControlOf,
+  focusAt,
+  openWholePage,
+  pressFromKeys,
+  type RereadOf,
+  type WholePage,
+} from "../margin/whole-page-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { captureUploadBase } from "./ArtifactUpload";
 import { renderHarness, UPLOADED } from "./artifact-upload-fixture";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 test("choosing a file stages it behind a summary field instead of uploading immediately", async () => {
   const user = userEvent.setup();
@@ -431,3 +450,113 @@ test("cancel discards the staged file without uploading", async () => {
     uploadArtifact.mockRestore();
   }
 });
+
+async function chooseFile(): Promise<void> {
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("Upload artifact"), {
+      target: { files: [new File(["png"], "photo.png", { type: "image/png" })] },
+    });
+  });
+  await afterFrameAndTasks();
+}
+
+const LIST_PRESSES = {
+  "Delete on a row": async (user) => {
+    const row = await screen.findByTestId("artifact-notes");
+    await pressFromKeys(user, within(row).getByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete notes.md?" });
+    await pressFromKeys(user, within(dialog).getByRole("button", { name: "Delete" }));
+  },
+  "New document's Create": async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: "New document" }));
+    await user.type(await screen.findByRole("textbox", { name: "Title" }), "Runbook");
+    await pressFromKeys(user, screen.getByRole("button", { name: "Create" }));
+  },
+  "New document's Title": async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: "New document" }));
+    await user.type(await screen.findByRole("textbox", { name: "Title" }), "Runbook{Enter}");
+  },
+  "a chosen file": async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: /Choose file/ }));
+    await chooseFile();
+  },
+  "a staged file's Upload": async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: "Upload" }));
+    await chooseFile();
+    await screen.findByRole("textbox", { name: "Summary (optional)" });
+    await pressFromKeys(user, screen.getByRole("button", { name: "Upload" }));
+  },
+} satisfies Record<string, (user: UserEvent) => Promise<void>>;
+
+test.each([
+  ["a staged file's Upload", "answered", "artifacts"],
+  ["a staged file's Upload", "answered", "page"],
+  ["a staged file's Upload", "answered", "page and artifacts"],
+  ["a staged file's Upload", "saved before", "page and artifacts"],
+  ["New document's Create", "answered", "page"],
+  ["New document's Create", "saved before", "artifacts"],
+  ["New document's Create", "saved before", "page"],
+  ["New document's Title", "answered", "page"],
+  ["New document's Title", "saved before", "artifacts"],
+  ["New document's Title", "saved before", "page"],
+  ["Delete on a row", "answered", "artifacts"],
+  ["Delete on a row", "answered", "page"],
+  ["Delete on a row", "answered", "page and artifacts"],
+] as const)(
+  "%s on an issue, %s, hands the focus to the error's control when Dispatch refuses the read of the %s after it",
+  (control, end, of) => expectListPressKept("the old issue page", control, end, of)
+);
+
+test.each([
+  ["a chosen file", "answered"],
+  ["a chosen file", "saved before"],
+  ["New document's Create", "saved before"],
+  ["New document's Title", "saved before"],
+] as const)(
+  "%s in a project, %s, hands the focus to the error's Retry when Dispatch refuses the documents' read after it",
+  (control, end) => expectListPressKept("a project's Documents", control, end, "artifacts")
+);
+
+async function expectListPressKept(
+  page: WholePage,
+  control: keyof typeof LIST_PRESSES,
+  end: "answered" | "saved before",
+  of: RereadOf
+): Promise<void> {
+  const user = userEvent.setup();
+  const notes: Artifact = {
+    ...specArtifact,
+    id: "artifact-2",
+    name: "notes.md",
+    primary: false,
+    slug: "notes",
+  };
+  const whole = openWholePage(page, {
+    ...(page === "the old issue page" ? { address: "/issues/CORE-1/artifacts" } : {}),
+    of: { ...issue, artifacts: [specArtifact, notes] },
+  });
+  const landing = heldLanding(
+    () => whole.holdRereads(of),
+    end === "saved before" ? SAVED_BEFORE : undefined
+  );
+  const writes = [
+    spyOn(api, "ownerArtifactText").mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    ),
+    spyOn(api, "uploadArtifact").mockImplementation(() => landing.answer(UPLOADED)),
+    spyOn(api, "deleteArtifact").mockImplementation(() => landing.answer(undefined)),
+  ];
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await LIST_PRESSES[control](user);
+    await landing.land();
+    await whole.refuseRereads(404);
+    const error = await errorControlOf(page, of, 404);
+    await afterFrameAndTasks();
+    expect(focusAt(error, "the error's control")).toBe("the error's control");
+  } finally {
+    whole.restore();
+    stopFocusFixup();
+    for (const write of writes) write.mockRestore();
+  }
+}

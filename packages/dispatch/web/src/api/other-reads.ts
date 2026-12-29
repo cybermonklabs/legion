@@ -1,0 +1,44 @@
+import { hashKey, type Query, type QueryCache, type QueryKey } from "@tanstack/react-query";
+
+function idOf(query: Query): unknown {
+  const { data } = query.state;
+  return typeof data === "object" && data !== null && "id" in data ? data.id : undefined;
+}
+
+function otherKeyOf(query: Query): QueryKey | undefined {
+  const [kind, first, form, ...more] = query.queryKey;
+  switch (kind) {
+    case "artifact-ref":
+    case "artifacts":
+      return ["artifact", idOf(query)];
+    case "ask":
+      return ["ask-thread", first];
+    case "ask-thread":
+      return ["ask", first];
+    case "decisions":
+      return form === undefined ? [kind, first, "spec-marks"] : [kind, first];
+    case "issue":
+      if (form === undefined) return [kind, first, "full"];
+      return form === "full" && more.length === 0 ? [kind, first] : undefined;
+    case "priorities": {
+      const projects = query.queryKey.slice(2);
+      if (first === "full") return [kind, "summary", ...projects];
+      return first === "summary" ? [kind, "full", ...projects] : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+export function otherReadsOf(cache: QueryCache, query: Query): readonly Query[] {
+  const { queryKey } = query;
+  if (queryKey[0] === "artifact") {
+    if (queryKey.length !== 2) return [];
+    return [["artifact-ref"], ["artifacts"]]
+      .flatMap((addresses) => cache.findAll({ queryKey: addresses }))
+      .filter((address) => idOf(address) === queryKey[1]);
+  }
+  const key = otherKeyOf(query);
+  const other = key === undefined ? undefined : cache.get(hashKey(key));
+  return other === undefined ? [] : [other];
+}

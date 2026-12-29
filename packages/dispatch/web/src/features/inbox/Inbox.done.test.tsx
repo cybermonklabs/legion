@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
@@ -29,6 +30,7 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -40,7 +42,7 @@ import {
   SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
-import { installInboxApiMocks, selectWords } from "./inbox-fixture";
+import { installInboxApiMocks, postedComment, selectWords } from "./inbox-fixture";
 import {
   address,
   inPhoneLayoutByDefault,
@@ -2106,3 +2108,32 @@ test.each([
     }
   }
 );
+
+test("in Done, Reply keeps the focus, and the question, when the read after it gets no answer", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry()]) });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(
+    askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER])
+  );
+  restores.push(getAsk);
+  answerIssueComments().mockResolvedValue(postedComment("CORE-1", "ask-1", "Raise it."));
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/?show=done&item=ask-1");
+  try {
+    const box = await within(await screen.findByTestId("inbox-pane")).findByRole("textbox", {
+      name: "Reply",
+    });
+    act(() => box.focus());
+    await user.paste("Raise it.");
+    getAsk.mockRejectedValue(noAnswer());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await screen.findByText("Could not refresh this question. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this question", box, "Reply");
+  } finally {
+    unmount();
+    stopFixup();
+    width();
+  }
+});

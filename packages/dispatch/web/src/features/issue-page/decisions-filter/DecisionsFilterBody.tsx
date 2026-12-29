@@ -102,9 +102,8 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { failures, parts, readsHeld, retry, retrying, unreadable, writeUps } = useDecisionsEntries(
-    { issue, reader, root, view }
-  );
+  const { errors, failures, parts, readsHeld, retry, retrying, unreadable, writeUps } =
+    useDecisionsEntries({ issue, reader, root, view });
   const agentText = useCachedAgentText();
   const threads = useMemo(() => threadMarks(root), [root]);
   const { lines } = useKnownReferences();
@@ -476,6 +475,7 @@ export function DecisionsFilterBody({
   const footRows = `${headings}-agents-rows`;
   const failedLines = [
     ...unreadable.map((read) => ({
+      error: errors[read],
       failure: failures[read],
       key: read,
       message: REFUSED_READ_WORDS[read],
@@ -499,6 +499,7 @@ export function DecisionsFilterBody({
       {}
       {failedLines.map((line) => (
         <FailedReadLine
+          error={line.error}
           failure={line.failure}
           key={line.key}
           message={line.message}

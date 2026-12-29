@@ -1,13 +1,15 @@
 import { Button } from "@legion/design/ui";
-import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { WriteBounds } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -44,6 +46,7 @@ export function RevocableList<Row>({
   noun,
   onRevoked,
   query,
+  queryKey,
   revoke,
   rowKey,
   rowName,
@@ -59,12 +62,14 @@ export function RevocableList<Row>({
   noun: string;
   onRevoked: () => Promise<void>;
   query: UseQueryResult<readonly Row[]>;
+  queryKey: QueryKey;
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
   rowKey: (row: Row) => string;
   rowName: (row: Row) => string;
   unrevocable?: (row: Row) => string | null;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const read = usePageRead(queryKey, query);
   const submitGuard = useSubmitGuard();
   const mutation = useKeyedWrite({
     inline: true,
@@ -84,7 +89,7 @@ export function RevocableList<Row>({
   });
   const refused = useRefusalOfSubject(
     mutation,
-    (row) => query.data?.some((listed) => rowKey(listed) === rowKey(row)) === true
+    (row) => !read.replaced && query.data?.some((listed) => rowKey(listed) === rowKey(row)) === true
   )
     ? mutation.variables
     : undefined;
@@ -101,17 +106,16 @@ export function RevocableList<Row>({
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{description}</p>
 
-      {query.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p> : null}
-      {query.isError ? (
+      {read.kind === "loading" ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p>
+      ) : null}
+      {read.replaced ? (
         <div className="mt-6">
-          <QueryError
-            message={`Couldn't load ${noun}.`}
-            onRetry={() => void query.refetch()}
-            retrying={query.isFetching}
-          />
+          <PageError message={`Couldn't load ${noun}.`} reads={[read]} />
         </div>
       ) : null}
-      {query.isSuccess ? (
+      <RefreshFailed className="mt-6" reads={[read]} what={`the ${noun}`} />
+      {query.data !== undefined && !read.replaced ? (
         <TableShell
           className="mt-6"
           holdsControls={query.data.some((row) => !unrevocable?.(row))}

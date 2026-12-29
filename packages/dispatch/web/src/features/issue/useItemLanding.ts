@@ -2,9 +2,16 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
+import {
+  askQuery,
+  commentQuery,
+  messageQuery,
+  referenceNodeQuery,
+  useWholeRouteRead,
+} from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
@@ -14,12 +21,18 @@ export type ItemLanding =
   | { kind: "redirect"; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
-  | { kind: "turn" }
-  | { kind: "missing" }
-  | { kind: "unavailable"; retry: () => void; retrying: boolean };
+  | { kind: "turn"; read: PageRead }
+  | { kind: "missing"; read?: PageRead }
+  | { kind: "unavailable"; read: PageRead };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
+}
+
+function unreadLanding(read: PageRead): ItemLanding {
+  const { error } = read;
+  const dead = error instanceof ApiError && (error.status === 404 || error.status === 400);
+  return { kind: dead ? "missing" : "unavailable", read };
 }
 
 export function useItemLanding(
@@ -30,42 +43,44 @@ export function useItemLanding(
   const short = address !== undefined && isIdPrefix(address.id) ? address : undefined;
   const read = useWholeRouteRead(short);
   const { prefix, resolution } = read;
+  const resolutionRead = usePageRead(referenceNodeQuery(prefix).queryKey, resolution);
   const answered: DispatchReferenceRoute | undefined = prefix === undefined ? address : read.route;
   const whole =
     answered !== undefined && "key" in answered && isItemRoute(answered) ? answered : undefined;
   const id = whole?.id;
+  const commentRead = commentQuery(id);
   const comment = useQuery({
-    ...commentQuery(id),
+    ...commentRead,
     enabled: route.kind === "comment" && id !== undefined,
   });
-  const ask = useQuery({ ...askQuery(id), enabled: route.kind === "ask" && id !== undefined });
+  const askRead = askQuery(id);
+  const ask = useQuery({ ...askRead, enabled: route.kind === "ask" && id !== undefined });
+  const messageRead = messageQuery(route.key, id);
   const message = useQuery({
-    ...messageQuery(route.key, id),
+    ...messageRead,
     enabled: route.kind === "message" && id !== undefined,
   });
+  const kind = isItemRoute(route) ? route.kind : "comment";
+  const itemRead = usePageRead(
+    { ask: askRead, comment: commentRead, message: messageRead }[kind].queryKey,
+    { ask, comment, message }[kind]
+  );
 
   if (!isItemRoute(route)) {
     return undefined;
   }
   if (prefix !== undefined) {
-    if (resolution.isPending) {
+    const candidates = ambiguousItems(resolution.error);
+    if (candidates !== undefined) {
+      return { candidates, kind: "ambiguous" };
+    }
+    const matchesReadAgain =
+      resolution.isPending && ambiguousItems(resolutionRead.error) !== undefined;
+    if (resolutionRead.kind === "loading" || matchesReadAgain) {
       return { kind: "pending" };
     }
-    if (resolution.isError) {
-      const candidates = ambiguousItems(resolution.error);
-      if (candidates !== undefined) {
-        return { candidates, kind: "ambiguous" };
-      }
-      const dead =
-        resolution.error instanceof ApiError &&
-        (resolution.error.status === 404 || resolution.error.status === 400);
-      return dead
-        ? { kind: "missing" }
-        : {
-            kind: "unavailable",
-            retry: () => void resolution.refetch(),
-            retrying: resolution.isFetching,
-          };
+    if (resolutionRead.replaced) {
+      return unreadLanding(resolutionRead);
     }
     return whole === undefined
       ? { kind: "missing" }
@@ -77,7 +92,6 @@ export function useItemLanding(
           artifactID: comment.data?.comment.anchor?.artifact_id,
           blockID: undefined,
           item: comment.data?.comment,
-          query: comment,
         }
       : route.kind === "ask"
         ? {
@@ -87,24 +101,18 @@ export function useItemLanding(
               ask.data?.ask.approval?.artifact_id,
             blockID: ask.data?.ask.block_id ?? undefined,
             item: ask.data?.ask,
-            query: ask,
           }
         : {
             artifactID: undefined,
             blockID: undefined,
             item: message.data?.message,
-            query: message,
           };
-  const { artifactID, blockID, item, query } = resolved;
-  if (query.isPending) {
+  const { artifactID, blockID, item } = resolved;
+  if (itemRead.kind === "loading") {
     return { kind: "pending" };
   }
-  if (query.isError) {
-    const dead =
-      query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
-    return dead
-      ? { kind: "missing" }
-      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
+  if (itemRead.replaced) {
+    return unreadLanding(itemRead);
   }
 
   if (item === undefined) {
@@ -120,18 +128,18 @@ export function useItemLanding(
         };
   }
   if (route.kind === "message") {
-    return { kind: "turn" };
+    return { kind: "turn", read: itemRead };
   }
 
   if (artifactID === undefined) {
-    return { kind: "turn" };
+    return { kind: "turn", read: itemRead };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
   const artifact = (issue.artifacts ?? []).find((candidate) => candidate.id === artifactID);
   if (artifact === undefined || artifact.kind !== "doc") {
-    return { kind: "turn" };
+    return { kind: "turn", read: itemRead };
   }
   return {
     kind: "redirect",
