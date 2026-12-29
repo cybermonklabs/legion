@@ -509,6 +509,15 @@ func (d storedDecision) decidesAs(other storedDecision) bool {
 	return !d.misses.any() && maps.Equal(d.answers, other.answers) && maps.Equal(d.reasons, other.reasons)
 }
 
+func (d storedDecision) passes() bool {
+	for _, answer := range d.answers {
+		if answer != model.PassStandsYes {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, read *closeCheckRead, view delivery.CloseFacts, proposed bool, asked closeKeySet,
 	observed map[delivery.CloseBranchQuery]delivery.BranchAnswer) (storedDecision, error) {
 	run := read.run
@@ -544,6 +553,9 @@ func (s *server) decideCloseAgain(ctx context.Context, q queryer, key string, re
 		return nil
 	}
 	if !stored.agrees(read.run.answers) {
+		return errStaleCloseChecks
+	}
+	if !stored.passes() {
 		return errStaleCloseChecks
 	}
 	if snapshot.Proposed == nil || !hasMergedCloseHead(snapshot.Proposed.Heads) {
