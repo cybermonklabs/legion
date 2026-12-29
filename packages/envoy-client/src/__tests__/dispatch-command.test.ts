@@ -403,7 +403,6 @@ describe("the dispatch command surface", () => {
       "proxy",
       "login",
       "envoy-credential",
-      "resend",
       "agent",
       "start-task",
       "declare-wait",

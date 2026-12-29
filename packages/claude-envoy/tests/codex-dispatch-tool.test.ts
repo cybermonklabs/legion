@@ -412,7 +412,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
       '"proxy"',
     )
     expect(dispatchToolRefusal(["login", "--device"])).toContain('"login"')
-    expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain('"resend"')
+    expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain("not supported")
     expect(dispatchToolRefusal(["agent"])).toBeUndefined()
     expect(dispatchToolRefusal(["start-task"])).toBeUndefined()
     expect(dispatchToolRefusal(["declare-wait", "my-key"])).toBeUndefined()
@@ -890,19 +890,12 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(result.text).toContain('"login"')
   })
 
-  test("refuses dispatch resend (host-file rule) and writes no lock or answer file", async () => {
-    const savedPath = join(workDir, "resend-refused.json")
-    const lockPath = `${savedPath}.lock`
-    const answerPath = join(workDir, "resend-refused.answer.json")
+  test("refuses dispatch resend (removed command) and spawns no child", async () => {
+    const result = await dispatchAnswer(server?.client, ["resend", "/tmp/saved/key.json"])
 
-    const result = await dispatchAnswer(server?.client, ["resend", savedPath])
-
-    expect(existsSync(lockPath)).toBe(false)
-    expect(existsSync(answerPath)).toBe(false)
-    expect(existsSync(savedPath)).toBe(false)
     expect(await readChildRuns(runsFile)).toEqual([])
     expect(result.isError).toBe(true)
-    expect(result.text).toContain('"resend"')
+    expect(result.text).toContain("not supported")
   })
 
   test("allows launcher-socket commands (agent, report, start-task, declare-wait) and spawns a child", async () => {

@@ -67,6 +67,26 @@ export interface SavedAnswer {
   readonly at: string;
 }
 
+/**
+ * Maximum bytes of a saved request file (960 KiB). One line from the launcher to the daemon
+ * holds 1 MiB with its frame, and the content goes without new escapes.
+ */
+export const SAVED_REQUEST_SIZE_LIMIT = 983_040;
+
+/**
+ * Whether a 200 response body carries `"status": "historical"`. Dispatch kept the report,
+ * but the launch is over, so it does not close the task.
+ */
+export function isHistoricalStatus(bodyText: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(bodyText);
+    if (typeof parsed === "object" && parsed !== null && "status" in parsed) {
+      return (parsed as Record<string, unknown>)["status"] === "historical";
+    }
+  } catch {}
+  return false;
+}
+
 const SAFE_KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 export function isSafeKey(key: string): boolean {

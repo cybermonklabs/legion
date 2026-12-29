@@ -55,13 +55,11 @@ import {
   isDeclareWaitCommand,
   isLauncherManaged,
   isReportCommand,
-  isResendCommand,
   isStartTaskCommand,
   launcherIdentity,
   runAgentCommand,
   runDeclareWaitCommand,
   runReportCommand,
-  runResendCommand,
   runStartTaskCommand,
   type StartTaskOptions,
   type StartTaskResult,
@@ -409,14 +407,6 @@ export async function runDispatchCli(
     });
   }
 
-  if (isResendCommand(argv)) {
-    return await runResendCommand(argv.slice(1), rawEnv, {
-      stdout: (text) => io.stdout(text),
-      stderr: (text) => io.stderr(text),
-      fetchImpl: io.fetchImpl,
-    });
-  }
-
   if (isAgentCommand(argv)) {
     return await runAgentCommand(rawEnv, {
       stdout: (text) => io.stdout(text),
@@ -436,6 +426,7 @@ export async function runDispatchCli(
     return await runDeclareWaitCommand(argv.slice(1), rawEnv, {
       stdout: (text) => io.stdout(text),
       stderr: (text) => io.stderr(text),
+      readText: (path) => io.readText(path),
     });
   }
 
@@ -444,6 +435,7 @@ export async function runDispatchCli(
       stdout: (text) => io.stdout(text),
       stderr: (text) => io.stderr(text),
       fetchImpl: io.fetchImpl,
+      readText: (path) => io.readText(path),
     });
   }
 

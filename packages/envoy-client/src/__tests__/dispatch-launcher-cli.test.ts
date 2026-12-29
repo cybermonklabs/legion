@@ -1,11 +1,8 @@
-import { dlopen, FFIType } from "bun:ffi";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -21,20 +18,16 @@ import {
   LauncherSavedWaitSchema,
   LauncherWaitBodySchema,
 } from "@legion/contracts/launcher";
-import { until } from "@legion/test-fixtures/wait";
-import type { Subprocess } from "bun";
 import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
   isAgentCommand,
   isDeclareWaitCommand,
   isReportCommand,
-  isResendCommand,
   isStartTaskCommand,
   launcherIdentity,
   runAgentCommand,
   runDeclareWaitCommand,
   runReportCommand,
-  runResendCommand,
   runStartTaskCommand,
 } from "../dispatch-launcher-cli";
 import {
@@ -63,23 +56,6 @@ function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "dispatch-cli-test-"));
   dirs.push(dir);
   return dir;
-}
-
-const flockLib = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
-const { flock: flockSyscall } = dlopen(flockLib, {
-  flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-}).symbols;
-const FLOCK_EX = 2;
-const FLOCK_NB = 4;
-
-function isFlockHeld(lockPath: string): boolean {
-  if (!existsSync(lockPath)) return false;
-  const fd = openSync(lockPath, "a");
-  try {
-    return flockSyscall(fd, FLOCK_EX | FLOCK_NB) !== 0;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 const IDENTITY = {
@@ -177,6 +153,25 @@ function collectIo(): {
   };
 }
 
+/** Extract request key from fetch init and return a Response echoing it. */
+function echoKeyResponse(
+  init: RequestInit | undefined,
+  body: string,
+  status: number,
+  extra?: Record<string, string>
+): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...extra,
+  };
+  const reqHeaders = init?.headers;
+  if (reqHeaders && typeof reqHeaders === "object" && !Array.isArray(reqHeaders)) {
+    const key = (reqHeaders as Record<string, string>)["Idempotency-Key"];
+    if (key) headers["Idempotency-Key"] = key;
+  }
+  return new Response(body, { status, headers });
+}
+
 describe("command classification", () => {
   test("isAgentCommand", () => {
     expect(isAgentCommand(["agent"])).toBe(true);
@@ -192,9 +187,6 @@ describe("command classification", () => {
     expect(isDeclareWaitCommand(["declare-wait"])).toBe(true);
   });
 
-  test("isResendCommand", () => {
-    expect(isResendCommand(["resend"])).toBe(true);
-  });
 
   test("isReportCommand", () => {
     expect(isReportCommand(["report"])).toBe(true);
@@ -2038,71 +2030,6 @@ describe("report saves report to store before sending", () => {
     expect(stderr.join("")).toContain("no current task launch");
   });
 
-  test("repeat after exit/expiry: resend of the same saved file uses identical bytes", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir);
-
-    const reportBody = JSON.stringify({ status: "DONE", text: "Complete report." });
-
-    let firstSentBody = "";
-    let firstSentKey = "";
-    const { io: io1, stdout: stdout1 } = collectIo();
-    io1.fetchImpl = async (_input, init) => {
-      const headers = init?.headers;
-      if (headers && typeof headers === "object" && !Array.isArray(headers)) {
-        firstSentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
-      }
-      firstSentBody = typeof init?.body === "string" ? init.body : "";
-      return new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
-    };
-
-    await runReportCommand(
-      ["--body", reportBody],
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        DISPATCH_URL: "http://localhost:9999",
-        DISPATCH_TOKEN: "tok",
-      },
-      io1
-    );
-
-    const output1 = JSON.parse(stdout1.join("").trim());
-    const key = output1.key;
-    expect(key).toBeTruthy();
-    const completedBody = JSON.stringify({
-      ...JSON.parse(reportBody),
-      launch: IDENTITY.launch,
-      binding_id: IDENTITY.binding_id,
-    });
-    expect(firstSentBody).toBe(completedBody);
-
-    const filePath = join(dir, `${key}.json`);
-    const answerFile = join(dir, `${key}.answer.json`);
-    if (existsSync(answerFile)) rmSync(answerFile);
-
-    let resendSentBody = "";
-    let resendSentKey = "";
-    const { io: io2 } = collectIo();
-    io2.fetchImpl = async (_input, init) => {
-      const headers = init?.headers;
-      if (headers && typeof headers === "object" && !Array.isArray(headers)) {
-        resendSentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
-      }
-      resendSentBody = typeof init?.body === "string" ? init.body : "";
-      return new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
-    };
-
-    const resendCode = await runResendCommand(
-      [filePath],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io2
-    );
-
-    expect(resendCode).toBe(0);
-    expect(resendSentKey).toBe(firstSentKey);
-    expect(resendSentBody).toBe(firstSentBody);
-  });
-
   test("without launcher socket, returns REFUSED", async () => {
     const { io, stderr } = collectIo();
     const code = await runReportCommand(["--body", "{}"], {}, io);
@@ -2153,279 +2080,6 @@ describe("launcher absent (standalone mode)", () => {
     const code = await runAgentCommand({}, io);
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("not in a managed session");
-  });
-
-  test("resend works standalone with just env credentials", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: new Date().toISOString(),
-    });
-
-    const { io, stdout } = collectIo();
-    io.fetchImpl = async () => new Response(JSON.stringify({ receipt: "ok" }), { status: 200 });
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(0);
-    expect(stdout.join("")).toContain("sent, status 200");
-  });
-});
-
-describe("kernel-held flock exclusion", () => {
-  function savedReport(dir: string): { filePath: string; key: string } {
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: new Date().toISOString(),
-    });
-    return { filePath: join(dir, `${key}.json`), key };
-  }
-
-  const FLOCK_HOLDER_SCRIPT = `
-    import { dlopen, FFIType } from "bun:ffi";
-    import { openSync } from "node:fs";
-    const lib = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
-    const { flock } = dlopen(lib, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols;
-    const fd = openSync(process.argv[1], "a");
-    if (flock(fd, 2 | 4) !== 0) { process.exit(1); }
-    process.stdout.write("LOCKED\\n");
-    await Bun.sleep(30000);
-  `;
-
-  function spawnFlockHolder(lockPath: string): Subprocess<"ignore", "pipe", "pipe"> {
-    return Bun.spawn([process.execPath, "-e", FLOCK_HOLDER_SCRIPT, lockPath], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  }
-
-  test("old-but-live flock holder remains exclusive", async () => {
-    const dir = tempDir();
-    const { filePath } = savedReport(dir);
-
-    const holder = spawnFlockHolder(`${filePath}.lock`);
-    const reader = holder.stdout.getReader();
-    const { value } = await reader.read();
-    const lockLine = new TextDecoder().decode(value).trim();
-    expect(lockLine).toBe("LOCKED");
-
-    try {
-      const { io, stderr } = collectIo();
-      let httpHits = 0;
-      io.fetchImpl = async () => {
-        httpHits++;
-        return new Response("{}", { status: 200 });
-      };
-      const result = await runResendCommand(
-        [filePath],
-        { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-        io
-      );
-      expect(result).toBe(1);
-      expect(httpHits).toBe(0);
-      expect(stderr.join("")).toContain("lock");
-    } finally {
-      holder.kill();
-      await holder.exited;
-    }
-  });
-
-  test("two competing resends after killed owner: one HTTP hit, no backdating", async () => {
-    const dir = tempDir();
-    const { filePath } = savedReport(dir);
-
-    const holder = spawnFlockHolder(`${filePath}.lock`);
-    const reader = holder.stdout.getReader();
-    const { value } = await reader.read();
-    expect(new TextDecoder().decode(value).trim()).toBe("LOCKED");
-
-    holder.kill();
-    await holder.exited;
-
-    let httpHits = 0;
-    const { io: io1 } = collectIo();
-    const { io: io2 } = collectIo();
-    const makeFetch = () => async () => {
-      httpHits++;
-      return new Response(JSON.stringify({ receipt: "ok" }), { status: 200 });
-    };
-    io1.fetchImpl = makeFetch();
-    io2.fetchImpl = makeFetch();
-    const env = { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" };
-
-    const [r1, r2] = await Promise.all([
-      runResendCommand([filePath], env, io1),
-      runResendCommand([filePath], env, io2),
-    ]);
-
-    const exits = [r1, r2].sort();
-    expect(httpHits).toBe(1);
-    expect(exits).toContain(0);
-  });
-});
-
-describe("answer classifications in resend", () => {
-  test("2xx final answer is saved and validates against contract schema", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: new Date().toISOString(),
-    });
-
-    const { io } = collectIo();
-    io.fetchImpl = async () => new Response(JSON.stringify({ receipt: "ok" }), { status: 200 });
-
-    await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    const answer = readSavedAnswer(dir, key);
-    expect(answer).toBeDefined();
-    expect(answer?.status).toBe(200);
-
-    const answerFile = JSON.parse(readFileSync(join(dir, `${key}.answer.json`), "utf8"));
-    const parsed = LauncherSavedAnswerSchema.safeParse(answerFile);
-    expect(parsed.success).toBe(true);
-  });
-
-  test("5xx non-final answer is NOT saved (retryable)", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: new Date().toISOString(),
-    });
-
-    const { io } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ error: "server error" }), { status: 500 });
-
-    await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    const answer = readSavedAnswer(dir, key);
-    expect(answer).toBeUndefined();
-  });
-
-  test("409 KEY_COMMITTED fetches receipt via GET", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: new Date().toISOString(),
-    });
-
-    let getCount = 0;
-    const { io } = collectIo();
-    io.fetchImpl = async (_input, init) => {
-      const method = init?.method ?? "GET";
-      if (method === "PUT") {
-        return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
-      }
-      getCount++;
-      return new Response(JSON.stringify({ receipt: "receipt-after-commit" }), { status: 200 });
-    };
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(0);
-    expect(getCount).toBe(1);
-    const answer = readSavedAnswer(dir, key);
-    expect(answer).toBeDefined();
-    expect(answer?.status).toBe(200);
-  });
-
-  test("400 final answer is saved", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: new Date().toISOString(),
-    });
-
-    const { io } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ error: "bad request" }), { status: 400 });
-
-    await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    const answer = readSavedAnswer(dir, key);
-    expect(answer).toBeDefined();
-    expect(answer?.status).toBe(400);
   });
 });
 
@@ -3389,586 +3043,6 @@ describe("spawned dispatch command integration", () => {
     expect(good.code).toBe(0);
   });
 
-  test("saved request key, text, URI and answer across dropped response, resend and locking", async () => {
-    const dir = tempDir();
-    const savedDir = join(dir, "saved");
-    mkdirSync(savedDir, { recursive: true });
-
-    const dropServer = createServer((req, res) => {
-      req.resume();
-      req.on("end", () => {
-        res.destroy();
-      });
-    });
-    const { promise: dropListening, resolve: onDropListening } = Promise.withResolvers<void>();
-    dropServer.listen(0, "127.0.0.1", onDropListening);
-    await dropListening;
-    servers.push(dropServer);
-    const dropAddr = dropServer.address() as { port: number };
-
-    const crossIssueIdentity = {
-      ...IDENTITY,
-      issue: "INFRA-300",
-      task_issue: "INFRA-888",
-      saved: savedDir,
-    };
-    const { socketPath } = mockLauncherSocket(savedDir, (_kind) => {
-      return { id: "", state: "ok", ...crossIssueIdentity };
-    });
-
-    const bodyPayload = { outcome: "completed", summary: "test report body" };
-
-    const _firstResult = await spawnDispatch(
-      ["report", "--body", JSON.stringify(bodyPayload)],
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        DISPATCH_URL: `http://127.0.0.1:${dropAddr.port}`,
-        DISPATCH_TOKEN: "first-send-token",
-        HOME: dir,
-        PATH: process.env.PATH ?? "",
-      }
-    );
-
-    const savedFiles = readdirSync(savedDir).filter(
-      (f) =>
-        f.endsWith(".json") &&
-        !f.endsWith(".answer.json") &&
-        !f.endsWith(".lock") &&
-        f !== "launcher.sock"
-    );
-    expect(savedFiles.length).toBe(1);
-
-    const savedContent = readFileSync(join(savedDir, savedFiles[0]), "utf8");
-    const saved = JSON.parse(savedContent);
-
-    expect(saved.key).toBeDefined();
-    expect(typeof saved.key).toBe("string");
-    expect(saved.key.length).toBeGreaterThan(0);
-    expect(saved.body).toBe(JSON.stringify({ ...bodyPayload, launch: crossIssueIdentity.launch, binding_id: crossIssueIdentity.binding_id }));
-    expect(saved.path).toBe(`/api/v2/issues/INFRA-888/runs/${IDENTITY.attempt}/reports`);
-    expect(saved.issue).toBe("INFRA-888");
-    expect(saved.method).toBe("PUT");
-    expect(saved.kind).toBe("report");
-
-    expect(savedContent).not.toContain("first-send-token");
-
-    const answerFiles = readdirSync(savedDir).filter((f) => f.endsWith(".answer.json"));
-    expect(answerFiles.length).toBe(0);
-
-    const hangServer = createServer((req, _res) => {
-      req.resume();
-    });
-    const { promise: hangListening, resolve: onHangListening } = Promise.withResolvers<void>();
-    hangServer.listen(0, "127.0.0.1", onHangListening);
-    await hangListening;
-    servers.push(hangServer);
-    const hangAddr = hangServer.address() as { port: number };
-
-    const savedFilePath = join(savedDir, savedFiles[0]);
-
-    const hangingChild = Bun.spawn([process.execPath, DISPATCH_ENTRY, "resend", savedFilePath], {
-      env: {
-        DISPATCH_URL: `http://127.0.0.1:${hangAddr.port}`,
-        DISPATCH_TOKEN: "hang-token",
-        HOME: dir,
-        PATH: process.env.PATH ?? "",
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-
-    const lockPath = `${savedFilePath}.lock`;
-    await until("child to acquire flock", () => isFlockHeld(lockPath));
-    expect(isFlockHeld(lockPath)).toBe(true);
-
-    const lockedResult = await spawnDispatch(["resend", savedFilePath], {
-      DISPATCH_URL: `http://127.0.0.1:${hangAddr.port}`,
-      DISPATCH_TOKEN: "concurrent-token",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-    expect(lockedResult.code).not.toBe(0);
-    expect(lockedResult.stderr).toContain("lock");
-
-    hangingChild.kill();
-    await hangingChild.exited;
-
-    let resendReceivedPath = "";
-    let resendReceivedKey = "";
-    let resendReceivedBody = "";
-    const resendServer = createServer((req, res) => {
-      resendReceivedPath = req.url ?? "";
-      resendReceivedKey = (req.headers["idempotency-key"] as string) ?? "";
-      let body = "";
-      req.on("data", (chunk: Buffer) => {
-        body += chunk.toString();
-      });
-      req.on("end", () => {
-        resendReceivedBody = body;
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ receipt: "ok" }));
-      });
-    });
-    const { promise: resendListening, resolve: onResendListening } = Promise.withResolvers<void>();
-    resendServer.listen(0, "127.0.0.1", onResendListening);
-    await resendListening;
-    servers.push(resendServer);
-    const resendAddr = resendServer.address() as { port: number };
-
-    const resendResult = await spawnDispatch(["resend", savedFilePath], {
-      DISPATCH_URL: `http://127.0.0.1:${resendAddr.port}`,
-      DISPATCH_TOKEN: "resend-token",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-
-    expect(resendResult.code).toBe(0);
-    expect(resendResult.stdout).toContain("sent, status 200");
-
-    expect(resendReceivedKey).toBe(saved.key);
-    expect(resendReceivedBody).toBe(saved.body);
-    expect(resendReceivedPath).toBe(saved.path);
-
-    const answerFilesAfterResend = readdirSync(savedDir).filter((f) => f.endsWith(".answer.json"));
-    expect(answerFilesAfterResend.length).toBe(1);
-
-    const answerContent = readFileSync(join(savedDir, answerFilesAfterResend[0]), "utf8");
-    const answer = JSON.parse(answerContent);
-    expect(answer.status).toBe(200);
-    expect(answer.body).toContain("receipt");
-
-    const resendAgain = await spawnDispatch(["resend", savedFilePath], {
-      DISPATCH_URL: `http://127.0.0.1:${resendAddr.port}`,
-      DISPATCH_TOKEN: "resend-token-2",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-    expect(resendAgain.code).toBe(0);
-    expect(resendAgain.stdout).toContain("already answered");
-
-    const badSaved = { ...saved, path: "/not/a/valid/report/path" };
-    const badFile = join(savedDir, "bad-request.json");
-    writeFileSync(badFile, `${JSON.stringify(badSaved)}\n`);
-    const badResend = await spawnDispatch(["resend", badFile], {
-      DISPATCH_URL: `http://127.0.0.1:${resendAddr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-    expect(badResend.code).not.toBe(0);
-    expect(badResend.stderr).toContain("not in the report endpoint allowlist");
-  });
-
-  test("resend refuses a saved wait file before any HTTP request", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "wait",
-      body: JSON.stringify({ waiting_on: "CI", wake_at: "2026-12-30T10:00:00Z", own_job: false }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-
-    let serverHit = false;
-    const httpServer = createServer((_req, res) => {
-      serverHit = true;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end("{}");
-    });
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    httpServer.listen(0, "127.0.0.1", onListening);
-    await listening;
-    servers.push(httpServer);
-    const addr = httpServer.address() as { port: number };
-
-    const result = await spawnDispatch(["resend", join(dir, `${key}.json`)], {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-
-    expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("only reports can be resent");
-    expect(result.stderr).toContain("wait");
-
-    expect(serverHit).toBe(false);
-
-    const reportKey = newIdempotencyKey();
-    saveRequest(dir, {
-      key: reportKey,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const reportResult = await spawnDispatch(["resend", join(dir, `${reportKey}.json`)], {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-    expect(reportResult.code).toBe(0);
-    expect(serverHit).toBe(true);
-  });
-
-  test("resend refuses malformed paths before any request", async () => {
-    const dir = tempDir();
-
-    let serverHit = false;
-    const httpServer = createServer((_req, res) => {
-      serverHit = true;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end("{}");
-    });
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    httpServer.listen(0, "127.0.0.1", onListening);
-    await listening;
-    servers.push(httpServer);
-    const addr = httpServer.address() as { port: number };
-
-    const env = {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    };
-
-    const k1 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k1,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/infra-100/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r1 = await spawnDispatch(["resend", join(dir, `${k1}.json`)], env);
-    expect(r1.code).not.toBe(0);
-    expect(r1.stderr).toContain("not in the report endpoint allowlist");
-    expect(serverHit).toBe(false);
-
-    const k2 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k2,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r2 = await spawnDispatch(["resend", join(dir, `${k2}.json`)], env);
-    expect(r2.code).not.toBe(0);
-    expect(r2.stderr).toContain("not in the report endpoint allowlist");
-    expect(serverHit).toBe(false);
-
-    const k3 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k3,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/report/../../admin",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r3 = await spawnDispatch(["resend", join(dir, `${k3}.json`)], env);
-    expect(r3.code).not.toBe(0);
-    expect(r3.stderr).toContain("not in the report endpoint allowlist");
-    expect(serverHit).toBe(false);
-
-    const kGood = newIdempotencyKey();
-    saveRequest(dir, {
-      key: kGood,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const rGood = await spawnDispatch(["resend", join(dir, `${kGood}.json`)], env);
-    expect(rGood.code).toBe(0);
-    expect(serverHit).toBe(true);
-  });
-
-  test("resend refuses issue mismatch, attempt mismatch and non-PUT before any request", async () => {
-    const dir = tempDir();
-
-    let serverHits = 0;
-    const httpServer = createServer((req, res) => {
-      serverHits++;
-      req.resume();
-      req.on("end", () => {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ receipt: "ok" }));
-      });
-    });
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    httpServer.listen(0, "127.0.0.1", onListening);
-    await listening;
-    servers.push(httpServer);
-    const addr = httpServer.address() as { port: number };
-
-    const env = {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    };
-
-    const k1 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k1,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-301/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-300",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r1 = await spawnDispatch(["resend", join(dir, `${k1}.json`)], env);
-    expect(r1.code).not.toBe(0);
-    expect(r1.stderr).toContain("path issue INFRA-301 does not match saved issue INFRA-300");
-    expect(serverHits).toBe(0);
-
-    const k2 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k2,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-300/runs/attempt-2/reports",
-      body: "{}",
-      issue: "INFRA-300",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r2 = await spawnDispatch(["resend", join(dir, `${k2}.json`)], env);
-    expect(r2.code).not.toBe(0);
-    expect(r2.stderr).toContain("path attempt attempt-2 does not match saved attempt attempt-1");
-    expect(serverHits).toBe(0);
-
-    const k3 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k3,
-      kind: "report",
-      method: "POST",
-      path: "/api/v2/issues/INFRA-300/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-300",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r3 = await spawnDispatch(["resend", join(dir, `${k3}.json`)], env);
-    expect(r3.code).not.toBe(0);
-    expect(r3.stderr).toContain("report method must be PUT, got POST");
-    expect(serverHits).toBe(0);
-
-    const kGood = newIdempotencyKey();
-    saveRequest(dir, {
-      key: kGood,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-300/runs/attempt-1/reports",
-      body: "{}",
-      issue: "INFRA-300",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const rGood = await spawnDispatch(["resend", join(dir, `${kGood}.json`)], env);
-    expect(rGood.code).toBe(0);
-    expect(serverHits).toBe(1);
-  });
-
-  test("standalone resend preserves exact saved body bytes and omits session injection", async () => {
-    const dir = tempDir();
-    const reportBody = JSON.stringify({ status: "DONE", text: "Complete report." });
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-200/runs/attempt-2/reports",
-      body: reportBody,
-      issue: "INFRA-200",
-      attempt: "attempt-2",
-      launch: 3,
-      binding_id: "bind-99",
-      session: "worker-session-original",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-
-    let receivedBody = "";
-    let receivedMethod = "";
-    let receivedPath = "";
-    let receivedKey = "";
-    const httpServer = createServer((req, res) => {
-      receivedMethod = req.method ?? "";
-      receivedPath = req.url ?? "";
-      receivedKey = (req.headers["idempotency-key"] as string) ?? "";
-      let body = "";
-      req.on("data", (chunk: Buffer) => {
-        body += chunk.toString();
-      });
-      req.on("end", () => {
-        receivedBody = body;
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ receipt: "ok" }));
-      });
-    });
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    httpServer.listen(0, "127.0.0.1", onListening);
-    await listening;
-    servers.push(httpServer);
-    const addr = httpServer.address() as { port: number };
-
-    const result = await spawnDispatch(["resend", join(dir, `${key}.json`)], {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "worker-test-credential",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain("sent, status 200");
-
-    expect(receivedBody).toBe(reportBody);
-
-    expect(receivedKey).toBe(key);
-
-    expect(receivedMethod).toBe("PUT");
-
-    expect(receivedPath).toBe("/api/v2/issues/INFRA-200/runs/attempt-2/reports");
-
-    expect(receivedBody).not.toContain("worker-session-original");
-    const parsedWire = JSON.parse(receivedBody);
-    expect(parsedWire).toEqual({ status: "DONE", text: "Complete report." });
-    expect("session" in parsedWire).toBe(false);
-
-    const savedContent = readFileSync(join(dir, `${key}.json`), "utf8");
-    expect(savedContent).toContain("worker-session-original");
-
-    const savedParsed = JSON.parse(savedContent);
-    expect(savedParsed.launch).toBe(3);
-    expect(savedParsed.binding_id).toBe("bind-99");
-    expect(savedParsed.session).toBe("worker-session-original");
-  });
-
-  test("GET receipt uses singular report path derived from plural PUT on 409 KEY_COMMITTED", async () => {
-    const dir = tempDir();
-    const reportBody = JSON.stringify({ outcome: "completed" });
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-300/runs/attempt-3/reports",
-      body: reportBody,
-      issue: "INFRA-300",
-      attempt: "attempt-3",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-
-    const requests: { method: string; path: string }[] = [];
-    const httpServer = createServer((req, res) => {
-      const method = req.method ?? "";
-      const path = req.url ?? "";
-      requests.push({ method, path });
-      req.resume();
-      req.on("end", () => {
-        if (method === "PUT") {
-          res.writeHead(409, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ code: "KEY_COMMITTED" }));
-        } else if (method === "GET") {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ receipt: "receipt-data" }));
-        } else {
-          res.writeHead(405);
-          res.end();
-        }
-      });
-    });
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    httpServer.listen(0, "127.0.0.1", onListening);
-    await listening;
-    servers.push(httpServer);
-    const addr = httpServer.address() as { port: number };
-
-    const result = await spawnDispatch(["resend", join(dir, `${key}.json`)], {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-
-    expect(result.code).toBe(0);
-
-    expect(requests.length).toBe(2);
-    expect(requests[0].method).toBe("PUT");
-    expect(requests[1].method).toBe("GET");
-    expect(requests[0].path).toBe("/api/v2/issues/INFRA-300/runs/attempt-3/reports");
-    expect(requests[1].path).toBe("/api/v2/issues/INFRA-300/runs/attempt-3/report");
-
-    const answer = readSavedAnswer(dir, key);
-    if (answer === undefined) throw new Error("answer file not saved");
-    expect(answer.status).toBe(200);
-    expect(answer.body).toContain("receipt-data");
-
-    const r2 = await spawnDispatch(["resend", join(dir, `${key}.json`)], {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-    expect(r2.code).toBe(0);
-    expect(r2.stdout).toContain("already answered");
-  });
-
   test("saved report validates launch and binding_id against contract schema", async () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
@@ -4066,144 +3140,6 @@ describe("spawned dispatch command integration", () => {
       (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
     );
     expect(savedFiles.length).toBe(0);
-  });
-
-  test("resend refuses URL-encoded path segments", async () => {
-    const dir = tempDir();
-
-    let serverHit = false;
-    const httpServer = createServer((_req, res) => {
-      serverHit = true;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end("{}");
-    });
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    httpServer.listen(0, "127.0.0.1", onListening);
-    await listening;
-    servers.push(httpServer);
-    const addr = httpServer.address() as { port: number };
-
-    const env = {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "tok",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    };
-
-    const k1 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k1,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt%2f../reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt%2f..",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r1 = await spawnDispatch(["resend", join(dir, `${k1}.json`)], env);
-    expect(r1.code).not.toBe(0);
-    expect(r1.stderr).toContain("not in the report endpoint allowlist");
-    expect(serverHit).toBe(false);
-
-    const k2 = newIdempotencyKey();
-    saveRequest(dir, {
-      key: k2,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt%20x/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "attempt%20x",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const r2 = await spawnDispatch(["resend", join(dir, `${k2}.json`)], env);
-    expect(r2.code).not.toBe(0);
-    expect(r2.stderr).toContain("not in the report endpoint allowlist");
-    expect(serverHit).toBe(false);
-
-    const kGood = newIdempotencyKey();
-    saveRequest(dir, {
-      key: kGood,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports",
-      body: "{}",
-      issue: "INFRA-100",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "s-1",
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-    const rGood = await spawnDispatch(["resend", join(dir, `${kGood}.json`)], env);
-    expect(rGood.code).toBe(0);
-    expect(serverHit).toBe(true);
-  });
-
-  test("resend preserves original session and uses its own credential", async () => {
-    const dir = tempDir();
-
-    let capturedAuth = "";
-    let capturedBody = "";
-    const httpServer = createServer((req, res) => {
-      capturedAuth = req.headers.authorization ?? "";
-      let body = "";
-      req.on("data", (chunk: Buffer) => {
-        body += chunk.toString();
-      });
-      req.on("end", () => {
-        capturedBody = body;
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ receipt: "ok" }));
-      });
-    });
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    httpServer.listen(0, "127.0.0.1", onListening);
-    await listening;
-    servers.push(httpServer);
-    const addr = httpServer.address() as { port: number };
-
-    const key = newIdempotencyKey();
-    const originalSession = "worker-session-original-abc123";
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-500/runs/attempt-orig/reports",
-      body: JSON.stringify({ outcome: "completed" }),
-      issue: "INFRA-500",
-      attempt: "attempt-orig",
-      launch: 2,
-      binding_id: "bind-orig",
-      session: originalSession,
-      saved_at: "2026-12-28T12:00:00Z",
-    });
-
-    const result = await spawnDispatch(["resend", join(dir, `${key}.json`)], {
-      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
-      DISPATCH_TOKEN: "daemon-credential-xyz",
-      HOME: dir,
-      PATH: process.env.PATH ?? "",
-    });
-
-    expect(result.code).toBe(0);
-
-    expect(capturedAuth).toBe("Bearer daemon-credential-xyz");
-
-    const sentBody = JSON.parse(capturedBody);
-    expect(sentBody.outcome).toBe("completed");
-
-    const savedContent = JSON.parse(readFileSync(join(dir, `${key}.json`), "utf8"));
-    expect(savedContent.session).toBe(originalSession);
-
-    expect(sentBody.session).toBeUndefined();
   });
 
   test("independent report calls produce independent keys", async () => {
@@ -4752,165 +3688,6 @@ describe("broker credential loopback in startTask", () => {
     expect(savedFiles.length).toBe(1);
   });
 });
-
-describe("resend resolves credential from saved report session, not env", () => {
-  const { podEnvironment, stubBroker } = brokerStandIns("resend-broker");
-
-  test("broker exchange uses the saved report session, not env DISPATCH_SESSION_ID", async () => {
-    const dir = tempDir();
-    const savedSession = "saved-report-session-abc";
-    const envSession = "env-session-different-xyz";
-    const key = newIdempotencyKey();
-    const fields = {
-      key,
-      kind: "report" as const,
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: savedSession,
-      saved_at: new Date().toISOString(),
-    };
-    saveRequest(dir, fields);
-
-    const broker = stubBroker(300);
-    let sentBody = "";
-    let sentKey = "";
-    const { io } = collectIo();
-    io.fetchImpl = async (_input, init) => {
-      sentBody = typeof init?.body === "string" ? init.body : "";
-      const headers = init?.headers;
-      if (headers && typeof headers === "object" && !Array.isArray(headers)) {
-        sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    };
-
-    const env = {
-      ...podEnvironment(broker.url, "http://localhost:9999"),
-      DISPATCH_SESSION_ID: envSession,
-    };
-
-    const code = await runResendCommand([join(dir, `${key}.json`)], env, io);
-
-    expect(code).toBe(0);
-    expect(broker.trades.length).toBeGreaterThan(0);
-    expect(broker.trades[0]?.form.get("session")).toBe(savedSession);
-    expect(sentKey).toBe(key);
-    expect(sentBody).toBe(fields.body);
-  });
-
-  test("broker exchange uses saved session even when env has no DISPATCH_SESSION_ID", async () => {
-    const dir = tempDir();
-    const savedSession = "saved-session-no-env";
-    const key = newIdempotencyKey();
-    const fields = {
-      key,
-      kind: "report" as const,
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: savedSession,
-      saved_at: new Date().toISOString(),
-    };
-    saveRequest(dir, fields);
-
-    const broker = stubBroker(300);
-    const { io } = collectIo();
-    io.fetchImpl = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
-
-    const env = podEnvironment(broker.url, "http://localhost:9999");
-    delete (env as Record<string, string | undefined>).DISPATCH_SESSION_ID;
-
-    const code = await runResendCommand([join(dir, `${key}.json`)], env, io);
-
-    expect(code).toBe(0);
-    expect(broker.trades.length).toBeGreaterThan(0);
-    expect(broker.trades[0]?.form.get("session")).toBe(savedSession);
-  });
-
-  test("empty session in saved report refuses without network or credential", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    const saved = {
-      v: 1,
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "",
-      saved_at: new Date().toISOString(),
-    };
-    writeFileSync(join(dir, `${key}.json`), `${JSON.stringify(saved)}\n`);
-
-    let fetchCalled = false;
-    const { io, stderr } = collectIo();
-    io.fetchImpl = async () => {
-      fetchCalled = true;
-      return new Response("", { status: 200 });
-    };
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(1);
-    expect(fetchCalled).toBe(false);
-    expect(stderr.join("")).toContain("session");
-  });
-
-  test("nonstring session in saved report refuses without credential exchange", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    const saved = {
-      v: 1,
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: 12345,
-      saved_at: new Date().toISOString(),
-    };
-    writeFileSync(join(dir, `${key}.json`), `${JSON.stringify(saved)}\n`);
-
-    let fetchCalled = false;
-    const { io, stderr } = collectIo();
-    io.fetchImpl = async () => {
-      fetchCalled = true;
-      return new Response("", { status: 200 });
-    };
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(1);
-    expect(fetchCalled).toBe(false);
-    expect(stderr.join("")).toContain("session");
-  });
-});
-
 describe("declare-wait answered status exits REFUSED for non-2xx, OK for 2xx", () => {
   test("declare-wait answered with 404 exits REFUSED", async () => {
     const dir = tempDir();
@@ -5340,17 +4117,17 @@ describe("report command replaces first-send", () => {
   });
 });
 
-describe("report sends once, daemon files after (contract v16)", () => {
+describe("report sends once, daemon files after (contract v17)", () => {
   const HISTORICAL_NOTICE =
     "Dispatch kept the report but it does not count toward the task because the launch is over";
 
-  test("report 200 historical: no answer file, exit 0, says why daemon must file it", async () => {
+  test("report 200 historical with key echo: no answer file, exit 0, says why daemon must file it", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io, stdout, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ status: "historical" }), { status: 200 });
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ status: "historical" }), 200);
 
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
@@ -5365,22 +4142,20 @@ describe("report sends once, daemon files after (contract v16)", () => {
     expect(code).toBe(0);
     const combined = stdout.join("") + stderr.join("");
     expect(combined).toContain(HISTORICAL_NOTICE);
-    // Machine-readable JSON on stdout: saved true
     const jsonLine = stdout.join("").trim().split("\n").pop()!;
     const parsed = JSON.parse(jsonLine);
     expect(parsed.saved).toBe(true);
-    // No answer file
     const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
     expect(answerFiles).toHaveLength(0);
   });
 
-  test("report 200 non-historical: answer file saved, exit 0", async () => {
+  test("report 200 non-historical with key echo: answer file saved, exit 0", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
 
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
@@ -5398,15 +4173,64 @@ describe("report sends once, daemon files after (contract v16)", () => {
     expect(answerFiles).toHaveLength(1);
   });
 
-  test("report 401: no answer file, no retry, exit 0, saved/will be sent", async () => {
+  test("report 200 without key echo: no answer file, exit 0 (proxy)", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+  });
+
+  test("report 200 with wrong key echo: no answer file, exit 0", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "accepted" }), {
+        status: 200,
+        headers: { "Idempotency-Key": "wrong-key" },
+      });
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+  });
+
+  test("report 401 with key echo: no answer file, no retry, exit 0", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     let putCount = 0;
     const { io, stdout, stderr } = collectIo();
-    io.fetchImpl = async () => {
+    io.fetchImpl = async (_input, init) => {
       putCount++;
-      return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+      return echoKeyResponse(init, JSON.stringify({ code: "UNAUTHORIZED" }), 401);
     };
 
     const code = await runReportCommand(
@@ -5427,13 +4251,13 @@ describe("report sends once, daemon files after (contract v16)", () => {
     expect(answerFiles).toHaveLength(0);
   });
 
-  test("report 403 permanent failure: answer file saved, exit nonzero, visible refusal", async () => {
+  test("report 403 permanent failure with key echo: answer file saved, exit nonzero", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "RUN_REPORT_FORBIDDEN" }), { status: 403 });
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ code: "RUN_REPORT_FORBIDDEN" }), 403);
 
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
@@ -5451,7 +4275,63 @@ describe("report sends once, daemon files after (contract v16)", () => {
     expect(answerFiles).toHaveLength(1);
   });
 
-  test("report makes exactly one PUT, no GET, no retry on 401", async () => {
+  test("report 409 KEY_COMMITTED with key echo: no answer file, exit 0", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io } = collectIo();
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ code: "KEY_COMMITTED" }), 409);
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+  });
+
+  test("report replayed 2xx ANSWER_NOT_KEPT with key echo: no answer file, exit 0", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Idempotency-Replayed": "?1",
+      };
+      const reqHeaders = init?.headers;
+      if (reqHeaders && typeof reqHeaders === "object" && !Array.isArray(reqHeaders)) {
+        const key = (reqHeaders as Record<string, string>)["Idempotency-Key"];
+        if (key) headers["Idempotency-Key"] = key;
+      }
+      return new Response(JSON.stringify({ code: "ANSWER_NOT_KEPT" }), { status: 200, headers });
+    };
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+  });
+
+  test("report makes exactly one PUT, no GET, no retry", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
@@ -5459,7 +4339,7 @@ describe("report sends once, daemon files after (contract v16)", () => {
     const { io } = collectIo();
     io.fetchImpl = async (_input, init) => {
       methods.push(init?.method ?? "GET");
-      return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+      return echoKeyResponse(init, JSON.stringify({ code: "UNAUTHORIZED" }), 401);
     };
 
     await runReportCommand(
@@ -5480,8 +4360,8 @@ describe("report sends once, daemon files after (contract v16)", () => {
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
 
     await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
@@ -5497,13 +4377,39 @@ describe("report sends once, daemon files after (contract v16)", () => {
     expect(lockFiles).toHaveLength(0);
   });
 
-  test("report 5xx temporary failure: no answer file, exit 0", async () => {
+  test("report 5xx temporary failure with key echo: no answer file, exit 0", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io, stdout } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "UNAVAILABLE" }), { status: 503 });
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ code: "UNAVAILABLE" }), 503);
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const combined = stdout.join("");
+    expect(combined).toMatch(/saved/i);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+  });
+
+  test("report connection error: no answer file, exit 0", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () => {
+      throw new Error("connect ECONNREFUSED");
+    };
 
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
@@ -5523,13 +4429,106 @@ describe("report sends once, daemon files after (contract v16)", () => {
   });
 });
 
-describe("saved request size limit (contract v16: 983040 bytes)", () => {
-  test("report at exactly 983041 bytes is rejected with actual and limit, no save, no network", async () => {
+describe("saved request size limit (contract v17: 983040 bytes)", () => {
+  /**
+   * Build a fixture whose serialized saved file is exactly `targetSize` bytes.
+   * Returns the report body JSON string to pass as --body.
+   * The saved file format is JSON.stringify({v:1, key, kind:"report", method:"PUT",
+   * path, body:JSON.stringify(completedBody), issue, attempt, launch, binding_id,
+   * session, saved_at}) + "\n".
+   * The command completes the body with launch and binding_id from the identity.
+   */
+  function reportBodyForSize(targetSize: number): string {
+    const baseFields = {
+      v: 1,
+      key: "00000000-0000-0000-0000-000000000000",
+      kind: "report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+      body: "",
+      issue: "INFRA-100",
+      attempt: "attempt-abc",
+      launch: 1,
+      binding_id: "bind-xyz",
+      session: "test-session-1",
+      saved_at: "2026-12-29T00:00:00.000Z",
+    };
+    // The command will add launch:1, binding_id:"bind-xyz" to the body object.
+    const bodyObj: Record<string, unknown> = { p: "", launch: 1, binding_id: "bind-xyz" };
+    baseFields.body = JSON.stringify(bodyObj);
+    const overhead = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
+    const paddingNeeded = targetSize - overhead;
+    if (paddingNeeded < 0) throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
+    bodyObj.p = "x".repeat(paddingNeeded);
+    baseFields.body = JSON.stringify(bodyObj);
+    const check = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
+    if (check !== targetSize) {
+      throw new Error(`size mismatch: got ${check}, wanted ${targetSize}`);
+    }
+    // Return the body WITHOUT launch and binding_id (the command adds them)
+    const { launch: _l, binding_id: _b, ...userBody } = bodyObj;
+    return JSON.stringify(userBody);
+  }
+
+  function waitBodyForSize(targetSize: number): string {
+    const baseFields = {
+      v: 1,
+      key: "00000000-0000-0000-0000-000000000000",
+      kind: "wait",
+      body: "",
+      issue: "INFRA-100",
+      attempt: "attempt-abc",
+      launch: 1,
+      binding_id: "bind-xyz",
+      session: "test-session-1",
+      saved_at: "2026-12-29T00:00:00.000Z",
+    };
+    const waitObj = { waiting_on: "", wake_at: "2026-12-29T12:00:00Z", own_job: true };
+    baseFields.body = JSON.stringify(waitObj);
+    const overhead = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
+    const paddingNeeded = targetSize - overhead;
+    if (paddingNeeded < 0) throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
+    waitObj.waiting_on = "x".repeat(paddingNeeded);
+    baseFields.body = JSON.stringify(waitObj);
+    const check = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
+    if (check !== targetSize) {
+      throw new Error(`wait size mismatch: got ${check}, wanted ${targetSize}`);
+    }
+    return waitObj.waiting_on;
+  }
+
+  test("report at exactly 983040 bytes is accepted", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
-    // Build a body large enough to exceed 983040 bytes when serialized as the full saved file
-    const largeBody = "x".repeat(983000);
+    const bodyStr = reportBodyForSize(983040);
+
+    const { io } = collectIo();
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
+
+    const code = await runReportCommand(
+      ["--body", bodyStr],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".answer.json") && !f.endsWith(".lock")
+    );
+    expect(savedFiles.length).toBeGreaterThan(0);
+  });
+
+  test("report at exactly 983041 bytes is rejected with size and limit, no save, no network", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const bodyStr = reportBodyForSize(983041);
 
     let fetchCalled = false;
     const { io, stderr } = collectIo();
@@ -5539,7 +4538,7 @@ describe("saved request size limit (contract v16: 983040 bytes)", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed", padding: largeBody })],
+      ["--body", bodyStr],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -5551,24 +4550,78 @@ describe("saved request size limit (contract v16: 983040 bytes)", () => {
     expect(code).not.toBe(0);
     expect(fetchCalled).toBe(false);
     const errText = stderr.join("");
+    expect(errText).toContain("983041");
     expect(errText).toContain("983040");
-    // No saved file
     const savedFiles = readdirSync(dir).filter(
-      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+      (f) => f.endsWith(".json") && !f.endsWith(".lock")
     );
     expect(savedFiles).toHaveLength(0);
   });
 
-  test("wait at exactly 983041 bytes is rejected with actual and limit, no save", async () => {
+  test("wait at exactly 983040 bytes is accepted", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
-    const largeWaitingOn = "x".repeat(983000);
+    const waitingOn = waitBodyForSize(983040);
+
+    const { io } = collectIo();
+
+    const code = await runDeclareWaitCommand(
+      ["--waiting-on", waitingOn, "--wake-at", "2026-12-29T12:00:00Z", "--own-job"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".answer.json") && !f.endsWith(".lock")
+    );
+    expect(savedFiles.length).toBeGreaterThan(0);
+  });
+
+  test("wait at exactly 983041 bytes is rejected with size and limit, no save", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const waitingOn = waitBodyForSize(983041);
 
     const { io, stderr } = collectIo();
 
     const code = await runDeclareWaitCommand(
-      ["--waiting-on", largeWaitingOn, "--wake-at", "2026-12-29T12:00:00Z", "--own-job"],
+      ["--waiting-on", waitingOn, "--wake-at", "2026-12-29T12:00:00Z", "--own-job"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    const errText = stderr.join("");
+    expect(errText).toContain("983041");
+    expect(errText).toContain("983040");
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock")
+    );
+    expect(savedFiles).toHaveLength(0);
+  });
+
+  test("report with multibyte UTF-8 body measures bytes, not characters", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => new Response("{}", { status: 200 });
+
+    // "\u2603" is 3 bytes in UTF-8
+    const multibyte = "\u2603".repeat(300000); // 900000 bytes for 300000 chars
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed", padding: multibyte })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -5580,14 +4633,10 @@ describe("saved request size limit (contract v16: 983040 bytes)", () => {
     expect(code).not.toBe(0);
     const errText = stderr.join("");
     expect(errText).toContain("983040");
-    const savedFiles = readdirSync(dir).filter(
-      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
-    );
-    expect(savedFiles).toHaveLength(0);
   });
 });
 
-describe("dispatch resend command removed (contract v16)", () => {
+describe("dispatch resend command removed (contract v17)", () => {
   test("dispatch --help does not list resend", async () => {
     const stdout: string[] = [];
     const io: DispatchCliIo = {
@@ -5601,16 +4650,160 @@ describe("dispatch resend command removed (contract v16)", () => {
     expect(output).not.toMatch(/^\s*resend\s/m);
   });
 
-  test("dispatch resend exits with an error", async () => {
+  test("dispatch resend with valid saved record exits nonzero as unknown command", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    saveRequest(dir, {
+      key,
+      kind: "report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: "test-session-1",
+      saved_at: new Date().toISOString(),
+    });
+
+    let fetchCalled = false;
     const stdout: string[] = [];
     const stderr: string[] = [];
     const io: DispatchCliIo = {
       stdout: (text) => stdout.push(text),
       stderr: (text) => stderr.push(text),
       readText: () => "",
-      cwd: "/tmp",
+      cwd: dir,
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return new Response("{}", { status: 200 });
+      },
     };
-    const code = await runDispatchCli(["resend", "/tmp/file.json"], {}, io);
+    const code = await runDispatchCli(["resend", join(dir, `${key}.json`)], {}, io);
     expect(code).not.toBe(0);
+    expect(fetchCalled).toBe(false);
+    const errText = stderr.join("");
+    expect(errText).toContain("resend");
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+    const lockFiles = readdirSync(dir).filter((f) => f.endsWith(".lock"));
+    expect(lockFiles).toHaveLength(0);
+  });
+});
+
+describe("--body-file for report and declare-wait (contract v17)", () => {
+  test("report --body-file reads from readText", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const bodyContent = JSON.stringify({ outcome: "completed" });
+    const { io, stdout } = collectIo();
+    (io as Record<string, unknown>).readText = (_path: string) => bodyContent;
+    io.fetchImpl = async (_input, init) =>
+      echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
+
+    const code = await runReportCommand(
+      ["--body-file", "-"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const jsonLine = stdout.join("").trim().split("\n").pop()!;
+    const parsed = JSON.parse(jsonLine);
+    expect(parsed.saved).toBe(true);
+    expect(parsed.sent).toBe(true);
+  });
+
+  test("report --body and --body-file together is refused", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    const code = await runReportCommand(
+      ["--body", "{}", "--body-file", "-"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(2);
+    expect(stderr.join("")).toContain("--body and --body-file both set body");
+  });
+
+  test("report --body-file without readText is refused", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    const code = await runReportCommand(
+      ["--body-file", "-"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(2);
+    expect(stderr.join("")).toContain("--body-file is not available");
+  });
+
+  test("declare-wait --body-file reads from readText", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const bodyContent = JSON.stringify({ waiting_on: "test", wake_at: "2026-12-29T12:00:00Z", own_job: false });
+    const { io, stdout } = collectIo();
+    (io as Record<string, unknown>).readText = (_path: string) => bodyContent;
+
+    const code = await runDeclareWaitCommand(
+      ["--body-file", "-"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const jsonLine = stdout.join("").trim().split("\n").pop()!;
+    const parsed = JSON.parse(jsonLine);
+    expect(parsed.state).toBe("saved");
+  });
+
+  test("declare-wait --body and --body-file together is refused", async () => {
+    const { io, stderr } = collectIo();
+    const code = await runDeclareWaitCommand(
+      ["--body", "{}", "--body-file", "-"],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(2);
+    expect(stderr.join("")).toContain("--body and --body-file both set body");
+  });
+
+  test("declare-wait --body-file with --waiting-on is refused", async () => {
+    const { io, stderr } = collectIo();
+    (io as Record<string, unknown>).readText = () => "{}";
+    const code = await runDeclareWaitCommand(
+      ["--body-file", "-", "--waiting-on", "test"],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(2);
+    expect(stderr.join("")).toContain("--body-file cannot be combined");
   });
 });

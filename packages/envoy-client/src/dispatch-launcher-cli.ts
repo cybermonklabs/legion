@@ -1,4 +1,10 @@
 import { join } from "node:path";
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  answerNotKept,
+  retriesUnderKey,
+} from "@legion/contracts/dispatch-api-constants";
 import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
 import type { RequestCredential } from "./bearer";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
@@ -14,10 +20,13 @@ import {
   queryAgentIdentity,
   queryStartTask,
 } from "./dispatch-launcher-identity";
-import { parseResendArgv, RESEND_COMMAND, resendHelp, resendSavedRequest } from "./dispatch-resend";
 import {
+  SAVED_REQUEST_SIZE_LIMIT,
   isAllowedReportPath,
+  isHistoricalStatus,
+  isFinalAnswer,
   newIdempotencyKey,
+  saveAnswer,
   type SavedReportFields,
   type SavedWaitFields,
   saveRequest,
@@ -26,8 +35,6 @@ import type { EnvoyConfig } from "./envoy-config";
 import type { LauncherAgentIdentity } from "./launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE, LauncherSocket } from "./launcher-client";
 import { REPORT_COMMAND, DECLARE_WAIT_COMMAND } from "./dispatch-launcher-commands";
-
-export { RESEND_COMMAND };
 
 const NO_FILE: EnvoyConfig = {
   kind: "read",
@@ -366,10 +373,7 @@ export interface LauncherCliIo {
   stdout(text: string): void;
   stderr(text: string): void;
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
-}
-
-export function isResendCommand(argv: readonly string[]): boolean {
-  return argv[0] === RESEND_COMMAND;
+  readonly readText?: (path: string) => string;
 }
 
 export function isAgentCommand(argv: readonly string[]): boolean {
@@ -408,46 +412,6 @@ export async function launcherIdentity(
   } finally {
     socket.destroy();
   }
-}
-
-export async function runResendCommand(
-  argv: readonly string[],
-  env: Readonly<Record<string, string | undefined>>,
-  io: LauncherCliIo
-): Promise<number> {
-  const parsed = parseResendArgv(argv);
-  if (parsed.help) {
-    io.stdout(`${resendHelp()}\n`);
-    return OK;
-  }
-  if (parsed.filePath === undefined) {
-    io.stderr("dispatch resend: missing file path\n");
-    return USAGE;
-  }
-
-  const result = await resendSavedRequest(parsed.filePath, {
-    fetchImpl: io.fetchImpl,
-    resolveCredential: async (session: string) => {
-      const resolved = await resolveWorkerCredential(env, session, "resend");
-      if ("reason" in resolved) return { reason: resolved.reason };
-      return { credential: resolved.config.credential, dispatchUrl: resolved.config.url };
-    },
-  });
-
-  if (result.refusalReason !== undefined) {
-    io.stderr(`dispatch resend: ${result.refusalReason}\n`);
-    return REFUSED;
-  }
-  if (result.alreadyAnswered) {
-    io.stdout(`dispatch resend: already answered (status ${result.answer?.status})\n`);
-    return OK;
-  }
-  if (result.sent && result.answer !== undefined) {
-    io.stdout(`dispatch resend: sent, status ${result.answer.status}\n`);
-    return result.answer.status >= 200 && result.answer.status < 300 ? OK : REFUSED;
-  }
-  io.stderr("dispatch resend: send failed\n");
-  return REFUSED;
 }
 
 export async function runAgentCommand(
@@ -507,11 +471,13 @@ export async function runDeclareWaitCommand(
     io.stdout(
       `${[
         "dispatch declare-wait --body <json>",
+        "dispatch declare-wait --body-file <path | ->",
         "dispatch declare-wait --waiting-on <text> --wake-at <iso> --own-job | --no-own-job",
         "",
         "Save a wait to the durable store, then declare it to the launcher.",
         "The wait is saved atomically before declaring.",
         "--body: exact JSON text with waiting_on, wake_at and own_job.",
+        "--body-file: read the JSON text from a file, or - for stdin.",
         "--own-job: the agent waits for a job of its own in this pod.",
         "  Such a wait keeps the pod awake and holds a planned replacement back.",
       ].join("\n")}\n`
@@ -520,6 +486,7 @@ export async function runDeclareWaitCommand(
   }
 
   let rawBody: string | undefined;
+  let bodyFile: string | undefined;
   let waitingOn: string | undefined;
   let wakeAt: string | undefined;
   let ownJob: boolean | undefined;
@@ -528,6 +495,8 @@ export async function runDeclareWaitCommand(
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--body" && i + 1 < argv.length) {
       rawBody = argv[++i];
+    } else if (argv[i] === "--body-file" && i + 1 < argv.length) {
+      bodyFile = argv[++i];
     } else if (argv[i] === "--waiting-on" && i + 1 < argv.length) {
       waitingOn = argv[++i];
     } else if (argv[i] === "--wake-at" && i + 1 < argv.length) {
@@ -538,6 +507,32 @@ export async function runDeclareWaitCommand(
     } else if (argv[i] === "--no-own-job") {
       ownJob = false;
       sawNoOwnJob = true;
+    }
+  }
+
+  if (rawBody !== undefined && bodyFile !== undefined) {
+    io.stderr("dispatch declare-wait: --body and --body-file both set body\n");
+    return USAGE;
+  }
+
+  if (bodyFile !== undefined) {
+    if (waitingOn !== undefined || wakeAt !== undefined || sawOwnJob || sawNoOwnJob) {
+      io.stderr(
+        "dispatch declare-wait: --body-file cannot be combined with --waiting-on, --wake-at, --own-job or --no-own-job\n"
+      );
+      return USAGE;
+    }
+    if (io.readText === undefined) {
+      io.stderr("dispatch declare-wait: --body-file is not available in this context\n");
+      return USAGE;
+    }
+    try {
+      rawBody = io.readText(bodyFile);
+    } catch (error) {
+      io.stderr(
+        `dispatch declare-wait: could not read ${bodyFile === "-" ? "stdin" : bodyFile}: ${error instanceof Error ? error.message : String(error)}\n`
+      );
+      return USAGE;
     }
   }
 
@@ -645,6 +640,15 @@ export async function runDeclareWaitCommand(
       saved_at: new Date().toISOString(),
     };
 
+    const serialized = `${JSON.stringify({ v: 1, ...fields })}\n`;
+    const fileSize = Buffer.byteLength(serialized, "utf8");
+    if (fileSize > SAVED_REQUEST_SIZE_LIMIT) {
+      io.stderr(
+        `dispatch declare-wait: saved request is ${fileSize} bytes, limit is ${SAVED_REQUEST_SIZE_LIMIT}\n`
+      );
+      return REFUSED;
+    }
+
     saveRequest(identity.saved, fields);
 
     const result = await declareWait(socket, key);
@@ -675,23 +679,49 @@ export async function runReportCommand(
     io.stdout(
       `${[
         "dispatch report --body <json>",
+        "dispatch report --body-file <path | ->",
         "",
-        "Save a report to the durable store, then send it.",
+        "Save a report to the durable store, then send it once.",
         "In a managed session, the identity comes from the launcher.",
-        "The report is saved before sending; resend uses the same bytes and key.",
+        "The report is saved before sending. After the command, only the daemon sends it.",
+        "--body-file: read the JSON text from a file, or - for stdin.",
       ].join("\n")}\n`
     );
     return argv[0] === "--help" ? OK : USAGE;
   }
 
   let rawBody: string | undefined;
+  let bodyFile: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--body" && i + 1 < argv.length) {
       rawBody = argv[++i];
+    } else if (argv[i] === "--body-file" && i + 1 < argv.length) {
+      bodyFile = argv[++i];
     }
   }
+
+  if (rawBody !== undefined && bodyFile !== undefined) {
+    io.stderr("dispatch report: --body and --body-file both set body\n");
+    return USAGE;
+  }
+
+  if (bodyFile !== undefined) {
+    if (io.readText === undefined) {
+      io.stderr("dispatch report: --body-file is not available in this context\n");
+      return USAGE;
+    }
+    try {
+      rawBody = io.readText(bodyFile);
+    } catch (error) {
+      io.stderr(
+        `dispatch report: could not read ${bodyFile === "-" ? "stdin" : bodyFile}: ${error instanceof Error ? error.message : String(error)}\n`
+      );
+      return USAGE;
+    }
+  }
+
   if (rawBody === undefined) {
-    io.stderr("dispatch report: --body is required\n");
+    io.stderr("dispatch report: --body or --body-file is required\n");
     return USAGE;
   }
 
@@ -699,11 +729,11 @@ export async function runReportCommand(
   try {
     parsed = JSON.parse(rawBody);
   } catch {
-    io.stderr("dispatch report: --body is not valid JSON\n");
+    io.stderr("dispatch report: body is not valid JSON\n");
     return USAGE;
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    io.stderr("dispatch report: --body must be a JSON object\n");
+    io.stderr("dispatch report: body must be a JSON object\n");
     return USAGE;
   }
 
@@ -796,36 +826,128 @@ export async function runReportCommand(
       saved_at: new Date().toISOString(),
     };
 
+    const serialized = `${JSON.stringify({ v: 1, ...fields })}\n`;
+    const fileSize = Buffer.byteLength(serialized, "utf8");
+    if (fileSize > SAVED_REQUEST_SIZE_LIMIT) {
+      io.stderr(
+        `dispatch report: saved request is ${fileSize} bytes, limit is ${SAVED_REQUEST_SIZE_LIMIT}\n`
+      );
+      return REFUSED;
+    }
+
     saveRequest(identity.saved, fields);
 
     const resolved = await resolveWorkerCredential(env, identity.session, "report");
     if ("reason" in resolved) {
-      io.stderr(`dispatch report: ${resolved.reason}; report saved but not sent\n`);
+      io.stderr(`dispatch report: ${resolved.reason}; report saved and will be sent by the daemon\n`);
       io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
       return OK;
     }
 
-    const filePath = join(identity.saved, `${key}.json`);
-    const result = await resendSavedRequest(filePath, {
-      credential: resolved.config.credential,
-      dispatchUrl: resolved.config.url,
-      fetchImpl: io.fetchImpl,
-    });
-
-    if (result.refusalReason !== undefined) {
-      io.stderr(`dispatch report: ${result.refusalReason}\n`);
+    // One PUT, no retry, no GET.
+    const fetchFn = io.fetchImpl ?? fetch;
+    const url = `${resolved.config.url}${path}`;
+    let response: Response;
+    try {
+      response = await fetchFn(url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${resolved.config.credential.token}`,
+          [IDEMPOTENCY_KEY_HEADER]: key,
+        },
+        body,
+      });
+    } catch {
+      // Connection error: not final.
+      io.stderr("dispatch report: send failed; report is saved and will be sent by the daemon\n");
       io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
-      return REFUSED;
+      return OK;
     }
-    if (result.sent && result.answer !== undefined) {
-      io.stdout(
-        `${JSON.stringify({ key, saved: true, sent: true, status: result.answer.status })}\n`
+
+    const responseBody = await response.text();
+    const responseKey = response.headers.get(IDEMPOTENCY_KEY_HEADER);
+    const replayed = response.headers.get(IDEMPOTENCY_REPLAYED_HEADER) === "?1";
+
+    // An answer without the response header Idempotency-Key with the key of the request
+    // is not final (can come from a proxy).
+    if (responseKey !== key) {
+      io.stderr(
+        "dispatch report: response did not echo the request key; report is saved and will be sent by the daemon\n"
       );
-      return result.answer.status >= 200 && result.answer.status < 300 ? OK : REFUSED;
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
+      return OK;
     }
-    io.stderr("dispatch report: send failed after save\n");
-    io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
-    return REFUSED;
+
+    // Parse the response code from the body, if present.
+    let responseCode: string | undefined;
+    try {
+      const parsed: unknown = JSON.parse(responseBody);
+      if (typeof parsed === "object" && parsed !== null && "code" in parsed) {
+        const c = (parsed as Record<string, unknown>)["code"];
+        if (typeof c === "string") responseCode = c;
+      }
+    } catch {}
+
+    // 200 historical: not final for the command.
+    if (response.status === 200 && isHistoricalStatus(responseBody)) {
+      io.stderr(
+        "dispatch report: Dispatch kept the report but it does not count toward the task because the launch is over; the daemon will file it under the present launch\n"
+      );
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
+      return OK;
+    }
+
+    // 409 KEY_COMMITTED: not final for the command.
+    if (response.status === 409 && responseCode === "KEY_COMMITTED") {
+      io.stderr(
+        "dispatch report: key committed but answer not available; report is saved and will be sent by the daemon\n"
+      );
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
+      return OK;
+    }
+
+    // Replayed 2xx ANSWER_NOT_KEPT: not final for the command.
+    let parsedResponseBody: unknown;
+    try {
+      parsedResponseBody = JSON.parse(responseBody);
+    } catch {
+      parsedResponseBody = undefined;
+    }
+    if (answerNotKept(response.status, replayed, parsedResponseBody)) {
+      io.stderr(
+        "dispatch report: answer not kept; report is saved and will be sent by the daemon\n"
+      );
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
+      return OK;
+    }
+
+    // 401: not final.
+    if (response.status === 401) {
+      io.stderr(
+        "dispatch report: credential refused; report is saved and will be sent by the daemon\n"
+      );
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
+      return OK;
+    }
+
+    // retriesUnderKey: not final (outage or KEY_IN_FLIGHT).
+    if (retriesUnderKey(response.status, responseCode)) {
+      io.stderr(
+        "dispatch report: temporary failure; report is saved and will be sent by the daemon\n"
+      );
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
+      return OK;
+    }
+
+    // Final answer: save the answer file.
+    const answer = { status: response.status, body: responseBody, at: new Date().toISOString() };
+    saveAnswer(identity.saved, key, answer);
+
+    io.stdout(
+      `${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`
+    );
+    return response.status >= 200 && response.status < 300 ? OK : REFUSED;
   } catch (error) {
     io.stderr(`dispatch report: ${error instanceof Error ? error.message : String(error)}\n`);
     return REFUSED;

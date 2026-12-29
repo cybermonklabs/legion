@@ -22,7 +22,6 @@ import {
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
-import { RESEND_COMMAND, resendHelp } from "./dispatch-resend";
 import { REPORT_COMMAND } from "./dispatch-launcher-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
@@ -44,11 +43,6 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     name: ENVOY_CREDENTIAL_COMMAND,
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
-  },
-  {
-    name: RESEND_COMMAND,
-    sentence: "Resend a saved report",
-    help: resendHelp,
   },
   {
     name: "agent",
