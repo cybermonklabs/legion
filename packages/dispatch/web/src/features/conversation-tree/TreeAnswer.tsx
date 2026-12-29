@@ -61,17 +61,20 @@ export function TreeAnswer({
 export function TreeOptions({
   askId,
   issueKey,
+  answer,
 }: {
   readonly askId: string;
   readonly issueKey: string;
+  readonly answer: { readonly selected: readonly string[]; readonly text: string } | undefined;
 }): ReactNode {
   const asks = useQuery(issueAsksQuery(issueKey));
   const ask = asks.data?.find((row) => row.id === askId);
   const options = ask?.options ?? [];
   if (ask === undefined || options.length === 0) return null;
-  const chosen = ask.answer?.selected ?? [];
+  const given = answer ?? ask.answer ?? undefined;
+  const chosen = given?.selected ?? [];
   const other = ask.kind === "approval" ? [] : [{ label: ASK_FORM_WORDS.other }];
-  const inWords = chosen.length === 0 && (ask.answer?.text ?? "") !== "";
+  const inWords = chosen.length === 0 && (given?.text ?? "") !== "";
   return (
     <AskOptionList
       options={[...options, ...other]}

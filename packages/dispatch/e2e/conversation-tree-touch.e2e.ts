@@ -287,19 +287,25 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
 });
 
 // SLOW(>=2s): one page load with a proposal that waits.
-test("tree-touch-acts: each act button has a hairline border; Accept takes the requirement colour, Reject the fail colour", async ({
+test("tree-touch-acts: each act button has a hairline border; Accept takes the requirement colour, Reject the fail colour; a tap at the start of the words above them takes the row and accepts nothing", async ({
   page,
 }) => {
   const key = await newIssue("Act buttons as in the prototype");
   const post = await comment(key, `dispatch://${key}`, "A post that holds a proposal.");
-  const proposal = await propose(
-    key,
-    `dispatch://${key}/comment/${post}`,
-    "The store keeps one order."
-  );
+  const words = "The store keeps one order.";
+  const proposal = await propose(key, `dispatch://${key}/comment/${post}`, words);
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const row = rowOf(page, nodeRow(proposal.address));
   await expect(row.getByRole("button", { name: "Accept" })).toBeVisible();
+  const box = await row.getByText(words).boundingBox();
+  if (box === null) throw new Error("the row's words are not drawn");
+  await page.touchscreen.tap(box.x + 12, box.y + box.height - 3);
+  await expect(row, "a tap at the foot of the words takes the row").toBeFocused();
+  await page.waitForTimeout(300);
+  await expect(row, "a tap on the words accepts nothing").toHaveAttribute(
+    "data-tree-state",
+    "proposed"
+  );
   const look = await row.evaluate((element) => {
     const colour = (name: string, property: "color" | "borderTopColor") => {
       const probe = document.createElement("span");
@@ -378,9 +384,37 @@ test("tree-touch-edit-enter: in a proposal's Edit field Enter saves and leaves, 
   await expect(field, "Ctrl+Enter leaves the field").toHaveCount(0);
   await expect(row).toBeFocused();
   await page.reload();
-  await expect(rowOf(page, nodeRow(proposal.address)), "the server stored both edits").toContainText(
-    "A second line."
-  );
+  await expect(
+    rowOf(page, nodeRow(proposal.address)),
+    "the server stored both edits"
+  ).toContainText("A second line.");
+});
+
+// SLOW(>=2s): one page load with a one-line post and a one-line proposal.
+test("tree-touch-line: on a touch screen the words of a one-line row take one line, and its bullet is no taller than the line", async ({
+  page,
+}) => {
+  const key = await newIssue("Rows one line tall");
+  const post = await comment(key, `dispatch://${key}`, "A short post.");
+  const proposal = await propose(key, `dispatch://${key}/comment/${post}`, "One order.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  for (const id of [`comment/${post}`, nodeRow(proposal.address)]) {
+    const row = rowOf(page, id);
+    await expect(row.locator("[data-tree-words]")).toBeVisible();
+    const read = await row.evaluate((element) => {
+      const words = element.querySelector<HTMLElement>("[data-tree-words]");
+      const bullet = element.querySelector<HTMLElement>("[data-tree-bullet]");
+      return {
+        bullet: bullet?.getBoundingClientRect().height ?? Number.NaN,
+        line: words === null ? Number.NaN : Number.parseFloat(getComputedStyle(words).lineHeight),
+        words: words?.getBoundingClientRect().height ?? Number.NaN,
+      };
+    });
+    expect(Math.round(read.words), `${id}: the words take one line`).toBe(Math.round(read.line));
+    expect(read.bullet, `${id}: the bullet is no taller than the line`).toBeLessThanOrEqual(
+      read.line
+    );
+  }
 });
 
 /** The height of each row of the tree in every painted frame from now on. */

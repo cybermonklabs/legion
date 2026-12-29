@@ -3,11 +3,14 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { checkFields } from "../check-fields";
 import {
   drawView,
   LONG_REQUIREMENT,
   refuseReads,
+  VIEW_IDS,
   VIEW_ROWS,
+  viewNodes,
   wordsOf as words,
 } from "./view-fixtures";
 import { VIEW_WORDS } from "./view-words";
@@ -102,6 +105,39 @@ test("each check says what it fails when, and when it runs only when that is not
     expect(
       view.part("data-view-check", VIEW_ROWS.c2).querySelector("[data-view-runs]")?.textContent
     ).toBe(VIEW_WORDS.runs("after the merge"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each check says where it looks and what it runs, as the outline does, and says nothing of either when it holds neither", () => {
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.c1
+      ? {
+          ...node,
+          attributes: {
+            ...node.attributes,
+            run: "bun test outline-rows",
+            surface: "the outline at 800 px",
+          },
+        }
+      : node
+  );
+  const view = drawView("verification", { nodes });
+  try {
+    const check = view.part("data-view-check", VIEW_ROWS.c1);
+    const labels = new Map(
+      checkFields({ run: "r", surface: "s" }).map((field) => [field.name, field.label])
+    );
+    expect(words(check.querySelector('[data-view-field="surface"]') ?? check)).toBe(
+      `${labels.get("surface")} the outline at 800 px`
+    );
+    expect(words(check.querySelector('[data-view-field="run"]') ?? check)).toBe(
+      `${labels.get("run")} bun test outline-rows`
+    );
+    expect(
+      view.part("data-view-check", VIEW_ROWS.c2).querySelectorAll("[data-view-field]")
+    ).toHaveLength(0);
   } finally {
     view.unmount();
   }

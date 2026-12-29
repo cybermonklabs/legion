@@ -1,9 +1,10 @@
-import { Button, InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import { InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import {
   type CSSProperties,
   memo,
   type ReactNode,
   type RefObject,
+  useEffect,
   useLayoutEffect,
   useRef,
 } from "react";
@@ -435,6 +436,44 @@ function RemovedLine({ row }: { readonly row: Row }): ReactNode {
   );
 }
 
+const ACT_LOOK: Readonly<Record<"accept" | "edit" | "reject", string>> = {
+  accept: "border-page-statement text-page-statement",
+  edit: "border-page-hair text-page-ink hover:border-page-quiet",
+  reject: "border-page-hair text-page-failed hover:border-page-quiet",
+};
+
+/** An act on a proposal, as the approved prototype draws it: a hairline border, and Accept and
+    Reject in their own colours. While the act is sent it says so and takes no second press. */
+function ActButton({
+  act,
+  pending,
+  onPress,
+  children,
+}: {
+  readonly act: keyof typeof ACT_LOOK;
+  readonly pending: boolean;
+  readonly onPress: () => void;
+  readonly children: string;
+}): ReactNode {
+  return (
+    // biome-ignore lint/plugin/native-control: the design Button takes no className, and the approved prototype draws each act with a hairline border in the act's own colour
+    <button
+      aria-busy={pending || undefined}
+      aria-disabled={pending || undefined}
+      // biome-ignore lint/plugin/literal-style: the approved prototype pads an act 1 px above and below and 9 px beside its words, 5 px beside when the status line is tight
+      className={`shrink-0 cursor-pointer rounded-md border bg-page-paper px-[9px] py-px text-xs leading-5 font-medium whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 group-data-[fit-tight]/fit:px-[5px] ${ACT_LOOK[act]}`}
+      data-tree-act={act}
+      onClick={() => {
+        if (!pending) onPress();
+      }}
+      tabIndex={-1}
+      type="button"
+    >
+      {children}
+    </button>
+  );
+}
+
 function StatusLine({
   row,
   maySettle,
@@ -481,32 +520,17 @@ function StatusLine({
         )}
         {waits ? (
           <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
-            <Button
-              onClick={() => hands.act(row.id, "accept")}
-              pending={pending}
-              tabIndex={-1}
-              variant="secondary"
-            >
+            <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
               {TREE_WORDS.acts.accept}
-            </Button>
+            </ActButton>
             {mayWrite ? (
-              <Button
-                onClick={() => hands.act(row.id, "edit")}
-                pending={pending}
-                tabIndex={-1}
-                variant="ghost"
-              >
+              <ActButton act="edit" onPress={() => hands.act(row.id, "edit")} pending={pending}>
                 {TREE_WORDS.acts.edit}
-              </Button>
+              </ActButton>
             ) : null}
-            <Button
-              onClick={() => hands.act(row.id, "reject")}
-              pending={pending}
-              tabIndex={-1}
-              variant="ghost"
-            >
+            <ActButton act="reject" onPress={() => hands.act(row.id, "reject")} pending={pending}>
               {TREE_WORDS.acts.reject}
-            </Button>
+            </ActButton>
           </span>
         ) : null}
         {note === undefined ? null : <RefusalNote place={waits ? "after" : "alone"} words={note} />}
@@ -646,6 +670,18 @@ function menuHead(row: Row): string {
   return state === "" ? kind : `${kind} · ${state}`;
 }
 
+/** A finger's tap on a row's words goes to the row, never to a button near them: a browser moves
+    a tap onto the nearest element that answers a press, so the words answer one themselves. */
+function useAnswersTap(element: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const target = element.current;
+    if (target === null) return undefined;
+    const taken = () => {};
+    target.addEventListener("click", taken);
+    return () => target.removeEventListener("click", taken);
+  }, [element]);
+}
+
 function TreeRowView({
   depth,
   menuOpen,
@@ -672,6 +708,8 @@ function TreeRowView({
   asked,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
+  const words = useRef<HTMLDivElement>(null);
+  useAnswersTap(words);
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
@@ -687,7 +725,7 @@ function TreeRowView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
@@ -747,6 +785,8 @@ function TreeRowView({
       <div
         // biome-ignore lint/plugin/literal-style: an iPhone zooms the page when a field under 16 px takes the focus, so below 768 px a row's words and its edit field are both 16 px
         className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-md:text-base max-md:leading-6 max-md:[&_.prose-sm]:text-base max-md:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
+        data-tree-words=""
+        ref={words}
       >
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
@@ -772,7 +812,7 @@ function TreeRowView({
               onClose={() => hands.stopAnswer(row.id)}
             />
           ) : (
-            <TreeOptions askId={row.node.id} issueKey={issueKey} />
+            <TreeOptions answer={row.node.answer} askId={row.node.id} issueKey={issueKey} />
           )
         ) : null}
       </div>

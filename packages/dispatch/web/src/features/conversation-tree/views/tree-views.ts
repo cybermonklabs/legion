@@ -99,11 +99,19 @@ export interface DecisionEntry {
   readonly requirements: readonly string[];
 }
 
+/** The nearest answer above a row, through rejected proposals, replies and other requirements. */
+function answerAbove(tree: AssembledTree, row: TreeRow): string | null {
+  for (let up = row.parent; up !== null; up = tree.rows.get(up)?.parent ?? null) {
+    if (tree.rows.get(up)?.kind === "answer") return up;
+  }
+  return null;
+}
+
 export function decisionEntries(tree: AssembledTree): readonly DecisionEntry[] {
   const requirements = rowsOf(tree, "requirement");
   const ledTo = new Map<string, string[]>();
   for (const row of requirements) {
-    for (const source of [row.parent, ...furtherSources(tree, row)]) {
+    for (const source of new Set([answerAbove(tree, row), ...furtherSources(tree, row)])) {
       if (source === null) continue;
       ledTo.set(source, [...(ledTo.get(source) ?? []), row.id]);
     }

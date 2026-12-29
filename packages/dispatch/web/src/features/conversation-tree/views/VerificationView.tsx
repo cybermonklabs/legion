@@ -8,6 +8,9 @@ import { VIEW_WORDS } from "./view-words";
 /** Most checks run before the merge, so a check says when it runs only when it runs at another time. */
 const USUAL_WHEN = "before_merge";
 
+/** How a check is run, which the outline shows too: where it looks and the command it runs. */
+const HOW = ["surface", "run"] as const;
+
 function Check({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
@@ -31,6 +34,18 @@ function Check({ id }: { readonly id: string }): ReactNode {
           <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{fails.value}</span>
         )}
       </div>
+      {fields
+        .filter((field) => (HOW as readonly string[]).includes(field.name))
+        .map((field) => (
+          <div
+            className="mt-1 text-xs text-page-muted"
+            data-view-field={field.name}
+            key={field.name}
+          >
+            <span className="font-semibold text-page-quiet">{field.label}</span>{" "}
+            <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{field.value}</span>
+          </div>
+        ))}
       {when === undefined && row.state !== "proposed" ? null : (
         <div className="mt-1 text-xs">
           {when === undefined ? null : (

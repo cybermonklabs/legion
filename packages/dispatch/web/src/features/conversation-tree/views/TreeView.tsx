@@ -45,6 +45,7 @@ export function TreeView({
       <section
         aria-label={VIEW_WORDS.labels[view]}
         className="@container/view w-full min-w-0 px-2 py-3 @min-[600px]/view:px-4"
+        data-conversation-tree=""
         data-tree-view={view}
       >
         <Drawn />

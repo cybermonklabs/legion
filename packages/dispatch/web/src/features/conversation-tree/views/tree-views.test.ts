@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 
-import { assembleTree } from "../assemble";
+import { assembleTree, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
-import { KEY } from "../tree-fixtures";
-import { furtherSources, specGroups, verificationEntries } from "./tree-views";
+import { KEY, READER, treeNode } from "../tree-fixtures";
+import { decisionEntries, furtherSources, specGroups, verificationEntries } from "./tree-views";
 import { VIEW_IDS, VIEW_ROWS, viewNodes } from "./view-fixtures";
 import { storyNodes } from "./view-story-fixture";
 
@@ -62,4 +62,47 @@ test("in a long conversation each requirement nobody rejected is in the Spec onc
       expect(tree.rows.get(id)?.parent ?? null).toBe(group.source);
   }
   expect(verificationEntries(tree).map((entry) => entry.requirement)).toEqual(standing);
+});
+
+test("a decision lists every requirement below its answer, through a rejected proposal and the reply under it, and leaves rejected ones out", () => {
+  const nodes = viewNodes();
+  const gone = nodes.find((node) => node.id === VIEW_IDS.rGone);
+  if (gone === undefined) throw new Error("the fixture holds no rejected requirement");
+  const why = treeNode(
+    {
+      author: [READER],
+      id: "c-view-why",
+      kind: "comment",
+      made_at: "2026-12-20T12:12:00Z",
+      text: "Not a table: keep each one under its answer.",
+    },
+    gone
+  );
+  const deep = treeNode(
+    {
+      id: "6b2e8d14-3f57-4a90-8c61-2d9e7f4b1a38",
+      kind: "requirement",
+      made_at: "2026-12-20T12:14:00Z",
+      state: "settled",
+      text: "Each requirement stays under the answer that caused it.",
+    },
+    why
+  );
+  const deepGone = treeNode(
+    {
+      id: "3c9a1e57-8b24-4d06-a7f3-5e1b9c2d8f40",
+      kind: "requirement",
+      made_at: "2026-12-20T12:15:00Z",
+      state: "gone",
+      text: "Each requirement has a page of its own.",
+    },
+    why
+  );
+  const tree = assembleTree([...nodes, why, deep, deepGone]);
+  const first = decisionEntries(tree).find((entry) => entry.question === VIEW_ROWS.q1);
+  expect(first?.requirements).toEqual([
+    VIEW_ROWS.r1,
+    VIEW_ROWS.r2,
+    rowIdOf("requirement", deep.id),
+  ]);
 });

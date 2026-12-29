@@ -37,6 +37,7 @@ import {
 } from "./assemble";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
+import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 
 interface MovePlaces {
@@ -132,6 +133,7 @@ export default function ConversationTreeTab({
       rows: [storedRowId(stored)],
     });
   const standing = useRef<readonly ConversationNode[]>([]);
+  const answered = useNodesWithSentAnswers(read.nodes, reader);
   const nodes = useMemo(() => {
     const needed = new Set(
       lines.lines.flatMap((line) =>
@@ -140,8 +142,8 @@ export default function ConversationTreeTab({
         )
       )
     );
-    return keepStanding(read.nodes, standing.current, needed);
-  }, [lines.lines, read.nodes]);
+    return keepStanding(answered, standing.current, needed);
+  }, [answered, lines.lines]);
   standing.current = nodes;
   const tree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = tree;
@@ -770,7 +772,12 @@ export default function ConversationTreeTab({
     moveRow,
     zoom,
     zoomTo,
-    editing: editing !== null,
+    editing:
+      editing === null
+        ? false
+        : isProposalKind(tree.rows.get(editing.row)?.kind ?? "post")
+          ? "proposal"
+          : "own",
     enter,
     folded,
     leave: () => {
@@ -798,8 +805,14 @@ export default function ConversationTreeTab({
   });
 
   const pressed = useRef<{ readonly selected: string | null; readonly touch: boolean }>(undefined);
+  /** The row the reader's own last press took. A press on it again writes under it; a row the page
+      chose for the reader is taken by the first press, even when the page gave it the focus. */
+  const pressedRow = useRef<string | null>(null);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    pressed.current = { selected, touch: event.pointerType === "touch" };
+    pressed.current = {
+      selected: pressedRow.current === selected ? selected : null,
+      touch: event.pointerType === "touch",
+    };
   };
 
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -837,6 +850,7 @@ export default function ConversationTreeTab({
       return;
     }
     const again = (press === undefined ? selected : press.selected) === id;
+    pressedRow.current = id;
     select(id, false);
     if (again && (press?.touch === true || window.matchMedia(TAP_TWICE).matches)) enter();
   };
@@ -931,7 +945,12 @@ export default function ConversationTreeTab({
   return (
     <NoTooltips>
       <TreeTitlesProvider titles={titles}>
-        <div className="@container/tab" data-testid="tree-tab" ref={setTab}>
+        <div
+          className="@container/tab"
+          data-conversation-tree=""
+          data-testid="tree-tab"
+          ref={setTab}
+        >
           <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
             <aside className="hidden w-[240px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px]">
               <div

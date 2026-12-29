@@ -5,15 +5,20 @@ import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ANSWERING } from "./TreeAnswer";
-import { TREE_WORDS } from "./tree-words";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
 
+/** Every letter, small and capital: the prototype keeps each letter typed on a row in the tree. */
+const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((letter) => [
+  letter,
+  `Shift+${letter.toUpperCase()}`,
+]);
+
 export interface TreeKeys {
   readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
-  readonly editing: boolean;
+  readonly editing: false | "proposal" | "own";
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
@@ -57,8 +62,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     if (id !== undefined) select(id);
   };
   /** The next row of the whole tree that answers the test, from the row the reader is on, round
-      to the top and back: the prototype's nextWhere. A folded or zoomed-out row is unfolded. */
-  const goTo = (wanted: (row: TreeRow) => boolean, none: string) => {
+      to the top and back: the prototype's nextWhere. A folded or zoomed-out row is unfolded. With
+      no such row the key does nothing and says nothing. */
+  const goTo = (wanted: (row: TreeRow) => boolean) => {
     const { select, selected, tree, zoomTo } = keys();
     const order = tree.order;
     const at = selected === null ? -1 : order.indexOf(selected);
@@ -71,11 +77,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         const row = tree.rows.get(id);
         return row !== undefined && wanted(row);
       });
-    if (found === undefined) {
-      report(none);
-      return;
-    }
-    report(undefined);
+    if (found === undefined) return;
+    clearWords();
     const { folded, toggleFold, zoom } = keys();
     for (let up = tree.rows.get(found)?.parent; up != null; up = tree.rows.get(up)?.parent) {
       if (folded.has(up)) toggleFold(up, true);
@@ -101,10 +104,10 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       ? row
       : undefined;
   };
-  /** What a key could not do is said on the row the reader is on, and goes when the reader moves. */
-  const report = (words: string | undefined) => {
+  /** Words a refused move left on the row go when a key moves the reader. */
+  const clearWords = () => {
     const { acts, selected } = keys();
-    if (selected !== null) acts.say(selected, words);
+    if (selected !== null) acts.say(selected, undefined);
   };
   return [
     {
@@ -116,11 +119,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       run: () => {
         const { selected, tree, zoom, zoomTo } = keys();
         if (selected === null || !tree.rows.has(selected)) return;
-        if (zoom === selected) {
-          report(TREE_WORDS.reports.alreadyZoomed);
-          return;
-        }
-        report(undefined);
+        if (zoom === selected) return;
+        clearWords();
         zoomTo(selected);
       },
     },
@@ -131,11 +131,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Zoom back out one level",
       run: () => {
         const { tree, zoom, zoomTo } = keys();
-        if (zoom === null) {
-          report(TREE_WORDS.reports.wholeTree);
-          return;
-        }
-        report(undefined);
+        if (zoom === null) return;
+        clearWords();
         zoomTo(zoomAbove(tree, zoom));
       },
     },
@@ -170,10 +167,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Next proposal that waits for you",
       run: () => {
         const { maySettle } = keys();
-        goTo(
-          (row) => maySettle && isProposalKind(row.kind) && row.state === "proposed",
-          TREE_WORDS.reports.noProposal
-        );
+        goTo((row) => maySettle && isProposalKind(row.kind) && row.state === "proposed");
       },
     },
     {
@@ -189,8 +183,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
             row.kind === "question" &&
             row.node.answer === undefined &&
             row.node.resolution === undefined &&
-            !isRemoved(row.state),
-          TREE_WORDS.reports.noQuestion
+            !isRemoved(row.state)
         ),
     },
     {
@@ -298,19 +291,37 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     {
       effect: "moves nothing",
       id: "tree-undo",
-      keys: "$mod+z",
+      keys: ["$mod+z", "u"],
       label: "Undo the last act",
       run: () => keys().acts.undo(),
       when: () => keys().acts.undoSteps.length > 0,
     },
     {
       effect: "moves nothing",
+      fallback: true,
+      help: false,
+      id: "tree-letters",
+      keys: LETTERS,
+      label: "A letter the tree does not use stays in the tree",
+      run: () => {},
+    },
+    {
+      effect: "moves nothing",
       id: "tree-leave-editor",
       inEditable: true,
-      keys: "Escape",
-      label: "Stop editing",
+      keys: ["Escape", "$mod+Enter"],
+      label: "Save the words and stop editing",
       run: () => keys().leave(),
-      when: () => keys().editing,
+      when: () => keys().editing !== false,
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-save-proposal",
+      inEditable: true,
+      keys: "Enter",
+      label: "Save a proposal's words and stop editing",
+      run: () => keys().leave(),
+      when: () => keys().editing === "proposal",
     },
   ];
 }
