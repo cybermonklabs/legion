@@ -21,6 +21,7 @@ go_test(
         "restore_test.go",
         "walk_test.go",
     ],
+    shards = 3,  # keep
     tags = ["cpu:2"],  # keep
     deps = [
         ":marks",
@@ -31,8 +32,9 @@ go_test(
 
 _FAULTS = {
     "adoption-replaces-the-record": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "the record has lost the mark whose end an answer can wait for"),
-    "answer-counts-as-a-report": ("TestARecordFromABackupMeetsWhatIsNewer", "an end goes over a mark under which the agent can sleep"),
+    "answer-counts-as-a-report": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "a mark can end that the record did not name, before its agent has reported back"),
     "answer-to-an-unknown-mark-is-left": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "an answer can be left, and the record does not say so"),
+    "changed-answer-starts-nobody": ("TestASuspendFromABackupMeetsWhatIsNewer", "it does not come to rest"),
     "complete-counts-an-open-mark": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "complete may name a store in which nobody has seen the mark of an agent that sleeps"),
     "damaged-values-are-all-one-mark": ("TestARecordFromABackupMeetsWhatIsNewer", "an end goes over a mark under which the agent can sleep"),
     "deletion-forgets-the-end": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "a mark can stand, and the owner owes no end"),
@@ -54,6 +56,7 @@ _FAULTS = {
         name = "control_" + fault.replace("-", "_"),
         size = "small",
         deadline = 60,
+        env = {"LEGION_GO_TARGET_ARG_COUNT": "1"},
         filter = test,
         library = ":marks",
         message = message,

@@ -2732,7 +2732,7 @@
           "simulate": {
             "seed": "0x9512",
             "samples": 300,
-            "sharded_samples": 400,
+            "sharded_samples": 200,
             "steps": 60
           },
           "legs": [

@@ -281,8 +281,10 @@ type record struct {
 	// unknown is the error that comes with the sessions.
 	unknown error
 	badRow  string
-	busy    int
-	hangs   func(call, session string) bool
+	// namesAll has a pass go through the agents at rest too, as through one whose row cannot be read.
+	namesAll bool
+	busy     int
+	hangs    func(call, session string) bool
 	// unanswered is how many of the next saves land without an answer.
 	unanswered int
 	// slow is how long a load takes.
@@ -310,6 +312,12 @@ func (r *record) hang(which func(call, session string) bool) {
 	r.hangs = which
 }
 
+func (r *record) names(all bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.namesAll = all
+}
+
 func (r *record) Sessions(ctx context.Context) (sessions []string, _ error) {
 	if err := r.waits(ctx, "sessions", ""); err != nil {
 		return nil, err
@@ -317,7 +325,7 @@ func (r *record) Sessions(ctx context.Context) (sessions []string, _ error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for name, agent := range r.agents {
-		if !agent.IsAtRest() {
+		if r.namesAll || !agent.IsAtRest() {
 			sessions = append(sessions, name)
 		}
 	}

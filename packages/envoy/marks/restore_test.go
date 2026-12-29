@@ -26,7 +26,7 @@ const (
 type scene struct {
 	record marks.Agent
 	// at is what the store holds under the key of the mark, and mail and roles are the marks that the two stored answers are
-	// about, empty for none.
+	// about, empty for none. One that begins with none says that nothing waits, and each other one that mail does.
 	at          look
 	mail, roles string
 	// isAsleep says that the runtime shows the agent suspended, and isHeld that the program keeps it so for maintenance.
@@ -39,13 +39,24 @@ func (s scene) String() string {
 	return fmt.Sprintf("%+v\n    key %s, mail %.1s, roles %.1s, asleep %t, held %t, unheard %t", s.record, s.at.name, s.mail, s.roles, s.isAsleep, s.isHeld, s.isUnheard)
 }
 
+// none begins the name of an answer that says that nothing waits.
+const none = "="
+
+// sleepsOn reports whether the agent sleeps on the answers that its record has kept, under the mark that they are about.
+func (s scene) sleepsOn() bool {
+	is := s.record
+	on := marks.Left{Mail: is.Mail, Roles: is.Roles}.MarkID(is.MarkID)
+	return is.State == marks.AgentSuspended && s.isAsleep && on == is.MarkID && s.at.mark.State == native.MarkStateStands && s.at.mark.ID == is.MarkID &&
+		s.mail == none+on && s.roles == none+on
+}
+
 func (s scene) isStanding() bool {
 	return s.at.found.Data != nil && s.at.mark.State != native.MarkStateEnded
 }
 
 // calm is a scene in which nothing is left to do.
 func (s scene) isCalm() bool {
-	return s.record.IsAtRest() && !s.isStanding() && s.mail == "" && s.roles == "" && (!s.isAsleep || s.record.IsDeleted)
+	return s.sleepsOn() || s.record.IsAtRest() && !s.isStanding() && s.mail == "" && s.roles == "" && (!s.isAsleep || s.record.IsDeleted)
 }
 
 // turn is what one part does. isBad says that it is no part of how a scene comes to rest: a failure, or something new.
@@ -69,6 +80,7 @@ func newStage(t *testing.T) *stage {
 	st := &stage{t: t, none: map[string]marks.Found{}}
 	for _, id := range []string{idOf(1), idOf(2), idOf(3), idOf(4), idOf(5), idOf(6), newer, earlier} {
 		st.none[id] = answerOf(t, native.AnswerStateWaits, id, 7)
+		st.none[none+id] = answerOf(t, native.AnswerStateNone, id, 7)
 	}
 	return st
 }
@@ -87,6 +99,8 @@ func (st *stage) mark(state, id, reason string) look {
 	return at
 }
 
+func about(answer string) string { return strings.TrimPrefix(answer, none) }
+
 func (st *stage) left(mail, roles string) marks.Left {
 	return marks.Left{Mail: st.none[mail], Roles: st.none[roles]}
 }
@@ -101,11 +115,14 @@ func (st *stage) writes(s scene, at, value look, noted marks.Agent) (turns []tur
 	switch isEnd := value.mark.State == native.MarkStateEnded; {
 	case isEnd && s.isStanding() && s.isUnheard && !s.record.IsDeleted:
 		wrong = "an end goes over a mark under which the agent can sleep"
-	case isEnd && s.at.mark.State == native.MarkStateEnded && s.at.mark.ID != value.mark.ID && (s.mail == s.at.mark.ID || s.roles == s.at.mark.ID):
+	case isEnd && s.at.mark.State == native.MarkStateEnded && s.at.mark.ID != value.mark.ID && (about(s.mail) == s.at.mark.ID || about(s.roles) == s.at.mark.ID):
 		wrong = "an end takes the place of one that an answer waits for"
 	}
 	landed := s
 	landed.at = value
+	if s.record.State == marks.AgentSuspending && value.mark.State == native.MarkStateStands {
+		landed.isUnheard = false
+	}
 	done := landed
 	done.record = noted
 	return []turn{{value.name + " over " + at.name, done, wrong, false}, {value.name + " over " + at.name + ", and not noted", landed, wrong, true}}
@@ -135,15 +152,23 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 		case marks.ActEnded:
 			add("ended", is.Ended(at.mark, st.unused(s)).Start(), nil)
 		case marks.ActMarked:
-			add("marked", is.Marked().Start(), nil)
+			add("marked", marked(is), nil)
+		case marks.ActStart:
+			add("start", is.Start(), nil)
 		case marks.ActMark:
 			open := is
+			if is.State == marks.AgentSuspending && is.EndID() == "" {
+				if next, isChanged := is.Start().Clears(at.found, seen[0], &seen[0], true, false); isChanged && !next.IsAtRest() {
+					add("an answer is left", next, func(to *scene) { to.isUnheard = to.isUnheard || next.ReportID != "" })
+					continue
+				}
+			}
 			if !is.HasOpenMark(here) {
 				open = is.Opens(st.unused(s), here, noon)
 			}
 			s := s
 			s.record = open
-			turns = append(turns, st.writes(s, at, st.mark(native.MarkStateStands, open.OpenID, ""), open.Marked().Start())...)
+			turns = append(turns, st.writes(s, at, st.mark(native.MarkStateStands, open.OpenID, ""), marked(open))...)
 		case marks.ActEnd:
 			endings := []marks.Ending{is.OwnEnd(at.found, nil, nil)}
 			if endings[0].Step == marks.EndNeedsAnswers {
@@ -186,10 +211,47 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 	return turns
 }
 
+func marked(is marks.Agent) marks.Agent {
+	if is.State == marks.AgentSuspending {
+		return is.Marked()
+	}
+	return is.Marked().Start()
+}
+
+// hears are the turns of the owner after one look at an answer, which finds the one that is there or none.
+func (st *stage) hears(s scene) (turns []turn) {
+	is := s.record
+	if is.State != marks.AgentSuspending && is.State != marks.AgentSuspended {
+		return nil
+	}
+	for kind, answer := range map[string]string{native.MarkKindMail: s.mail, native.MarkKindRoles: s.roles} {
+		for _, found := range []marks.Found{st.none[answer], {}} {
+			act := is.JudgeAnswer(kind, found, nil)
+			if act == marks.ActLookAgain {
+				act = is.JudgeAnswer(kind, found, &found)
+			}
+			to := s
+			switch act {
+			case marks.ActKeep:
+				to.record = is.Keep(kind, found)
+			case marks.ActMarked:
+				to.record = marked(is)
+			case marks.ActStart:
+				to.record = is.Start()
+			default:
+				continue
+			}
+			turns = append(turns, turn{name: fmt.Sprintf("%s %q: %s", kind, about(answer), act), to: to, isBad: found.Data == nil && answer != ""})
+		}
+	}
+	slices.SortFunc(turns, func(a, b turn) int { return strings.Compare(a.name, b.name) })
+	return turns
+}
+
 // unused is a mark that nothing in the scene names.
 func (st *stage) unused(s scene) string {
 	for n := range 6 {
-		if id := idOf(n + 1); !knows(s.record, id) && s.at.mark.ID != id && s.mail != id && s.roles != id {
+		if id := idOf(n + 1); !knows(s.record, id) && s.at.mark.ID != id && about(s.mail) != id && about(s.roles) != id {
 			return id
 		}
 	}
@@ -210,26 +272,41 @@ func (st *stage) others(s scene) (turns []turn) {
 		add("the maintenance is over", func(to *scene) { to.isHeld = false })
 	}
 	if s.isAsleep && !s.isHeld && !is.IsDeleted {
-		if found := is.FoundSuspended(); is.State != marks.AgentStarting {
+		switch found := is.FoundSuspended(); is.State {
+		case marks.AgentRunning, marks.AgentSuspending:
 			add("the runtime shows it suspended", func(to *scene) { to.record = found })
-		} else {
+		case marks.AgentStarting:
 			add("the agent starts", func(to *scene) { to.isAsleep = false })
 		}
+	}
+	if !s.isAsleep && is.State == marks.AgentSuspended {
+		add("the program freezes the agent", func(to *scene) { to.isAsleep = true })
 	}
 	if !s.isAsleep && is.ReportID != "" {
 		add("the agent answers the record's question", func(to *scene) { to.record, to.isUnheard = is.ReportBack(is.ReportID), false })
 	}
 	if s.at.mark.State == native.MarkStateEnded {
-		if s.mail == s.at.mark.ID {
+		if about(s.mail) == s.at.mark.ID {
 			add("fan-out reads that end", func(to *scene) { to.mail = "" })
 		}
-		if s.roles == s.at.mark.ID {
+		if about(s.roles) == s.at.mark.ID {
 			add("the role service reads that end", func(to *scene) { to.roles = "" })
 		}
 	}
 	if id := s.at.mark.ID; s.at.mark.State == native.MarkStateStands {
 		if s.mail == "" {
 			add("fan-out answers the mark", func(to *scene) { to.mail = id }).isBad = true
+		}
+		if is.State == marks.AgentSuspending || is.State == marks.AgentSuspended {
+			if s.mail == "" || about(s.mail) != id && s.mail != "" {
+				add("fan-out says that nothing waits", func(to *scene) { to.mail = none + id }).isBad = s.mail != ""
+			}
+			if s.roles == "" {
+				add("the role service says that nothing waits", func(to *scene) { to.roles = none + id })
+			}
+			if s.mail == none+id {
+				add("mail comes", func(to *scene) { to.mail = id }).isBad = true
+			}
 		}
 		add("the session ends", func(to *scene) { to.at = st.mark(native.MarkStateEnded, id, native.MarkEndSession) }).isBad = true
 	}
@@ -238,7 +315,7 @@ func (st *stage) others(s scene) (turns []turn) {
 
 // isCompared reports whether the program compares the record with the runtime before anybody acts by it.
 func (s scene) isCompared() bool {
-	return s.isAsleep && !s.isHeld && !s.record.IsDeleted && s.record.State == marks.AgentRunning
+	return s.isAsleep && !s.isHeld && !s.record.IsDeleted && (s.record.State == marks.AgentRunning || s.record.State == marks.AgentSuspending)
 }
 
 func (st *stage) turns(s scene) []turn {
@@ -246,7 +323,7 @@ func (st *stage) turns(s scene) []turn {
 	if s.isCompared() {
 		return turns
 	}
-	turns = append(turns, st.looks(s, s.at)...)
+	turns = append(append(turns, st.hears(s)...), st.looks(s, s.at)...)
 	if s.at.found.Data != nil {
 		turns = append(turns, st.looks(s, look{name: "no mark"})...)
 	}
@@ -270,7 +347,12 @@ func (st *stage) rests(s scene) (trace []string, isCalm bool) {
 		passed = append(passed, key)
 		turns := st.others(s)
 		if !s.isCompared() {
-			turns = append(turns, st.looks(s, s.at)...)
+			turns = append(append(turns, st.hears(s)...), st.looks(s, s.at)...)
+		}
+		if s.record.State == marks.AgentSuspending {
+			given := s
+			given.record = s.record.Start()
+			turns = append(turns, turn{name: "the program gives the suspend up", to: given})
 		}
 		next := slices.IndexFunc(turns, func(next turn) bool { return !next.isBad && next.to.key() != key })
 		if next < 0 {
@@ -287,6 +369,12 @@ func (s scene) key() string {
 	left := marks.Left{Mail: is.Mail, Roles: is.Roles}
 	by := map[string]string{"": "-", native.UndecodableMarkID: "0", newer: "n"}
 	name := func(id string) string {
+		if isNone := strings.HasPrefix(id, none); isNone && by[id] == "" {
+			if by[about(id)] == "" {
+				by[about(id)] = string(rune('a' + len(by)))
+			}
+			by[id] = none + by[about(id)]
+		}
 		if by[id] == "" {
 			by[id] = string(rune('a' + len(by)))
 		}
@@ -298,7 +386,7 @@ func (s scene) key() string {
 		key = append(append(key, part...), ' ')
 	}
 	key = append(key, byte('0'+int(is.State)), byte('0'+int(is.FoundNumber)))
-	for _, is := range []bool{is.SuspendedAt.IsZero(), is.IsMarkOver, is.MayHaveAnswers, is.ReportID != "", is.IsDeleted, s.at.found.Data == nil, s.isAsleep, s.isHeld, s.isUnheard} {
+	for _, is := range []bool{is.SuspendedAt.IsZero(), is.IsMarkOver, is.MayHaveAnswers, is.ReportID != "", is.IsDeleted, is.Mail.Data == nil, is.Roles.Data == nil, s.at.found.Data == nil, s.isAsleep, s.isHeld, s.isUnheard} {
 		if is {
 			key = append(key, '1')
 		} else {
@@ -326,6 +414,15 @@ func plain(is marks.Agent) marks.Agent {
 
 func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 	t.Parallel()
+	meetsWhatIsNewer(t, false)
+}
+
+func TestASuspendFromABackupMeetsWhatIsNewer(t *testing.T) {
+	t.Parallel()
+	meetsWhatIsNewer(t, true)
+}
+
+func meetsWhatIsNewer(t *testing.T, isOfSuspend bool) {
 	type back struct {
 		name string
 		from scene
@@ -341,19 +438,27 @@ func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 	}
 	records, _ := recordsOf(t)
 	for _, is := range records {
-		if is.State != marks.AgentRunning && is.State != marks.AgentStarting {
+		if (is.State == marks.AgentSuspending || is.State == marks.AgentSuspended) != isOfSuspend {
 			continue
 		}
+		set := is.MarkStore
 		is = plain(is)
+		if isOfSuspend && set != "" {
+			is.MarkStore = here
+		}
 		own := cmp.Or(is.EndID(), newer)
 		keys := []look{{name: "no mark"}, unknown, st.mark(native.MarkStateStands, newer, ""), st.mark(native.MarkStateEnded, newer, native.MarkEndSession),
 			st.mark(native.MarkStateEnded, newer, native.MarkEndResumed), st.mark(native.MarkStateStands, own, ""), st.mark(native.MarkStateEnded, own, native.MarkEndResumed)}
+		answers := []string{"", newer, own}
+		if isOfSuspend {
+			answers = append(answers, none+newer, none+own)
+		}
 		for _, at := range keys {
-			for _, mail := range []string{"", newer, own} {
-				for _, roles := range []string{"", newer, own} {
+			for _, mail := range answers {
+				for _, roles := range answers {
 					for _, sleeps := range [][2]bool{{false, false}, {true, false}, {true, true}} {
 						s := scene{record: is, at: at, mail: mail, roles: roles, isAsleep: sleeps[0], isHeld: sleeps[1]}
-						isReported := is.State == marks.AgentRunning && is.ReportID == "" && at.mark.ID != "" && (is.HasMark(at.mark.ID) || is.FoundID == at.mark.ID)
+						isReported := (isOfSuspend || is.State == marks.AgentRunning && is.ReportID == "") && at.mark.ID != "" && (is.HasMark(at.mark.ID) || is.FoundID == at.mark.ID)
 						s.isUnheard = s.isStanding() && !isReported
 						begins(s)
 					}

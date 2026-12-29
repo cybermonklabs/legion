@@ -420,8 +420,20 @@ func TestAnAnswerOfAnAgentAtRestIsLookedAtUntilItIsFound(t *testing.T) {
 			return func() { r.silent = nil }
 		},
 		"the record cannot be read": func(r *rig) func() {
+			r.record.names(true)
 			r.record.hang(func(call, _ string) bool { return call == "load" })
-			return func() { r.record.hang(nil) }
+			return func() {
+				r.record.names(false)
+				r.record.hang(nil)
+			}
+		},
+		"the record cannot be written while a pass goes through it": func(r *rig) func() {
+			r.record.names(true)
+			r.record.hang(func(call, _ string) bool { return call == "save" })
+			return func() {
+				r.record.names(false)
+				r.record.hang(nil)
+			}
 		},
 		"a server is behind": func(r *rig) func() {
 			r.next[mail] = []marks.Found{{}}

@@ -305,8 +305,8 @@ func (l *Loop) pass(ctx context.Context) error {
 	failures = append(failures, err)
 	sessions, err := l.records.Sessions(ctx)
 	failures = append(failures, err)
+	sessions = slices.Sorted(slices.Values(sessions))
 	if err == nil || errors.Is(err, ErrUnknownState) {
-		sessions = slices.Sorted(slices.Values(sessions))
 		failures = append(failures, l.looksAtMarks(ctx, store, sessions, complete, isNamed))
 	}
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
@@ -318,21 +318,22 @@ func (l *Loop) pass(ctx context.Context) error {
 }
 
 // admitsUnheard notes the answers that the owner's reader has brought and whose record could not be read or written then. The
-// pass itself has gone through sessions.
+// pass has just tried each of sessions by itself. Those stay unheard all the same: that a pass has gone through a session
+// does not say that its record could be read or saved, and a later pass may leave it out.
 func (l *Loop) admitsUnheard(ctx context.Context, sessions []string) error {
 	l.mu.Lock()
-	for _, session := range sessions {
-		delete(l.unheard, session)
-	}
 	unheard := slices.Sorted(maps.Keys(l.unheard))
 	l.mu.Unlock()
+	unheard = slices.DeleteFunc(unheard, func(session string) bool {
+		_, isTried := slices.BinarySearch(sessions, session)
+		return isTried
+	})
 	var unanswered silence
 	_, err := sideBySide(ctx, unheard, unanswered.isNoted, func(session string) error {
 		err := l.inTurn(ctx, session, func() error {
 			if err := l.admits(ctx, session); err != nil {
 				return err
 			}
-			l.isUnheard(session, false)
 			return l.hearsOfAnswer(ctx, session)
 		})
 		unanswered.hears(err)
@@ -352,10 +353,13 @@ func (l *Loop) admits(ctx context.Context, session string) error {
 	if isKnown {
 		agent = row.Agent()
 	}
-	if !agent.IsAtRest() {
-		return nil
+	if agent.IsAtRest() {
+		if err := row.Save(ctx, agent.Owes("", false), ""); err != nil {
+			return err
+		}
 	}
-	return row.Save(ctx, agent.Owes("", false), "")
+	l.isUnheard(session, false)
+	return nil
 }
 
 func (l *Loop) isUnheard(session string, is bool) {

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -651,7 +651,7 @@
+@@ -655,7 +655,7 @@
  		}
  		return l.judgesOnce(ctx, look, nil)
  	case marks.ActClear:
