@@ -155,7 +155,7 @@ function mockLauncherSocket(
 type MutableIo = {
   stdout(text: string): void;
   stderr(text: string): void;
-  fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  fetchImpl: typeof fetch;
 };
 
 function collectIo(): {

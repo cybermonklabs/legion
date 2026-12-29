@@ -63,7 +63,7 @@ export const DECLARE_WAIT_COMMAND = "declare-wait";
 export interface LauncherCliIo {
   stdout(text: string): void;
   stderr(text: string): void;
-  readonly fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export function isResendCommand(argv: readonly string[]): boolean {

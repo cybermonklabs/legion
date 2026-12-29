@@ -81,7 +81,7 @@ export function reportPathFields(
     /^\/api\/v2\/issues\/([A-Z][A-Z0-9]*-\d+)\/runs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/reports?$/
   );
   if (match === null) return undefined;
-  return { issue: match[1], attempt: match[2] };
+  return { issue: match[1]!, attempt: match[2]! };
 }
 
 export function reportReceiptPath(putPath: string): string {
@@ -160,7 +160,7 @@ export function readSavedRequest(filePath: string): SavedRequest {
     }
   }
   const record = parsed as Record<string, unknown>;
-  if (record.kind === "report") {
+  if (record["kind"] === "report") {
     if (!("method" in parsed) || !("path" in parsed)) {
       throw new Error(`saved report missing method or path: ${filePath}`);
     }

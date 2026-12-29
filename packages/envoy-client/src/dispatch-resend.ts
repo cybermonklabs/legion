@@ -28,7 +28,7 @@ export interface ResendResult {
 }
 
 interface ResendOptions {
-  readonly fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  readonly fetchImpl?: typeof fetch;
   readonly credential: string;
   readonly dispatchUrl: string;
 }
@@ -75,7 +75,7 @@ function extractCode(bodyText: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(bodyText);
     if (typeof parsed === "object" && parsed !== null && "code" in parsed) {
-      const code = (parsed as Record<string, unknown>).code;
+      const code = (parsed as Record<string, unknown>)["code"];
       return typeof code === "string" ? code : undefined;
     }
   } catch {}

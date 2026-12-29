@@ -305,6 +305,7 @@ const JOB_RESULT_REASON =
 
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
   "accept-suggestion": SESSION_COMMAND,
+  agent: SESSION_COMMAND,
   answer: SESSION_COMMAND,
   answers: SESSION_COMMAND,
   api: {
@@ -326,6 +327,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   config: SESSION_COMMAND,
   constraint: SESSION_COMMAND,
   constraints: SESSION_COMMAND,
+  "declare-wait": SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
   "delete-message": SESSION_COMMAND,
   "delivery-rank": SESSION_COMMAND,
@@ -390,6 +392,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   related: SESSION_COMMAND,
   "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
+  resend: SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
   "resolve-comment": SESSION_COMMAND,
   result: {
@@ -407,6 +410,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   settle: SESSION_COMMAND,
   "spec-form": SESSION_COMMAND,
   "spec-source": SESSION_COMMAND,
+  "start-task": SESSION_COMMAND,
   state: SESSION_COMMAND,
   steps: SESSION_COMMAND,
   suggest: SESSION_COMMAND,
