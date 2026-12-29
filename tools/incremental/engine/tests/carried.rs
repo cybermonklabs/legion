@@ -137,6 +137,28 @@ fn a_question_that_the_run_asked_itself_is_not_carried_again() {
     assert_eq!(asked.iter().filter(|pair| pair[0] == json!(file("a"))).count(), 1, "{:#}", records[0]);
 }
 
+/// A decision looks at the newest records only, so nobody has asked yet what an older one asked.
+#[test]
+fn what_is_carried_from_a_record_that_no_decision_looks_at_has_the_answer_of_today() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "0");
+    let asks = Cell::new(&["a", "b"][..]);
+    scratch.drive(&mut plugin(0, &asks));
+    asks.set(&["b"]);
+    for b in 1..=20 {
+        scratch.write("b", &b.to_string());
+        assert!(ran_for(&scratch.drive(&mut plugin(0, &asks))["u"], &file("b")));
+    }
+    scratch.write("a", "2");
+    scratch.write("b", "21");
+    let mut plugin = plugin(30, &asks);
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
+    assert_eq!(carried(&shown(&scratch)[0]), [(json!(file("a")), now(&scratch, "a"))]);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "nothing changed: {ends:?}");
+}
+
 #[test]
 fn nothing_is_carried_from_an_incomplete_record() {
     let scratch = Scratch::new();
