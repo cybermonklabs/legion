@@ -24,11 +24,11 @@ var routePostIssuesKeyAsks = declareRow(func(s *server) routeRow {
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: createAskInput{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: askWriteV2{}, Advice: writeAdvice{},
+			Status: http.StatusCreated, Response: askCreatedV2{}, Advice: writeAdvice{},
 			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),
+		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, underRefusal),
 
 		DecisionBlockExempt: askExemption,
 	}

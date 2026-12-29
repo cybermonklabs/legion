@@ -256,6 +256,9 @@ var (
 	AskKindRefused = Condition{"ask kind refused"}
 	// AskInvalid is an ask's question, options or urgency the write refuses.
 	AskInvalid = Condition{"ask input invalid"}
+	// UnderNamesNoNode is an ask's or a comment's under that names no node of its issue's
+	// conversation tree the writer may write under, and a comment's under that names a message.
+	UnderNamesNoNode = Condition{"under names no node"}
 	// UploadInvalid is an upload with no name, no file or a content type that does not parse, or
 	// a new name or key past its bound.
 	UploadInvalid = Condition{"upload invalid"}
