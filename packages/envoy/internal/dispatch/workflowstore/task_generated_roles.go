@@ -247,7 +247,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		return inputs, source.Delivered && w.Plan.ProductionCheckRole != ""
 	}
 	if source.Delivered {
-		return inputs, duty.role == generatedRetro
+		return inputs, duty.role == generatedRetro || duty.role == generatedMerger
 	}
 	pull := w.ReportedPull(source)
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
