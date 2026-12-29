@@ -1,22 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  type FSWatcher,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  watch,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { HostAbiClient, HostAbiError } from "../../src/client";
 import { discoverSocketPath } from "../../src/discover";
 import { getPeerCredentials } from "../../src/peercred";
 import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
+import { waitForFiles } from "../fixtures/wait-for-file";
 
 const PROJECT_ROOT = resolve(import.meta.dir, "..", "..", "..", "..");
 
@@ -72,85 +65,6 @@ async function readFirstLine(stream: ReadableStream<Uint8Array>): Promise<string
     reader.releaseLock();
   }
   return text;
-}
-
-async function waitForFile(
-  filePath: string,
-  deadlineMs: number,
-  abortSignal?: { aborted: boolean }
-): Promise<boolean> {
-  if (existsSync(filePath)) return true;
-
-  const dir = dirname(filePath);
-  const base = basename(filePath);
-
-  // Wait for directory to appear
-  while (!existsSync(dir) && Date.now() < deadlineMs && !abortSignal?.aborted) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  if (!existsSync(dir)) return existsSync(filePath);
-  if (existsSync(filePath)) return true;
-
-  return new Promise<boolean>((resolve) => {
-    let watcher: FSWatcher | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let abortTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const cleanup = (found: boolean) => {
-      if (watcher) {
-        watcher.close();
-        watcher = undefined;
-      }
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      if (abortTimer) {
-        clearTimeout(abortTimer);
-        abortTimer = undefined;
-      }
-      resolve(found);
-    };
-
-    watcher = watch(dir, (_, filename) => {
-      if (filename === base && existsSync(filePath)) {
-        cleanup(true);
-      }
-    });
-    watcher.on("error", () => cleanup(existsSync(filePath)));
-
-    timer = setTimeout(() => cleanup(existsSync(filePath)), Math.max(0, deadlineMs - Date.now()));
-
-    // Poll for abort signal
-    if (abortSignal) {
-      const checkAbort = () => {
-        if (abortSignal.aborted) {
-          cleanup(existsSync(filePath));
-        } else {
-          abortTimer = setTimeout(checkAbort, 50);
-        }
-      };
-      abortTimer = setTimeout(checkAbort, 50);
-    }
-
-    // Post-watch read: file may have appeared between our check and watch setup
-    if (existsSync(filePath)) {
-      cleanup(true);
-    }
-  });
-}
-
-async function waitForFiles(
-  paths: string[],
-  deadlineMs: number,
-  abortSignal?: { aborted: boolean }
-): Promise<string[]> {
-  const missing: string[] = [];
-  for (const p of paths) {
-    const found = await waitForFile(p, deadlineMs, abortSignal);
-    if (!found) missing.push(p);
-  }
-  return missing;
 }
 
 interface EnvoyInfo {
@@ -360,12 +274,10 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       }
     );
 
-    const exitSignal = { aborted: false };
-    claudeProc.exited.then(() => {
-      exitSignal.aborted = true;
-    });
+    const ac = new AbortController();
+    claudeProc.exited.then(() => ac.abort());
 
-    const missing = await waitForFiles([envoyDataFile, dispatchDataFile], deadline, exitSignal);
+    const missing = await waitForFiles([envoyDataFile, dispatchDataFile], deadline, ac.signal);
     if (missing.length > 0) {
       await claudeProc.exited;
       throw new Error(`plugin data files not written: ${missing.join(", ")}`);

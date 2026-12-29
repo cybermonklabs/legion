@@ -1,10 +1,8 @@
-import { existsSync, type FSWatcher, watch } from "node:fs";
-import { basename, dirname } from "node:path";
-
-const cmdOverride = process.env.CODEX_DRIVER_CMD;
+import { existsSync } from "node:fs";
+import { waitForFile } from "./wait-for-file";
 
 const codexBin = process.env.CODEX_BIN;
-if (!cmdOverride && (!codexBin || !existsSync(codexBin))) {
+if (!codexBin || !existsSync(codexBin)) {
   process.stdout.write(
     `${JSON.stringify({ error: `CODEX_BIN missing or not found: ${codexBin}` })}\n`
   );
@@ -21,11 +19,7 @@ const timeoutMs = Number(process.env.CODEX_DRIVER_TIMEOUT_MS ?? "4000");
 const expectedFiles = (process.env.CODEX_DRIVER_EXPECTED_FILES ?? "").split(",").filter(Boolean);
 const deadline = Date.now() + timeoutMs;
 
-const spawnCmd: string[] = cmdOverride
-  ? cmdOverride.split(",")
-  : [codexBin ?? "", "app-server", "--stdio"];
-
-const proc = Bun.spawn(spawnCmd, {
+const proc = Bun.spawn([codexBin, "app-server", "--stdio"], {
   env: {
     ...process.env,
     CODEX_HOME: codexHome,
@@ -37,8 +31,6 @@ const proc = Bun.spawn(spawnCmd, {
 });
 
 const codexPid = proc.pid;
-
-/* ── response handling ──────────────────────────────────────────────── */
 
 interface JsonRpcResponse {
   id: number | string;
@@ -76,11 +68,6 @@ function processStdout(chunk: string): void {
   }
 }
 
-/* ── stream readers ─────────────────────────────────────────────────── */
-
-let exited = false;
-const exitWaiters: Array<() => void> = [];
-
 const stdoutReader = proc.stdout.getReader();
 const readLoop = (async () => {
   while (true) {
@@ -99,23 +86,13 @@ const stderrLoop = (async () => {
 })();
 
 proc.exited.then(() => {
-  exited = true;
-  for (const w of exitWaiters) w();
-  exitWaiters.length = 0;
-  // wake any pending response waiters
   for (const [, w] of responseWaiters) w();
   responseWaiters.clear();
 });
 
-/* ── helpers ────────────────────────────────────────────────────────── */
-
 function send(msg: Record<string, unknown>): void {
   proc.stdin.write(`${JSON.stringify(msg)}\n`);
   proc.stdin.flush();
-}
-
-function remainingMs(): number {
-  return Math.max(0, deadline - Date.now());
 }
 
 class DriverError extends Error {
@@ -127,123 +104,70 @@ class DriverError extends Error {
   }
 }
 
-/**
- * Wait for a JSON-RPC response by id and validate it.
- * Returns the result field on success.
- * Throws on timeout, early exit, or JSON-RPC error response.
- */
-async function expectResponse(id: number, label: string): Promise<unknown> {
-  // Check if response already arrived
-  const existing = responses.get(String(id));
-  if (existing) {
-    if (existing.error) {
-      throw new DriverError(
-        `${label}: server error ${existing.error.code}: ${existing.error.message}`,
-        existing.error
-      );
-    }
-    return existing.result;
+function checkResponse(id: number, label: string): { found: true; result: unknown } | undefined {
+  const key = String(id);
+  const resp = responses.get(key);
+  if (!resp) return undefined;
+  if (resp.error) {
+    throw new DriverError(
+      `${label}: server error ${resp.error.code}: ${resp.error.message}`,
+      resp.error
+    );
   }
-
-  // Event-driven wait: resolve when processStdout stores response or process exits
-  while (Date.now() < deadline) {
-    if (exited && !responses.has(String(id))) {
-      throw new DriverError(`${label}: codex exited before responding`);
-    }
-    const resp = responses.get(String(id));
-    if (resp) {
-      if (resp.error) {
-        throw new DriverError(
-          `${label}: server error ${resp.error.code}: ${resp.error.message}`,
-          resp.error
-        );
-      }
-      return resp.result;
-    }
-    // Wait for either the response or a timeout
-    await new Promise<void>((resolve) => {
-      const key = String(id);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const done = () => {
-        clearTimeout(timer);
-        responseWaiters.delete(key);
-        resolve();
-      };
-      responseWaiters.set(key, done);
-      timer = setTimeout(done, Math.min(remainingMs(), 200));
-    });
-  }
-
-  throw new DriverError(`${label}: timed out after ${timeoutMs}ms`);
+  return { found: true, result: resp.result };
 }
 
-/**
- * Wait for a file to appear using fs.watch with an initial check.
- * Handles already-written files and partial writes.
- */
-async function waitForFile(filePath: string): Promise<void> {
-  // Initial check: file may already exist
-  if (existsSync(filePath)) return;
+async function expectResponse(id: number, label: string): Promise<unknown> {
+  const immediate = checkResponse(id, label);
+  if (immediate) return immediate.result;
 
-  const dir = dirname(filePath);
-  const base = basename(filePath);
-
-  // The directory might not exist yet; wait for it
-  while (!existsSync(dir) && Date.now() < deadline && !exited) {
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, 50);
-      if (exited) {
-        clearTimeout(t);
-        resolve();
-      }
-    });
-  }
-  if (!existsSync(dir)) return;
-
-  // Recheck after directory appeared
-  if (existsSync(filePath)) return;
-
-  return new Promise<void>((resolve) => {
-    let watcher: FSWatcher | undefined;
+  return new Promise<unknown>((resolve, reject) => {
+    const key = String(id);
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const cleanup = () => {
-      if (watcher) {
-        watcher.close();
-        watcher = undefined;
+    const trySettle = () => {
+      try {
+        const checked = checkResponse(id, label);
+        if (checked) {
+          resolve(checked.result);
+          return true;
+        }
+      } catch (err) {
+        reject(err);
+        return true;
       }
+      return false;
+    };
+
+    const onWake = () => {
       if (timer) {
         clearTimeout(timer);
         timer = undefined;
       }
-      resolve();
+      responseWaiters.delete(key);
+      if (trySettle()) return;
+      void readLoop.then(() => {
+        if (trySettle()) return;
+        reject(new DriverError(`${label}: codex exited before responding`));
+      });
     };
 
-    watcher = watch(dir, (_, filename) => {
-      if (filename === base && existsSync(filePath)) {
-        cleanup();
-      }
-    });
-    watcher.on("error", cleanup);
+    responseWaiters.set(key, onWake);
 
-    // Also register for exit notification
-    exitWaiters.push(cleanup);
-
-    // Deadline fallback
-    timer = setTimeout(cleanup, remainingMs());
-
-    // Post-watch read: file may have appeared between our check and watch setup
-    if (existsSync(filePath)) {
-      cleanup();
-    }
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        responseWaiters.delete(key);
+        reject(new DriverError(`${label}: timed out after ${timeoutMs}ms`));
+      },
+      Math.max(0, deadline - Date.now())
+    );
   });
 }
 
 function emit(result: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
-
-/* ── main sequence ──────────────────────────────────────────────────── */
 
 try {
   send({
@@ -263,7 +187,15 @@ try {
     },
   });
 
-  await expectResponse(1, "initialize");
+  const initResult = await expectResponse(1, "initialize");
+  if (
+    initResult === null ||
+    initResult === undefined ||
+    typeof initResult !== "object" ||
+    Array.isArray(initResult)
+  ) {
+    throw new DriverError("initialize: result is not an object");
+  }
 
   send({
     jsonrpc: "2.0",
@@ -273,18 +205,29 @@ try {
   });
 
   const threadResult = await expectResponse(2, "thread/start");
-
-  if (threadResult === null || threadResult === undefined) {
-    throw new DriverError("thread/start: response has no result");
+  if (
+    threadResult === null ||
+    threadResult === undefined ||
+    typeof threadResult !== "object" ||
+    Array.isArray(threadResult)
+  ) {
+    throw new DriverError("thread/start: result is not an object");
+  }
+  const thread = (threadResult as Record<string, unknown>).thread;
+  if (thread === null || thread === undefined || typeof thread !== "object") {
+    throw new DriverError("thread/start: missing thread in result");
+  }
+  const threadId = (thread as Record<string, unknown>).id;
+  if (typeof threadId !== "string" || threadId.length === 0) {
+    throw new DriverError("thread/start: missing thread.id in result");
   }
 
-  // Wait for expected files via fs.watch
+  const ac = new AbortController();
+  proc.exited.then(() => ac.abort());
   const missing: string[] = [];
   for (const filePath of expectedFiles) {
-    await waitForFile(filePath);
-    if (!existsSync(filePath)) {
-      missing.push(filePath);
-    }
+    const found = await waitForFile(filePath, deadline, ac.signal);
+    if (!found) missing.push(filePath);
   }
 
   emit({
