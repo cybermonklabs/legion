@@ -68,13 +68,7 @@ fn edit(tree: &Path) -> Result<(), String> {
 /// Builds the tree with this crate: each module and step once all that it needs is there.
 fn ours(tree: &Path, lakeside: &Path, scratch: &Path, plant: bool, show: bool) -> Result<u128, String> {
     let start = Instant::now();
-    let mut project = Project::load(lakeside, tree, &scratch.join("side")).map_err(|error| error.to_string())?;
-    // This builds the native code that the compiles load
-    for lib in &mut project.libs {
-        if lib.unsupported.as_deref() == Some(leanplug::project::NATIVE_PENDING) {
-            lib.unsupported = None;
-        }
-    }
+    let project = Project::load(lakeside, tree, &scratch.join("side")).map_err(|error| error.to_string())?;
     let graph = Graph::find(&project, &scratch.join("side")).map_err(|error| error.to_string())?;
     let mut steps: Vec<Step> = native::steps(&project, &graph).map_err(|error| error.to_string())?;
     let modules: Vec<usize> = graph.order.iter().copied().filter(|node| graph.nodes[*node].module.is_some()).collect();

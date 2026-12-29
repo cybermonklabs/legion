@@ -154,11 +154,11 @@ fn program_hash(tools: &Tools, file: &Path) -> Res<String> {
         let mut head = [0u8; 256];
         let read = std::fs::File::open(&file).and_then(|mut from| from.read(&mut head)).unwrap_or(0);
         let head = String::from_utf8_lossy(&head[..read]);
-        if let Some(line) = head.strip_prefix("#!") {
-            if let Some(interp) = line.lines().next().and_then(|line| line.split_whitespace().next()) {
-                text.push('\n');
-                text.push_str(&binary(&real(Path::new(interp)))?);
-            }
+        if let Some(line) = head.strip_prefix("#!")
+            && let Some(interp) = line.lines().next().and_then(|line| line.split_whitespace().next())
+        {
+            text.push('\n');
+            text.push_str(&binary(&real(Path::new(interp)))?);
         }
         Ok(hex(&Sha256::digest(text.as_bytes())))
     })
@@ -245,8 +245,7 @@ fn tmp_paths(dir: &str, seen: &mut Vec<String>, arg: &str) -> String {
     let mut parts = arg.split(dir);
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        if part.starts_with('/') {
-            let rest = &part[1..];
+        if let Some(rest) = part.strip_prefix('/') {
             let end = rest.find(|c: char| !(c.is_alphanumeric() || ".-_+".contains(c))).unwrap_or(rest.len());
             let name = rest[..end].to_owned();
             let at = seen.iter().position(|one| *one == name).unwrap_or_else(|| {
@@ -335,11 +334,11 @@ fn command_hash(tools: &Tools, argv: &[String], args: &[String]) -> Res<String> 
             }
             text.push('\n');
             text.push_str(&program_hash(tools, Path::new(&plugin))?);
-        } else if let Some(opt) = arg.strip_prefix("-plugin-opt=").filter(|opt| opt.starts_with('/')) {
-            if is_file(Path::new(opt)) {
-                text.push('\n');
-                text.push_str(&program_hash(tools, Path::new(opt))?);
-            }
+        } else if let Some(opt) = arg.strip_prefix("-plugin-opt=").filter(|opt| opt.starts_with('/'))
+            && is_file(Path::new(opt))
+        {
+            text.push('\n');
+            text.push_str(&program_hash(tools, Path::new(opt))?);
         }
         at += 1;
     }
@@ -375,12 +374,12 @@ fn collect2_linkers(tools: &Tools, opts: &[String], argv: &[String], cwd: &Path)
             found.push((role.to_owned(), file));
         }
     }
-    if let Some(flavor) = flavor {
-        if let Some(default) = driver_tool(tools, "ld", false, opts, cwd)? {
-            let file = PathBuf::from(format!("{}.{flavor}", default.display()));
-            if is_file(&file) {
-                found.push((format!("default.{flavor}"), file));
-            }
+    if let Some(flavor) = flavor
+        && let Some(default) = driver_tool(tools, "ld", false, opts, cwd)?
+    {
+        let file = PathBuf::from(format!("{}.{flavor}", default.display()));
+        if is_file(&file) {
+            found.push((format!("default.{flavor}"), file));
         }
     }
     if found.is_empty() {
@@ -405,10 +404,10 @@ fn driver_hash(tools: &Tools, cwd: &Path) -> Res<String> {
             .filter(|line| !line.starts_with("InstalledDir:") && !line.starts_with("Configuration file:"))
             .map(str::to_owned)
             .collect();
-        if let Some(rest) = lines.first().and_then(|line| line.strip_prefix(&format!("{name} "))) {
-            if !rest.starts_with("version ") {
-                lines[0] = format!("<cc> {rest}");
-            }
+        if let Some(rest) = lines.first().and_then(|line| line.strip_prefix(&format!("{name} ")))
+            && !rest.starts_with("version ")
+        {
+            lines[0] = format!("<cc> {rest}");
         }
         let file =
             find_program(&tools.cc).ok_or_else(|| format!("cannot tell which file the driver '{}' runs", tools.cc))?;
@@ -478,12 +477,13 @@ fn link_input_hash(file: &Path) -> Res<String> {
     let mut text = file_hash(file)?;
     let mut head = vec![0u8; 4096];
     let read = std::fs::File::open(file).and_then(|mut from| from.read(&mut head)).unwrap_or(0);
-    if let Ok(script) = std::str::from_utf8(&head[..read]) {
-        if !script.starts_with("\x7fELF") && !script.starts_with("!<arch>") {
-            for word in script.replace(['(', ')'], " ").split_whitespace().filter(|word| word.starts_with('/')) {
-                if Path::new(word).exists() {
-                    text.push_str(&format!("\n{word}\t{}", file_hash(Path::new(word))?));
-                }
+    if let Ok(script) = std::str::from_utf8(&head[..read])
+        && !script.starts_with("\x7fELF")
+        && !script.starts_with("!<arch>")
+    {
+        for word in script.replace(['(', ')'], " ").split_whitespace().filter(|word| word.starts_with('/')) {
+            if Path::new(word).exists() {
+                text.push_str(&format!("\n{word}\t{}", file_hash(Path::new(word))?));
             }
         }
     }

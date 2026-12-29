@@ -97,7 +97,7 @@ fn run(options: Options) -> Result<bool> {
         Some(from) => Box::new(Taken { from }),
         None => Box::new(Lean),
     };
-    let mut plugin = Lake::new(project, graph, compiler, options.jobs);
+    let mut plugin = Lake::new(project, graph, compiler, options.jobs)?;
     drop(start);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     if options.is_from_runs {

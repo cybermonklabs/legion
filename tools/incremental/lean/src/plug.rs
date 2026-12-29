@@ -7,6 +7,8 @@
 //! A module with the `module` header does not load all of each module below it, and [`crate::rule`] does not know its rules. It
 //! compiles whenever a record below it is another one, or another module is there. A record has the digest of each file of its
 //! module, so that this covers all that such a module can see.
+//!
+//! Each step that makes native code is a unit too ([`crate::native`]). A module whose compile loads that code needs the step.
 
 use crate::compile::Compiled;
 use crate::contrib;
@@ -14,6 +16,7 @@ use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
+use crate::native::{self, Load, Step};
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::message::{
@@ -42,6 +45,11 @@ pub trait Compiler: Send + Sync {
     fn refuses(&self, lib: &Lib) -> Option<String> {
         lib.unsupported.clone()
     }
+
+    /// Whether its compiles load the native code of the project, which then has to be made.
+    fn loads(&self) -> bool {
+        true
+    }
 }
 
 /// The compiler of the project's toolchain.
@@ -53,10 +61,24 @@ impl Compiler for Lean {
     }
 }
 
+/// What a unit is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Work {
+    /// The compile of a module, by its place in the graph.
+    Module(usize),
+    /// A step of native code, by its place in [`Shared::steps`].
+    Step(usize),
+}
+
 /// What the threads that compile share with the one that answers.
 struct Shared {
     project: Project,
     graph: Graph,
+    /// The steps that make native code, and their places by name.
+    steps: Vec<Step>,
+    step_of: HashMap<String, usize>,
+    /// What the compile of a module loads, where it loads something.
+    loads: HashMap<usize, Vec<Load>>,
     /// See [`lists::led_by_meta`].
     is_led: Vec<bool>,
     heads: Mutex<Heads>,
@@ -67,11 +89,11 @@ struct Shared {
 pub struct Lake {
     shared: Arc<Shared>,
     jobs: usize,
-    work: Option<Sender<usize>>,
-    ran: Receiver<(usize, Ran, Option<&'static str>)>,
+    work: Option<Sender<Work>>,
+    ran: Receiver<(Work, Ran, Option<&'static str>)>,
     /// The requests that are open, each with how many of its units run.
     open: BTreeMap<u64, usize>,
-    of_node: HashMap<usize, u64>,
+    request_of: HashMap<Work, u64>,
     events: VecDeque<Event>,
     ended: u64,
     /// How many compiles gave a record that says less than keys do, by the reason.
@@ -102,6 +124,7 @@ impl Shared {
         for (at, node) in nodes.iter().enumerate().filter(|(_, node)| node.module.is_some()) {
             let needs = node.imports.iter().filter(|edge| nodes[edge.node].module.is_some());
             let mut needs: Vec<String> = needs.map(|edge| nodes[edge.node].name.clone()).collect();
+            needs.extend(self.loads.get(&at).into_iter().flatten().map(|load| load.step.clone()));
             needs.sort_unstable();
             needs.dedup();
             let list = self.list_of(at);
@@ -122,11 +145,55 @@ impl Shared {
             let of_toolchain = nodes.iter().enumerate().filter(|(_, node)| node.module.is_none());
             first.views.extend(of_toolchain.map(|(at, _)| (self.list_of(at), self.seen(at))));
         }
+        units.extend(self.steps.iter().map(|step| Unit {
+            unit: step.name.clone(),
+            asker: None,
+            standpoint: None,
+            needs: step.needs.clone(),
+            makes: false,
+            beside: None,
+            time_ms: None,
+            sees: None,
+            views: BTreeMap::new(),
+        }));
         units
     }
 
     fn node(&self, name: &str) -> Option<usize> {
         self.graph.node(name).filter(|node| self.graph.nodes[*node].module.is_some())
+    }
+
+    fn work(&self, name: &str) -> Option<Work> {
+        self.node(name).map(Work::Module).or_else(|| self.step_of.get(name).copied().map(Work::Step))
+    }
+
+    /// What a step does, without what it reads of other units, or that this can not be told. Then it runs each time.
+    fn native(&self, step: usize) -> Answer {
+        native::identity(&self.project, &self.steps[step]).map_or(Answer::Unknown, Answer::Found)
+    }
+
+    /// Makes one file of native code.
+    fn make(&self, step: usize) -> Ran {
+        let step_of = &self.steps[step];
+        // Before it runs: what the C compiler is can change meanwhile.
+        let native = self.native(step);
+        let mut ran = not_done(&step_of.name);
+        match native::run(&self.project, step_of) {
+            Err(error) => ran.word = Some(error.to_string()),
+            Ok(linked) => {
+                ran.took_ms = linked.took_ms;
+                ran.word = linked.failed;
+                if ran.word.is_none() {
+                    ran.ended = Ended::Done;
+                    ran.outputs = linked.outputs;
+                    ran.asked = linked.asked;
+                    ran.asked.push(Asked::Got(own("native", &step_of.name), native));
+                    ran.complete = Complete::Yes;
+                    ran.observed_by = Some(Observer::PlugIn);
+                }
+            }
+        }
+        ran
     }
 
     /// Why this module can not be compiled here, where that is so.
@@ -181,20 +248,7 @@ impl Shared {
     fn run(&self, node: usize) -> (Ran, Option<&'static str>) {
         let name = &self.graph.nodes[node].name;
         let begun = Instant::now();
-        let mut ran = Ran {
-            unit: name.clone(),
-            ended: Ended::Failed,
-            word: None,
-            outputs: BTreeMap::new(),
-            asked: Vec::new(),
-            parts: Vec::new(),
-            used: None,
-            shared: Vec::new(),
-            complete: Complete::Unsaid,
-            observed_by: None,
-            took_ms: 0,
-            said_at: None,
-        };
+        let mut ran = not_done(name);
         if let Some(why) = self.refused(node) {
             ran.word = Some(why);
             return (ran, None);
@@ -234,6 +288,8 @@ impl Shared {
         ran.ended = Ended::Done;
         ran.outputs = compiled.outputs;
         ran.asked = compiled.asked;
+        let loads = self.loads.get(&node).into_iter().flatten();
+        ran.asked.extend(loads.map(|load| Asked::Alone(Question::Output(load.step.clone(), "so".to_owned()))));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
         ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
         ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
@@ -277,6 +333,10 @@ impl Shared {
         if self.graph.nodes[node].is_module {
             all = Some("it has the module header");
         }
+        // As with Lake: what its imports give to the C code of such a module is in no key.
+        if self.is_precompiled(node) {
+            all = Some("its library is compiled to native code");
+        }
         if let Some(why) = all {
             return Ok(Uses::All(why));
         }
@@ -285,6 +345,12 @@ impl Shared {
             self.unvouched(node, &rule::searched(&keys)?, used, missing)?;
         }
         Ok(uses)
+    }
+
+    fn is_precompiled(&self, node: usize) -> bool {
+        self.graph.nodes[node]
+            .module
+            .is_some_and(|module| self.project.lib(&self.project.modules[module]).native.should_precompile)
     }
 
     /// Whether the compile that wrote this module's record read what no record says.
@@ -347,35 +413,45 @@ impl Shared {
 
 impl Lake {
     /// The plug-in for this project, which compiles so many modules at once.
-    pub fn new(project: Project, graph: Graph, compiler: Box<dyn Compiler>, jobs: usize) -> Self {
+    pub fn new(project: Project, graph: Graph, compiler: Box<dyn Compiler>, jobs: usize) -> Result<Self> {
         let (is_led, heads) = (lists::led_by_meta(&graph.nodes), Mutex::new(Heads::new(&graph)));
-        let shared = Arc::new(Shared { project, graph, is_led, heads, compiler });
-        let ((work, next), (say, ran)) = (channel::<usize>(), channel());
+        let (mut steps, mut loads) = (Vec::new(), HashMap::new());
+        if compiler.loads() {
+            steps = native::steps(&project, &graph)?;
+            let of = |node: usize| Some((node, native::loads(&project, &graph, node))).filter(|(_, of)| !of.is_empty());
+            loads.extend((0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()).filter_map(of));
+        }
+        let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
+        let shared = Arc::new(Shared { project, graph, steps, step_of, loads, is_led, heads, compiler });
+        let ((work, next), (say, ran)) = (channel::<Work>(), channel());
         let next = Arc::new(Mutex::new(next));
         for _ in 0..jobs.max(1) {
             let (shared, next, say) = (shared.clone(), next.clone(), say.clone());
             std::thread::spawn(move || {
                 loop {
-                    let node = locked(&next).recv();
-                    let Ok(node) = node else { break };
-                    let (ran, less) = shared.run(node);
-                    if say.send((node, ran, less)).is_err() {
+                    let work = locked(&next).recv();
+                    let Ok(work) = work else { break };
+                    let (ran, less) = match work {
+                        Work::Module(node) => shared.run(node),
+                        Work::Step(step) => (shared.make(step), None),
+                    };
+                    if say.send((work, ran, less)).is_err() {
                         break;
                     }
                 }
             });
         }
-        Self {
+        Ok(Self {
             shared,
             jobs: jobs.max(1),
             work: Some(work),
             ran,
             open: BTreeMap::new(),
-            of_node: HashMap::new(),
+            request_of: HashMap::new(),
             events: VecDeque::new(),
             ended: 0,
             counts: BTreeMap::new(),
-        }
+        })
     }
 
     /// How many modules have a record that says less than their keys do, by the reason.
@@ -405,17 +481,46 @@ impl Lake {
             }
             Question::Units(Some(_)) => full(None, Some(json!([]))),
             Question::Asks(name) => {
-                let asks = shared.node(name).map(|node| shared.asks(node)).unwrap_or_default();
+                let asks = match shared.work(name) {
+                    Some(Work::Module(node)) => shared.asks(node),
+                    Some(Work::Step(step)) => {
+                        let step = &shared.steps[step];
+                        Asks { asks: vec![own("native", &step.name)], complete: Complete::Unsaid }
+                    }
+                    None => Asks::default(),
+                };
                 full(None, Some(serde_json::to_value(asks).expect("questions are JSON")))
             }
             Question::MayKeep(name) => {
-                answer(shared.node(name).filter(|node| shared.refused(*node).is_none()).map(|_| "yes".to_owned()))
+                let is_refused = |work: &Work| matches!(work, Work::Module(node) if shared.refused(*node).is_some());
+                answer(shared.work(name).filter(|work| !is_refused(work)).map(|_| "yes".to_owned()))
+            }
+            Question::Own(kind, name) if kind == "native" => {
+                Given::Answer(shared.step_of.get(name).map_or(Answer::Unknown, |step| shared.native(*step)))
             }
             Question::Own(kind, name) if kind == "inputs" => {
                 answer(shared.node(name).and_then(|node| shared.inputs(node)))
             }
             _ => Given::Answer(Answer::Unknown),
         }
+    }
+}
+
+/// What a unit is until it did its work.
+fn not_done(unit: &str) -> Ran {
+    Ran {
+        unit: unit.to_owned(),
+        ended: Ended::Failed,
+        word: None,
+        outputs: BTreeMap::new(),
+        asked: Vec::new(),
+        parts: Vec::new(),
+        used: None,
+        shared: Vec::new(),
+        complete: Complete::Unsaid,
+        observed_by: None,
+        took_ms: 0,
+        said_at: None,
     }
 }
 
@@ -479,11 +584,11 @@ impl Plugin for Lake {
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         for unit in &units {
-            let node = self.shared.node(&unit.unit);
-            let node = node.ok_or_else(|| Error::new(format!("the project has no module {}", unit.unit)))?;
-            self.of_node.insert(node, id);
-            let work = self.work.as_ref().expect("it is there until the plug-in ends");
-            work.send(node).map_err(|_| Error::new("no thread compiles any more"))?;
+            let work = self.shared.work(&unit.unit);
+            let work = work.ok_or_else(|| Error::new(format!("the project has no module {}", unit.unit)))?;
+            self.request_of.insert(work, id);
+            let next = self.work.as_ref().expect("it is there until the plug-in ends");
+            next.send(work).map_err(|_| Error::new("no thread compiles any more"))?;
         }
         if units.is_empty() {
             self.events.push_back(Event::Done(id));
@@ -501,7 +606,7 @@ impl Plugin for Lake {
             None => self.ran.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(until) => self.ran.recv_timeout(until.saturating_duration_since(Instant::now())),
         };
-        let (node, ran, less) = match said {
+        let (work, ran, less) = match said {
             Ok(said) => said,
             Err(RecvTimeoutError::Timeout) => return Ok(None),
             Err(RecvTimeoutError::Disconnected) => {
@@ -512,7 +617,7 @@ impl Plugin for Lake {
         if let Some(why) = less {
             *self.counts.entry(why).or_default() += 1;
         }
-        let id = self.of_node.remove(&node).ok_or_else(|| Error::new("a module ended that nobody asked for"))?;
+        let id = self.request_of.remove(&work).ok_or_else(|| Error::new("a module ended that nobody asked for"))?;
         let left = self.open.get_mut(&id).ok_or_else(|| Error::new("a module of no request ended"))?;
         *left -= 1;
         if *left == 0 {

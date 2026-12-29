@@ -12,10 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-/// Why a module whose compile loads native code is not compiled, until the plug-in builds that code. Only this refusal
-/// is lifted by a caller that builds it ([`crate::native`]).
-pub const NATIVE_PENDING: &str = "its library is compiled to native code that Lean loads";
-
 /// The version of the toolchain's list of modules that this reads.
 const GRAPH: u32 = 2;
 
@@ -294,14 +290,6 @@ impl Project {
         let mut side = Side { child, to, from: BufReader::with_capacity(1 << 20, from) };
         let of: Loaded = side.ask(&json!({"load": null}))?;
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
-        let mut libs = of.libs;
-        // Until the plug-in builds the native code that a compile loads (`crate::native::loads`), it compiles no module of
-        // a library whose compile loads it.
-        for lib in &mut libs {
-            if lib.native.should_precompile || lib.native.precompile_imports {
-                lib.unsupported.get_or_insert_with(|| NATIVE_PENDING.to_owned());
-            }
-        }
         Ok(Self {
             toolchain: toolchain(&of.toolchain_graph, &of.toolchain_graph_sha256)?,
             root: of.root,
@@ -320,7 +308,7 @@ impl Project {
             others: of.others,
             programs: of.programs,
             claims: of.claims,
-            libs,
+            libs: of.libs,
             native: of.native,
             modules: of.modules,
             names,

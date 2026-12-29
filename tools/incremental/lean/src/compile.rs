@@ -1379,6 +1379,7 @@ mod tests {
             is_module: true,
             options: Json::Obj(BTreeMap::new()),
             entries,
+            libs: Vec::new(),
         }
     }
 

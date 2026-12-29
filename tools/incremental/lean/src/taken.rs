@@ -24,6 +24,10 @@ impl Compiler for Taken {
         None
     }
 
+    fn loads(&self) -> bool {
+        false
+    }
+
     fn compile(&self, project: &Project, graph: &Graph, node: usize) -> Result<Compiled> {
         let begun = Instant::now();
         let name = &graph.nodes[node].name;
