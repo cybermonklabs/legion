@@ -54,17 +54,20 @@ UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.«»-]+)(.*)")
 ERROR = re.compile(r"(?:\./)?((?:Garden|Losses)\S*\.lean:\d+:\d+: .*)")
 # a module that is not there, as the engine and Lake each say it
 NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean")
+FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed) ((?:Garden|Losses)[\w.«»-]*)")
+ENDED = re.compile(r"Lean exited with code \d+")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 # where a program lies in memory, another place in each run: Lean prints it where it panics and goes on
 ADDRESS = re.compile(r"\[0x[0-9a-f]+\]")
 # The settings of Lake. In r27 it records what a first compile asks unless LAKE_USAGE_FIRST_QUESTIONS is 0, so that `lake` and
 # `lake-first` are the same there. In `lake-full` it also writes down the answers, and checks its own right after each compile.
-# In `lake-artifacts` it also keeps the files that it made, and puts older ones back in their places; the others do without.
+# In `lake-artifacts` it also keeps the files that it made, and puts older ones back in their places, where they are compared
+# (without `LAKE_RESTORE_ARTIFACTS` it takes the old ones away and gives importers those of its cache); the others do without.
 LAKE = {
     "lake": [],
     "lake-first": ["LAKE_USAGE_FIRST_QUESTIONS=1"],
     "lake-full": ["LAKE_USAGE_FIRST_QUESTIONS=1", "LAKE_USAGE_FULL_TRACE=1"],
-    "lake-artifacts": ["LAKE_ARTIFACT_CACHE=true"],
+    "lake-artifacts": ["LAKE_ARTIFACT_CACHE=true", "LAKE_RESTORE_ARTIFACTS=true"],
 }
 ENGINE = "{engine} run --store {{store}} --root {{root}} --jobs {{jobs}} -- {plugin} {{cache}}"
 
@@ -205,8 +208,9 @@ INDEX = pathlib.Path("usage/v1/tci")
 
 def errors(done):
     """None for a build that ended well, else the first line of each error, as Lake and the engine each say it, and each module
-    that is not there. The engine has all errors of a module in one line, and also says why the module ran. It ends with 2
-    where it stops, which no build is the same as."""
+    that is not there. A Lean that crashed names no place, so its module and its exit code stand for it. The engine has all
+    errors of a module in one line, and also says why the module ran. It ends with 2 where it stops, which no build is the
+    same as."""
     if not done.returncode:
         return None
     if done.returncode == 2:
@@ -214,8 +218,15 @@ def errors(done):
     said = done.stdout + done.stderr
     lines = [line.partition("; it ran, because ")[0] for line in said.splitlines() if line.startswith(("error: ", "failed "))]
     each = [part for line in lines for part in re.split(r"; (?=(?:\./)?(?:Garden|Losses)\S*\.lean:\d)", line)]
+    crashed, module, placed = set(), None, False
+    for line in said.splitlines():
+        if found := FAILED.match(line):
+            module, placed = found[1], False
+        placed |= bool(ERROR.search(line))
+        if module and not placed and (found := ENDED.search(line)):
+            crashed.add(f"{module.replace('.', '/')}.lean:0:0: {found[0]}")
     absent = {f"there is no {(found[1] or found[2]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
-    return sorted({found[1].strip() for part in each if (found := ERROR.search(part))} | absent)
+    return sorted({found[1].strip() for part in each if (found := ERROR.search(part))} | crashed | absent)
 
 
 def replace_tree(source, target):
@@ -387,6 +398,10 @@ def projects(options):
         for k in range(min(options.lanes, len(each))):
             yield Project(f"garden {k}", garden_tree, [[edit] for edit in each[k :: options.lanes]])
     cases = [losses.CASES[name] for name in chosen["losses"]]
+    for case in cases if options.of - {"garden", "garden-dropped"} else []:
+        if case.needs and not shutil.which(case.needs):
+            print(f"{case.name}: LEFT OUT, there is no program {case.needs}, without which Lake can't build it", flush=True)
+    cases = [case for case in cases if not case.needs or shutil.which(case.needs)]
     if "together" in options.of:
         # what a case changes in the project's own file would hold for all
         same = [case for case in cases if not case.lakefile]
@@ -410,7 +425,7 @@ def projects(options):
             edit = Edit(f"{name}-gained", "gained", what.replace(" loses ", " gets "), losses.steps(poorer), library=case.library)
             yield Project(edit.name, alone(poorer), [[edit]])
     if "garden-dropped" in options.of:
-        garden = {str(path.relative_to(HERE / "garden").with_suffix("")).replace("/", "."): path.read_text() for path in (HERE / "garden").rglob("*.lean")}
+        garden = {str(path.relative_to(HERE / "garden").with_suffix("")).replace("/", "."): path.read_text() for path in sorted((HERE / "garden").rglob("*.lean"))}
         put = lambda module, left: lambda root: (root / f"{module.replace('.', '/')}.lean").write_text(left)
         each = [Edit(f"garden-{k}", "dropped", what, [put(module, left)]) for k, (what, module, left) in enumerate(losses.drops(garden), 1)]
         each = [edit for edit in each if not options.edits or edit.name in options.edits]

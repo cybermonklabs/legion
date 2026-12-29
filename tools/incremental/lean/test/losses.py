@@ -31,6 +31,8 @@ class Case:
     first: list
     first_fails: set
     lakefile: str
+    # a program without which Lake can't build the project
+    needs: str
 
     @property
     def library(self):
@@ -48,10 +50,10 @@ def modules(text):
     return dict(zip(parts[1::2], parts[2::2]))
 
 
-def case(name, kind, what, text, steps, why=None, fails="", first=(), first_fails="", lakefile=""):
+def case(name, kind, what, text, steps, why=None, fails="", first=(), first_fails="", lakefile="", needs=""):
     if name in CASES:
         raise ValueError(f"two cases are named {name}")
-    CASES[name] = Case(name, kind, what, modules(text), list(steps), why or {}, set(fails.split()), list(first), set(first_fails.split()), lakefile)
+    CASES[name] = Case(name, kind, what, modules(text), list(steps), why or {}, set(fails.split()), list(first), set(first_fails.split()), lakefile, needs)
 
 
 def placed(case, text):
@@ -2007,6 +2009,29 @@ theorem mid : other = 2 := rfl
 import Mid
 def used : Nat := 1
 """, [("Give", "@[cpass] def", "def")], {"Used": "the step speaks no longer"})
+
+RUN = """
+== Far
+def fast (n : Nat) : Nat := n + 100
+@[implemented_by fast] def far (n : Nat) : Nat := n + 1
+def other : Nat := 2
+== Give
+import Far
+@[noinline] def give (n : Nat) : Nat := far n
+== Used
+import Give
+#eval give 3
+== Beside
+import Give
+def beside : Nat := other
+"""
+
+case("run", "code", "a function two imports away is done by another one no longer, and the importer runs it", RUN,
+     [("Far", "@[implemented_by fast] def", "def")], {"Used": "prints another number", "Give": "its code calls `fast`"})
+
+case("run-precompiled", "code", "the same, where the compiles of importers run the machine code of the modules", RUN,
+     [("Far", "@[implemented_by fast] def", "def")], {"Used": "prints another number", "Give": "its code calls `fast`"},
+     lakefile="precompileModules = true\n", needs="ld.lld")
 
 # ---- what Lean makes beside the declarations
 

@@ -2,15 +2,15 @@
 """Random edits of the projects of `losses.py`, one on top of the other, each held against a build from nothing.
 
     walks.py --work DIR --toolchain DIR [--lake SETTING...] [--program NAME=COMMAND...] [--control NAME=COMMAND...]
-        [--walks N] [--steps N] [--from N] [--lanes N] [--jobs N] [--wrap COMMAND]
+        [--walks N] [--steps N] [--from N] [--lanes N] [--jobs N] [--wrap COMMAND] [CASE...]
 
-A walk begins with the project of three cases, built. In each step it makes one change more to the sources as they were at first,
+A walk begins with the project of three cases, of those that are named or of all, built. In each step it makes one change more to the sources as they were at first,
 or takes one of its changes back, so that at most `HELD` hold at once, and builds. So a program has results of many states to
 choose from, some of which failed. A change is one that `losses.drops` makes, or two imports change places, a command moves to
 another module, a number is another one, a definition is made private or protected, an import has another form, or a module imports
 one more of another case. Many of these fail, and then the same modules have to fail as from nothing.
 
-The programs are those of `run_edits.py`. A walk is the same whenever it is made again with its number. After a step that left
+The programs are those of `run_edits.py`. A walk is the same whenever it is made again with its number and the same cases. After a step that left
 something wrong the sources before and after it are in DIR/wrong, and the walk goes on from a build from nothing. It fails if that
 happens to a program that is no control, if a control does not do it, or if no module was kept.
 """
@@ -100,10 +100,10 @@ def more_imports(case, before):
 
 
 class Walk:
-    def __init__(self, number, steps):
+    def __init__(self, number, steps, names=()):
         self.number, self.steps, self.random = number, steps, random.Random(number)
-        usable = [case for case in losses.CASES.values() if not case.lakefile]
-        self.cases = self.random.sample(usable, 3)
+        usable = [case for case in losses.CASES.values() if not case.lakefile and (not names or case.name in names)]
+        self.cases = self.random.sample(usable, min(3, len(usable)))
         self.all = {case.name: sorted(set(changes(case)), key=str) for case in self.cases}
         self.imports = {case.name: sorted(set(more_imports(case, self.cases[:k])), key=str) for k, case in enumerate(self.cases)}
         self.held = []
@@ -149,7 +149,7 @@ def write(cases, root):
 
 def walk(lane, number, options, work):
     """What each program did in one walk, and each step that left something wrong."""
-    one = Walk(number, options.steps)
+    one = Walk(number, options.steps, options.cases)
     write_to = lambda cases: lambda root: write(cases, root)
     counts = {program.name: {"steps": 0, "ran": 0, "kept": 0, "compared": 0, "failed": 0} for program in lane.programs}
     wrong, broken, before, failed = [], set(), one.texts(), False
@@ -203,7 +203,10 @@ def main():
     parser.add_argument("--wrap", default="")
     for name, usual in (("jobs", 4), ("lanes", 1), ("walks", 20), ("steps", 20), ("from", 0)):
         parser.add_argument(f"--{name}", type=int, default=usual)
+    parser.add_argument("cases", nargs="*", metavar="CASE")
     options = parser.parse_args()
+    if unknown := set(options.cases) - losses.CASES.keys():
+        sys.exit(f"there is no case {sorted(unknown)}")
     options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"} | dict(options.program) | dict(options.control)
     work = pathlib.Path(options.work).resolve()
     shutil.rmtree(work, ignore_errors=True)
