@@ -463,21 +463,31 @@ func (s *server) queueApprovalReviews(
 			}
 			review = new(model.ArtifactReview)
 		}
-		if err := taskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
-			return nil, nil, err
-		}
-		reviewEvent := new(model.Event)
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
-				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
-					*review, *reviewEvent = written, event
-				})
-		}); err != nil {
+		reviewEvent, err := s.queueApprovalReview(ctx, tx, ledger, reviewed, document, state, actor, reason, askID, review)
+		if err != nil {
 			return nil, nil, err
 		}
 		appended = append(appended, reviewEvent)
 	}
 	return named, appended, nil
+}
+
+func (s *server) queueApprovalReview(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact,
+	document model.AskApprovalDocument, state string, actor model.Actor, reason, askID *string, review *model.ArtifactReview,
+) (*model.Event, error) {
+	if err := taskApprovalReviewChanged(ctx, tx, artifact.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
+		return nil, err
+	}
+	reviewEvent := new(model.Event)
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return ledger.QueueReview(b, s.deps.Events, artifact, document.Version, state, docs.ReviewKindPerson,
+			actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
+				*review, *reviewEvent = written, event
+			})
+	}); err != nil {
+		return nil, err
+	}
+	return reviewEvent, nil
 }
 
 type approvalRequestInput struct {

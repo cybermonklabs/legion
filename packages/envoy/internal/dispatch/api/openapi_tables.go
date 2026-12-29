@@ -188,6 +188,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "the JSON body the single read named by read answers, as its own route " +
 			"answers it: that route's success body, or its refusal at status",
 	}},
+	{reflect.TypeOf(approvalReviewCorrectionInput{}), "expected_edited_at"}: rawField{
+		Fragment: openAPITimestamp, Nullable: true,
+	},
 }
 
 type itemUnion struct {
