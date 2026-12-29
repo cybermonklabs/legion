@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
 func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
@@ -224,14 +225,18 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 	})
 
 	t.Run("a_comment_that_links_a_role_names_it_and_undo_says_what_it_reached", func(t *testing.T) {
+		const unknown = "whether role:reviewer had it cannot be known"
 		for name, tc := range map[string]struct {
-			state, says, result string
+			state, failure, says, result string
+			tried                        bool
 		}{
-			"still pending":      {"pending", "it was deleted before it reached role:reviewer", "undone"},
-			"taken by the agent": {"sent", "role:reviewer had already been sent it", "undone_delivered"},
-			"queued for it":      {"queued", "role:reviewer had already been sent it", "undone_delivered"},
-			"failed":             {"failed", "role:reviewer never got it", "undone"},
-			"never tried":        {"", "whether role:reviewer had it cannot be known", "undone"},
+			"still pending":                    {"pending", "", "it was deleted before it reached role:reviewer", "undone", false},
+			"pending after a try":              {"pending", "", unknown, "undone", true},
+			"taken by the agent":               {"sent", "", "role:reviewer had already been sent it", "undone_delivered", false},
+			"queued for it":                    {"queued", "", "role:reviewer had already been sent it", "undone_delivered", false},
+			"failed":                           {"failed", "fixture failure", "role:reviewer never got it", "undone", false},
+			"failed where it may have arrived": {"failed", rolesend.PossiblyDeliveredCauses[0], unknown, "undone", false},
+			"never tried":                      {"", "", unknown, "undone", false},
 		} {
 			w := newCommandWitness(t)
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
@@ -258,9 +263,19 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 			} else {
 				var attempts int
 				if err := w.db.Pool.QueryRow(t.Context(), `with set as (update comment_deliveries d set state = $2,
-					error = case when $2 = 'failed' then 'fixture failure' end
-					from comments c where c.id = d.comment_id and c.issue_key = $1 returning 1) select count(*) from set`, issue, tc.state).Scan(&attempts); err != nil || attempts == 0 {
+					error = nullif($3, '')
+					from comments c where c.id = d.comment_id and c.issue_key = $1 returning 1) select count(*) from set`, issue, tc.state, tc.failure).Scan(&attempts); err != nil || attempts == 0 {
 					t.Fatalf("%s: set the attempt %s: %d rows, %v", name, tc.state, attempts, err)
+				}
+			}
+			if tc.tried {
+				// A send that was tried and has not answered: the relay keeps retrying it for as
+				// long as model.IntentMaxRetryAge, so the delete cannot say it stopped the send.
+				var intents int
+				if err := w.db.Pool.QueryRow(t.Context(), `with tried as (update delivery_intents i set first_tried_at = now()
+					from comments c where c.id = i.post_id and i.post_kind = 'comment' and c.issue_key = $1 returning 1)
+					select count(*) from tried`, issue).Scan(&intents); err != nil || intents == 0 {
+					t.Fatalf("%s: mark the delivery tried: %d intents, %v", name, intents, err)
 				}
 			}
 			res := reverseCommand(w.alice, path)
