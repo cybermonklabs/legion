@@ -1522,6 +1522,28 @@ test("a line held before the view leaves the front is where the reader left it w
   }
 });
 
+test("a line held before the view leaves the front, which the shorter thread can no longer show at its place, brings the reader back to the live end, which they then follow", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 240 });
+    await settle();
+    expect(live.atEnd()).toBe(false);
+    const release = live.holdLine();
+    live.update({ front: false });
+    live.layout({ grown: { e: -60, f: -60 } });
+    act(() => live.resize());
+    await settle();
+    live.update({ front: true });
+    await settle();
+    release();
+    await settle();
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a rebuild that finishes behind the front view does not clear its saved place", async () => {
   jest.useFakeTimers();
