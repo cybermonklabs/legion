@@ -7,9 +7,10 @@ Autovacuum turned off on the test's table does not prevent this.
 
 So such a test asks for no dead rows in one of a few tries, each on a new database.
 A snapshot that held the rows by chance costs another try, and a vacuum that does not do its work fails each of them.
-This holds only for dead rows whose removal leaves an identifier: the table has an index, and the rows were deleted or an indexed column of theirs was updated.
-A vacuum removes any other dead row without one, and the sum below is then 0 although no vacuum ran before.
-So such a test also has a case without the vacuum, which wants every dead row counted.
+
+Such a test makes its table as `stampedTable` in `packages/envoy/internal/dispatch/store/baseline_runner_test.go` does: autovacuum is off, and each dead row comes from one change of a B-tree-indexed value.
+An autovacuum could remove the rows before the count, and a HOT update leaves no identifier to count.
+A case without the vacuum wants every dead row counted, and so shows that the table is right.
 
 It counts the dead rows by a second `VACUUM (VERBOSE)`, as the sum of three figures of its report, since each can be 0 while another is not:
 
@@ -20,4 +21,4 @@ It counts the dead rows by a second `VACUUM (VERBOSE)`, as the sum of three figu
 - `tuples missed: … dead`: rows on a page that another session, such as the checkpointer, had pinned.
   The report leaves this line out when there are none.
 
-`deadRowsOf` in `packages/envoy/internal/dispatch/store/baseline_runner_test.go` counts this way.
+`deadRowsOf` in the same file counts this way.
