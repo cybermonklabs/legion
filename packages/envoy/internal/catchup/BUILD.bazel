@@ -77,7 +77,6 @@ go_test(
     ],
 )
 
-# The tests that wait on the real clock, and the one that keeps every processor busy, run apart.
 _LIVE_PARTS = {
     "hangs": [
         "TestAConnectionThatHangsIsLostWithinThirtySeconds",
