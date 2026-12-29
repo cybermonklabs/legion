@@ -36,8 +36,8 @@ type runLog struct {
 	// whose rows reach no project.
 	Private map[string][2]bool
 	NoPath  map[string]bool
-	// Unheld is each row a request or a replay names that a side holds none of in its place: that side
-	// was not in the state the line needs.
+	// Unheld is each row a request or a replay names that a side holds none of in its place, or several
+	// it cannot tell apart: that side was not in the state the line needs.
 	Unheld []unheld
 	// Emptied is each list the recorder answered with items and neither side did: the two agree, and
 	// show nothing.
@@ -543,7 +543,7 @@ func (r report) outcome() (int, string) {
 		what  string
 	}{
 		{len(r.ServedOtherwise), "requests the base answered otherwise than the recorder"},
-		{len(r.Unheld), "rows a request or a replay names that a side does not hold"},
+		{len(r.Unheld), "rows a request or a replay names that a side does not hold, or holds beside others just like them"},
 		{len(r.Emptied), "lists the recorder filled and neither side did"},
 		{short, "worlds of which a side was sent fewer lines than the recorder wrote"},
 		{unsettled, "worlds in which neither side settled"},
@@ -605,10 +605,10 @@ func (r report) markdown() string {
 		line("")
 	}
 	if len(r.Unheld) > 0 {
-		line("**%d rows a request or a replay names are not on a side: the run is not as its drives meant.**", len(r.Unheld))
+		line("**%d rows a request or a replay names are not on a side, or stand there beside others just like them: the run is not as its drives meant.**", len(r.Unheld))
 		line("")
 		for _, row := range r.Unheld {
-			line("- request %d, %s: the %s holds no such row: %s", row.Request, row.Route, row.Side, clip(row.Row))
+			line("- request %d, %s: the %s holds no such row, or several it cannot tell apart: %s", row.Request, row.Route, row.Side, clip(row.Row))
 		}
 		line("")
 	}

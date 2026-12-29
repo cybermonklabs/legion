@@ -64,6 +64,24 @@ func TestAReplayNamesTheRowsItChangesAndNoneOfItsOwn(t *testing.T) {
 	}
 }
 
+// An ask's insert makes a row of each queue that a trigger fills, with the ask's own id: the id names
+// the ask, whichever of them the change log holds first, and a replayed ask's queue rows name nothing.
+func TestAnIDNamesTheRowThatMadeItAndNoQueuesRow(t *testing.T) {
+	t.Parallel()
+	insert := func(table, id string, depth int) sidebyside.Change {
+		return sidebyside.Change{Table: table, Op: "INSERT", New: json.RawMessage(`{"id":"` + id + `","kind":"ask"}`), Depth: depth}
+	}
+	var namer sidebyside.Namer
+	namer.Wrote([]sidebyside.Change{insert("refs_forms_owed", askID, 2), insert("asks", askID, 1), insert("refs_store_forms_owed", askID, 2)})
+	namer.Wrote([]sidebyside.Change{insert("search_items", askID, 1)})
+	namer.Names(sidebyside.Request{Replay: []sidebyside.Change{insert("asks", keyID, 1), insert("refs_store_forms_owed", keyID, 2)}})
+	namer.Wrote([]sidebyside.Change{insert("refs_store_forms_owed", keyID, 2)})
+	names := namer.Names(sidebyside.Request{Method: http.MethodPost, Target: "/api/v2/asks/" + askID + "/replies", Body: []byte(`{"about":"` + keyID + `"}`)})
+	if len(names) != 1 || names[0].Value != askID || names[0].Table != "asks" {
+		t.Fatalf("the reply names %+v, want the first ask by its row of asks, and not the replayed one", names)
+	}
+}
+
 // A state can name a row too, such as the document whose room the server closes.
 func TestAStateNamesTheRowOfTheIDItHolds(t *testing.T) {
 	t.Parallel()
