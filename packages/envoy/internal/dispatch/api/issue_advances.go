@@ -54,7 +54,7 @@ func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids [
 		}
 	}
 	if acts > 1 {
-		return errorf(apicode.AdvancesRevision,
+		return inputErrorf("advances_revision", apicode.AdvancesRevision,
 			"this write changes %d of the issue's advances relations and carries no revision: a write with no revision asserts or retracts one relation at a time, and a whole-set write carries the revision the read it is answering returned, which is %d here",
 			acts, revision)
 	}
@@ -89,17 +89,17 @@ func writeIssueAdvances(
 	return nil
 }
 
-func requireIssueForAdvances(ctx context.Context, tx pgx.Tx, issue string) error {
+func requireIssueForAdvances(ctx context.Context, q queryer, issue string) error {
 	var exists bool
-	err := tx.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
+	err := q.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorf(apicode.AdvancesInput, "advances issue %s not found", issue)
 	}
 	return err
 }
 
-func requireLivePriority(ctx context.Context, tx pgx.Tx, id string) error {
-	node, held, err := prioritystore.Read(ctx, tx, id)
+func requireLivePriority(ctx context.Context, q queryer, id string) error {
+	node, held, err := prioritystore.Read(ctx, q, id)
 	if err != nil {
 		return err
 	}

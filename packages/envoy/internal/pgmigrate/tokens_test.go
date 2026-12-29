@@ -15,10 +15,10 @@ type wantToken struct {
 }
 
 const (
-	setsModes           = "it sets the modes of a transaction, and read write can make a read at a cut read-write"
-	setsReadOnly        = "it sets transaction_read_only, and off can make a read at a cut read-write"
-	setsDefaultReadOnly = "it sets default_transaction_read_only, and off can make a read at a cut read-write"
-	endsTransaction     = "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction of the cut"
+	setsModes           = "it sets the modes of a transaction, and read write can make a transaction read-write"
+	setsReadOnly        = "it sets transaction_read_only, and off can make a transaction read-write"
+	setsDefaultReadOnly = "it sets default_transaction_read_only, and off can make a transaction read-write"
+	endsTransaction     = "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction"
 )
 
 // A TokenReader gives what asof.Bind reads of a statement: each token's kind, its span and its depth of
@@ -32,10 +32,9 @@ const (
 // each one literal; $1events and 1.from, each one token scan.l refuses; e'\uD800', a first half
 // of a surrogate pair with no second, refused at its literal's start and read to the end.
 //
-// LeavesReadOnly gives each of its reasons, in asof.Bind's words, for the first statement of a
-// text that is one, and nothing for a text whose statements are none: a set of another
-// parameter, a rollback to a savepoint, and a rollback or a set transaction inside a literal, a
-// comment or parentheses.
+// LeavesReadOnly gives each of its reasons for the first statement of a text that is one, and
+// nothing for a text whose statements are none: a set of another parameter, a rollback to a
+// savepoint, and a rollback or a set transaction inside a literal, a comment or parentheses.
 //
 // Reading a run of space is one step of the lexer, and reading plain SQL allocates nothing
 // (testing.AllocsPerRun).
@@ -361,41 +360,10 @@ func TestTokensDistinguishUnicodeNamesFromStrings(t *testing.T) {
 			if token.Kind != tc.kind || token.Start != 0 || token.End != len(tc.text) {
 				t.Errorf("Tokens(%q) gave %+v, want kind %d over all bytes", tc.text, token, tc.kind)
 			}
-			if name, ok := token.Name(tc.text); ok {
-				t.Errorf("Name(%q) returned %q, want no identifier", tc.text, name)
-			}
-		})
-	}
-}
-
-func TestTokenNameFoldsAndTruncatesNames(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		text string
-		want string
-	}{
-		{"unquoted case", "MiXeD_É", "mixed_É"},
-		{"quoted case", `"MiXeD_É"`, "MiXeD_É"},
-		{"doubled quote", `"r""oute"`, `r"oute`},
-		{"63 ASCII bytes", strings.Repeat("A", 63), strings.Repeat("a", 63)},
-		{"64 ASCII bytes", strings.Repeat("A", 64), strings.Repeat("a", 63)},
-		{"quoted ASCII bytes", `"` + strings.Repeat("A", 64) + `"`, strings.Repeat("A", 63)},
-		{"UTF8 fits", strings.Repeat("A", 61) + "é", strings.Repeat("a", 61) + "é"},
-		{"UTF8 retained before truncation", strings.Repeat("A", 61) + "éZ", strings.Repeat("a", 61) + "é"},
-		{"UTF8 crosses boundary", strings.Repeat("A", 62) + "é", strings.Repeat("a", 62)},
-		{"quoted UTF8 crosses boundary", `"` + strings.Repeat("A", 62) + "é" + `"`, strings.Repeat("A", 62)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tokens, failure := readTokens(tc.text)
-			if failure != -1 {
-				t.Fatalf("Tokens(%q) failed at byte %d", tc.text, failure)
-			}
-			if len(tokens) != 1 {
-				t.Fatalf("Tokens(%q) gave %d tokens, want 1", tc.text, len(tokens))
-			}
-			if name, ok := tokens[0].Name(tc.text); !ok || name != tc.want {
-				t.Errorf("Name(%q) = (%q, %t), want (%q, true)", tc.text, name, ok, tc.want)
+			reader := Tokens(tc.text)
+			reader.Next()
+			if kind := reader.lexer.tok.kind; kind != sqlUnicodeEscape {
+				t.Errorf("the lexer read %q as token kind %d, want %d, a Unicode-escaped token", tc.text, kind, sqlUnicodeEscape)
 			}
 		})
 	}

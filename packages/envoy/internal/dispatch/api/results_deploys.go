@@ -72,9 +72,48 @@ func deployWriterOf(actor model.Actor) model.Actor {
 func deployRepository(value string) (string, error) {
 	owner, repo, err := refs.ParseGitHubRepo(value)
 	if err != nil {
-		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
+		return "", inputErrorf("repo", apicode.DeployInput, "repo must be owner/repo")
 	}
 	return strings.ToLower(owner + "/" + repo), nil
+}
+
+func deployBuildRefusal(program, commit string) error {
+	const message = "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be " + commitid.Words
+	if !deployProgram.MatchString(program) {
+		return inputErrorf("program", apicode.DeployInput, message)
+	}
+	if !commitid.Valid(commit) {
+		return inputErrorf("commit", apicode.DeployInput, message)
+	}
+	return nil
+}
+
+func deployProvenanceRefusal(generation *int64, imageDigest *string) error {
+	if generation != nil && !validDeployGeneration(*generation) {
+		return errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
+	}
+	if imageDigest != nil && !deployImageDigest.MatchString(*imageDigest) {
+		return errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	}
+	return nil
+}
+
+func deployFingerprintRefusal(fingerprint *string) error {
+	if fingerprint != nil && !validDeployFingerprint(*fingerprint) {
+		return errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
+	}
+	return nil
+}
+
+func deployTimeOf(stated *time.Time, now time.Time) (time.Time, error) {
+	deployedAt := now
+	if stated != nil {
+		deployedAt = stated.UTC()
+	}
+	if deployedAt.After(now.Add(5 * time.Minute)) {
+		return time.Time{}, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+	}
+	return deployedAt, nil
 }
 
 type deployRecorderRow struct{ repo, program string }
@@ -108,6 +147,13 @@ func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
 	owner, ok := rows[deployRecorderRow{repo, program}]
 	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.service && actor.ID == owner.session
+}
+
+func (rows DeployRecorderRows) refusal(actor model.Actor, repo, program string) error {
+	if actor.Credential != nil && actor.Credential.DeploysOnly && !rows.allows(actor, repo, program) {
+		return errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
+	}
+	return nil
 }
 
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
@@ -154,32 +200,25 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+	if err := deployBuildRefusal(input.Program, input.Commit); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
-	if actor.Credential != nil && actor.Credential.DeploysOnly && !s.deps.DeployRecorderRows.allows(actor, repo, input.Program) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
+	if err := s.deps.DeployRecorderRows.refusal(actor, repo, input.Program); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
-	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
-	}
-	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	if err := deployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	warnOfALoneCR(r, "url", input.URL)
 	if input.ConfigFingerprint != nil {
 		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
 	}
-	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
+	if err := deployFingerprintRefusal(input.ConfigFingerprint); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
-	now := s.clock().Now().UTC()
-	deployedAt := now
-	if input.DeployedAt != nil {
-		deployedAt = input.DeployedAt.UTC()
-	}
-	if deployedAt.After(now.Add(5 * time.Minute)) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+	deployedAt, err := deployTimeOf(input.DeployedAt, s.clock().Now().UTC())
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	pool, err := s.readyPool()
 	if err != nil {

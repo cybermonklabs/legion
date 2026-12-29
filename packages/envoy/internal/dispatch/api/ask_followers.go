@@ -92,7 +92,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID, ok := followerPathSession(w, r, follow)
+	sessionID, ok := s.followerPathSession(w, r, follow)
 	if !ok {
 		return
 	}
@@ -106,26 +106,33 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
+func (s *server) followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
 	sent := r.PathValue("session_id")
 	warnOfALoneCR(r, "session_id", sent)
-	sessionID := strings.TrimSpace(sent)
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
-		return "", false
-	}
-	if follow && !native.ValidSubjectToken(sessionID) {
-		writeError(w, r, apicode.FollowerInput, "follower session id must be one literal notification address token")
+	sessionID, err := followerSessionOf(sent, follow)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return "", false
 	}
 	return sessionID, true
+}
+
+func followerSessionOf(sent string, follow bool) (string, error) {
+	sessionID := strings.TrimSpace(sent)
+	if sessionID == "" {
+		return "", errorf(apicode.FollowerInput, "follower session id is required")
+	}
+	if follow && !native.ValidSubjectToken(sessionID) {
+		return "", errorf(apicode.FollowerInput, "follower session id must be one literal notification address token")
+	}
+	return sessionID, nil
 }
 
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
 	asTheSession, sessionErr := s.bearerSessionActor(r, actor, named)
-	if person && (sessionErr != nil || asTheSession.ID != sessionID) {
+	if askFollowerActsAsPerson(asTheSession, sessionErr, person, sessionID) {
 		acting, ok := s.actingPerson(w, r)
 		if !ok || !s.pathSessionOfThePerson(w, r, acting, sessionID) {
 			return model.Actor{}, false
@@ -141,6 +148,17 @@ func (s *server) askFollowerActor(
 		return model.Actor{}, false
 	}
 	return asTheSession, true
+}
+
+func askFollowerActsAsPerson(asTheSession model.Actor, sessionErr error, person bool, sessionID string) bool {
+	return person && (sessionErr != nil || asTheSession.ID != sessionID)
+}
+
+func unfollowRefusal(followed bool) error {
+	if followed {
+		return nil
+	}
+	return errorf(apicode.FollowerNotFound, "session does not follow this ask")
 }
 
 var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
@@ -186,11 +204,13 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if !changed {
-		if !follow {
-			writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
+	if !follow {
+		if err := unfollowRefusal(changed); err != nil {
+			s.writeHandlerError(w, r, err)
 			return false
 		}
+	}
+	if !changed {
 		if !s.readFollowerBack(w, r, tx, readBack) {
 			return false
 		}

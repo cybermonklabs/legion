@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -56,8 +57,17 @@ func RecordMentions(b *store.WriteBatch, write MentionWrite, people, explicit []
 	})
 }
 
-var recordMentionsSQL = `
-	with candidates as (
+func UnknownExplicitMention(ctx context.Context, q store.Queryer, people, explicit []string) (*string, error) {
+	if len(explicit) == 0 {
+		return nil, nil
+	}
+	var unknown *string
+	err := q.QueryRow(ctx, `with `+mentionCandidatesSQL+` select (select login from unknown)`, people, explicit).Scan(&unknown)
+	return unknown, err
+}
+
+const mentionCandidatesSQL = `
+	candidates as (
 		select named.login, named.position, person.email, person.member_kind
 		from unnest($1::text[]) with ordinality named(login, position)
 		left join people person on person.email = named.login
@@ -65,7 +75,9 @@ var recordMentionsSQL = `
 		select login from candidates
 		where email is null and login = any($2::text[])
 		order by position limit 1
-	), project as (
+	)`
+
+var recordMentionsSQL = `with ` + mentionCandidatesSQL + `, project as (
 		select p.key, p.owner, p.visibility
 		from public.projects p where p.key = case when $6::text is not null
 			then (select project_key from issues where key = $6::text)

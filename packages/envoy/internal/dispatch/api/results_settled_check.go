@@ -23,6 +23,20 @@ import (
 )
 
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
+	check, err := s.resolveCheckRows(ctx, q, issueKey, caller, value)
+	if err != nil {
+		return resolvedCheck{}, err
+	}
+	if check.pin != 0 || check.approvedDocumentVersion != 0 {
+		return check, nil
+	}
+	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
+		return resolvedCheck{}, err
+	}
+	return check, nil
+}
+
+func (s *server) resolveCheckRows(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -140,13 +154,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			"check %s is a check of the Verification document of %s: name one with its reference, %s",
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
-	check := found[0].check
-	if check.approvedDocumentVersion == 0 {
-		if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
-			return resolvedCheck{}, err
-		}
-	}
-	return check, nil
+	return found[0].check, nil
 }
 
 const resultIndexWait = time.Second

@@ -146,6 +146,7 @@ type routeDecl struct {
 
 	ProjectOf        projectPath
 	TargetsPathIssue bool
+	SendsOnLaterPost bool
 
 	CreatesCredential bool
 
@@ -370,7 +371,9 @@ func threadPageDescription(entries, filters string) string {
 }
 
 func (s *server) routes() []apiRoute {
-	declared := s.registries().sortedDeclarations()
+	declared := slices.DeleteFunc(s.registries().sortedDeclarations(), func(declaration registeredDecl) bool {
+		return declaration.decl.TestHook && !s.deps.TestHooksEnabled
+	})
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {

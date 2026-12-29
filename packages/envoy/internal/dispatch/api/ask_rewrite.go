@@ -708,12 +708,13 @@ type handlerRefusal struct {
 	code, message string
 }
 
-func (s *server) handlerRefusalOf(err error) handlerRefusal {
-	answer := &errorAnswer{header: http.Header{}, status: http.StatusOK}
-	s.writeHandlerError(answer, nil, err)
+func (s *server) handlerRefusalOf(r *http.Request, err error) handlerRefusal {
+	answer := &errorAnswer{header: http.Header{}, status: http.StatusOK, callerLogs: r != nil}
+	s.writeHandlerError(answer, r, err)
 	var body errorBody
 	if decodeErr := json.Unmarshal(answer.body.Bytes(), &body); decodeErr != nil {
-		return handlerRefusal{status: http.StatusInternalServerError, code: apicode.InternalError.V1Name(), message: err.Error()}
+		code, _ := refusalPair(r, apicode.InternalError)
+		return handlerRefusal{status: http.StatusInternalServerError, code: code, message: err.Error()}
 	}
 	return handlerRefusal{status: answer.status, code: body.Code, message: body.Error}
 }
@@ -732,7 +733,7 @@ func (s *server) askRewriteRefusal(err error) string {
 	case errors.As(err, &invalid):
 		return "the decision block cannot hold the rewrite: " + invalid.Error()
 	}
-	if refusal := s.handlerRefusalOf(err); refusal.status < http.StatusInternalServerError {
+	if refusal := s.handlerRefusalOf(nil, err); refusal.status < http.StatusInternalServerError {
 		return refusal.message
 	}
 	return ""

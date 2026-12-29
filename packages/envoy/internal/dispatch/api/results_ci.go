@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -122,11 +121,11 @@ func (s *server) readLineWordsAndCIServing(ctx context.Context) (lineWords, bool
 	return lineWordsFor(keys, s.deps.Origins), event, nil
 }
 
-func (d Deps) eventCIServing(ctx context.Context) (bool, error) {
+func (d Deps) eventCIServing(ctx context.Context, q queryer) (bool, error) {
 	if !d.StagedCI {
 		return true, nil
 	}
-	return cievents.Serving(ctx, d.Store.Pool)
+	return cievents.Serving(ctx, q)
 }
 
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
@@ -955,50 +954,7 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 
 func ciUnreadDetail(head delivery.NewestHead, err error) string {
 	return fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
-		head.Repo, head.HeadSHA, gitHubErrorText(err, false))
-}
-
-func gitHubErrorText(err error, keepPage bool) string {
-	var refused *githubapp.StatusError
-	if errors.As(err, &refused) {
-		message := refused.Message()
-		if keepPage && message == "" && !json.Valid([]byte(refused.Body)) {
-			return err.Error()
-		}
-		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), message)
-	}
-	if limited, ok := githubapp.AsRateLimit(err); ok {
-		if limited.Incomplete {
-			return err.Error()
-		}
-		return withGitHubMessage(err.Error(), githubapp.ShownBody(limited.Body), limited.Message())
-	}
-	return err.Error()
-}
-
-func gitHubReason(err error) string {
-	reason := gitHubErrorText(err, true)
-	head, cut := text.HeadBytes(reason, gitHubReasonBytes)
-	if !cut {
-		return reason
-	}
-	return fmt.Sprintf("%s… (GitHub's error, cut to its first %d of %d bytes)", head, len(head), len(reason))
-}
-
-const gitHubReasonBytes = 1024
-
-func withGitHubMessage(reason, body, message string) string {
-	kept, ends := strings.CutSuffix(reason, body)
-	if !ends {
-		return reason
-	}
-	if kept, ends = strings.CutSuffix(kept, ": "); !ends {
-		return reason
-	}
-	if message == "" {
-		return kept
-	}
-	return kept + ": " + message
+		head.Repo, head.HeadSHA, githubapp.ErrorText(err, false))
 }
 
 func ciRunOf(object *github.CheckRun) *ciRun {

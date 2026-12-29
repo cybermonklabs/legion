@@ -1,7 +1,7 @@
 package api
 
 import (
-	"fmt"
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -53,15 +53,15 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 	if err != nil {
 		return false, err
 	}
+	found, sees, err := readCallerRow(r.Context(), s.deps.Store.Pool, of, r, viewer)
+	return found && sees, err
+}
+
+func readCallerRow(ctx context.Context, q queryer, of projectPath, path pathValues, viewer model.Viewer) (found, sees bool, err error) {
 	if access.SeesEveryRow(viewer) {
 		viewer = *model.ServerViewer
 	}
-	read, held := s.sightOf(of)
-	if !held {
-		return false, fmt.Errorf("api: no sight rule for row kind %d", of)
-	}
-	found, sees, err := read(r.Context(), s.deps.Store.Pool, r, viewer)
-	return found && sees, err
+	return readSightRow(ctx, q, of, path, viewer)
 }
 
 func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
@@ -72,5 +72,9 @@ func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
 	if !scoped {
 		return missing
 	}
-	return projectScopeRefusal(r, apiRoute{}, covers)
+	delegated, err := delegatedCaller(r)
+	if err != nil {
+		return err
+	}
+	return outsideScopeRefusal(covers, delegated)
 }

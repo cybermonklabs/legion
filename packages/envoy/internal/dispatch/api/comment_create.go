@@ -186,6 +186,38 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, c
 	return delivery, parties, nil
 }
 
+func commentTurnRefusal(input commentInput, askThread bool) error {
+	if input.Turn == nil {
+		return nil
+	}
+	if !askThread {
+		refusal := errorf(apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
+		if input.ReplyTo == nil && input.Anchor == nil && input.Suggestion == nil {
+			refusal.input = "ask_id"
+		}
+		return refusal
+	}
+	if *input.Turn != "human" && *input.Turn != "agent" {
+		return errorf(apicode.InvalidComment, "turn must be human or agent")
+	}
+	return nil
+}
+
+func commentBodyRefusal(input commentInput) error {
+	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
+		return errorf(apicode.InvalidComment, "comment body is required")
+	}
+	return nil
+}
+
+func commentClosedWrite(input commentInput) closedWrite {
+	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
+	if input.Suggestion != nil {
+		return refusedWhenClosed
+	}
+	return takenWhenClosed
+}
+
 type commentThreadTarget struct {
 	ReplyTo          *string
 	Answers          *string
@@ -264,90 +296,81 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 
 func (s *server) normalizeCommentThreadTarget(
 	ctx context.Context,
-	tx pgx.Tx,
-	ledger *docs.Ledger,
+	q queryer,
 	who model.Actor,
 	owner owner,
 	input commentInput,
-) (commentThreadTarget, error) {
+) (commentThreadTarget, refs.ItemRepair, error) {
 	if input.ReplyTo != nil && input.AskID != nil {
-		return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to and ask_id cannot both be set")
+		return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment, "reply_to and ask_id cannot both be set")
 	}
 	if input.Anchor != nil && (input.ReplyTo != nil || input.AskID != nil) {
-		return commentThreadTarget{}, errorf(apicode.InvalidComment, "replies cannot carry anchors")
+		return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment, "replies cannot carry anchors")
 	}
 	if input.Suggestion != nil && (input.ReplyTo != nil || input.AskID != nil) {
-		return commentThreadTarget{}, errorf(apicode.InvalidComment, "replies cannot carry suggestions")
+		return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment, "replies cannot carry suggestions")
 	}
 	if input.ReplyToBlock != nil && input.ReplyTo == nil && input.AskID == nil {
-		return commentThreadTarget{}, errorf(apicode.InvalidComment,
+		return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment,
 			"reply_to_block requires reply_to, the comment whose block it names, or ask_id, the ask whose part it names")
 	}
 	if input.ReplyTo != nil {
 		if strings.TrimSpace(*input.ReplyTo) == "" {
-			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
+			return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
-		if _, err := uuid.Parse(*input.ReplyTo); err != nil {
-			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
+		if !isRowID(*input.ReplyTo) {
+			return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
-		parent, err := s.loadOwnedComment(ctx, tx, owner, *input.ReplyTo)
+		parent, err := s.loadOwnedComment(ctx, q, owner, *input.ReplyTo)
 		if err != nil {
-			return commentThreadTarget{}, err
+			return commentThreadTarget{}, refs.ItemRepair{}, err
 		}
 		if parent.DeletedAt != nil {
-			return commentThreadTarget{}, deletedPostError(refs.ItemComment)
+			return commentThreadTarget{}, refs.ItemRepair{}, deletedPostError(refs.ItemComment)
 		}
-		target, err := s.threadHeadOf(ctx, tx, owner, parent)
+		target, err := s.threadHeadOf(ctx, q, owner, parent)
 		if err != nil || input.ReplyToBlock == nil {
-			return target, err
+			return target, refs.ItemRepair{}, err
 		}
-		target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemComment, parent.ID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+		repair, block, err := s.namedReplyBlock(ctx, q, who, refs.ItemComment, parent.ID, *input.ReplyToBlock, input.Quote, input.Occurrence)
 		if err != nil {
-			return commentThreadTarget{}, err
+			return commentThreadTarget{}, refs.ItemRepair{}, err
 		}
-		return target, nil
+		target.ReplyBlock = block
+		return target, repair, nil
 	}
 	if input.AskID == nil {
-		return commentThreadTarget{}, nil
+		return commentThreadTarget{}, refs.ItemRepair{}, nil
 	}
 	if strings.TrimSpace(*input.AskID) == "" {
-		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
+		return commentThreadTarget{}, refs.ItemRepair{}, s.askIDInputForOwner(ctx, q, who, owner)
 	}
-	if _, err := uuid.Parse(*input.AskID); err != nil {
-		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
+	if !isRowID(*input.AskID) {
+		return commentThreadTarget{}, refs.ItemRepair{}, s.askIDInputForOwner(ctx, q, who, owner)
 	}
-	target, err := s.describeAsk(ctx, tx, owner, input.AskID)
+	target, err := s.describeAsk(ctx, q, owner, input.AskID)
 	if err != nil || input.ReplyToBlock == nil {
-		return target, err
+		return target, refs.ItemRepair{}, err
 	}
-	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, *input.AskID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+	repair, block, err := s.namedReplyBlock(ctx, q, who, refs.ItemAsk, *input.AskID, *input.ReplyToBlock, input.Quote, input.Occurrence)
 	if err != nil {
-		return commentThreadTarget{}, err
+		return commentThreadTarget{}, refs.ItemRepair{}, err
 	}
-	return target, nil
+	target.ReplyBlock = block
+	return target, repair, nil
 }
 
 func (s *server) namedReplyBlock(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, kind refs.ItemKind, itemID, blockID string,
+	ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, itemID, blockID string,
 	quote *string, occurrence *int,
-) (*namedBlock, error) {
-	repair, block, err := s.planReplyBlock(ctx, tx, who, kind, itemID, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
-	if err != nil {
-		return nil, err
-	}
-	if !repair.Owed() {
-		return block, nil
-	}
-	return block, ledger.Queue(func(b *store.WriteBatch) error {
-		repair.Queue(b)
-		return nil
-	})
+) (refs.ItemRepair, *namedBlock, error) {
+	return s.planReplyBlock(ctx, q, who, kind, itemID, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
 }
 
 func (s *server) threadHeadOf(
-	ctx context.Context, tx pgx.Tx, owner owner, from model.Comment,
+	ctx context.Context, q queryer, owner owner, from model.Comment,
 ) (commentThreadTarget, error) {
-	target, err := s.threadHeadFrom(ctx, tx, owner, from)
+	target, err := s.threadHeadFrom(ctx, q, owner, from)
 	if err != nil {
 		return commentThreadTarget{}, err
 	}
@@ -356,12 +379,12 @@ func (s *server) threadHeadOf(
 }
 
 func (s *server) threadHeadFrom(
-	ctx context.Context, tx pgx.Tx, owner owner, from model.Comment,
+	ctx context.Context, q queryer, owner owner, from model.Comment,
 ) (commentThreadTarget, error) {
 	root := from
 	for depth := 1; ; depth++ {
 		if root.AskID != nil {
-			return s.describeAsk(ctx, tx, owner, root.AskID)
+			return s.describeAsk(ctx, q, owner, root.AskID)
 		}
 		if root.ReplyTo == nil {
 			return commentThreadTarget{ReplyTo: &root.ID, ReplyRoot: &root}, nil
@@ -369,7 +392,7 @@ func (s *server) threadHeadFrom(
 		if depth >= parentDepthCap {
 			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 		}
-		next, err := s.loadOwnedComment(ctx, tx, owner, *root.ReplyTo)
+		next, err := s.loadOwnedComment(ctx, q, owner, *root.ReplyTo)
 		if err != nil {
 			return commentThreadTarget{}, err
 		}
@@ -471,10 +494,8 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 		return commentRoute{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	var ask *string
-	if askID != nil {
-		if _, err := uuid.Parse(*askID); err == nil {
-			ask = askID
-		}
+	if askID != nil && isRowID(*askID) {
+		ask = askID
 	}
 	var stored *string
 	var sessionRoutes bool
@@ -577,8 +598,8 @@ func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
-		writeError(w, r, apicode.InvalidComment, "comment body is required")
+	if err := commentBodyRefusal(input); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
@@ -610,11 +631,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	input, actor, visibility, delivery, parties := validated.input, validated.actor, validated.visibility, validated.delivery, validated.parties
 	mentionTargets := parties.targets
 	isSuggestion := input.Suggestion != nil
-	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
-	write := takenWhenClosed
-	if isSuggestion {
-		write = refusedWhenClosed
-	}
+	write := commentClosedWrite(input)
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -648,20 +665,23 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
-	threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
+	threadTarget, repair, err := s.normalizeCommentThreadTarget(r.Context(), tx, actor, owner, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.Turn != nil {
-		if threadTarget.AskID == nil {
-			writeError(w, r, apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
+	if repair.Owed() {
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			repair.Queue(b)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
-		if *input.Turn != "human" && *input.Turn != "agent" {
-			writeError(w, r, apicode.InvalidComment, "turn must be human or agent")
-			return
-		}
+	}
+	if err := commentTurnRefusal(input, threadTarget.AskID != nil); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	input.ReplyTo = threadTarget.ReplyTo
 	input.AskID = threadTarget.AskID
@@ -763,8 +783,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	if replyRoot != nil {
 		root := *replyRoot
-		decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
-		if root.Resolved && !decided {
+		if replyReopensRoot(root) {
 			if err := queueExec(ledger, `
 				update comments
 				set resolved = false, resolved_by = null, resolved_at = null
@@ -958,6 +977,11 @@ func (s *server) queueIssueComment(
 	}
 	created, err := s.queueCommentCreated(ctx, tx, queue, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
 	return created, body, err
+}
+
+func replyReopensRoot(root model.Comment) bool {
+	decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
+	return root.Resolved && !decided
 }
 
 func commentRowID() string {

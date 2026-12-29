@@ -51,9 +51,12 @@ const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"]
 export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
-  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
+  "It refuses `notifications.team.program.`, which is kept for programs. " +
+  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
+  "and `notifications.legion.<project>.input.v1.`. " +
   "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
-  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
+  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.`, `notifications.envoy.list.` " +
+  "and `notifications.envoy.refused_message_end.` prefixes. " +
   "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
@@ -90,8 +93,9 @@ const TOPIC_GUIDE =
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
   "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
   "`ci-results.yaml` and `ci-results-push.yaml` also get workflow events for pull-request runs. " +
-  "If the listener publishes raw CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
-  "The last token is the action, or the state for a `status` event. A repository-wide wildcard alone does not receive raw CI copies.\n" +
+  "If the listener publishes CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
+  "The last token is the action, or the state for a `status` event. A copy holds only the body fields Dispatch's CI intake reads. " +
+  "A repository-wide wildcard alone does not receive CI copies.\n" +
   "- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
   "for document events and `dispatch.project.<PROJECT>.>` for project events. " +
   "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +

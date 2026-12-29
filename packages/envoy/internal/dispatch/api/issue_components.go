@@ -45,7 +45,7 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 		return parsed, nil
 	case "explicit":
 		if input.IDs == nil || len(*input.IDs) == 0 {
-			return nil, errorf(apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
+			return nil, inputErrorf("components.ids", apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
 		}
 		if len(*input.IDs) > contracts.MaxIssueComponents {
 			return nil, countExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
@@ -70,7 +70,7 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 			reason = strings.TrimSpace(lineending.ToLF(*input.Reason))
 		}
 		if reason == "" {
-			return nil, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
+			return nil, inputErrorf("components.reason", apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
 		}
 		parsed.Reason = reason
 		return parsed, nil
@@ -149,7 +149,7 @@ func componentsInputRefusal(ctx context.Context, q queryer, project string, inpu
 	return nil
 }
 
-var issueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk, false) + `, comp as (
+var issueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
@@ -172,7 +172,7 @@ var issueComponentsWalk = `comp_chain as (
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
 
-var issueComponentsTermsAtCut = issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk, false))
+var issueComponentsTermsAtCut = issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk))
 
 func issueComponentsTermsAtCutOver(owners string) string {
 	return owners + `, comp as (
@@ -182,7 +182,7 @@ func issueComponentsTermsAtCutOver(owners string) string {
 }
 
 func issueComponentsTermsAtCutOn(chain string) string {
-	return issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain), true))
+	return issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain)))
 }
 
 const issueComponentsJoin = `left join comp on comp.key = i.key`

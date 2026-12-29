@@ -244,11 +244,11 @@ func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowsto
 	return errorf(apicode.PlanInput, "would create a dependency cycle: %s", strings.Join(path, " → "))
 }
 
-func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []workflowstore.DependencyNode, goal workflowstore.DependencyNode) error {
+func assertNoWaitPath(ctx context.Context, q queryer, from []workflowstore.DependencyNode, goal workflowstore.DependencyNode) error {
 	if len(from) == 0 {
 		return nil
 	}
-	path, err := workflowstore.NewDependencyGraph(tx).Path(ctx, from, goal, parentDepthCap)
+	path, err := workflowstore.NewDependencyGraph(q).Path(ctx, from, goal, parentDepthCap)
 	if errors.Is(err, workflowstore.ErrDependencyPathDepth) {
 		return errorf(apicode.DependencyCycle, "the dependency graph is deeper than %d links", parentDepthCap)
 	}

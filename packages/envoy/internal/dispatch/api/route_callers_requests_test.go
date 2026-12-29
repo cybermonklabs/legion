@@ -57,6 +57,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		"POST /api/v2/issues/{key}/tasks/{task}/release/close",
 		"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+		taskTextReadRow,
 	} {
 		add(name, callerTaskWrite)
 		written[name] = nil
@@ -321,6 +322,10 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 			binding := rig.confirm(t, attempt, team, tourCaller{Token: w.session})
 			send.target += "/runs/" + attempt + "/launches/1/execution"
 			send.body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
+		case taskTextReadRow:
+			text := taskTextRig{taskWorkflowRig: rig, attempt: rig.take(t, task, team), team: team, binding: uuid.NewString(), bound: tourCaller{Token: w.session}}
+			text.saved(t, "save the probed task's text", w.session, map[string]any{"text": "Work.", "plan_id": text.planID(t)})
+			send.target += "/runs/" + text.attempt + "/launches/1/task-text"
 		default:
 			t.Fatalf("no task write fixture for %s", mount.name())
 		}

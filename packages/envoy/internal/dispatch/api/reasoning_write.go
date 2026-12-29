@@ -104,13 +104,7 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseGoneParents(ctx, tx, write.nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseDeletedDocumentParents(ctx, tx, write.nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseGoneFarEnds(ctx, tx, write.issue, write.farEnds); err != nil {
+	if err := reasoningWriteRefusal(ctx, tx, write); err != nil {
 		return nil, err
 	}
 
@@ -167,9 +161,19 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	return written, nil
 }
 
+func reasoningWriteRefusal(ctx context.Context, q queryer, write reasoningWrite) error {
+	if err := refuseGoneParents(ctx, q, write.nodes); err != nil {
+		return err
+	}
+	if err := refuseDeletedDocumentParents(ctx, q, write.nodes); err != nil {
+		return err
+	}
+	return refuseGoneFarEnds(ctx, q, write.issue, write.farEnds)
+}
+
 // refuseGoneParents is the 409 NODE_GONE of a write of nodes one of whose parents the store holds
 // (refuseGoneNode). The route found each parent present before it took that lock, and a write that
-func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
+func refuseGoneParents(ctx context.Context, q queryer, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[storedEnd{kind: node.kind, id: node.id}] = true
@@ -180,7 +184,7 @@ func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) er
 			continue
 		}
 		read[parent] = true
-		if err := refuseGoneNode(ctx, tx, parent); err != nil {
+		if err := refuseGoneNode(ctx, q, parent); err != nil {
 			return err
 		}
 	}
@@ -193,7 +197,7 @@ var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_
 	where stood.ref_key = ` + refs.StandingDocumentSQL(`$1`, `$2`) + ` and mark.deleted_at is not null`
 
 // refuseDeletedDocumentParents is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write of
-func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
+func refuseDeletedDocumentParents(ctx context.Context, q queryer, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[storedEnd{kind: node.kind, id: node.id}] = true
@@ -204,7 +208,7 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reason
 			continue
 		}
 		read[parent] = true
-		if err := refuseDeletedStandingDocument(ctx, tx, parent); err != nil {
+		if err := refuseDeletedStandingDocument(ctx, q, parent); err != nil {
 			return err
 		}
 	}
@@ -212,11 +216,11 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reason
 }
 
 // refuseDeletedStandingDocument is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write on
-func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd) error {
+func refuseDeletedStandingDocument(ctx context.Context, q queryer, end storedEnd) error {
 	var document model.Artifact
 	var deletedAt *time.Time
 	var deletedBy []byte
-	err := tx.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
+	err := q.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
 		Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -231,8 +235,8 @@ func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd
 }
 
 // refuseGoneNode is the 409 NODE_GONE of a write on the node the store keys as end, where its row
-func refuseGoneNode(ctx context.Context, tx pgx.Tx, end storedEnd) error {
-	gone, err := storedGone(ctx, tx, end)
+func refuseGoneNode(ctx context.Context, q queryer, end storedEnd) error {
+	gone, err := storedGone(ctx, q, end)
 	if err != nil || !gone {
 		return err
 	}
@@ -248,9 +252,9 @@ func goneEndError(end storedEnd) error {
 }
 
 // refuseGoneFarEnds is the 404 NOT_FOUND of a write one of whose tuples points at a far end the
-func refuseGoneFarEnds(ctx context.Context, tx pgx.Tx, issue string, ends []namedEnd) error {
+func refuseGoneFarEnds(ctx context.Context, q queryer, issue string, ends []namedEnd) error {
 	for _, end := range ends {
-		gone, err := storedGone(ctx, tx, end.stored())
+		gone, err := storedGone(ctx, q, end.stored())
 		if err != nil {
 			return err
 		}
@@ -264,9 +268,9 @@ func refuseGoneFarEnds(ctx context.Context, tx pgx.Tx, issue string, ends []name
 var storedGoneQuery = `select ` + refs.GoneOrStaleRow(`held`) + `
 	from graph_nodes held where held.kind = $1 and held.id = $2`
 
-func storedGone(ctx context.Context, tx pgx.Tx, end storedEnd) (bool, error) {
+func storedGone(ctx context.Context, q queryer, end storedEnd) (bool, error) {
 	var gone bool
-	err := tx.QueryRow(ctx, storedGoneQuery, end.kind, end.id).Scan(&gone)
+	err := q.QueryRow(ctx, storedGoneQuery, end.kind, end.id).Scan(&gone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

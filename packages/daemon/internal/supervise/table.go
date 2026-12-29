@@ -1628,8 +1628,11 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 	if repeat {
 		return nil
 	}
-	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	a.failed = outcome != runtime.OutcomeAgentBusy
+	aborted, outcome := r.Status == shimwire.PromptStatusAborted, r.Outcome
+	if !aborted {
+		outcome = m.agentRefusalOutcome(ctx, outcome)
+		a.failed = outcome != runtime.OutcomeAgentBusy
+	}
 	m.noteSendAnswered(a, false)
 	if m.unansweredPrompt.delivery == r.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
@@ -1643,6 +1646,13 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 		return m.waitedOutAnswer(ctx, a, a.failed, outcome, why)
 	}
 	m.answered(r.DeliveryID)
+	if aborted {
+		m.log.Info("supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread and is sent again",
+			"delivery", r.DeliveryID)
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return errors.Join(err, m.settleAnswer(ctx, a))
+	}
 	if a.failed {
 		m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
 			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)

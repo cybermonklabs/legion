@@ -1,8 +1,8 @@
 package api
 
 import (
+	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -31,8 +31,7 @@ type issueCreate struct {
 	dueDate            *string
 }
 
-func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input createIssueInput, outage bool) (issueCreate, error) {
-	ctx := r.Context()
+func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWriter, input createIssueInput, outage bool, warn func(string, ...string)) (issueCreate, error) {
 	var create issueCreate
 	var err error
 	if create.waits, err = resolveIssueWaits(input.waits); err != nil {
@@ -42,7 +41,7 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 		return issueCreate{}, err
 	}
 	if input.Unassigned {
-		if create.assignee, _, err = s.parseIssueAssignee(ctx, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
 			return issueCreate{}, err
 		}
 		if create.assignee != nil {
@@ -55,7 +54,7 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 	}
 	if input.External != "" {
 		if input.Project == "" {
-			return issueCreate{}, errorf(apicode.InvalidIssue, "project is required when external is set")
+			return issueCreate{}, inputErrorf("project", apicode.InvalidIssue, "project is required when external is set")
 		}
 		if create.external, err = parseIssueCreationExternal(input.External); err != nil {
 			return issueCreate{}, err
@@ -65,12 +64,12 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 	if projectKeyPattern.MatchString(input.Project) {
 		viewer, carried := viewerFrom(ctx)
 		if !carried {
-			if viewer, err = s.callerViewer(r); err != nil {
+			if viewer, err = access.Resolve(ctx, q, caller.caller); err != nil {
 				return issueCreate{}, err
 			}
 		}
 		if callerProject != "" {
-			private, found, err := projectVisibility(ctx, s.deps.Store.Pool, input.Project)
+			private, found, err := projectVisibility(ctx, q, input.Project)
 			if err != nil {
 				return issueCreate{}, err
 			}
@@ -84,12 +83,12 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 		}
 	}
 	if (callerProject != "" || viewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, input.Project, callerProject, create.waits, create.parentKey); err != nil {
+		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
 	}
 	if input.External != "" {
-		existing, err := s.resolveIssueRef(ctx, create.external.reference)
+		existing, err := resolveIssueRefOn(ctx, q, create.external.reference)
 		if err == nil {
 			create.existing = existing
 			return create, nil
@@ -102,15 +101,17 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 		}
 	}
 	if !projectKeyPattern.MatchString(input.Project) {
-		return issueCreate{}, errorf(apicode.InvalidIssue, "%s", projectKeyProblem("project", input.Project))
+		return issueCreate{}, inputErrorf("project", apicode.InvalidIssue, "%s", projectKeyProblem("project", input.Project))
 	}
 	if create.title == "" {
-		return issueCreate{}, errorf(apicode.InvalidIssue, "title is required")
+		return issueCreate{}, inputErrorf("title", apicode.InvalidIssue, "title is required")
 	}
 	if length := text.Units16(create.title); length > contracts.IssueTitleMax {
 		return issueCreate{}, capExceededError("title", length, contracts.IssueTitleMax)
 	}
-	warnOfALoneCR(r, "labels", input.Labels...)
+	if warn != nil {
+		warn("labels", input.Labels...)
+	}
 	if create.labels, err = normalizeIssueLabels(input.Labels); err != nil {
 		return issueCreate{}, err
 	}
@@ -118,17 +119,17 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 		return issueCreate{}, err
 	}
 	if !outage {
-		if _, err := refuseP0WithoutScope(ctx, s.deps.Store.Pool, caller, input.Project, create.priority, nil); err != nil {
+		if _, err := refuseP0WithoutScope(ctx, q, caller, input.Project, create.priority, nil); err != nil {
 			return issueCreate{}, err
 		}
 	}
 	if create.parentKey != "" && create.priority == nil {
-		if _, err := refuseNewChildP0WithoutScope(ctx, s.deps.Store.Pool, caller, input.Project, create.parentKey); err != nil {
+		if _, err := refuseNewChildP0WithoutScope(ctx, q, caller, input.Project, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
 	}
 	if !input.Unassigned {
-		if create.assignee, _, err = s.parseIssueAssignee(ctx, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
 			return issueCreate{}, err
 		}
 	}

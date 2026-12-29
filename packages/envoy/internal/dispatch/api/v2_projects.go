@@ -364,7 +364,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
-			writeSourceNotFound(w, r, key, source.Repo)
+			s.writeHandlerError(w, r, sourceNotFoundError(key, source.Repo))
 			return
 		case err != nil && synced.Project == "":
 			s.writeHandlerError(w, r, err)
@@ -373,6 +373,17 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		sources = append(sources, synced)
 	}
 	WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
+}
+
+func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
+	var held bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
+		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
+	}
+	if !held {
+		return projectSourceMissingError(key)
+	}
+	return nil
 }
 
 func namedArchitectureSources(ctx context.Context, q queryer, key string, repos []string) ([]model.ArchitectureSource, error) {

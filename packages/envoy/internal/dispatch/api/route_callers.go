@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 
@@ -305,15 +304,10 @@ func (s *server) gateTaskCustodyWriter(route apiRoute, next http.HandlerFunc) ht
 			return
 		}
 		if !writer.provesProjectDaemon(project) {
-			executes := false
-			if rule.Kind == callerTaskRelease {
-				// The proven daemon of another project that executes the issue's task work releases
-				// the custody its team holds; closeTask and openTask decide which (heldTaskRelease).
-				executes, err = s.executesOutsideTask(r, route, writer)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
+			executes, err := s.executesOutsideTask(r, route, writer)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
 			if !executes {
 				s.refuseCaller(w, r, rule)
@@ -476,7 +470,6 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 	if facts.noCredential {
 		return next
 	}
-	scopes, alternative := facts.scopes, facts.alternative
 	if facts.scopeRefuses != nil {
 		next = s.refusingGate(route, facts.scopeRefuses, next)
 	}
@@ -484,22 +477,16 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 		actor, _, _ := admittedCallerOf(r)
 		timed := authTimeOf(r.Context())
 		timed.start()
-		lacked := -1
-		if !(alternative == controllerRule && provesControllerSession(actor)) {
-			lacked = slices.IndexFunc(scopes, func(scope string) bool {
-				return !actor.Credential.Holds(scope)
-			})
-		}
+		refusal := callerScopesRefusal(actor, facts)
 		timed.stop()
-		if lacked >= 0 {
-			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
-				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+		if refusal != nil {
+			s.writeHandlerError(w, r, refusal)
 			return
 		}
 		next(w, r)
 	})
 	if route.Sight == sightProjectSettings {
-		admitted = s.holdOpenViewer("limited members cannot change project settings", admitted)
+		admitted = s.holdOpenViewer(projectSettingsRefusal, admitted)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := authTimeOf(r.Context())
@@ -513,6 +500,15 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 		caller := resolvedCaller{actor: actor, human: human}
 		admitted(w, admitCaller(r, caller))
 	}
+}
+
+const projectSettingsRefusal = "limited members cannot change project settings"
+
+func callerScopesRefusal(actor model.Actor, facts callerKindFacts) error {
+	if facts.alternative == controllerRule && provesControllerSession(actor) {
+		return nil
+	}
+	return routeScopeRefusal(actor.Credential, facts.scopes)
 }
 
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -610,9 +606,13 @@ func (s *server) refuseCaller(w http.ResponseWriter, r *http.Request, rule calle
 	writeError(w, r, callerRuleRefusalCode(rule), facts.message)
 }
 
-func refuseBearer(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
+func refuseBearer(s *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
+	s.writeHandlerError(w, r, bearerRefusal(rule))
+}
+
+func bearerRefusal(rule callerRule) error {
 	message, _ := bearerRefusalMessage(rule.Refusal)
-	writeError(w, r, rule.Refusal, message)
+	return errorf(rule.Refusal, "%s", message)
 }
 
 func refuseRemovalOfAnotherSession(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {

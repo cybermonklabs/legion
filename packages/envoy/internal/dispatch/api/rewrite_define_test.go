@@ -732,7 +732,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
-	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
 	id := rig.ask(rewriteQuestion)
@@ -1755,7 +1755,7 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a server fault":               {errors.New("connection reset by peer"), "", ""},
 	} {
 		if test.code != "" {
-			if refusal := s.handlerRefusalOf(test.err); refusal.code != test.code {
+			if refusal := s.handlerRefusalOf(nil, test.err); refusal.code != test.code {
 				t.Errorf("%s: the edit route answers %s, want %s", name, refusal.code, test.code)
 			}
 		}

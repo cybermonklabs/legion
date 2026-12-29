@@ -119,6 +119,7 @@ var subcommands = []subcommand{
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "merge-window-tail", run: mergeWindowTail},
+	{name: "versions-repack-check", run: versionsRepackCheck},
 	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
@@ -128,6 +129,9 @@ var subcommands = []subcommand{
 	}},
 	{name: "routes", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeRouteIndex(args, stdout, stderr)
+	}},
+	{name: "route-declarations", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeRouteDeclarations(args, stdout, stderr)
 	}},
 	{name: "mounted-paths", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeMountedPaths(args, stdout, stderr)

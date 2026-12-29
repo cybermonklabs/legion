@@ -244,6 +244,8 @@ type routeRow struct {
 	PublisherReads      bool
 	DeploysScope        bool
 	TargetsPathIssue    bool
+	SendsOnLaterPost    bool
+	OutsideTeam         OutsideTeam
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -301,6 +303,7 @@ type apiRoute struct {
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite
 	DelegationState     string
+	TestHook            bool
 	storesNothing       bool
 	columns             bool
 	ref                 RouteRef
@@ -341,7 +344,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
+		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	switch {
 	case declaration.HandlerKey != "":
@@ -404,6 +407,7 @@ func mountRow(row routeRow) []apiRoute {
 
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
 	atV1 := v1Route(s, hook)
+	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

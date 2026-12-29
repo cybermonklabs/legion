@@ -155,14 +155,6 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	return viewerReads(viewer, project), nil
 }
 
-func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
-	if err != nil || project == "" {
-		return err == nil, err
-	}
-	return s.callerReads(ctx, caller, project)
-}
-
 const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
 
 func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[string]bool, error) {

@@ -1037,13 +1037,8 @@ func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *
 			t.Fatalf("explain %s: %v", statement.sql, err)
 		}
 		plan := explaintest.OnePlan(t, explained)
-		var whole struct {
-			TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		}
-		if err := json.Unmarshal(plan, &whole); err != nil {
-			t.Fatalf("read the plan of %s: %v", statement.sql, err)
-		}
-		took.temporary += whole.TempWrittenBlocks
+		temporary, _ := planSpills(t, plan)
+		took.temporary += temporary
 		for _, scan := range explaintest.ScanReads(t, plan) {
 			if (len(tables) == 0 || slices.Contains(tables, scan.Relation)) && scan.RowsRead > 0 {
 				took.rows += scan.RowsRead
@@ -1067,6 +1062,7 @@ func requireNoMoreWork(t *testing.T, targets []string, spare float64, read func(
 	lengthen()
 	for _, target := range targets {
 		after := read(target)
+		t.Logf("GET %s as of the cut read %.0f rows, and then %.0f", target, before[target].rows, after.rows)
 		if after.rows > before[target].rows+spare {
 			t.Errorf("GET %s as of the cut read %.0f rows, and %.0f once the database had thousands more that it is not built from:\n%s\nbefore:\n%s",
 				target, before[target].rows, after.rows, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
@@ -1110,10 +1106,10 @@ const deliveredPosts = `
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
 // thousands more events of a kind the read is not built from, and other agents have thousands more
 // attempts on another issue's posts, half of each before the cut and half after it. The first count
-// is of a log that already holds as many of each, since on a short log the planner takes other scans
-// of the same rows. The agent has 700 attempts of each kind from before the window of its answers:
-// with the few in the window alone, the planner looks each up by its key whether or not the
-// statement holds it to that.
+// is of a log that already holds twice as many of each, since on a shorter log the planner takes
+// other scans of the same rows, which read more. The agent has 700 attempts of each kind from
+// before the window of its answers: with the few in the window alone, the planner looks each up by
+// its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -1157,6 +1153,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatal(err)
 		}
 	}
+	lengthen()
 	requireNoMoreWork(t, targets, 0, read, lengthen)
 }
 
@@ -1185,10 +1182,12 @@ const askedQuestions = `
 // project, nor of the thousand more, there and in the project read, that opened after since and
 // closed hours before the cut. Of those the read asks only if there is one. A read that builds an
 // ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
-// does either read a row, of any table, of the documents and issues that another project has with no
-// ask on them, or write a temporary file. On a longer log the planner can take the 40 asks of the
-// scope through a few more scans, so a count may rise by less than half a group. The first count is
-// of a database that already holds as many of each.
+// does either read a row, of any table, of the documents and issues that another project has with
+// no ask on them, or write a temporary file. Thousands of other issues have an ask each: with every
+// ask on a few issues, the planner looks an issue up once and keeps it, whatever the statement
+// says. On a longer log the planner can take the 40 asks of the scope through a few more scans, so
+// a count may rise by less than half a group. The first count is of a database that already holds
+// as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -1249,14 +1248,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		analyze("asks, events, issues, projects, people")
 	})
 	newest := 1
-	requireNoMoreWork(t, targets, group/2, func(target string) rowsRead {
-		t.Helper()
-		took := read(target)
-		if took.temporary > 0 {
-			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.temporary)
-		}
-		return took
-	}, func() {
+	owners := func() {
 		t.Helper()
 		first, last := newest+1, newest+2*group
 		newest = last
@@ -1268,7 +1260,22 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 				{`alter table artifacts enable trigger artifacts_scope_marks`, nil},
 				{`select issue_resolved_recompute(` + keys + `, false)`, nil},
 			}))
-		analyze("issues, artifacts")
+	}
+	owners()
+	if _, err := database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", since.Add(-time.Hour)); err != nil {
+		t.Fatalf("write an ask on each issue of OTHER: %v", err)
+	}
+	requireNoMoreWork(t, targets, group/2, func(target string) rowsRead {
+		t.Helper()
+		took := read(target)
+		if took.temporary > 0 {
+			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.temporary)
+		}
+		return took
+	}, func() {
+		t.Helper()
+		owners()
+		analyze("asks, events, issues, artifacts")
 	})
 }
 
@@ -1294,101 +1301,6 @@ const askedOnEachIssue = `
 		jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
 		false, at, at
 	from ask`
-
-// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
-// another document of its issue, or of its project where neither is on an issue, names the ask it
-// copies, open as it was then, though the ask was answered since.
-func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock.Real(), settle: 20 * time.Millisecond})
-	issue := createInteractionIssue(t, handler, "COPY", "The documents of an issue", "").Key
-	for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/projects/COPY"} {
-		source := uploadDocument(t, handler, owner, "source.md", "Context\n\n"+waveAsk).Artifact.ID
-		awaitIndexedAskBlock(t, handler, source, "wave", "How many regions take the first wave?")
-		var wave string
-		if err := database.Pool.QueryRow(t.Context(), `select id::text from asks where block_artifact_id = $1`, source).Scan(&wave); err != nil {
-			t.Fatalf("read the ask of the source on %s: %v", owner, err)
-		}
-		copied := uploadDocument(t, handler, owner, "copy.md", documentMarkdown(t, handler, source)).Artifact.ID
-		awaitTextShows(t, handler, copied, "its open source", contains(`state="open" copied_from="`+wave+`"`), nil)
-		settleServed(t, served)
-		cut := databaseCut(t, database)
-		awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-		answerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
-		awaitTextShows(t, handler, copied, "its answered source", contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
-		then := textRead(t, handler, withAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
-		asks := askLines(decodeBody[struct {
-			Asks []model.TextAsk `json:"asks"`
-		}](t, then).Asks)
-		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
-			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
-		}
-	}
-}
-
-// TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue: the text of a document that holds an ask block,
-// and the text of a copy of that document on the same issue, read at a cut no more rows of any table
-// once another project has thousands more asks, one on each of its issues, and as many more issues
-// and documents, some of each before the cut and some after it, and write no temporary file. The
-// issue has 300 asks of its own that no document holds: with a few alone, the planner looks each up
-// by its key whether or not the statement holds it to that. The first count is of a database that
-// already holds thousands of each.
-func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
-	t.Parallel()
-	recorder := &eventReads{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: recorder, clock: clock.Real(), settle: 20 * time.Millisecond})
-	issue := createInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+waveAsk)
-	wave := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
-	copied := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", documentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
-	awaitTextShows(t, handler, copied, "its open source", contains(`copied_from="`+wave+`"`), nil)
-	createInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
-	settleServed(t, served)
-	exec := func(statement string, args ...any) {
-		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	exec(askedQuestions, issue.Key, 300, databaseClock(t, database).Add(-time.Hour), "asks-here", false)
-	cut := databaseCut(t, database)
-	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	want := map[string]string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
-		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
-	}
-	read := func(target string) rowsRead {
-		t.Helper()
-		took := recorder.readAtTheCut(t, handler, database, target, cut)
-		if !strings.Contains(took.answer, want[target]) {
-			t.Fatalf("GET %s as of the cut answers other asks than %s: %s", target, want[target], took.answer)
-		}
-		if took.temporary > 0 {
-			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.temporary)
-		}
-		return took
-	}
-	const added = 1000
-	newest := 1
-	requireNoMoreWork(t, slices.Sorted(maps.Keys(want)), 0, read, func() {
-		t.Helper()
-		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			first, last := newest+1, newest+added
-			newest = last
-			keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
-			runCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d, their documents and asks", first, last), slices.Concat(
-				[]cutBulkStatement{{`alter table artifacts disable trigger artifacts_scope_marks`, nil}},
-				cutBulkInsert(cutBulkStatement{unaskedOwners, []any{"OTHER", first, last, from}}, keys),
-				[]cutBulkStatement{
-					{`alter table artifacts enable always trigger artifacts_scope_marks`, nil},
-					{`select issue_resolved_recompute(` + keys + `, false)`, nil},
-					{askedOnEachIssue, []any{"OTHER", from}},
-				}))
-		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut

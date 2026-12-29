@@ -209,7 +209,7 @@ type createHandoffV2Input struct {
 }
 
 func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := s.heldV2(r, id, what, exists, more...)
+	held, err := heldV2(r.Context(), s.deps.Store.Pool, id, what, exists, more...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
@@ -220,18 +220,20 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-func (s *server) heldV2(r *http.Request, id, what, exists string, more ...any) (held bool, err error) {
-	if _, err := uuid.Parse(id); err != nil || hidesID(r.Context(), id) {
+func heldV2(ctx context.Context, q queryer, id, what, exists string, more ...any) (held bool, err error) {
+	if _, err := uuid.Parse(id); err != nil || hidesID(ctx, id) {
 		return false, nil
 	}
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
 	}
 	return held, nil
 }
 
+const commentHeldSQL = `select exists (select 1 from comments where id = $1)`
+
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`, missingCommentV2(id))
+	return s.requireHeldV2(w, r, id, "comment", commentHeldSQL, missingCommentV2(id))
 }
 
 func missingCommentV2(id string) error {
@@ -253,7 +255,7 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
-	held, err := s.heldV2(r, id, "message", messageHeldSQL)
+	held, err := heldV2(r.Context(), s.deps.Store.Pool, id, "message", messageHeldSQL)
 	switch {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -431,25 +433,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter putSetter) bool
-	var state string
+	var sent commentStateInput
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
-		state = body.State
+		sent = commentStateInput(body)
 		actor, ok = s.requireActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	case commentStateInput:
-		state = body.State
+		sent = body
 		actor, ok = s.correctionActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
@@ -462,26 +453,21 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if state == "resolved" && decided {
-		current = "resolved"
-	}
-	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+	if goingMutation(r.Context()) == nil && commentStateUnchanged(comment, sent, actor) {
 		comment.Body = shownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
-		if state == "accepted" {
+		if sent.State == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
 		}
 		WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if state == "resolved" && decided {
-		writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
+	if err := commentStateRefusal(comment, sent.State); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	switch state {
+	switch sent.State {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
@@ -491,8 +477,29 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		s.commentActionAs(w, r, actor, "reject")
 	default:
-		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
+}
+
+func suggestionDecided(comment model.Comment) bool {
+	current := commentStateOf(comment)
+	return current == "accepted" || current == "rejected"
+}
+
+func commentStateUnchanged(comment model.Comment, sent commentStateInput, actor model.Actor) bool {
+	present := sent
+	present.State = commentStateOf(comment)
+	if sent.State == "resolved" && suggestionDecided(comment) {
+		present.State = "resolved"
+	}
+	return putChangesNothing(sent, present, commentStateSetter(comment), actorIdentity(actor))
+}
+
+func commentStateRefusal(comment model.Comment, state string) error {
+	if state == "resolved" && suggestionDecided(comment) {
+		return errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	return nil
 }
 
 func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
@@ -890,8 +897,8 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[createHandoffV2Input](r)
-	if !handoffPhasePattern.MatchString(input.Phase) {
-		writeHandoffPhaseError(w, r, input.Phase)
+	if err := handoffPhaseRefusal(input.Phase); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession})

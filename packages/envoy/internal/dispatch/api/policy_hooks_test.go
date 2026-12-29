@@ -31,7 +31,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"TargetsPathIssue": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -49,6 +49,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"DelegationState":        "stamped by applyDelegationPolicy",
 		"storesNothing":          "computed by routes() across rows",
 		"columns":                "which kind of declaration mounted the route",
+		"TestHook":               "stamped by testHookRoutes",
 		"ref":                    "the declaration's reference",
 		"handlerKey":             "the declaration's handler key, which binds its handler",
 		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which no layer reads",
