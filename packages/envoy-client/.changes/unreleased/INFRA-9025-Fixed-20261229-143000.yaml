@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Role mail checks delivery modes against the last written presence each time a message is due for the host, including retries after not-now. A refused message holds up no later copy, and unreadable messages give one content-free notice with their id during each hold. Host refusals carry only host_refused or an agent-input refusal case. Older gaps stay before newer gaps across connection and hold changes. Public-interface case tests cover mailbox ordering, rights changes, claims and bounded endings on a driven clock. No plugin uses role mail yet.
+time: 2026-12-29T14:30:00Z
+custom:
+    Issue: INFRA-9025
