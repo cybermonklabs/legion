@@ -28,8 +28,9 @@ const (
 // ConversationPage is one page of an issue's conversation as one reader sees it: up to the
 // limit's nodes in pre-order from the page's start (Nodes), and how many nodes the walk lists from
 // that start to its end (Listed). Found is false where the page was to start after a node the
-// issue's tree no longer holds. Placement is the last sequence number of the tuples that place the
-// issue's requirements and checks (of_issue, part_of, rank): a page read after a page with another
+// issue's tree does not list for this reader, one it no longer holds or one the reader may not
+// see alike. Placement is the last sequence number of the tuples that place the issue's
+// requirements and checks (of_issue, part_of, rank): a page read after a page with another
 // Placement may lose or repeat nodes.
 type ConversationPage struct {
 	Nodes     []displaymodel.IssueTreeNode
@@ -370,7 +371,7 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 	page.Found = after == nil
 	if after != nil {
 		for index, row := range order {
-			if row.kind == after.Kind && row.id == after.ID {
+			if row.kind == after.Kind && row.id == after.ID && row.aboveKind != "" {
 				start, page.Found = index+1, true
 				break
 			}

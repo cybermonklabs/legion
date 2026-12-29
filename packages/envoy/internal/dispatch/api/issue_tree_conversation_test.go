@@ -586,6 +586,12 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 		t.Fatalf("the pages read %d nodes, want %d", len(got), len(expected))
 	}
 
+	c.deletePost("comments", first.Nodes[199].ID, cvPerson)
+	if back := c.request(*first.Cursor, asReader("alice", false)); back.Code != http.StatusBadRequest ||
+		!strings.Contains(back.Body.String(), "read the first page again") {
+		t.Fatalf("a cursor after a post deleted with nothing under it: status=%d body=%s, want 400", back.Code, back.Body.String())
+	}
+
 	raw, err := base64.RawURLEncoding.DecodeString(*first.Cursor)
 	if err != nil {
 		t.Fatal(err)
@@ -1047,6 +1053,52 @@ func TestConversationKeepsARetractedQuestionWhileWordsStandUnderIt(t *testing.T)
 	}
 	if node := byName["resolved"]; node.State == "withdrawn" || node.WithdrawnBy != nil {
 		t.Errorf("the resolved question reads as %s, withdrawn by %+v; a resolve is no withdrawal", node.State, node.WithdrawnBy)
+	}
+}
+
+func TestConversationRefusesACursorOnAPostTheReaderMayNotSeeAsOnOneThatIsNot(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVHID", "A cursor on a post the reader may not see")
+	seedExec(t, c.database, "201 posts under the issue", `
+		with posts as (
+			insert into comments (id, issue_key, author, body, created_at)
+			select gen_random_uuid(), $1, $3::jsonb, 'Post ' || n, $2::timestamptz + n * interval '1 minute'
+			from generate_series(1, 201) n
+			returning id, created_at
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'comment', posts.id::text, 'part_of', 'issue', $1, posts.created_at, $4::jsonb, 0, true from posts`,
+		c.issue, cvStart, cvPerson, cvAgent)
+	private := c.privateComment("A note only its author sees.", cvAt(50).Add(time.Second), "")
+	c.place(graphstore.KindComment, private, graphstore.KindIssue, c.issue)
+
+	after := func(login, id string, wantPrivate bool) *httptest.ResponseRecorder {
+		t.Helper()
+		first := c.read(login, "", false)
+		if len(first.Nodes) != 200 || first.Cursor == nil || slices.Contains(cvIDs(first.Nodes), private) != wantPrivate {
+			t.Fatalf("%s's first page holds %d nodes with cursor %v, want 200 and a cursor; the private note in it: %t",
+				login, len(first.Nodes), first.Cursor, wantPrivate)
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(*first.Cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cursor treeCursor
+		if err := json.Unmarshal(raw, &cursor); err != nil || cursor.Node == nil {
+			t.Fatalf("decode %s's cursor %s: %v", login, raw, err)
+		}
+		node := *cursor.Node
+		node.Kind, node.ID = graphstore.KindComment, id
+		cursor.Node = &node
+		return c.request(*cursor.encode(), asReader(login, false))
+	}
+	if own := after("alice", private, true); own.Code != http.StatusOK {
+		t.Fatalf("alice, who wrote the note, pages on after it: status=%d body=%s, want 200", own.Code, own.Body.String())
+	}
+	hidden, absent := after("bob", private, false), after("bob", uuid.NewString(), false)
+	if hidden.Code != http.StatusBadRequest || hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+		t.Fatalf("a cursor on the note bob may not see answers status=%d body=%s; on a post that is not, status=%d body=%s; want one 400 alike",
+			hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
 	}
 }
 
