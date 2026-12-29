@@ -207,6 +207,10 @@ func runWithSessionAncestors(args []string, stdout, stderr io.Writer, ancestorOw
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
+	if cipherclient.ProxiedLocalhost(brokerBaseURL().Raw()) {
+		fmt.Fprintf(stderr, "agent-secrets: %s %v\n", brokerURLVar, cipherclient.ErrProxiedLocalhost)
+		return exitUsageError
+	}
 	switch args[0] {
 	case "result-grant":
 		return cmdResultGrant(args[1:], stdout, stderr)
