@@ -179,11 +179,12 @@ func (c *talk) askWith(asker string, held map[question]json.RawMessage, question
 	}
 }
 
-// environ is what the plug-in's process is given: this one's variables without those of unset, and env.
+// environ is what the plug-in's process is given: of this one's variables those that the go command needs, without those
+// of unset, and env. The rest stays here: a session's environment can hold a password, and a store keeps what a test read.
 func (h *host) environ() []string {
 	kept := slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
-		return slices.Contains(h.unset, name)
+		return name != "PATH" && !slices.Contains(given, name) || slices.Contains(h.unset, name)
 	})
 	return append(kept, h.env...)
 }
