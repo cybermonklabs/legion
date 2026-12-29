@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type agentResponse struct {
@@ -63,9 +66,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listing := roster.listing
-	if listing == nil {
-		listing = &agentsListing{}
-	}
 	if err := listing.built(roster.sessions); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -80,7 +80,17 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	listing.write(w, activity, seen)
+	hidden, err := s.hiddenRoleProjects(r.Context(), roster)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	shorter, err := listing.withoutRolesNaming(roster.sessions, hidden, seen)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	listing.write(w, activity, seen, shorter)
 }
 
 func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool) (routeRoster, bool) {
@@ -122,7 +132,86 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool)
 		s.writeEnvoyError(w, r, roster.err)
 		return routeRoster{}, false
 	}
+	if roster.listing == nil {
+		roster.listing = &agentsListing{}
+	}
 	return roster, true
+}
+
+func projectsNamedByRole(claim string) []string {
+	project, role := contracts.ParseRoleClaimKey(claim)
+	named := []string{project, contracts.RoleProject(role)}
+	if _, issue, _, ok := legionclaim.CutClaimToken(role); ok {
+		if project, ok := contracts.IssueProject(issue); ok {
+			named = append(named, project)
+		}
+	}
+	return slices.DeleteFunc(named, func(project string) bool { return project == contracts.NoProject })
+}
+
+func roleNamesOneOf(role string, projects []string) bool {
+	return slices.ContainsFunc(projectsNamedByRole(role), func(project string) bool { return slices.Contains(projects, project) })
+}
+
+func rolesNamingNoneOf(roles, projects []string) []string {
+	if len(projects) == 0 {
+		return roles
+	}
+	return slices.DeleteFunc(slices.Clone(roles), func(role string) bool { return roleNamesOneOf(role, projects) })
+}
+
+func (s *server) projectsHiddenFrom(ctx context.Context, viewer model.Viewer, projects []string) ([]string, error) {
+	if len(projects) == 0 {
+		return nil, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
+		access.RoleProjectClause("named.key", "$2"), projects, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	return hidden, nil
+}
+
+func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewer.All || !viewer.AnyPrivate {
+		return sessions, err
+	}
+	hidden, err := s.projectsHiddenFrom(ctx, viewer, slices.Sorted(maps.Keys(sessionsByRoleProject(sessions))))
+	if err != nil || len(hidden) == 0 {
+		return sessions, err
+	}
+	shown := slices.Clone(sessions)
+	for index := range shown {
+		shown[index].Roles = rolesNamingNoneOf(shown[index].Roles, hidden)
+	}
+	return shown, nil
+}
+
+func (s *server) hiddenRoleProjects(ctx context.Context, roster routeRoster) ([]string, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewer.All || !viewer.AnyPrivate {
+		return nil, err
+	}
+	return s.projectsHiddenFrom(ctx, viewer, slices.Sorted(maps.Keys(roster.listing.roleProjects(roster.sessions))))
+}
+
+func sessionsByRoleProject(sessions []envoy.Session) map[string][]int {
+	named := map[string][]int{}
+	for index, session := range sessions {
+		for _, role := range session.Roles {
+			for _, project := range projectsNamedByRole(role) {
+				if held := named[project]; len(held) == 0 || held[len(held)-1] != index {
+					named[project] = append(held, index)
+				}
+			}
+		}
+	}
+	return named
 }
 
 type agentsListing struct {
@@ -132,11 +221,20 @@ type agentsListing struct {
 	slots   map[string]int
 	rows    []agentsListingRow
 	objects []byte
+
+	namedOnce sync.Once
+	named     map[string][]int
 }
 
 type agentsListingRow struct {
-	slot int
-	end  int
+	slot    int
+	session int
+	end     int
+}
+
+func (l *agentsListing) roleProjects(sessions []envoy.Session) map[string][]int {
+	l.namedOnce.Do(func() { l.named = sessionsByRoleProject(sessions) })
+	return l.named
 }
 
 func (l *agentsListing) built(sessions []envoy.Session) error {
@@ -164,21 +262,52 @@ func (l *agentsListing) build(sessions []envoy.Session) error {
 	encoder := json.NewEncoder(&objects)
 	var session envoy.Session
 	for position, index := range order {
-		session = hostedSession(sessions[index])
-		if err := encoder.Encode(&session); err != nil {
-			return fmt.Errorf("encode session %q of the agents list: %w", session.SessionID, err)
+		session = sessions[index]
+		if err := encodeListedSession(&objects, encoder, &session); err != nil {
+			return err
 		}
-		objects.Truncate(objects.Len() - len("}\n"))
 		slot, listed := l.slots[session.SessionID]
 		if !listed {
 			slot = len(l.ids)
 			l.slots[session.SessionID] = slot
 			l.ids = append(l.ids, session.SessionID)
 		}
-		l.rows[position] = agentsListingRow{slot: slot, end: objects.Len()}
+		l.rows[position] = agentsListingRow{slot: slot, session: index, end: objects.Len()}
 	}
 	l.objects = objects.Bytes()
 	return nil
+}
+
+func encodeListedSession(objects *bytes.Buffer, encoder *json.Encoder, session *envoy.Session) error {
+	*session = hostedSession(*session)
+	if err := encoder.Encode(session); err != nil {
+		return fmt.Errorf("encode session %q of the agents list: %w", session.SessionID, err)
+	}
+	objects.Truncate(objects.Len() - len("}\n"))
+	return nil
+}
+
+func (l *agentsListing) withoutRolesNaming(sessions []envoy.Session, projects []string, seen []bool) (map[int][]byte, error) {
+	if len(projects) == 0 {
+		return nil, nil
+	}
+	shorter := map[int][]byte{}
+	named := l.roleProjects(sessions)
+	for _, project := range projects {
+		for _, index := range named[project] {
+			if _, done := shorter[index]; done || seen != nil && !seen[l.slots[sessions[index].SessionID]] {
+				continue
+			}
+			session := sessions[index]
+			session.Roles = rolesNamingNoneOf(session.Roles, projects)
+			var object bytes.Buffer
+			if err := encodeListedSession(&object, json.NewEncoder(&object), &session); err != nil {
+				return nil, err
+			}
+			shorter[index] = object.Bytes()
+		}
+	}
+	return shorter, nil
 }
 
 type listedActivity struct {
@@ -250,7 +379,7 @@ func (s *server) readListedActivity(ctx context.Context, listing *agentsListing,
 
 var agentsListWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 64<<10) }}
 
-func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity, seen []bool) {
+func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity, seen []bool, shorter map[int][]byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	out := agentsListWriters.Get().(*bufio.Writer)
@@ -268,6 +397,9 @@ func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity, 
 		start = row.end
 		if seen != nil && !seen[row.slot] {
 			continue
+		}
+		if own, held := shorter[row.session]; held {
+			object = own
 		}
 		if wrote {
 			_ = out.WriteByte(',')
@@ -467,6 +599,11 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	hidden, err := s.hiddenRoleProjects(r.Context(), roster)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	sessions := roster.sessions
 	ids := make(map[string]struct{}, len(query.ID))
 	for _, id := range query.ID {
@@ -474,7 +611,9 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	}
 	roles := make(map[string]struct{}, len(query.Role))
 	for _, role := range query.Role {
-		roles[role] = struct{}{}
+		if !roleNamesOneOf(role, hidden) {
+			roles[role] = struct{}{}
+		}
 	}
 	holdsNamedRole := func(role string) bool {
 		_, named := roles[role]
@@ -503,7 +642,7 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		}
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
-			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,
+			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: rolesNamingNoneOf(session.Roles, hidden),
 			Capabilities: session.Capabilities, State: session.State,
 		}
 		if session.State != envoy.StateLive {
