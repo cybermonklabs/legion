@@ -261,3 +261,29 @@ test("an answer that arrives after the title changed is not shown for the new ti
     await context.close();
   }
 });
+
+test("while Create issue is open a screen reader reaches only the dialog, and the page again once Escape gives the focus back to New issue", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    const heading = page.getByRole("heading", { name: "Inbox" });
+    await expect(heading).toBeVisible();
+    const opener = page.getByRole("button", { name: "New issue" });
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "Create issue" });
+    await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
+    await expect(opener).toHaveCount(0);
+    await expect(heading).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    await expect(heading).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
