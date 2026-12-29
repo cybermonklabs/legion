@@ -203,7 +203,7 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 }
 
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	if err := clearAtEpoch(ctx, tx, c); err != nil {
+	if err := Transact(context.Background(), s.pool, func(ctx context.Context, other pgx.Tx) error { return clearAtEpoch(ctx, other, c) }); err != nil {
 		return false, err
 	}
 	if c.Issue != "" {
