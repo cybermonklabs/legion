@@ -121,6 +121,7 @@ type outbox struct {
 	releaseStopped        *releaseStoppedClaims
 	hold                  func(record.OutboxRow) bool
 	beforeStartTask       func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop       func(ctx context.Context, row record.OutboxRow)
 	beforeStatusWrite     func(record.OutboxRow)
 	failFinish            func(record.OutboxRow) error
 	issueLocks            *issuelock.Locks
@@ -3133,6 +3134,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
+		if r.passedStartStop != nil {
+			r.passedStartStop(ctx, row)
+		}
 		if checkerStart(payload) && (issue.StoppedBy != "" || record.VerificationParked(issue)) {
 			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)
@@ -3232,7 +3236,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if found {
-			if finished, err := r.prepareClaimForStep(ctx, machine, row, issue, payload, work); err != nil || finished {
+			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
 				return err
 			}
 		}
