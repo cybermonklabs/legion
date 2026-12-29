@@ -139,16 +139,26 @@ func phraseFilled(t *testing.T) storetest.Filled {
 // phraseServer starts this package's test server on a corpus's store for the corpus's writes.
 func phraseServer(t *testing.T) searchcorpus.Server {
 	return func(_ context.Context, database *store.Store) (searchcorpus.API, error) {
-		handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: &fakeEmbedder{}})
-		return stoppableAPI{Handler: handler, stop: stop}, nil
+		handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: &fakeEmbedder{}})
+		return stoppableAPI{Handler: handler, settle: func() {
+			awaitBackgroundWrites(t, served)
+			safeHorizon(t, served)
+		}, stop: stop}, nil
 	}
 }
 
-// stoppableAPI is a newStoppableTestServer as a searchcorpus.API. Its stop fails the test itself
-// where the server's shutdown fails.
+// stoppableAPI is a newStoppableTestServer as a searchcorpus.API. Its settle is the
+// searchAtCutWorld's (awaitBackgroundWrites, safeHorizon), and its settle and stop fail the test
+// themselves where the server's work or shutdown fails.
 type stoppableAPI struct {
 	http.Handler
-	stop func()
+	settle func()
+	stop   func()
+}
+
+func (s stoppableAPI) Settle(context.Context) error {
+	s.settle()
+	return nil
 }
 
 func (s stoppableAPI) Stop() error {
@@ -168,7 +178,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := corpus.CheckNeedles(searchcorpus.PhraseFull); err != nil {
+	if err := corpus.CheckNeedles(ctx, database, searchcorpus.PhraseFull); err != nil {
 		t.Fatal(err)
 	}
 	if err := corpus.CheckDigest(ctx, database); err != nil {

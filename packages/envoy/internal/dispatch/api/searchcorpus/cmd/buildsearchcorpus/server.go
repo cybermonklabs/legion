@@ -42,6 +42,15 @@ type apiServer struct {
 	documents  *docs.Service
 }
 
+// Settle awaits the server's own event horizon (api.Background's EventHorizon), as the tests'
+// safeHorizon does. The work the writes start beside their answers ends at Stop, which waits for it.
+func (s apiServer) Settle(ctx context.Context) error {
+	if _, err := s.background.EventHorizon().Await(ctx); err != nil {
+		return fmt.Errorf("await the server's event horizon: %w", err)
+	}
+	return nil
+}
+
 func (s apiServer) Stop() error {
 	s.end()
 	s.background.Wait()

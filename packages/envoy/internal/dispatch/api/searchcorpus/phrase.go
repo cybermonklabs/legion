@@ -118,6 +118,9 @@ type Phrase struct {
 	// Digest covers the searched tables' rows, omitting the random and physical identifiers
 	// named by the package's Digest function.
 	Digest string `json:"digest"`
+	// TextBytes is the bytes of the texts the posts were written and edited with, fillers included:
+	// what the keyword table's fill reads from the event log.
+	TextBytes int `json:"text_bytes"`
 }
 
 // CutAt is the corpus's cut.
@@ -129,17 +132,47 @@ func (p Phrase) CutAt() (asof.Cut, error) {
 	return cut, nil
 }
 
-// CheckNeedles requires an expectation for every word-bearing post in the corpus.
-func (p Phrase) CheckNeedles(sizes PhraseSizes) error {
+// CheckNeedles requires an expectation for every post the corpus wrote and for no other id, the
+// sizes' count of posts and needles, and in database a comment on the corpus's issue for each post
+// whose text holds the phrase's words, together where the post is a needle and apart where it is
+// not.
+func (p Phrase) CheckNeedles(ctx context.Context, database *store.Store, sizes PhraseSizes) error {
 	count := 0
 	for _, needle := range p.Needles {
 		if needle {
 			count++
 		}
 	}
-	if posts := sizes.Chaff + PhraseNeedles; len(p.Needles) != posts || count != PhraseNeedles {
-		return fmt.Errorf("the phrase corpus lists %d posts and %d needles; its sizes name %d posts and %d needles",
-			len(p.Needles), count, posts, PhraseNeedles)
+	if posts := sizes.Chaff + PhraseNeedles; len(p.Posts) != posts || len(p.Needles) != posts || count != PhraseNeedles {
+		return fmt.Errorf("the phrase corpus lists %d posts, %d expectations and %d needles; its sizes name %d posts and %d needles",
+			len(p.Posts), len(p.Needles), count, posts, PhraseNeedles)
+	}
+	ids := make([]string, 0, len(p.Posts))
+	needles := make([]bool, 0, len(p.Posts))
+	for _, id := range p.Posts {
+		needle, ok := p.Needles[id]
+		if !ok {
+			return fmt.Errorf("the phrase corpus's post %s has no expectation", id)
+		}
+		if slices.Contains(ids, id) {
+			return fmt.Errorf("the phrase corpus lists its post %s twice", id)
+		}
+		ids, needles = append(ids, id), append(needles, needle)
+	}
+	var missing, misheld int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) filter (where c.id is null),
+		       count(*) filter (where c.id is not null and (
+		         not (c.body ~ ('\m' || $4 || '\M') and c.body ~ ('\m' || $5 || '\M') and c.body ~ ('\m' || $6 || '\M'))
+		         or (strpos(c.body, $4 || ' ' || $5 || ' ' || $6) > 0) <> post.needle))
+		  from unnest($1::uuid[], $2::bool[]) as post(id, needle)
+		  left join public.comments c on c.id = post.id and c.issue_key = $3 and c.deleted_at is null`,
+		ids, needles, p.Issue, PhraseWords[0], PhraseWords[1], PhraseWords[2]).Scan(&missing, &misheld); err != nil {
+		return fmt.Errorf("read the phrase corpus's posts: %w", err)
+	}
+	if missing != 0 || misheld != 0 {
+		return fmt.Errorf("of the phrase corpus's %d posts, %d are no live comment on %s and %d hold the phrase's words otherwise than their expectation says",
+			len(ids), missing, p.Issue, misheld)
 	}
 	return nil
 }
@@ -168,6 +201,10 @@ type Server func(ctx context.Context, database *store.Store) (API, error)
 // API is a started server.
 type API interface {
 	http.Handler
+	// Settle waits for the work the server's writes started beside their answers, and for the
+	// server's event horizon to reach them, as the search-at-a-cut tests' world does before it
+	// reads a cut or fills the keyword table (searchAtCutWorld.settle).
+	Settle(ctx context.Context) error
 	// Stop ends the server and waits until the work it started beside its answers has ended.
 	Stop() error
 }
@@ -205,12 +242,13 @@ func ReadPhrase(ctx context.Context, database *store.Store) (Phrase, error) {
 // starts, and settles it for the bound's reads. It fails on any write the server refuses or answers
 // with no id, and where the corpus is not the one the bound is about (CheckPhrase).
 //
-// The writes before the cut run on one server, which it stops, so their background work has ended
-// and the event log is safe up to them before it reads the cut from the database's clock. Once clock
-// has moved past the cut, a second server writes the edits after it, and is stopped too. Then the
-// keyword table is filled to a reach at or past the cut, vacuumed and analyzed, and vacuumed again
-// until an index-only count of it reads no row from its heap (SettleKeywordTable). clock ticks
-// before each write, so each write's rows carry their own time.
+// The writes before the cut run on one server, which it settles (API.Settle) and stops, so their
+// background work has ended and the event log is safe up to them before it reads the cut from the
+// database's clock. Once clock has moved past the cut, a second server writes the edits after it,
+// and is settled and stopped too. Then the keyword table is filled to a reach at or past the cut,
+// vacuumed and analyzed, and vacuumed again until an index-only count of it reads no row from its
+// heap (SettleKeywordTable). clock ticks before each write, so each write's rows carry their own
+// time.
 func WritePhrase(ctx context.Context, database *store.Store, server Server, clock Clock, sizes PhraseSizes) (Phrase, error) {
 	database.TextVersionsReachMargin = ReachMargin
 	random := rand.New(rand.NewPCG(PhraseSeed, 1))
@@ -220,9 +258,14 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 	}
 	writes := &phraseWrites{ctx: ctx, api: before, database: database, clock: clock}
 	corpus := Phrase{Needles: map[string]bool{}}
+	text := func(chars int, holds PhraseHolds) string {
+		written := PhraseText(random, chars, holds)
+		corpus.TextBytes += len(written)
+		return written
+	}
 	corpus.Issue, corpus.Spec = writes.issue("PHRASEB", "Survey the canal locks", "The lock keeper's log.")
 	for range sizes.Filler {
-		writes.comment(corpus.Issue, PhraseText(random, PhraseFillerChars, PhraseNone))
+		writes.comment(corpus.Issue, text(PhraseFillerChars, PhraseNone))
 	}
 	holds := map[string]PhraseHolds{}
 	for index := range sizes.Chaff + PhraseNeedles {
@@ -230,13 +273,13 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 		if index >= sizes.Chaff {
 			holding = PhraseTogether
 		}
-		id := writes.comment(corpus.Issue, PhraseText(random, PhraseChars, holding))
+		id := writes.comment(corpus.Issue, text(PhraseChars, holding))
 		if index%PhraseReplacedEvery == 0 {
-			writes.edit(id, PhraseText(random, PhraseChars, holding))
+			writes.edit(id, text(PhraseChars, holding))
 		}
 		corpus.Posts, holds[id], corpus.Needles[id] = append(corpus.Posts, id), holding, holding == PhraseTogether
 	}
-	if err := cmp.Or(writes.err, before.Stop()); err != nil {
+	if err := cmp.Or(writes.err, before.Settle(ctx), before.Stop()); err != nil {
 		return Phrase{}, err
 	}
 	if _, err := events.NewHorizon(database.Pool).Await(ctx); err != nil {
@@ -259,10 +302,10 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 	writes.api = after
 	for range sizes.EditsAfter {
 		for _, id := range corpus.Posts {
-			writes.edit(id, PhraseText(random, PhraseChars, holds[id]))
+			writes.edit(id, text(PhraseChars, holds[id]))
 		}
 	}
-	if err := cmp.Or(writes.err, after.Stop()); err != nil {
+	if err := cmp.Or(writes.err, after.Settle(ctx), after.Stop()); err != nil {
 		return Phrase{}, err
 	}
 	if err := fillPast(ctx, database, clock, cut); err != nil {
@@ -277,7 +320,7 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 	if corpus.Census, err = CheckPhrase(ctx, database, cut, sizes); err != nil {
 		return Phrase{}, err
 	}
-	if err := corpus.CheckNeedles(sizes); err != nil {
+	if err := corpus.CheckNeedles(ctx, database, sizes); err != nil {
 		return Phrase{}, err
 	}
 	if corpus.Relations, err = keywordRelations(ctx, database); err != nil {

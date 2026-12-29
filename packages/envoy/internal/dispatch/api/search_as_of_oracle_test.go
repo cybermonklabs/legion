@@ -233,39 +233,56 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	})
 }
 
+// checkNearestCutCase fails unless database holds the fixture case c names: for a few-reader case,
+// a reader's node (source_event = -7) for every issue, artifact, comment, ask and message, and for
+// any other case none; and the keyword versions changed (' (then)') exactly where c's share selects
+// them (hashtext(id) % every = 0, none where every is 0), with at least one selected.
 func checkNearestCutCase(t *testing.T, database *store.Store, c cutReadsCase) {
 	t.Helper()
-	var visibilityRows, changed, wantChanged int
+	var readerNodes, missingNodes, selected, misplaced int
 	if err := database.Pool.QueryRow(t.Context(), `
 		select (select count(*) from public.graph_nodes where source_event = -7),
-		       count(*) filter (where body like '% (then)'),
-		       count(*) filter (where hashtext(id) % nullif($1, 0) = 0)
-		  from public.search_text_versions`, c.every).Scan(&visibilityRows, &changed, &wantChanged); err != nil {
+		       (select count(*) from (
+		          select 'issue', key from public.issues
+		          union all select 'artifact', ref_key from public.artifacts
+		          union all select 'comment', id::text from public.comments
+		          union all select 'ask', id::text from public.asks
+		          union all select 'message', id::text from public.messages) item(kind, id)
+		         where not exists (select from public.graph_nodes n where n.kind = item.kind and n.id = item.id)),
+		       count(*) filter (where coalesce(hashtext(id) % nullif($1, 0) = 0, false)),
+		       count(*) filter (where (body like '% (then)') <> coalesce(hashtext(id) % nullif($1, 0) = 0, false))
+		  from public.search_text_versions`, c.every).Scan(&readerNodes, &missingNodes, &selected, &misplaced); err != nil {
 		t.Fatalf("%s: read the nearest corpus case counts: %v", c.label(), err)
 	}
-	if (visibilityRows > 0) != c.few {
-		t.Fatalf("%s: found %d graph_nodes rows with source_event = -7, want such rows present=%t", c.label(), visibilityRows, c.few)
+	if c.few && (readerNodes == 0 || missingNodes != 0) {
+		t.Fatalf("%s: found %d graph_nodes rows with source_event = -7 and %d items with no graph node; a few-reader case needs a node for every item", c.label(), readerNodes, missingNodes)
 	}
-	if c.every > 0 && wantChanged == 0 {
-		t.Fatalf("%s: found %d changed search_text_versions rows and no rows eligible for the requested changes", c.label(), changed)
+	if !c.few && readerNodes != 0 {
+		t.Fatalf("%s: found %d graph_nodes rows with source_event = -7, want none", c.label(), readerNodes)
 	}
-	if changed != wantChanged {
-		t.Fatalf("%s: found %d changed search_text_versions rows, want %d", c.label(), changed, wantChanged)
+	if c.every > 0 && selected == 0 {
+		t.Fatalf("%s: no search_text_versions row is selected for the requested changes", c.label())
+	}
+	if misplaced != 0 {
+		t.Fatalf("%s: %d search_text_versions rows are changed where the case's share does not select them, or unchanged where it does", c.label(), misplaced)
 	}
 }
 
-var nearestReadClock = regexp.MustCompile(`(?i)\b(?:(?:now|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday)\s*\(|(?:current_timestamp|current_date|localtimestamp)\b)|'now'\s*::\s*timestamptz\b`)
+// nearestReadClock matches a read of the current clock in SQL: the clock functions, the SQL
+// clock keywords, and the special time inputs that read the clock when they are cast.
+var nearestReadClock = regexp.MustCompile(`(?i)\b(?:(?:now|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday)\s*\(|(?:current_timestamp|current_date|current_time|localtimestamp|localtime)\b)|'(?:now|today|tomorrow|yesterday)'`)
 
 func TestNearestCutClock(t *testing.T) {
 	t.Parallel()
-	checkNearestCutClock(t, "select known_at, current_timestamp_at, timeofday_label, 'snow'::text")
+	checkNearestCutClock(t, "select known_at, current_timestamp_at, timeofday_label, 'snow'::text, 'nowhere', localtimezone")
 }
 
 func checkNearestCutClock(t *testing.T, statements ...string) {
 	t.Helper()
 	for _, clock := range []string{
-		"now()", "clock_timestamp()", "statement_timestamp()", "transaction_timestamp()",
-		"CURRENT_TIMESTAMP", "CURRENT_DATE", "LOCALTIMESTAMP", "'now'::timestamptz", "timeofday()",
+		"now()", "clock_timestamp()", "statement_timestamp()", "transaction_timestamp()", "timeofday()",
+		"CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "LOCALTIMESTAMP", "LOCALTIME",
+		"'now'::timestamptz", "cast('now' as timestamptz)", "timestamptz 'now'", "'today'::date", "'yesterday'::date",
 	} {
 		if !nearestReadClock.MatchString("embedded_at <= " + clock) {
 			t.Errorf("the clock check missed a wall-clock filter on a restored row: %s", clock)
@@ -895,10 +912,16 @@ func (c cutReadsCase) label() string {
 
 const cutReadsCasesAtOnce = 4
 
+// cutReadsEachCase runs each case of cutReadsSchedule as a parallel subtest, at most
+// cutReadsCasesAtOnce at once. The first case, which the schedule changes nothing before, runs on
+// database; each other case runs on its own clone of filled, on which it replays every step the
+// serial schedule takes before it (cutReadsCaseChanges): the keyword changes, and each reader's
+// nodes inserted, then deleted, with the vacuum and analyze after each. So each case reads the
+// database the serial schedule gave it. Each clone takes database's reach margin.
 func cutReadsEachCase(t *testing.T, database *store.Store, filled storetest.Filled, run func(t *testing.T, database *store.Store, c cutReadsCase)) {
 	t.Helper()
 	slots := make(chan struct{}, cutReadsCasesAtOnce)
-	few := cutReadsFewFilled(filled)
+	first := cutReadsCasesOf(cutReadsChangeEveries[0])[0]
 	for _, every := range cutReadsChangeEveries {
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.name(), func(t *testing.T) {
@@ -906,41 +929,14 @@ func cutReadsEachCase(t *testing.T, database *store.Store, filled storetest.Fill
 				slots <- struct{}{}
 				defer func() { <-slots }()
 				own := database
-				switch {
-				case c.few:
-					own = storetest.OpenFilled(t, few)
-				case c.every != 0:
+				if c != first {
 					own = storetest.OpenFilled(t, filled)
+					own.TextVersionsReachMargin = database.TextVersionsReachMargin
 				}
-				cutReadsCaseOwnChanges(t, own, c)
+				cutReadsCaseChanges(t, own, c, "")
 				run(t, own, c)
 			})
 		}
-	}
-}
-
-// The reader's nodes and their triggers do not touch search_text_versions, so a case can clone
-// the nodes before applying the same changes that the serial schedule makes before writing them.
-func cutReadsCaseOwnChanges(t *testing.T, database *store.Store, c cutReadsCase) {
-	t.Helper()
-	for _, every := range cutReadsChangeEveries {
-		if every > 0 {
-			cutReadsChangeEvery(t, database, every, "")
-		}
-		if every == c.every {
-			return
-		}
-	}
-	t.Fatalf("cutReadsChangeEveries holds no %d, the change of case %s", c.every, c.name())
-}
-
-func cutReadsFewFilled(corpus storetest.Filled) storetest.Filled {
-	return storetest.Filled{
-		Key:  corpus.Key + ", with the nodes of a reader who may see few (cutReadsFewFilled)",
-		From: &corpus,
-		Fill: func(ctx context.Context, database *store.Store) error {
-			return setCutReadsFewItems(ctx, database, true)
-		},
 	}
 }
 
