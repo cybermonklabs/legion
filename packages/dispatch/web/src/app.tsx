@@ -85,6 +85,7 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
+  threadsTabRoute,
   unknownToShell,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
@@ -685,6 +686,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const inboxFillsViewport = useInboxFillsViewport();
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
+    (!issueFrame && threadsTabRoute(location.pathname, location.search)) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
   const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
@@ -767,7 +769,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
+  const unknownRoute = unknownToShell(
+    location.pathname,
+    issuePageChoice === "outline",
+    location.search
+  );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
