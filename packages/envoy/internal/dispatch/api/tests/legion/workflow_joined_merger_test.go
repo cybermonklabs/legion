@@ -108,6 +108,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
 			h := mergewindowtest.NewHarness(t, f.Database, mergewindowtest.CountGitHub())
 			const (

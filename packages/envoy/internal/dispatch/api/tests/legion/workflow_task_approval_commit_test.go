@@ -155,6 +155,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r := newApprovalCommitRig(t)
 			moved := c.event(t, r)
 			if moved != r.reported && c.name != "case4_base_branch_change" {
