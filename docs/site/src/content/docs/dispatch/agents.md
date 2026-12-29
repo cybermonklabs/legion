@@ -489,6 +489,13 @@ If a different row holds focus, it keeps focus.
   The to-do list puts what is in progress first, then what is still open, then what is done or dropped.
   A subagent shows its state, how long it has run, its tool calls and what it does now.
   Those that ended are under **Finished**.
+  When the session sends a subagent's transcript, the subagent is a button.
+  Pressing it shows that transcript in place of the conversation, with a line that it is read-only, and the transcript shows new turns as the subagent writes them.
+  The arrow with the session's name, Escape, or the browser's Back return to the conversation at the place you were reading.
+  Where the session sends a transcript for another subagent, a subagent with none says that no transcript is recorded.
+  If a subagent leaves the list while you read its transcript, the view says so, and if the subagent was still running then, the view shows neither its state nor a clock.
+  A finished subagent leaves the list at the session's next turn, and a list open at that moment keeps its row until you close it.
+  After that the subagent cannot be opened from here.
 
   Where the conversation has at least 768 pixels, this is a pane beside it, and **Activity** in the header hides or shows the pane.
   Dispatch remembers your choice in this browser.
