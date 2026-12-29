@@ -115,6 +115,7 @@ type Config struct {
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
 	GoalCheckInterval           time.Duration
+	StalledTreeNotice           time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	ControllerWakeInterval      time.Duration
@@ -154,6 +155,7 @@ const (
 	maxTimerMinutes = maxTimerSeconds / 60
 
 	DefaultGoalCheckInterval = time.Hour
+	DefaultStalledTreeNotice = 6 * time.Hour
 	defaultPodUpdateGrace    = 30 * time.Minute
 
 	defaultControllerSessionMaxAge = 72 * time.Hour
@@ -182,7 +184,6 @@ var warnedKeys = map[string]string{
 	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
 	"worker_silence_minutes":        "the daemon lists no worker as silent for the time since its last step; remove worker_silence_minutes from legion.yaml",
 	"worker_background_hours":       "the daemon lists no worker as silent for how long its background work runs; remove worker_background_hours from legion.yaml",
-	"stalled_tree_notice_hours":     "the daemon tells the controller of no tree for the time it has been quiet; remove stalled_tree_notice_hours from legion.yaml",
 }
 
 var migrationKeys = map[string]string{
@@ -241,6 +242,7 @@ type fileConfig struct {
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	GoalCheckInterval           *time.Duration
+	StalledTreeNotice           *time.Duration
 	ControllerSessionMaxAge     *time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
@@ -922,6 +924,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
 		GoalCheckInterval:       DefaultGoalCheckInterval,
+		StalledTreeNotice:       DefaultStalledTreeNotice,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
 		Warnings:                file.Warnings,
 	}
