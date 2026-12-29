@@ -773,6 +773,18 @@ impl Plugin for Lake {
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
     }
 
+    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        // `lake build` writes the setup file of a module with each compile, and an output that comes out of the store
+        // brings none, so the file of the source that made those outputs is written here, before they are in their
+        // places: a run that is killed after this leaves no outputs of a module without their setup file.
+        if let Some(node) = self.shared.node(unit)
+            && let Err(why) = crate::compile::write_setup(&self.shared.project, &self.shared.graph, node)
+        {
+            eprintln!("leanplug: {unit} has no setup file: {why}");
+        }
+        Ok(())
+    }
+
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {
         // What is below many modules is found for all of them at once.
         let is_below = |question: &Question| matches!(question, Question::Own(kind, _) if kind == "below");
