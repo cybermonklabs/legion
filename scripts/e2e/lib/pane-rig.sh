@@ -120,7 +120,7 @@ pane_rig_setup() {
   project_token=${project,,}
   project_token=${project_token//[^a-z0-9]/}
   daemon_socket=legion-$project_token
-  outer_socket=$project_token-outer
+  outer_socket=outer
   PATH=$(host_tools "$work/host-bin" python3 tmux):$PATH ||
     fail "python3 or tmux has no path of its own; host_tool said why above"
   daemon_path=$(legion_path "$state_dir")
