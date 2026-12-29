@@ -1,6 +1,7 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { type DispatchRead, readAsDispatchOwner } from "../dispatch/transport.ts";
+import { readGitHubArchitecture } from "../github/architecture.ts";
 import { type ArgumentEntry, writeGitHubPackets } from "../github/packets.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { WorkItem } from "../registry.ts";
@@ -81,6 +82,16 @@ export async function prepareReviewPackets(
     );
     facts.codeownersLink = owners.link;
     evidence.push({ link: diffLink, text: `Complete diff from ${base} to ${head}` });
+    unavailable = "the repository principles at the pull request base";
+    facts.architecture = await readGitHubArchitecture(
+      read,
+      config,
+      target.repository,
+      base,
+      fullDiff.flatMap(({ filename, previousFilename }) =>
+        previousFilename ? [filename, previousFilename] : [filename]
+      )
+    );
     unavailable = "the owner's words and the pull request discussion";
     const author = stringField(field(pull, "user"), "login").toLowerCase();
     if (!author) throw new Error("GitHub did not return the pull request author");

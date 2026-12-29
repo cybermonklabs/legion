@@ -140,6 +140,16 @@ function routes(archive = zip(preview)) {
       ],
     },
     [`${base}/actions/artifacts/61/zip`]: archive,
+    [`${base}/contents/ARCHITECTURE.md?ref=${runHead}`]: new Response(
+      "## Design principles\n- Deploy only reviewed changes.\n"
+    ),
+    [`${base}/contents/.github/ARCHITECTURE.md?ref=${runHead}`]: new Response(null, {
+      status: 404,
+    }),
+    [`${base}/contents/.github/workflows/ARCHITECTURE.md?ref=${runHead}`]: new Response(null, {
+      status: 404,
+    }),
+    [`${base}/git/commits/${runHead}`]: { sha: runHead, committer: { date } },
     [base]: { default_branch: "main" },
     [`${base}/branches/main`]: { name: "main", commit: { sha: runHead } },
     [`${base}/commits/${runHead}/pulls?per_page=100`]: [{ number: 4 }],

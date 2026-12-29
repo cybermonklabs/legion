@@ -347,6 +347,19 @@ async function makePackets(files: unknown[], detail = pull) {
     [`/repos/${repository}/contents/.github/CODEOWNERS?ref=${base}`]: new Response(
       "* @example/storage\n/infra/ @elsewhere/storage\n"
     ),
+    [`/repos/${repository}/contents/ARCHITECTURE.md?ref=${base}`]: new Response(
+      "## Design principles\n- Record changes with an audit trail.\n"
+    ),
+    [`/repos/${repository}/contents/src/ARCHITECTURE.md?ref=${base}`]: new Response(
+      "## Design principles\n- Keep request filters at the boundary.\n"
+    ),
+    [`/repos/${repository}/contents/infra/ARCHITECTURE.md?ref=${base}`]: new Response(null, {
+      status: 404,
+    }),
+    [`/repos/${repository}/git/commits/${base}`]: {
+      sha: base,
+      committer: { date: "2026-01-03T10:00:00Z" },
+    },
     [`/repos/${repository}/issues/23/comments?per_page=100`]: [
       { id: 501, body: "Hidden author follow-up", user: { login: "author" } },
       { id: 502, body: "Owner asks for a regression test", user: { login: "reviewer" } },
@@ -384,6 +397,10 @@ test("facts preserve the complete hold diff and limit merits to base CODEOWNERS"
   const { item: binding, facts, withheld } = JSON.parse(packet.facts);
   expect(binding).toMatchObject({ issue: "WORK-5", revision: head });
   expect(facts.cannotRead).toBeUndefined();
+  expect(facts.architecture).toMatchObject([
+    { path: "ARCHITECTURE.md", revision: base },
+    { path: "src/ARCHITECTURE.md", revision: base },
+  ]);
   expect(facts.fullDiff.map(({ filename, patch }: typeof owned) => [filename, patch])).toEqual([
     ["src/api.ts", "@@ -1 +1 @@\n-old code\n+new code"],
     ["infra/credentials.ts", "@@ -0,0 +1 @@\n+revokeCredential()"],

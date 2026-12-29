@@ -1,5 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
+import { type ArchitectureAtRevision, readGitHubArchitecture } from "../github/architecture.ts";
 import { type ArgumentEntry, writeGitHubPackets } from "../github/packets.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { WorkItem } from "../registry.ts";
@@ -61,6 +62,8 @@ export async function prepareDeploymentPackets(
   const api = new DeploymentReads(config, bound.repository, read);
   const args: ArgumentEntry[] = [];
   const readErrors: string[] = [];
+  let architecture: ArchitectureAtRevision[] = [];
+  let cannotRead: string | undefined;
   let review: ReviewEvidence | undefined;
   let preview: Preview;
   let order: Order = { status: "unknown", reason: "unreadable gate evidence" };
@@ -90,6 +93,15 @@ export async function prepareDeploymentPackets(
       const reason = `unreadable merged review evidence: ${error instanceof Error ? error.message : String(error)}`;
       readErrors.push(reason);
       comparison = { status: "incomplete", reason, evidence: [] };
+    }
+    const paths = review?.lines.flatMap(({ change }) => [change.before, change.after]) ?? [];
+    try {
+      architecture = await readGitHubArchitecture(read, config, bound.repository, bound.head, [
+        run.workflowFile,
+        ...paths,
+      ]);
+    } catch (error) {
+      cannotRead = `Could not read the repository principles: ${error instanceof Error ? error.message : String(error)}`;
     }
     try {
       if (!pending.eligible)
@@ -122,6 +134,8 @@ export async function prepareDeploymentPackets(
     {
       subject: `Review the ${bound.environment.name} deployment in ${bound.repository}`,
       deploymentFacts,
+      architecture,
+      cannotRead,
       preview: preview.status === "readable" ? preview.text : null,
       readErrors,
       evidence: [
