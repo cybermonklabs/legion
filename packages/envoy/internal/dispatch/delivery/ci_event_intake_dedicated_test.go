@@ -22,7 +22,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsOrReceipts(t *testing.T) {
+// The copy lane makes its durable from its topology row when the hub holds none, through the grant
+// Dispatch's user holds, and makes it again at its stored position when the hub loses it; the
+// repair and receipt lanes deliver meanwhile. It used to wait for the topology Job to make the
+// durable, which nothing made again once it was lost.
+func TestDedicatedCIIntakeMakesTheCopyConsumerFromItsRowWithoutBlockingRepairsOrReceipts(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	permissions := natsgrant.Dispatch("ci-intake")
@@ -77,17 +81,43 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	if err := r.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where stream_epoch=123456 and raw_seq=42`).Scan(&debtCount); err != nil || debtCount != 1 {
 		t.Fatalf("receipt debts for copy epoch 123456 sequence 42 = %d, err=%v, want 1", debtCount, err)
 	}
-	if _, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-		t.Fatalf("an unprovisioned copy consumer changed: got %v, want consumer not found", err)
+	row := topologyRowOf(t, cievidence.CopiesStream).Consumers[0].Config
+	made := testwait.Until(t, "the copy lane to make "+bus.DispatchCIDurable, func() (*natsgo.ConsumerInfo, bool) {
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info, true
+	})
+	if got := made.Config; got.FilterSubject != row.FilterSubject || len(got.FilterSubjects) != 0 || got.AckPolicy != row.AckPolicy ||
+		got.DeliverPolicy != row.DeliverPolicy || got.ReplayPolicy != row.ReplayPolicy || got.MaxDeliver != row.MaxDeliver ||
+		got.MaxAckPending != row.MaxAckPending || got.AckWait != row.AckWait {
+		t.Fatalf("the copy lane made %s configured %+v, want its topology row %+v", bus.DispatchCIDurable, got, row)
 	}
 
-	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
 	copy := ciEnvelope(contracts.GithubCheckRun, "dedicated-copy", checkRunBodyAt(9123, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "success"))
 	copy.Topic = contracts.GitHubCICopyReferenceStreamSubject(copy.Topic)
 	await(cievidence.CopiesStream, bus.DispatchCIDurable, bus.DispatchCICopiesPosition, r.publish(copy))
 	var recorded bool
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_check_runs where check_run_id=9123 and delivery='dedicated-copy')`).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("dedicated copy recorded=%t, err=%v, want true", recorded, err)
+	}
+	if err := r.js.DeleteConsumer(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+		t.Fatal(err)
+	}
+	again := ciEnvelope(contracts.GithubCheckRun, "dedicated-copy-after-loss", checkRunBodyAt(9124, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "success"))
+	again.Topic = contracts.GitHubCICopyReferenceStreamSubject(again.Topic)
+	await(cievidence.CopiesStream, bus.DispatchCIDurable, bus.DispatchCICopiesPosition, r.publish(again))
+	info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Created.Equal(made.Created) || info.Delivered.Consumer != 1 {
+		t.Fatalf("after its loss %s was created at %s (first at %s) and delivered %d, want made again and only the copy after its stored position",
+			bus.DispatchCIDurable, info.Created, made.Created, info.Delivered.Consumer)
 	}
 }
 
