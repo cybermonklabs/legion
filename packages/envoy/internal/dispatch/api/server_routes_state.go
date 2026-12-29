@@ -14,5 +14,4 @@ type serverRouteState struct {
 	capabilityRoutes []apiRoute
 	referenceReads   *http.ServeMux
 	routeRegistries  routeRegistries
-
 }

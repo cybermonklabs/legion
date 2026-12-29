@@ -178,7 +178,7 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: wantDenied("ISSUE_CHANGED")}},
 		{{name: "of a child that an ordinary close ended", writer: architect, closed: true, want: wantDenied("ISSUE_CLOSED")}},
 		{
-			{name: "by the parent's architect", writer: architect, want: wantRuleAtCallAnswering("DOCUMENT_UNLOADABLE", http.StatusOK)},
+			{name: "by the parent's architect", writer: architect, want: wantAllowed()},
 			{name: "sent again", writer: architect, want: wantAllowed()},
 			{name: "sent again for another reason", writer: architect, change: map[string]any{"reason": "A different reason."}, want: wantDenied("ISSUE_CLOSED")},
 			{name: "sent again at another sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: wantDenied("ISSUE_CHANGED")},
@@ -186,6 +186,7 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		},
 	} {
 		tree := rig.managedTree(t, wholeTree)
+		settlePendingDocuments(t, rig.database, rig.served)
 		if folds[0].closed {
 			setChildStatusAsPerson(t, rig, tree.child, "done")
 		}
