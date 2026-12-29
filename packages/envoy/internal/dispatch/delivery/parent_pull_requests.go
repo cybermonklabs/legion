@@ -54,7 +54,16 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // returned wrapped; any other row's failure stamps the row read at now and leaves it the rule it
 // was judged by, so it falls due again a period on, as every parent row does, rather than at every
 // pass ahead of every row read longest ago, and is logged at WARN, noted on the attempt
-// (githubreads.NoteFailuref) and counted. It writes one INFO line where it moved or read anything.
+// (githubreads.NoteFailuref) and counted.
+//
+// A row can refuse GitHub's answer, since no write ends a merge or lays an older copy over a row. A
+// merged row whose answer is not merged is settled under the current rule, as after a 404: another
+// repository has the parent's name now, and each later answer would be refused too. An answer older
+// than the row can be a late copy, so that row keeps its rule and falls due again a period on. A row
+// that another write changed since the list keeps what that write left, such as the read that an
+// event asks for: an event clears read_via, and each other write moves the read time.
+//
+// It writes one INFO line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
 	moved, moveErr := r.moveParentPullRequests(ctx)
@@ -70,6 +79,9 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	var counts parentReadCounts
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
 		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
+		if err == nil && read.answered && !read.applied {
+			err = stampRefusedParentAnswer(ctx, r.pool, row, read.head.State, now)
+		}
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
@@ -85,6 +97,10 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 		counts.read.Add(1)
 		if !read.answered {
 			counts.unreadable.Add(1)
+			return nil
+		}
+		if !read.applied {
+			counts.refused.Add(1)
 			return nil
 		}
 		fresh := read.head
@@ -104,7 +120,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 }
 
 type parentReadCounts struct {
-	read, changed, closed, unreadable, failed atomic.Int64
+	read, changed, closed, unreadable, refused, failed atomic.Int64
 }
 
 func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
@@ -116,12 +132,24 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 	}
 	r.logger().Info("dispatch delivery: parent pull requests pass", "moved", moved, "due", due,
 		"read", counts.read.Load(), "changed", counts.changed.Load(), "closed", counts.closed.Load(),
-		"unreadable", counts.unreadable.Load(), "failed", counts.failed.Load())
+		"unreadable", counts.unreadable.Load(), "refused", counts.refused.Load(), "failed", counts.failed.Load())
+}
+
+func stampRefusedParentAnswer(ctx context.Context, pool *store.Pool, row PullRequestHead, answered string, now time.Time) error {
+	var rule *int
+	if row.State == "merged" && answered != "merged" {
+		rule = new(AttributionRuleVersion)
+	}
+	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked+`
+		and read_via is not null and checked_at is not distinct from $5`, row.Repo, row.Number, now, rule, row.CheckedAt); err != nil {
+		return fmt.Errorf("stamp the refused answer of %s#%d: %w", row.Repo, row.Number, err)
+	}
+	return nil
 }
 
 var dueParentPullRequestsQuery = `
 	with recursive ` + issuesAwaitingRepositoryID + `
-	select repo, number, head_sha, state from pull_request_heads
+	select repo, number, head_sha, state, checked_at from pull_request_heads
 	where read_via is not null
 	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
 	    or (state = 'merged' and (checked_at is null
@@ -136,7 +164,7 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
 		var head PullRequestHead
-		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State)
+		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State, &head.CheckedAt)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)

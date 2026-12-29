@@ -275,11 +275,11 @@ func TestAnEventReusesNoReadOfAnIssueThatItsRepositoryIDHoldsNoMore(t *testing.T
 	}
 }
 
-// Release 59.2.3 and those before it stamp a row whose read GitHub failed with their own rule, so
-// such a row looks judged.
+// Each release up to 59.7.2 stamps a row whose read GitHub failed with its own rule, so such a row
+// looks judged.
 func TestAMergedParentPullRequestThatAnOlderReleaseStampedAfterAFailedReadIsReadOnce(t *testing.T) {
 	t.Parallel()
-	const pull, head = "GET /repos/" + parentRepo + "/pulls/73", "7373737373737373737373737373737373737373"
+	const pull, head = "GET /repos/" + parentRepo + "/pulls/73", "7474747474747474747474747474747474747474"
 	const olderRule = 18
 	for _, tc := range []struct {
 		name           string
@@ -350,6 +350,111 @@ func TestAMergedParentPullRequestThatAnOlderReleaseStampedAfterAFailedReadIsRead
 				pass("a pass a period after the older release's failed read", later.Add(ParentPullRequestReadEvery+time.Minute), 2)
 			}
 		})
+	}
+}
+
+func TestAnAnswerThatAParentPullRequestsRowRefusesIsNotReadInEveryPass(t *testing.T) {
+	t.Parallel()
+	const pull, stored, other = "GET /repos/" + parentRepo + "/pulls/74", "7575757575757575757575757575757575757575", "7676767676767676767676767676767676767676"
+	const older = "2026-12-01T00:00:00Z"
+	for _, tc := range []struct {
+		name            string
+		state, answered string
+		updated         string
+		unread          bool
+		readAPeriodOn   bool
+	}{
+		{name: "a merged one, GitHub answers an open one", state: "merged", answered: "open"},
+		{name: "a merged one, GitHub answers a closed one", state: "merged", answered: "closed"},
+		{name: "a merged one that no read stamped, GitHub answers an open one", state: "merged", answered: "open", unread: true},
+		{name: "a merged one, GitHub answers an older merged one", state: "merged", answered: "merged", updated: older, readAPeriodOn: true},
+		{name: "an open one, GitHub answers an older open one", state: "open", answered: "open", updated: older, readAPeriodOn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			now := time.Now()
+			storeParentRow(t, ctx, pool, 74, stored, issue, now.Add(-2*time.Hour))
+			if _, err := pool.Exec(ctx, `update pull_request_heads set state = $1, attribution_rule = 18,
+				checked_at = case when not $2 then checked_at end where number = 74`, tc.state, tc.unread); err != nil {
+				t.Fatal(err)
+			}
+			seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, testRepositoryID(forkRepo))
+			answer := parentPullJSON(74, "another work", "topic", other, tc.answered)
+			if tc.answered == "merged" {
+				answer["state"], answer["merged"], answer["merged_at"], answer["merge_commit_sha"] = "closed", true, older, arrivingBase
+			}
+			if tc.updated != "" {
+				answer["updated_at"] = tc.updated
+			}
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			var reads atomic.Int32
+			fake.handle(pull, func(w http.ResponseWriter, _ *http.Request) {
+				reads.Add(1)
+				mustEncode(t, w, answer)
+			})
+			fake.handle(pull+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": other, "commit": map[string]any{"message": "another work"}}})
+			})
+			reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+			pass := func(step string, at time.Time, wantReads int32) {
+				t.Helper()
+				if err := reconcile.ReadParentPullRequests(ctx, at); err != nil {
+					t.Fatal(err)
+				}
+				if got := reads.Load(); got != wantReads {
+					t.Errorf("after %s GitHub was asked %d times, want %d", step, got, wantReads)
+				}
+				if row := readHead(t, ctx, pool, parentRepo, 74); row.HeadSHA != stored || row.State != tc.state || creditedTo(row.IssueKey) != issue {
+					t.Errorf("after %s the row is %s at %s, credited to %q, want it as stored", step, row.State, row.HeadSHA, creditedTo(row.IssueKey))
+				}
+			}
+			pass("the first pass", now, 1)
+			pass("the next pass", now.Add(5*time.Minute), 1)
+			wantReads := int32(1)
+			if tc.readAPeriodOn {
+				wantReads = 2
+			}
+			pass("a pass a period on", now.Add(ParentPullRequestReadEvery+time.Minute), wantReads)
+		})
+	}
+}
+
+func TestARefusedAnswerLeavesTheReadThatAnEventAsksFor(t *testing.T) {
+	t.Parallel()
+	const pull, stored = "GET /repos/" + parentRepo + "/pulls/77", "7777777777777777777777777777777777777777"
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	now := time.Now()
+	storeParentRow(t, ctx, pool, 77, stored, issue, now.Add(-2*time.Hour))
+	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where number = 77`); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	fake.handle(pull, func(w http.ResponseWriter, _ *http.Request) {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: parentRepo, Number: 77, HeadSHA: stored, HeadRef: "topic", BaseRef: "main", State: "open",
+			Title: "the work", URL: parentURL(77), EventAt: &now, FromEvent: true,
+		}); err != nil {
+			t.Errorf("write the event during the read: %v", err)
+		}
+		mustEncode(t, w, parentPullJSON(77, "the work", "topic", stored, "open"))
+	})
+	fake.handle(pull+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"sha": stored, "commit": map[string]any{"message": "the work"}}})
+	})
+	if err := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).ReadParentPullRequests(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	row, held := readParentRow(t, ctx, pool, parentRepo, 77)
+	if !held || row.readVia != nil {
+		t.Fatalf("control: the event did not write the row during the read: %+v (held %t)", row, held)
+	}
+	if row.checkedAt != nil {
+		t.Errorf("the pass stamped the row that the event left unread at %s", row.checkedAt)
 	}
 }
 

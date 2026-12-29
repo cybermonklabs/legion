@@ -2005,10 +2005,9 @@ const PullRequestHeadBatch = 200
 // requests step reads it, with the fork's installation token (readPullRequestHead mints
 // read_via's, whoever reads the row) and under its own caller kind (Reconcile.ReadParentPullRequests):
 // an open one once its last read is ParentPullRequestReadEvery old, and a merged one if no read
-// has stamped it. A merged one whose last read is that old is read too if GitHub did not return its
-// commit list, if it keeps an issue that an older attribution rule gave it without GitHub's ids, or
-// if the repository id it waited for, with an issue or with none, is now recorded. An offer here
-// would read the row a second time, counted under delivery_reconcile.
+// has stamped it. A merged one whose last read is that old is read too while it stands at an older
+// attribution rule and does not wait for a repository id. An offer here would read the row a second
+// time, counted under delivery_reconcile.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
@@ -2836,6 +2835,7 @@ func (a *Attributor) refreshPullRequestHead(
 type headRefresh struct {
 	head     FreshHead
 	answered bool
+	applied  bool
 	refusal  error
 }
 
@@ -2885,6 +2885,7 @@ func (a *Attributor) freshPullRequestHead(
 				(read.closeCommitReadErr != nil && !commitReadRefusedForGood(read.closeCommitReadErr)),
 		},
 		answered: true,
+		applied:  written.applied,
 	}, nil
 }
 
