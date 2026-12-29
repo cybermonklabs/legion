@@ -20,10 +20,18 @@ const (
 
 const connectionProbeTimeout = 1 * time.Second
 
-func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, logger *logging.Logger) bool {
+type coreRequester interface {
+	NewInbox() string
+	RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error)
+}
+
+// probeSessionConnection asks over the connection of the session consumers: a session's grant answers
+// only under nats.go's default inbox prefix (bus.SessionReplies), which the main connection does not
+// have, and a refused answer reads here as a session that is connected and slow.
+func probeSessionConnection(ctx context.Context, c clock.Clock, client coreRequester, sessionID string, logger *logging.Logger) bool {
 	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
-	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
+	reply := bus.SessionReplySubject(client.NewInbox(), sessionID)
 	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	switch {
 	case err == nil, errors.Is(err, context.DeadlineExceeded):

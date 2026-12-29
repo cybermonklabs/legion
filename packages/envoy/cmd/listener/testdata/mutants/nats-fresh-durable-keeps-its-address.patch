@@ -1,0 +1,14 @@
+# nats-fresh-durable-keeps-its-address: in the fresh naming mode the listener binds a durable of the release before at that release's address, where it hears nothing once the notification stream has an account of its own.
+# package: ./cmd/listener/
+# must fail: TestADurableOfTheReleaseBeforeMovesToTheListenersAddressAndLosesNoMessage/fresh/the-listener-before-gone
+# must fail: TestADurableOfTheReleaseBeforeMovesToTheListenersAddressAndLosesNoMessage/fresh/the-listener-before-still-running
+--- a/packages/envoy/cmd/listener/listener_durable_names.go
++++ b/packages/envoy/cmd/listener/listener_durable_names.go
+@@ -251,7 +251,6 @@
+ 		return "", err
+ 	}
+ 	corrected, changed := bus.CorrectedConfig(info.Config, create)
+-	corrected.DeliverSubject = client.OwnInbox(corrected.DeliverSubject)
+ 	if changed || corrected.DeliverSubject != info.Config.DeliverSubject {
+ 		if err := client.UpdateConsumer(ctx, corrected); err != nil {
+ 			return "", durableUpdateErr(err, info.Config.DeliverSubject, corrected.DeliverSubject)

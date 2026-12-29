@@ -86,7 +86,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for session cache: %v", err)
 	}
-	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer}
+	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(oneConnection(client), registry, sessions, nil, nil), consumer: consumer}
 }
 
 func serveHealthz(deps *listenerDeps) func() (int, map[string]any) {

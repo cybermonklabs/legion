@@ -29,7 +29,11 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 	case cfg.HostListener:
 		reader = hostReader
 	default:
-		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
+		replies, err := notificationReplies(cfg.MachineID)
+		if err != nil {
+			return nil, err
+		}
+		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, replies, publishAckWaitOptions(), start.options())...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return reader.present(client, start.clock, streamRead) })
 	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
