@@ -189,9 +189,7 @@ func (e *Evaluator) storeStackLending(lease *pgxpool.Conn, repo string, lending 
 					return err
 				}
 			}
-			if err := lease.Ping(ctx); err != nil {
-				return fmt.Errorf("the session that holds the merge window's lease: %w", err)
-			}
+			_ = lease
 			return nil
 		},
 	}); err != nil {

@@ -62,6 +62,7 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 func TestAnAnchorBlockBackfillWaitsForABusyIssueWithNoConnection(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
 	insertAnchoredComment(t, service, artifactID, "Target passage")
 

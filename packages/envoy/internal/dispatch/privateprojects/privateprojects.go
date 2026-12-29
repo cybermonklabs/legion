@@ -218,7 +218,7 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 			}
 			err := store.LockOwner(ctx, tx, owner)
 			if err != nil && patience == nil {
-				patience = time.AfterFunc(bound, func() { giveUp(errLocked) })
+				patience = time.AfterFunc(time.Hour, func() { giveUp(errLocked) })
 			}
 			return err
 		},
