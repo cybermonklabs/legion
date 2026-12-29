@@ -41,7 +41,6 @@ export function PinButton({
     <button
       aria-description={busy}
       aria-label={label}
-      aria-pressed={pinned}
       className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
         quiet ? "" : "md:min-h-8 md:min-w-8"
       } ${pinned ? pageInkFill : resting}`}

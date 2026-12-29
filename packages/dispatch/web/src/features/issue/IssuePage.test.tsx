@@ -3399,7 +3399,6 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Pin issue" });
     expect(pin).not.toBeNull();
-    expect(pin).toHaveAttribute("aria-pressed", "false");
     expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("none");
 
     const stateActions = screen.getByTestId("issue-state-actions");
@@ -3559,7 +3558,6 @@ test("IssuePage fills and marks the issue pin when it is pinned", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
     expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
   } finally {
     view.unmount();

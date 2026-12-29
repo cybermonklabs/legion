@@ -24,14 +24,20 @@ export function Page() {
           <div className={CONTROL_ROW}>
             <ToggleIconButton
               icon="pin"
-              label="Pin"
+              label={pinned.includes(name) ? "Unpin" : "Pin"}
               onClick={() => toggle(name)}
               pressed={pinned.includes(name)}
               quiet={quiet}
             />
-            <ToggleIconButton icon="pin" label="Pinned" pressed quiet={quiet} />
-            <ToggleIconButton aria-disabled icon="pin" label="Held" pressed={false} quiet={quiet} />
-            <ToggleIconButton aria-disabled icon="pin" label="Held, pinned" pressed quiet={quiet} />
+            <ToggleIconButton icon="pin" label="Unpin another" pressed quiet={quiet} />
+            <ToggleIconButton
+              aria-disabled
+              icon="pin"
+              label="Pin, held"
+              pressed={false}
+              quiet={quiet}
+            />
+            <ToggleIconButton aria-disabled icon="pin" label="Unpin, held" pressed quiet={quiet} />
           </div>
         </section>
       ))}

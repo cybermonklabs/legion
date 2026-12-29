@@ -37,7 +37,6 @@ export function ToggleIconButton({
       {...props}
       aria-disabled={held}
       aria-label={label}
-      aria-pressed={pressed}
       className={`${CONTROL_TARGET} flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${quiet ? "" : "md:min-h-8 md:min-w-8"} ${pressed ? "bg-primary text-on-primary not-aria-disabled:hover:bg-primary-hover" : resting}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}

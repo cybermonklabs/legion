@@ -2,17 +2,19 @@ import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ToggleIconButton } from "./ToggleIconButton";
 
-test("a toggle says its name and its state, and fills its icon while it is pressed", () => {
+test("a toggle says what a press does and no pressed state, and fills its icon while it is on", () => {
   const press = mock(() => {});
   const { rerender } = render(
     <ToggleIconButton icon="pin" label="Pin issue" onClick={press} pressed={false} />
   );
-  const button = screen.getByRole("button", { name: "Pin issue", pressed: false });
+  const button = screen.getByRole("button", { name: "Pin issue" });
+  expect(button.hasAttribute("aria-pressed")).toBe(false);
   expect(button.querySelector("svg")?.getAttribute("fill")).toBe("none");
   fireEvent.click(button);
   expect(press).toHaveBeenCalledTimes(1);
   rerender(<ToggleIconButton icon="pin" label="Unpin issue" onClick={press} pressed />);
-  expect(screen.getByRole("button", { name: "Unpin issue", pressed: true })).toBe(button);
+  expect(screen.getByRole("button", { name: "Unpin issue" })).toBe(button);
+  expect(button.hasAttribute("aria-pressed")).toBe(false);
   expect(button.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
 });
 
