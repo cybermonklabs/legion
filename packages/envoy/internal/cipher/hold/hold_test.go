@@ -81,15 +81,11 @@ func callingOn(calls *clocktest.Fake) rigOption {
 }
 
 func newRig(dispatchURL string, account ciphertoken.Account, st *store.Store, options ...rigOption) *rig {
-	return newRigWith(dispatchURL, account, st, false, options...)
-}
-
-func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store, requireDeadline bool, options ...rigOption) *rig {
 	clock := clocktest.New(rigStart)
 	logged := &logs{}
 	registry := metrics.New()
 	r := &rig{clock: clock, logs: logged, registry: registry}
-	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
+	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now}
 	for _, option := range options {
 		option(r, &cfg)
 	}
@@ -264,7 +260,7 @@ func standingUntil(t *testing.T, st *store.Store, person string) (held bool, ans
 
 func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 	t.Helper()
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(true), asOf, nil); err != nil {
+	if _, err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, asOf, new(true), asOf, nil); err != nil {
 		t.Fatalf("keep a held answer of %s: %v", person, err)
 	}
 }
@@ -377,10 +373,10 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 			return answeringCounted(t, http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"slow down"}`)
 		}},
 		{"an answer with no held field", false, func(t *testing.T) (string, func() int) {
-			return answeringCounted(t, http.StatusOK, `{"person":"x","member_kind":"full","as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`)
+			return answeringCounted(t, http.StatusOK, fmt.Sprintf(`{"person":"x","member_kind":"full","member_kind_as_of":%q}`, asOf.Format(time.RFC3339Nano)))
 		}},
 		{"an answer with held and no as_of", false, func(t *testing.T) (string, func() int) {
-			return answeringCounted(t, http.StatusOK, `{"person":"x","member_kind":"full","held":false}`)
+			return answeringCounted(t, http.StatusOK, fmt.Sprintf(`{"person":"x","member_kind":"full","member_kind_as_of":%q,"held":false}`, asOf.Format(time.RFC3339Nano)))
 		}},
 		{"an answer that does not decode", false, func(t *testing.T) (string, func() int) {
 			return answeringCounted(t, http.StatusOK, `not json`)
@@ -413,7 +409,7 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	t.Run("an answer naming a member kind the broker does not know", func(t *testing.T) {
 		const person = "guest@example.com"
 		keepHeld(t, st, person, kept)
-		r := newRig(answering(t, http.StatusOK, `{"person":"`+person+`","member_kind":"guest","held":false,"as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`),
+		r := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"guest","member_kind_as_of":%[2]q,"held":false,"as_of":%[2]q}`, person, asOf.Format(time.RFC3339Nano))),
 			projectaccesstest.StaticAccount("token"), st)
 		if err := r.gate.Check(ctx, person); err != nil {
 			t.Fatalf("Check(%s) answered not held under an unknown member kind = %v, want nil: its held decodes, so it is an answer", person, err)
@@ -443,12 +439,68 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	}
 }
 
-const noHeldWarning = "broker: Dispatch answers no held, as a Dispatch older than the hold does; serving each person on the last answer Dispatch gave for them"
+func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) {
+	ctx := t.Context()
+	st := storetest.Open(t)
+	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	keepHeld(t, st, ada, kept)
+	if _, err := st.KeepPersonAnswer(ctx, bob, projectaccess.MemberFull, kept, new(false), kept, nil); err != nil {
+		t.Fatal(err)
+	}
+	asOf := time.Now().UTC().Truncate(time.Microsecond)
+	r := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":"x","member_kind":"full","held":false,"as_of":%q}`, asOf.Format(time.RFC3339Nano))),
+		projectaccesstest.StaticAccount("token"), st)
+	if err := r.gate.Check(ctx, ada); !isHeld(err) {
+		t.Fatalf("Check(%s), kept held, against a Dispatch that answers no held = %v, want hold.ErrHeld", ada, err)
+	}
+	for _, person := range []string{bob, carol, bob, carol} {
+		if err := r.gate.Check(ctx, person); err != nil {
+			t.Fatalf("Check(%s) against a Dispatch that answers no held = %v, want nil: served on the answer kept for them", person, err)
+		}
+	}
+	if warned := r.logs.at(slog.LevelWarn, servedWarning, ""); len(warned) != 0 {
+		t.Fatalf("a Dispatch that answers no held logged %+v, want no line per person that Dispatch could not be asked", warned)
+	}
+	for _, lastAnswer := range []string{"not_held", "none"} {
+		if got := r.unchecked(t, lastAnswer); got != 0 {
+			t.Fatalf("broker_hold_unchecked_total{last_answer=%q} against a Dispatch that answers no held = %d, want 0", lastAnswer, got)
+		}
+	}
+	noHeld := r.logs.at(slog.LevelWarn, oldDispatchWarning, "")
+	if len(noHeld) != 1 || !strings.Contains(noHeld[0].attrs["error"], "names no member_kind_as_of") {
+		t.Fatalf("five checks in a minute against an older Dispatch logged %+v, want one WARN %q naming the error", noHeld, oldDispatchWarning)
+	}
+	if all := r.logs.at(slog.LevelWarn, "", ""); len(all) != 1 {
+		t.Fatalf("five checks in a minute against a Dispatch that answers no held logged %d WARN lines, want 1: %+v", len(all), all)
+	}
+	r.clock.Advance(time.Minute)
+	if err := r.gate.Check(ctx, bob); err != nil {
+		t.Fatalf("Check(%s) a minute later = %v, want nil", bob, err)
+	}
+	if got := len(r.logs.at(slog.LevelWarn, oldDispatchWarning, "")); got != 2 {
+		t.Fatalf("a check a minute later left %d lines %q, want 2", got, oldDispatchWarning)
+	}
 
-func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
+	logged := &logs{}
+	second := &rig{client: r.client, clock: r.clock, logs: logged, registry: metrics.New()}
+	second.gate = hold.New(hold.Config{Access: r.client, Log: slog.New(logged), Metrics: second.registry, Now: r.clock.Now})
+	noTime, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if err := second.gate.Check(noTime, bob); err != nil {
+		t.Fatalf("Check(%s) with 0.3 s left and a young answer naming no held cached = %v, want nil", bob, err)
+	}
+	if warned := second.logs.at(slog.LevelWarn, servedWarning, ""); len(warned) != 0 || second.unchecked(t, "not_held") != 0 {
+		t.Fatalf("Check(%s) with 0.3 s left logged %+v and counted %d, want no line per person and no count", bob, warned, second.unchecked(t, "not_held"))
+	}
+	if got := len(second.logs.at(slog.LevelWarn, oldDispatchWarning, "")); got != 1 {
+		t.Fatalf("Check(%s) with 0.3 s left logged %d lines %q, want 1", bob, got, oldDispatchWarning)
+	}
+}
+
+func TestAHangingDispatchServesALaterCheckAtTheOriginalDeadline(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))),
+	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"held":false,"as_of":%[2]q}`, ada, asOf.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), ada)
 	url, calls := never(t)
 	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL),
@@ -469,8 +521,8 @@ func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	}
 	r.call.AwaitArmed(t, "the hanging call's requestTimeout on the call clock", 1)
 	r.clock.Advance(3 * time.Second)
-	if err := testwait.Receive(t, "the later check of "+ada+" once the call has hung past failureTTL, with no clock moved", callout()); err != nil {
-		t.Fatalf("Check(%s) once the call has hung past failureTTL = %v, want nil, served at once", ada, err)
+	if err := testwait.Receive(t, "the later check at the original ask deadline", callout()); err != nil {
+		t.Fatalf("Check(%s) at the original ask deadline = %v, want saved not-held", ada, err)
 	}
 	if got := calls(); got != 1 {
 		t.Fatalf("the later check asked the hanging Dispatch again (%d calls in all), want it answered from the kept row with no new call", got)
@@ -546,7 +598,7 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	keep := func(person string, held bool) {
 		t.Helper()
-		body := fmt.Sprintf(`{"person":%q,"member_kind":"full","held":%t,"as_of":%q}`, person, held, asOf.Format(time.RFC3339Nano))
+		body := fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%[3]q,"held":%[2]t,"as_of":%[3]q}`, person, held, asOf.Format(time.RFC3339Nano))
 		_ = newRig(answering(t, http.StatusOK, body), projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), person)
 		if kept, _, found := standing(t, openStore(t, databaseURL), person); !found || kept != held {
 			t.Fatalf("person_standing for %s = held %t (found %t), want held %t kept", person, kept, found, held)
@@ -611,7 +663,7 @@ func TestACallerWithNoTimeToAskIsServedFromTheCache(t *testing.T) {
 		calls++
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"held":false,"as_of":%[2]q}`, ada, asOf.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(server.Close)
 	r := newRig(server.URL, projectaccesstest.StaticAccount("token"), storetest.Open(t))
@@ -641,9 +693,9 @@ func TestHoldGateKeepsTheLatestAnswer(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	t2 := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	t1 := t2.Add(-time.Second)
-	later := newRig(answering(t, http.StatusOK, `{"person":"ada","member_kind":"full","held":false,"as_of":"`+t2.Format(time.RFC3339Nano)+`"}`),
+	later := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":false,"as_of":%[1]q}`, t2.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
-	earlier := newRig(answering(t, http.StatusOK, `{"person":"ada","member_kind":"full","held":true,"as_of":"`+t1.Format(time.RFC3339Nano)+`"}`),
+	earlier := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":true,"as_of":%[1]q}`, t1.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
 	if err := later.gate.Check(ctx, ada); err != nil {
 		t.Fatalf("Check(%s) given not held as of t2 = %v, want nil", ada, err)
@@ -686,11 +738,11 @@ func TestHoldGateKeepsTheHeldAnswerAgainstAnOlderNotHeld(t *testing.T) {
 	t2 := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	t1 := t2.Add(-time.Second)
 	newerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"person":"ada","member_kind":"full","held":true,"as_of":"` + t2.Format(time.RFC3339Nano) + `"}`))
+		_, _ = fmt.Fprintf(w, `{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":true,"as_of":%[1]q}`, t2.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(newerServer.Close)
 	olderServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"person":"ada","member_kind":"full","held":false,"as_of":"` + t1.Format(time.RFC3339Nano) + `"}`))
+		_, _ = fmt.Fprintf(w, `{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":false,"as_of":%[1]q}`, t1.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(olderServer.Close)
 	newer := newRig(newerServer.URL, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
@@ -792,6 +844,125 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 			t.Fatalf("person_standing for %s after its caller hung up mid-write = held %t (found %t), want held", ada, held, found)
 		}
 	})
+}
+
+type heldSaveGate struct {
+	*store.Store
+	started, release, done chan struct{}
+	once                   sync.Once
+}
+
+func (s *heldSaveGate) KeepPersonAnswer(ctx context.Context, person, kind string, kindAt time.Time, held *bool, at time.Time, until *time.Time) (bool, error) {
+	blocked := false
+	if held != nil && *held {
+		s.once.Do(func() {
+			blocked = true
+			close(s.started)
+			<-s.release
+		})
+	}
+	if blocked {
+		defer close(s.done)
+	}
+	return s.Store.KeepPersonAnswer(ctx, person, kind, kindAt, held, at, until)
+}
+
+func TestAnAnswerThatHoldsAPersonIsNotLostWhileItsSaveWaits(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
+	ask := clocktest.New(rigStart)
+	r := newRig(dispatch.URL, dispatch.Account, st, askingOn(ask))
+	save := &heldSaveGate{Store: st, started: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{})}
+	r.client.Keep(save, slog.New(r.logs), r.registry)
+	release := sync.OnceFunc(func() { close(save.release) })
+	defer release()
+	if got := r.gate.Decide(t.Context(), ada); got.Kind != hold.Served {
+		t.Fatalf("the initial not-held answer gave %v, want served", got.Kind)
+	}
+	r.clock.Advance(projectaccess.CacheTTL)
+	dispatch.SetHeld(ada, true)
+	verdict := make(chan hold.Verdict, 1)
+	go func() { verdict <- r.gate.Decide(t.Context(), ada) }()
+	testwait.Receive(t, "the timely held answer to reach its blocked save", (<-chan struct{})(save.started))
+	ask.Advance(hold.AskTimeout)
+	got := testwait.Receive(t, "the hold check at its ask deadline with the save still blocked", (<-chan hold.Verdict)(verdict))
+	release()
+	testwait.Receive(t, "the blocked save to leave its gate", (<-chan struct{})(save.done))
+	if got.Kind != hold.Held && got.Kind != hold.HeldUnkept {
+		t.Fatalf("the timely held answer became %v while its save waited, want a held refusal", got.Kind)
+	}
+	t.Logf("the timely held answer refused at the ask deadline with the save still blocked: %v", got.Kind)
+}
+
+type holdTestTransport func(*http.Request) (*http.Response, error)
+
+func (f holdTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type holdJoinClock struct {
+	*clocktest.Fake
+	joined chan time.Time
+}
+
+func (c holdJoinClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Fake.WithDeadline(ctx, at)
+	c.joined <- at
+	return ctx, cancel
+}
+
+func TestADirectAdmissionWaitsForATimelyHeldAnswer(t *testing.T) {
+	refresh := time.Now()
+	clk := holdJoinClock{clocktest.New(refresh.Add(15*time.Second - time.Millisecond)), make(chan time.Time, 1)}
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
+	started, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	var second sync.Once
+	var warm bool
+	client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: holdTestTransport(func(r *http.Request) (*http.Response, error) {
+		if warm {
+			second.Do(func() { close(started) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})})
+	client.UseClock(clk.Now)
+	client.Keep(storetest.Open(t), slog.New(slog.DiscardHandler), nil)
+	gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk})
+	if v := gate.Decide(t.Context(), ada); v.Kind != hold.Served {
+		t.Fatalf("the warm check gave %v, want not held", v.Kind)
+	}
+	warm = true
+	dispatch.SetHeld(ada, true)
+	clk.Set(refresh.Add(54 * time.Second))
+	first, joined := make(chan hold.Verdict, 1), make(chan hold.Verdict, 1)
+	go func() { first <- gate.Decide(t.Context(), ada) }()
+	testwait.Receive(t, "the first ask at R+54s", (<-chan struct{})(started))
+	clk.Set(refresh.Add(56*time.Second + 100*time.Millisecond))
+	go func() { joined <- gate.Decide(t.Context(), ada) }()
+	select {
+	case v := <-joined:
+		t.Fatalf("the direct check admitted on the saved answer before the timely held reply: verdict %v", v.Kind)
+	case until := <-clk.joined:
+		if want := refresh.Add(57 * time.Second); !until.Equal(want) {
+			t.Fatalf("the joining check waits until R+%s, want R+%s", until.Sub(refresh), want.Sub(refresh))
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("the direct check neither joined the question nor returned a verdict")
+	}
+	clk.Set(refresh.Add(56*time.Second + 500*time.Millisecond))
+	finish()
+	for _, result := range []<-chan hold.Verdict{first, joined} {
+		if v := testwait.Receive(t, "the held verdict", result); v.Kind != hold.Held {
+			t.Fatalf("the timely reply gave %v, want held", v.Kind)
+		}
+	}
+	if got := dispatch.Calls(); got != 2 {
+		t.Fatalf("Dispatch got %d asks, want the warm check and one shared ask", got)
+	}
 }
 
 func TestHoldGateRemembersNoFailureOfACallerThatHungUp(t *testing.T) {

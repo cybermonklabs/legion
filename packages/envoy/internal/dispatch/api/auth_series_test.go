@@ -13,7 +13,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -51,6 +50,21 @@ func authCounts(t *testing.T, registry *metrics.Registry) map[authCredential]int
 		counts[authCredential(label)] = value
 	}
 	return counts
+}
+
+func TestAuthDurationHelpDoesNotAdvertiseTheRemovedCredential(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	registerAuthSeconds(registry).Observe(0.01, [2]string{"credential", "cookie"})
+	for line := range strings.Lines(scrape(t, registry)) {
+		if strings.HasPrefix(line, "# HELP "+authSecondsMetric+" ") {
+			if !strings.Contains(line, "cookie") || strings.Contains(line, ", iap,") {
+				t.Fatalf("authentication metric help = %q; want the supported cookie credential and no IAP label", line)
+			}
+			return
+		}
+	}
+	t.Fatal("the authentication metric emitted no help line")
 }
 
 func authSum(t *testing.T, registry *metrics.Registry, label authCredential) float64 {
@@ -103,7 +117,9 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
 		issuer := newServiceTokenIssuer(t)
-		handler, _, _ := newTestServer(t, testServerOptions{metrics: registry, oidc: issuer.verifier(t)})
+		handler, _, _ := newTestServer(t, testServerOptions{
+			metrics: registry, oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}},
+		})
 		personal := mintAgentToken(t, handler).Token
 		serviceAccount := issuer.mint(t, serviceTokenAudience)
 		for _, row := range []authRow{
@@ -117,7 +133,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 				return agentRequest(t, handler, http.MethodGet, whoamiTarget, nil, "agent-token")
 			}},
 			{"a service-account token", authServiceToken, http.StatusOK, func() *httptest.ResponseRecorder {
-				return agentRequest(t, handler, http.MethodGet, whoamiTarget, nil, serviceAccount)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/access/person?person=alice@example.com", nil, serviceAccount)
 			}},
 			{"no credential", authNone, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 				return dispatchRequest(t, handler, http.MethodGet, whoamiTarget, nil, "")
@@ -193,21 +209,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		rig.broker.Says(presented, liveNamedToken(caller.jkt))
 		authRow{"a broker-issued token", authBrokerToken, http.StatusOK, func() *httptest.ResponseRecorder {
 			return rig.serve(caller.presenting(t, http.MethodGet, whoamiTarget, presented, nil))
-		}}.requireTimedOnce(t, registry)
-	})
-	t.Run("on an IAP server", func(t *testing.T) {
-		t.Parallel()
-		registry := metrics.New()
-		database := storetest.Open(t)
-		keys := newIAPSocketKeys(t, database, clock.Real())
-		handler, _, _ := newTestServer(t, testServerOptions{store: database, metrics: registry, identity: keys.identity})
-		assertion := keys.assertion(t, time.Now().Add(9*time.Minute))
-		authRow{"an IAP assertion", authIAP, http.StatusOK, func() *httptest.ResponseRecorder {
-			request := newDispatchRequest(t, http.MethodGet, whoamiTarget, nil, "")
-			maps.Copy(request.Header, assertion)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			return response
 		}}.requireTimedOnce(t, registry)
 	})
 }
@@ -287,7 +288,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 			upgraded := authCounts(t, registry)
 			requireAuthMoved(t, socket.name+"'s upgrade", before, upgraded, map[authCredential]int64{authCookie: 1})
 
-			resolvedThrough(t, fake, opened.Add(check), 20, check, rig.logins)
+			resolvedThrough(t, rig.served, fake, opened.Add(check), 20, check, rig.logins)
 			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[authCredential]int64{})
 		})
 	}

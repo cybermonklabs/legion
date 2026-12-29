@@ -90,7 +90,7 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 		wantAccess(t, "listed store reads an unknown project", read(missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
 		wantAccess(t, "access-account credential is not a store credential", read(open, broker), http.StatusUnauthorized, apicode.Unauthorized)
 		wantAccess(t, "unlisted service credential cannot read privacy state", read(open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
-		wantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusUnauthorized, apicode.Unauthorized)
+		wantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusForbidden, apicode.AccessAccountRequired)
 		wantAccess(t, "access account can read membership", read(prefix+"PHASE/membership", broker), http.StatusOK, apicode.Code{})
 		privacyTestRefusal(t, f.send(t, http.MethodGet, open, nil, accessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		privacyTestRefusal(t, read(open, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")

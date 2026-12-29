@@ -20,7 +20,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_INSECURE_COOKIE", Required: "no",
 			Description: "Any value drops the `Secure` attribute from Dispatch's cookies, for browsers that reach it over plain http."},
 		{Name: "DISPATCH_OIDC_ISSUER", Required: "when `DISPATCH_OIDC_AUDIENCE` is set",
-			Description: "OIDC issuers whose projected service-account tokens authenticate as agents: one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each Kubernetes cluster Dispatch trusts, such as `cipher=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`, the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`." +
+			Description: "OIDC issuers that sign the projected service-account tokens Dispatch verifies: one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each Kubernetes cluster Dispatch trusts, such as `cipher=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`, the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`." +
 				" A name is lowercase letters, digits and hyphens, at most 64. Dispatch checks each token against the " +
 				"issuer its `iss` names, and a token whose `iss` names none of them is `401 OIDC_TOKEN_INVALID`. " +
 				"Startup refuses an entry not of the form, two entries of one name or of one URL, a bare URL beside " +
@@ -44,20 +44,18 @@ var _ = declareSettingGroup(settingGroup{
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. " +
-				"When any service-account list has entries, a verified token is admitted only on the routes for a list " +
-				"that names its subject and issuer: repository reads here, membership and person reads for " +
-				"`DISPATCH_ACCESS_ACCOUNTS`, consume and assign for `DISPATCH_SESSION_MOVE_CONSUMERS`, and privacy state and " +
-				"acknowledgements for `DISPATCH_PRIVACY_STORES`. Other API routes and `GET /ws/live` return `401 UNAUTHORIZED`. " +
-				"Paths that read no credentials are unchanged. With all lists empty, a token from one bare issuer URL is " +
-				"not restricted by these lists outside the privacy-store routes, which always require an entry. With named issuers, " +
-				"only listed tokens are admitted: an actor records its subject alone, and two clusters can run " +
-				"service accounts of the same name."},
+				"A verified token can call only the routes whose list names its issuer and subject. " +
+				"An unlisted verified token gets `403 PROJECT_REPOSITORY_READER_REQUIRED` on the repositories route " +
+				"and `403 ACCESS_ACCOUNT_REQUIRED` on the membership and person routes. The session-move and privacy-state routes " +
+				"return `401 UNAUTHORIZED` to a verified token not listed for that route. API routes without a list and " +
+				"`GET /ws/live` also return `401 UNAUTHORIZED`. This applies even with all lists empty, for both unnamed and named issuers. " +
+				"Paths that read no credentials are unchanged."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +
 				"verified service-account tokens that may consume or record a session move at `POST /api/v2/session-moves/consume` " +
 				"and `POST /api/v2/session-moves/assign`: the session watch, which records the session id on its current Sandbox. " +
-				"Other authenticated callers are refused `403 SESSION_MOVE_CONSUMER_REQUIRED` on those routes. With an empty " +
-				"list, Dispatch refuses reservations, consumes and assignments. Before or with enabling this list, set the destination " +
+				"An unlisted verified service-account token gets `401 UNAUTHORIZED`; other authenticated callers that reach the handler get " +
+				"`403 SESSION_MOVE_CONSUMER_REQUIRED`. With an empty list, Dispatch refuses reservations, consumes and assignments. Before or with enabling this list, set the destination " +
 				"namespace's `BROKER_PERSON_POD_ATTESTED_AFTER` cutoff after verifying the admission rules that restrict Sandbox owner " +
 				"references to the controller. Without attestation, Dispatch refuses the moved pod's token with `401 BROKER_TOKEN_NOT_A_SESSION`. " +
 				"Keep the list empty until every Envoy listener that writes known-session records runs this build. The source must register " +

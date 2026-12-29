@@ -39,14 +39,14 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	server := serveLiveSockets(t, deps)
+	server, served := serveLiveSockets(t, deps)
 
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
 	}
-	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
+	next := resolvedThrough(t, served, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
 	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", liveSocketOpen(client), func() {

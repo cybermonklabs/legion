@@ -43,7 +43,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 				"DISPATCH_PROJECT_REPOSITORY_READERS": reader + "=cipher",
 			},
 			cipherStatus: http.StatusNotFound, cipherCode: "PROJECT_NOT_FOUND",
-			dispatchStatus: http.StatusUnauthorized, dispatchCode: "UNAUTHORIZED",
+			dispatchStatus: http.StatusForbidden, dispatchCode: "PROJECT_REPOSITORY_READER_REQUIRED",
 		},
 		{
 			name: "two issuers, the entry naming the dispatch cluster's",
@@ -52,7 +52,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 				"DISPATCH_OIDC_AUDIENCE":              audience,
 				"DISPATCH_PROJECT_REPOSITORY_READERS": reader + "=dispatch",
 			},
-			cipherStatus: http.StatusUnauthorized, cipherCode: "UNAUTHORIZED",
+			cipherStatus: http.StatusForbidden, cipherCode: "PROJECT_REPOSITORY_READER_REQUIRED",
 			dispatchStatus: http.StatusNotFound, dispatchCode: "PROJECT_NOT_FOUND",
 		},
 		{
@@ -97,8 +97,8 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		if status, code := person(brokerOf(cipher, "cipher-broker-key")); status != http.StatusOK {
 			t.Errorf("the cipher cluster's access account answered %d %s, want 200", status, code)
 		}
-		if status, code := person(brokerOf(dispatch, "dispatch-broker-key")); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
-			t.Errorf("the dispatch cluster's token of the access account's subject answered %d %s, want 401 UNAUTHORIZED", status, code)
+		if status, code := person(brokerOf(dispatch, "dispatch-broker-key")); status != http.StatusForbidden || code != "ACCESS_ACCOUNT_REQUIRED" {
+			t.Errorf("the dispatch cluster's token of the access account's subject answered %d %s, want 403 ACCESS_ACCOUNT_REQUIRED", status, code)
 		}
 	})
 
@@ -119,9 +119,9 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the control: one bare issuer URL and no list", func(t *testing.T) {
-		if status, code := whoami(t, map[string]string{"DISPATCH_OIDC_ISSUER": cipher.URL(), "DISPATCH_OIDC_AUDIENCE": audience}, fromCipher); status != http.StatusOK {
-			t.Errorf("GET /api/v1/whoami answered %d %s, want 200, the unscoped caller of one issuer", status, code)
+	t.Run("one bare issuer URL and no list", func(t *testing.T) {
+		if status, code := whoami(t, map[string]string{"DISPATCH_OIDC_ISSUER": cipher.URL(), "DISPATCH_OIDC_AUDIENCE": audience}, fromCipher); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+			t.Errorf("GET /api/v1/whoami answered %d %s, want 401 UNAUTHORIZED", status, code)
 		}
 	})
 }

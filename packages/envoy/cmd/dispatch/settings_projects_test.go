@@ -83,9 +83,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if response := accessAccountsHeld(t, boot, broker); response.Code != http.StatusOK {
 			t.Errorf("the access answer to a named subject: %d %s, want 200", response.Code, response.Body.String())
 		}
-		if response := accessAccountsHeld(t, boot, "system:serviceaccount:legion:worker"); response.Code != http.StatusUnauthorized ||
-			!strings.Contains(response.Body.String(), "UNAUTHORIZED") {
-			t.Errorf("the access answer to another subject: %d %s, want 401 UNAUTHORIZED", response.Code, response.Body.String())
+		if response := accessAccountsHeld(t, boot, "system:serviceaccount:legion:worker"); response.Code != http.StatusForbidden ||
+			errorCode(response) != "ACCESS_ACCOUNT_REQUIRED" {
+			t.Errorf("the access answer to another subject: %d %s, want 403 ACCESS_ACCOUNT_REQUIRED", response.Code, response.Body.String())
 		}
 	},
 	"DISPATCH_PRIVACY_STORES": func(t *testing.T) {

@@ -4,6 +4,7 @@ export type HarnessSignIn = "dev" | "oidc";
 
 export const oidcSignIn = {
   clientId: "dispatch-e2e",
+  domain: "example.com",
   group: "dispatch-e2e-people",
   person: "alice@example.com",
 } as const;
@@ -20,8 +21,9 @@ function resolveSignIn(): HarnessSignIn {
   }
   if (harnessProcessCount !== 2) {
     throw new Error(
-      "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2: its one spec starts a sign-in on " +
-        "Dispatch A and completes it on B. Run `DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess`."
+      "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2: e2e/signin.multiprocess.e2e.ts " +
+        "starts a sign-in on Dispatch A and completes it on B. Run " +
+        "`DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess`."
     );
   }
   return "oidc";

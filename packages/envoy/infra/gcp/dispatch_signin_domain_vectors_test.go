@@ -71,9 +71,6 @@ func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
 			run  func(*testing.T, *gcp.DispatchArgs) (*pulumitest.Mocks, error)
 		}{
 			{"Google sign-in", dispatchArgs, func(t *testing.T, a *gcp.DispatchArgs) (*pulumitest.Mocks, error) { return runDispatch(t, a, true) }},
-			{"IAP", dispatchIAPArgs, func(t *testing.T, a *gcp.DispatchArgs) (*pulumitest.Mocks, error) {
-				return runDispatchWithProviders(t, "example-dispatch", a, newGCPProvider, newRandomProvider)
-			}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				args := row.args()

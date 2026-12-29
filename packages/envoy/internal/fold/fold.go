@@ -1,6 +1,9 @@
 package fold
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 func ASCII(s string) string {
 	for i := range len(s) {
@@ -42,3 +45,22 @@ func EqualASCII(a, b string) bool {
 func Login(login string) string {
 	return ASCII(strings.TrimSpace(login))
 }
+
+func LoginSQL(login string) string {
+	return `translate(btrim(` + login + `, '` + WhiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+}
+
+var WhiteSpaceSQL = func() string {
+	var set strings.Builder
+	for _, span := range unicode.White_Space.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			set.WriteRune(r)
+		}
+	}
+	for _, span := range unicode.White_Space.R32 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			set.WriteRune(r)
+		}
+	}
+	return set.String()
+}()

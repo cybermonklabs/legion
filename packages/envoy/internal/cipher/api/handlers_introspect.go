@@ -75,5 +75,8 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader ident
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "introspect token", err)
 		return
 	}
+	if s.deps.Admitted != nil && answer.Active && !answer.Held {
+		s.deps.Admitted(r)
+	}
 	writeJSON(w, http.StatusOK, answer)
 }

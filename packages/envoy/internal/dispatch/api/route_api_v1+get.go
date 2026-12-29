@@ -9,7 +9,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1",
 	Caller:      callerRule{Kind: callerNone},
 	Sight:       sightDeployment,
-	Description: "This index: every route with its method, auth, and purpose. Its docs member names the guide to the routes, " + routeIndexDocs + ".",
+	Description: "This index: every route with its method, auth, and purpose. Its docs member names the guide to the routes, " + routeIndexDocs + ". A verified projected service-account token gets 401 UNAUTHORIZED.",
 	Handler:     (*server).getRouteIndex,
 	Successor:   successorIs(http.MethodGet, ""),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

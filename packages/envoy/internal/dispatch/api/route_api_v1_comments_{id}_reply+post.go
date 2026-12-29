@@ -22,7 +22,7 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"The listener discloses principal only to the verified ENVOY_DISPATCH_PRINCIPAL. " +
 	"It names no successor while the known-session bucket is not open. " +
 	"A bearer credential that proves no session can name the attempt's own session in actor without a principal comparison. " +
-	"Examples include the shared agent token, a personal token and a service-account token. " +
+	"Examples include the shared agent token and a personal token. " +
 	"Dispatch checks the listener before the callback transaction when the reply names a different session. " +
 	"An unanswered lookup returns 503 ENVOY_UNAVAILABLE. " +
 	"An unauthorized session, including a role holder that is not live, receives 403 REPLY_FORBIDDEN. " +

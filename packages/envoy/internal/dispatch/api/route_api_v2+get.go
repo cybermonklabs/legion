@@ -17,6 +17,6 @@ var _ = declareRow(func(s *server) routeRow {
 		List:     listBounds{Whole: true},
 		Query:    routeIndexV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: routeIndexV2{}},
-		Refusals: listRefusals(),
+		Refusals: listRefusals(serviceTokenOffRouteRefusal),
 	}
 })

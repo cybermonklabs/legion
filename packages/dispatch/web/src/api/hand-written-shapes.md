@@ -136,7 +136,7 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
 The error **code** strings of a `/api/v1` operation, and of the `/api/v2` operations that list
 none: the delivery and Legion rows of the INFRA-979 tree, which keep the `/api/v1` shape, and the
 test hooks. Every other `/api/v2` operation lists the codes it can answer, with their statuses
-(`x-refusal-codes`, which `openAPIOperationCodes` builds from the route table), and the `/api/v2`
+(`x-refusal-codes`, which `RefusalCodes` builds from the route table), and the `/api/v2`
 document lists every code of the version once (`components.x-refusal-codes`); the `/api/v1`
 document lists none. So those operations' codes stay in their prose, and making them
 machine-readable there is a change to the table's own content, which dispatch://INFRA-1406 puts

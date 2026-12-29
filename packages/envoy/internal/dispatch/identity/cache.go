@@ -10,11 +10,13 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 const (
@@ -53,24 +55,44 @@ type KeptToken struct {
 	ExpiresBy       time.Time
 	Revoked         bool
 	Expired         bool
+	Person          string
+	Hold            RowFacts
+	Use             *TokenUse
+}
+
+// TokenUse is a kept answer's one write of its token's use (api's personalTokenActor). The first
+// request that takes the answer and passes the hold check records it, where the process has not
+// taken the token's use within TokenUseInterval (take, Cache.TakeTokenUse): a held request takes
+// nothing, so a hold spends none of the interval. A write that fails keeps its claim and its take,
+// since the take bounds the attempts, not the record: last_used_at then lags one interval more.
+type TokenUse struct{ claimed atomic.Bool }
+
+func (u *TokenUse) Record(ctx context.Context, take func() bool, write func(context.Context) error) error {
+	if u == nil || !u.claimed.CompareAndSwap(false, true) || !take() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityReadTimeout)
+	defer cancel()
+	return write(ctx)
 }
 
 // Cache is a server process's identity cache: the answer each credential resolved to, kept for at
 // most IdentityCacheTTL from the read that produced it, so repeated requests and socket checks on
-// one credential run no identity statement while it stands. It holds three kinds of entry:
+// one credential run no identity statement while it stands. It holds four kinds of entry:
 //
 //   - a sign-in cookie's, by login: the session generation the database holds and, for a server
 //     that confirms membership, a confirmation that stands at least as long as the entry;
-//   - a person's record, by login: that Identity-Aware Proxy or header identity recorded them
-//     (auth.PeopleStore.Record), so Record runs once for each entry;
+//   - a person's record, by login: that header identity recorded them (auth.PeopleStore.Record),
+//     so Record runs once for each entry;
 //   - a personal token's, by the SHA-256 of the token (KeptToken), with an index from the token's
-//     id to that hash, so a writer that knows only the id drops it (ForgetToken).
+//     id to that hash, so a writer that knows only the id drops it (ForgetToken);
+//   - a person's recorded hold, by login, which a broker token's check reads (JoinHold).
 //
 // An entry never outlives what the database said of its time: a caller keeps one for the time its
 // read says is left (the membership confirmation's remaining age, the time to a token's
-// expires_at), cut to IdentityCacheTTL. That time is measured by the database and runs on the
-// cache's clock from the moment the read began (Read), so a skew between the two clocks moves no
-// expiry, and the read's own latency only shortens the entry.
+// expires_at), cut to the cache limit for that kind of entry. The limit runs on the cache's clock
+// from the moment the read began (Read), so clock skew moves no expiry and the read's own latency
+// only shortens the entry.
 //
 // The process that ends a credential drops its own entry once the write commits (ForgetLogin,
 // ForgetToken); another process finds the end when its entry runs out. A read that began before
@@ -81,16 +103,17 @@ type KeptToken struct {
 // first requests runs each identity statement once. Only the callers that joined a read share its
 // answer: a refusal, which no entry keeps, reaches no request that comes after the read, and a
 // caller that comes after a drop joins no read that began before it. A joined answer stands no
-// longer than a kept one: a read that ends IdentityCacheTTL or more after it began hands its
-// answer to no caller, who reads once more (join).
+// longer than a kept one: a read that ends the cache limit for that kind of entry or more after it
+// began hands its answer to no caller, who reads once more (join).
 //
 // Beside its entries, the cache holds when the process last took each personal token's use
 // (TakeTokenUse), which no drop clears, so the process sends a token's use at most once in
 // TokenUseInterval: lookups of one token that a drop keeps from joining one read, each of which
 // may read the use as due, send it once between them. A take stands for the whole interval
 // however many tokens take one, since a take dropped sooner would let its token's use be sent
-// again within it; api's lookup takes only the use of a token it found live, so the takes held
-// are those of the live tokens that acted within the interval.
+// again within it; api takes only the use of a live token whose request passed the hold check
+// (TokenUse.Record), so the takes held are those of the live, unheld tokens that acted within the
+// interval.
 //
 // At most identityCacheEntries entries are held, the least recently used dropped first. Every
 // method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
@@ -98,13 +121,15 @@ type KeptToken struct {
 // use is true and every read runs on its own, which is a server built with
 // api.DepsInput.IdentityCacheOff, and an identity built with no Cache.
 type Cache struct {
-	clock clock.Clock
-	log   *slog.Logger
+	clock   clock.Clock
+	holdTTL time.Duration
+	log     *slog.Logger
 
 	mu          sync.Mutex
 	order       list.List
 	entries     map[cacheKey]*list.Element
 	tokenHashes map[string][sha256.Size]byte
+	ownerTokens map[string]map[[sha256.Size]byte]struct{}
 	drops       uint64
 	flights     singleflight.Group
 	uses        list.List
@@ -117,6 +142,7 @@ const (
 	sessionEntry cacheKind = iota + 1
 	personEntry
 	tokenEntry
+	holdEntry
 )
 
 type cacheKey struct {
@@ -130,6 +156,8 @@ type cacheEntry struct {
 	until      time.Time
 	generation int64
 	token      KeptToken
+	tokenOwner string
+	hold       Standing
 }
 
 // Read is the moment a read whose answer a caller may keep began, on the cache's clock, and how
@@ -169,17 +197,31 @@ func (c *Cache) Now() time.Time {
 
 // NewCache is an empty cache on c, clock.Real() when c is nil.
 func NewCache(c clock.Clock) *Cache {
+	return NewCacheWithHoldTiming(c, 0)
+}
+
+// NewCacheWithHoldTiming lets a test shorten the storage and joined-read limits for
+// personal tokens and recorded holds without shortening other cache entries.
+func NewCacheWithHoldTiming(c clock.Clock, scale clock.DurationScale) *Cache {
 	if c == nil {
 		c = clock.Real()
 	}
 	return &Cache{
 		clock:       c,
+		holdTTL:     scale.Duration(IdentityCacheTTL),
 		entries:     make(map[cacheKey]*list.Element),
 		tokenHashes: make(map[string][sha256.Size]byte),
+		ownerTokens: make(map[string]map[[sha256.Size]byte]struct{}),
 		usedAt:      make(map[[sha256.Size]byte]*list.Element),
 	}
 }
 
+func (c *Cache) ttl(kind cacheKind) time.Duration {
+	if kind == tokenEntry || kind == holdEntry {
+		return c.holdTTL
+	}
+	return IdentityCacheTTL
+}
 func (c *Cache) startRead() Read {
 	if c == nil {
 		return Read{}
@@ -233,6 +275,31 @@ func (c *Cache) KeepRecorded(login string, read Read) {
 	c.keep(cacheEntry{key: cacheKey{kind: personEntry, login: login}}, read, IdentityCacheTTL)
 }
 
+func (c *Cache) JoinHold(ctx context.Context, login string, readHold func(context.Context) (Standing, error)) (Standing, error) {
+	key := cacheKey{kind: holdEntry, login: fold.Login(login)}
+	answer, err := c.join(ctx, key, 0, func(ctx context.Context, read Read) (any, error) {
+		if c != nil {
+			c.mu.Lock()
+			entry := c.standing(c.entries[key])
+			if entry != nil {
+				hold := entry.hold
+				c.mu.Unlock()
+				return hold, nil
+			}
+			c.mu.Unlock()
+		}
+		hold, err := readHold(ctx)
+		if err == nil {
+			c.keep(cacheEntry{key: key, hold: hold}, read, IdentityCacheTTL)
+		}
+		return hold, err
+	}, nil)
+	if err != nil {
+		return Standing{}, err
+	}
+	return answer.(Standing), nil
+}
+
 // Token is the answer kept for the personal token whose SHA-256 is hash, and false when no entry
 // stands. The answer's Scopes and Projects are shared with the entry: a caller must not write to
 // them.
@@ -254,7 +321,7 @@ func (c *Cache) Token(hash [sha256.Size]byte) (KeptToken, bool) {
 // one. A caller keeps only a token a table holds, so tokens that resolve to nothing cannot fill the
 // cache.
 func (c *Cache) KeepToken(hash [sha256.Size]byte, token KeptToken, read Read, stands time.Duration) {
-	c.keep(cacheEntry{key: cacheKey{kind: tokenEntry, hash: hash}, token: token}, read, stands)
+	c.keep(cacheEntry{key: cacheKey{kind: tokenEntry, hash: hash}, token: token, tokenOwner: fold.Login(token.Owner)}, read, stands)
 }
 
 // JoinToken answers a miss on the personal token whose SHA-256 is hash: what lookUp answers, run
@@ -315,13 +382,15 @@ type tokenUse struct {
 	at   time.Time
 }
 
-// ForgetLogin drops login's entries, its cookie's and its record's, once a write that ends its
-// sign-in has committed: a sign-out, a sign-in Membership ends, a sign-in under another account, a
-// retirement of a refresh token stored in plain text.
+// ForgetLogin drops login's entries, its cookie's, its record's, its recorded hold's and those of
+// the personal tokens it owns, once a write that ends its sign-in has committed: a sign-out, a
+// sign-in Membership ends, a sign-in under another account, a retirement of a refresh token stored
+// in plain text.
 func (c *Cache) ForgetLogin(login string) {
 	if c == nil {
 		return
 	}
+	login = fold.Login(login)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.drops++
@@ -330,6 +399,12 @@ func (c *Cache) ForgetLogin(login string) {
 	}
 	if element, held := c.entries[cacheKey{kind: personEntry, login: login}]; held {
 		c.remove(element)
+	}
+	if element := c.entries[cacheKey{kind: holdEntry, login: login}]; element != nil {
+		c.remove(element)
+	}
+	for hash := range c.ownerTokens[login] {
+		c.remove(c.entries[cacheKey{kind: tokenEntry, hash: hash}])
 	}
 }
 
@@ -362,6 +437,7 @@ func (c *Cache) ForgetAll() {
 	c.order.Init()
 	clear(c.entries)
 	clear(c.tokenHashes)
+	clear(c.ownerTokens)
 }
 
 func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
@@ -375,10 +451,10 @@ func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read f
 	return answer, err
 }
 
-// ErrStaleAnswer is joinOnce's error for one answer that admits its caller and came
-// IdentityCacheTTL or more, on the cache's clock, after its read began. join reads once more on
-// it and hands the caller what the retry answers, this error where the retry's answer came as
-// late too. A socket's check closes for a reopen on it.
+// ErrStaleAnswer is joinOnce's error for one answer that admits its caller and came its entry's
+// cache limit or more, on the cache's clock, after its read began. join reads once more on it and
+// hands the caller what the retry answers, this error where the retry's answer came as late too.
+// A socket's check closes for a reopen on it.
 var ErrStaleAnswer = fmt.Errorf("identity: an answer admitting the caller came %s or more after its read began", IdentityCacheTTL)
 
 func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
@@ -405,7 +481,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 	select {
 	case joined := <-answers:
 		answered, _ := joined.Val.(flight)
-		if joined.Err == nil && (admits == nil || admits(answered.answer)) && c.Reached(answered.read.After(IdentityCacheTTL)) {
+		if joined.Err == nil && (admits == nil || admits(answered.answer)) && c.Reached(answered.read.After(c.ttl(key.kind))) {
 			return nil, ErrStaleAnswer
 		}
 		return answered.answer, joined.Err
@@ -445,20 +521,25 @@ func (c *Cache) keep(kept cacheEntry, read Read, stands time.Duration) {
 	if c == nil {
 		return
 	}
-	kept.until = read.at.Add(min(stands, IdentityCacheTTL))
+	kept.until = read.at.Add(min(stands, c.ttl(kept.key.kind)))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.drops != read.drops || !c.clock.Now().Before(kept.until) {
 		return
 	}
 	if element := c.entries[kept.key]; element != nil {
+		previous := element.Value.(*cacheEntry)
+		if kept.key.kind == tokenEntry && (kept.token.ID != previous.token.ID || kept.tokenOwner != previous.tokenOwner) {
+			c.unindexToken(previous)
+			c.indexToken(&kept)
+		}
 		*element.Value.(*cacheEntry) = kept
 		c.order.MoveToFront(element)
 	} else {
 		element = c.order.PushFront(&kept)
 		c.entries[kept.key] = element
 		if kept.key.kind == tokenEntry {
-			c.tokenHashes[kept.token.ID] = kept.key.hash
+			c.indexToken(&kept)
 		}
 	}
 	for c.order.Len() > identityCacheEntries {
@@ -469,7 +550,28 @@ func (c *Cache) keep(kept cacheEntry, read Read, stands time.Duration) {
 func (c *Cache) remove(element *list.Element) {
 	kept := c.order.Remove(element).(*cacheEntry)
 	delete(c.entries, kept.key)
-	if kept.key.kind == tokenEntry && c.tokenHashes[kept.token.ID] == kept.key.hash {
+	if kept.key.kind == tokenEntry {
+		c.unindexToken(kept)
+	}
+}
+
+func (c *Cache) indexToken(kept *cacheEntry) {
+	c.tokenHashes[kept.token.ID] = kept.key.hash
+	tokens := c.ownerTokens[kept.tokenOwner]
+	if tokens == nil {
+		tokens = make(map[[sha256.Size]byte]struct{})
+		c.ownerTokens[kept.tokenOwner] = tokens
+	}
+	tokens[kept.key.hash] = struct{}{}
+}
+
+func (c *Cache) unindexToken(kept *cacheEntry) {
+	if c.tokenHashes[kept.token.ID] == kept.key.hash {
 		delete(c.tokenHashes, kept.token.ID)
+	}
+	tokens := c.ownerTokens[kept.tokenOwner]
+	delete(tokens, kept.key.hash)
+	if len(tokens) == 0 {
+		delete(c.ownerTokens, kept.tokenOwner)
 	}
 }
