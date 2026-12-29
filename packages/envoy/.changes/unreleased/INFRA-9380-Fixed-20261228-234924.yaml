@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The secrets broker refuses a pane session registration at `POST /v1/oauth/exchange/pane-sessions` with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes nothing, when the name is held with no expiry by an identity whose person this broker cannot tell. Before, that hold itself refused nothing: a request that passed the route's other checks could register such a name that no pane registration had bound yet. A broker that a rollout of the settings fixing the name has not reached yet could then bind that name to another person.
+  The secrets broker refuses a pane session registration at `POST /v1/oauth/exchange/pane-sessions` that the route's other checks let through with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes nothing, when the name is held with no expiry by an identity whose person this broker cannot tell. Before, that hold itself refused nothing: a request that passed the route's other checks could register such a name that no pane registration had bound yet. A broker that a rollout of the settings fixing the name has not reached yet could then bind that name to another person.
 time: 2026-12-28T23:49:24Z
 custom:
   Issue: INFRA-9380
