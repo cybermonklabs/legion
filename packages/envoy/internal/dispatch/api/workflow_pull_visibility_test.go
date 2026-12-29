@@ -253,7 +253,7 @@ func TestWorkflowPullVisibilityOnlyTheLaunchConfirmationKeepsTheDaemonsPull(t *t
 		t.Fatalf("the confirmation does not say that others may not see its pull: %+v", confirmed)
 	}
 	f.reportFor(t, attempt, binding["binding_id"].(string), worker, report.Facts{Summary: "Own words", Commit: taskWorkflowHead, Body: "{}"})
-	retired := decodeBody[report.Retirement](t, wantStatus(t, "retire the reported launch", f.call(t, http.MethodDelete, launch+"?cancel=true", f.daemon, nil), http.StatusOK))
+	retired := decodeBody[report.Retirement](t, wantStatus(t, "retire the reported launch", f.call(t, http.MethodDelete, launch, f.daemon, nil), http.StatusOK))
 	if retired.Receipt == nil || retired.Receipt.Summary != "Own words" || retired.Receipt.PullRequest != nil || retired.Receipt.Commit != "" {
 		t.Fatalf("the retirement answered the daemon with %+v, want the report without the hidden pull", retired.Receipt)
 	}
