@@ -332,7 +332,12 @@ func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
 			query.Set("kind", "ask")
 		}
 		target := withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+		count := searchStatementSent(t, statements, handler, target, cut.String(), "counts of the project's texts",
+			func(sql string) bool { return strings.Contains(sql, "held) <= $2") }, cutRoutedPageCheck(0))
 		for _, of := range kinds {
+			if counted := strings.Contains(count.SQL, "x.kind = '"+of.texts+"'"); counted != (asked&(1<<of.kind) == 0) {
+				t.Errorf("GET %s: the texts of %s are counted: %t, want only those of a kind that the search asks for", target, of.texts, counted)
+			}
 			for limit, name := range map[int]string{held[of.texts]: "as many as", held[of.texts] - 1: "one more than"} {
 				served.searchWholeTexts = limit
 				var whole searchKinds
