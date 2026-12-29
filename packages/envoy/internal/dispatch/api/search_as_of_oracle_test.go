@@ -1927,6 +1927,9 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 			t.Errorf("release the planner input locks: %v", err)
 		}
 	})
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	explainHoldPlannerInputs(t, tx, "historical search case")
 	return cutReadsSampler{database: database, inputsHeld: true}
 }
