@@ -4,7 +4,7 @@ Fan-out names the newest copy at the time of its write, not the one it judged by
 @@ -372,7 +372,7 @@
    pure def putMail(x: World, op: Op, st: str): World = {
      val rev = x.seqs.get("fanout") + 1
-     tell({ ...x, seqs: x.seqs.set("fanout", rev), mail: x.mail.set(op.s,
+     tell({ ...x, seqs: x.seqs.set("fanout", rev), oldMail: x.oldMail.setBy(op.s, old => old.union(Set(x.mail.get(op.s)))), mail: x.mail.set(op.s,
 -      { st: st, id: if (st == "missing") 0 else op.mark.id, upTo: op.newest, stores: op.id, rev: rev }) }, op.s, "mail")
 +      { st: st, id: if (st == "missing") 0 else op.mark.id, upTo: x.newest.get(op.s), stores: op.id, rev: rev }) }, op.s, "mail")
    }
