@@ -259,9 +259,6 @@ func (s *Sweeper) callRoom(w callWindow, kind callKind) int {
 	floor := s.callFloor()
 	unspent := func(k callKind) int { return max(0, floor-w.spentOn(k)) }
 	room := s.hourlyCalls() - w.spent()
-	if kind == lastRequestCall || kind == lastReadBackCall {
-		return room
-	}
 	room -= s.callReserve()
 	for _, other := range [...]callKind{requestCall, listingCall, readBackCall} {
 		if other != kind {
