@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
@@ -652,10 +653,12 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		}
 		if !compared[key] {
 			s.readListenerCIAt(ctx, &atHeads[index], head, attributed, asked, ciMaps, bridgeSubjects, nil)
-			// The read of the row's own record still schedules that record's repair: no listing of
-			// the head's commit repository asks one for a row keyed under another repository.
+			// The read of a row keyed under another repository, a parent's installed row, reads
+			// that repository's record and schedules its repair: no listing of the head's commit
+			// repository asks one for this row, since the row's head is in the fork.
 			if open, found := ciOpenRowOf(ciPullsAt(head, attributed), head); found && !reader.readOnly &&
-				ciRowRecordPartial(ctx, s.deps.CIRecords, open, head) {
+				!strings.EqualFold(open.CommitRepo(), head.CommitRepo()) &&
+				ciRecordPartialAt(ctx, s.deps.CIRecords, head.CommitRepo(), open.Number, head.HeadSHA) {
 				wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.Repo, Number: open.Number, SHA: head.HeadSHA})
 			}
 			continue
@@ -717,23 +720,41 @@ func ciOpenRowOf(pulls ciPulls, head delivery.NewestHead) (delivery.AttributedHe
 
 // ciRowRecordPartial says whether open's row, keyed under another repository than head's commit
 // repository (a parent's, read with its own installation), holds a record of head under its key
-// that holds no whole run list: the whole read it asks repairs that record, which the reconcile
-// reads under the row's key (cireconcile ownRecordPartial). A row with no record there asks
-// nothing of it.
+// that a whole read repairs (ciRecordPartialAt): the reconcile reads that record under the row's
+// key (cireconcile ownRecordPartial). A row with no record there asks nothing of it.
 func ciRowRecordPartial(ctx context.Context, records delivery.CIRecords, open delivery.AttributedHead, head delivery.NewestHead) bool {
 	if strings.EqualFold(open.Repo, head.CommitRepo()) {
 		return false
 	}
-	owner, name, err := refs.SplitGitHubRepo(open.Repo)
+	return ciRecordPartialAt(ctx, records, open.Repo, open.Number, head.HeadSHA)
+}
+
+// ciRecordPartialAt says whether repo's record of the pull request number at sha is one a whole
+// read repairs: the record is there, it did not overflow, and it holds no whole run list
+// (RunsWhole) or lacks the facts of a suite it holds (HoldsEverySuite), the two the settler's
+// repair asks for. A head with no record asks nothing: a read of the head's commit repository
+// makes the first record of it.
+func ciRecordPartialAt(ctx context.Context, records delivery.CIRecords, repo string, number int, sha string) bool {
+	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
 		return false
 	}
-	reads, err := readCIRecords(ctx, records, owner, name, []int{open.Number}, head.HeadSHA)
+	reads, err := readCIRecords(ctx, records, owner, name, []int{number}, sha)
 	if err != nil {
 		return false
 	}
 	recorded := ciRecordedHeadOf(reads)
-	return recorded.Found && !recorded.Overflowed && !recorded.RunsWhole
+	if !recorded.Found || recorded.Overflowed {
+		return false
+	}
+	var states []cistore.State
+	for _, read := range reads {
+		if read.held {
+			states = append(states, read.state)
+		}
+	}
+	held := cistore.MergeStates(states...)
+	return !held.RunsWhole || !held.HoldsEverySuite()
 }
 
 type ciPulls struct {
