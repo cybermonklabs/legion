@@ -46,7 +46,9 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
   await writeFile(join(checkout, "bunfig.toml"), 'preload = ["./preload.js"]\n')
   await writeFile(join(checkout, "preload.js"), 'process.env.CODEX_HOOK_TEST_PRELOAD = "loaded"\n')
   for (const bundle of ["codex-hook", "session-hook", "codex-tool-hook"]) {
-    await writeFile(join(plugin, "dist", `${bundle}.js`), `
+    await writeFile(
+      join(plugin, "dist", `${bundle}.js`),
+      `
       const { CODEX_HOOK_TEST_ENV, CODEX_HOOK_TEST_PRELOAD } = process.env
       console.log(JSON.stringify({
         cwd: process.cwd(),
@@ -55,7 +57,8 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
         checkoutEnv: CODEX_HOOK_TEST_ENV ?? null,
         checkoutPreload: CODEX_HOOK_TEST_PRELOAD ?? null,
       }))
-    `)
+    `,
+    )
   }
   async function run(command: string): Promise<HookLaunch> {
     const child = Bun.spawn(["/bin/sh", "-c", command], {
@@ -103,14 +106,24 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
   expect(launches).toEqual({
     SessionStart: [
       { timeout: 20, bundle: "codex-hook", args: ["session-start"], ...isolated },
-      { timeout: 20, bundle: "session-hook", args: ["dispatch-first", "--host", "codex"], ...isolated },
+      {
+        timeout: 20,
+        bundle: "session-hook",
+        args: ["dispatch-first", "--host", "codex"],
+        ...isolated,
+      },
       { timeout: 20, bundle: "session-hook", args: ["answers", "--host", "codex"], ...isolated },
     ],
     SessionEnd: [{ timeout: 3, bundle: "codex-hook", args: ["session-end"], ...isolated }],
     PostToolUse: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
     UserPromptSubmit: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
     Stop: [
-      { timeout: 20, bundle: "session-hook", args: ["stop-open-asks", "--host", "codex"], ...isolated },
+      {
+        timeout: 20,
+        bundle: "session-hook",
+        args: ["stop-open-asks", "--host", "codex"],
+        ...isolated,
+      },
     ],
   })
 })

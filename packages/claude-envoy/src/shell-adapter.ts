@@ -53,7 +53,9 @@ export function createClaudeShellAdapter(
     onCommandFinished: (_sessionId, command) => {
       callbacks?.onCommandFinished?.(_sessionId, command)
     },
-    ...(callbacks?.onContextInject !== undefined ? { onContextInject: callbacks.onContextInject } : {}),
+    ...(callbacks?.onContextInject !== undefined
+      ? { onContextInject: callbacks.onContextInject }
+      : {}),
     ...(callbacks?.onReport !== undefined ? { onReport: callbacks.onReport } : {}),
   }
 }

@@ -53,7 +53,9 @@ export function createCodexShellAdapter(
     onCommandFinished: (threadId, command) => {
       callbacks?.onCommandFinished?.(threadId, command)
     },
-    ...(callbacks?.onContextInject !== undefined ? { onContextInject: callbacks.onContextInject } : {}),
+    ...(callbacks?.onContextInject !== undefined
+      ? { onContextInject: callbacks.onContextInject }
+      : {}),
     ...(callbacks?.onReport !== undefined ? { onReport: callbacks.onReport } : {}),
   }
 }

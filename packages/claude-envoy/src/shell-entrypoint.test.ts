@@ -103,10 +103,16 @@ function makeHostAdapter(
   return {
     session,
     shellConfig: () => defaultShellConfig,
-    ...(callbacks?.onCommandStarted !== undefined ? { onCommandStarted: callbacks.onCommandStarted } : {}),
-    ...(callbacks?.onCommandFinished !== undefined ? { onCommandFinished: callbacks.onCommandFinished } : {}),
+    ...(callbacks?.onCommandStarted !== undefined
+      ? { onCommandStarted: callbacks.onCommandStarted }
+      : {}),
+    ...(callbacks?.onCommandFinished !== undefined
+      ? { onCommandFinished: callbacks.onCommandFinished }
+      : {}),
     ...(callbacks?.onReport !== undefined ? { onReport: callbacks.onReport } : {}),
-    ...(callbacks?.onContextInject !== undefined ? { onContextInject: callbacks.onContextInject } : {}),
+    ...(callbacks?.onContextInject !== undefined
+      ? { onContextInject: callbacks.onContextInject }
+      : {}),
   }
 }
 
@@ -216,7 +222,12 @@ describe("context injection: zero model turn guarantee", () => {
   })
 
   test("shellCommandMessage wraps report with heading (context content)", () => {
-    const report = shellCommandReport("!echo test", { output: "test", status: "exit 0", cut: false, keptBytes: 4 })
+    const report = shellCommandReport("!echo test", {
+      output: "test",
+      status: "exit 0",
+      cut: false,
+      keptBytes: 4,
+    })
     const message = shellCommandMessage(report)
     expect(message).toContain("A person ran this shell command")
     expect(message).toContain("test")
@@ -290,9 +301,9 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     })
     expect(outcome?.injected).toBe(true)
     expect(injections).toHaveLength(1)
-    expect(injections[0]!.report).toContain("claude_ctx")
-    expect(injections[0]!.messageId).toBe("msg_claude_ctx")
-    expect(injections[0]!.sessionId).toBe(state.sessionId)
+    expect(injections[0]?.report).toContain("claude_ctx")
+    expect(injections[0]?.messageId).toBe("msg_claude_ctx")
+    expect(injections[0]?.sessionId).toBe(state.sessionId)
   })
 
   test("context injection: control — not called when session closed (withheld)", async () => {
@@ -337,9 +348,9 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
       messageId: "msg_claude_view",
     })
     expect(reports).toHaveLength(1)
-    expect(reports[0]!.sessionId).toBe(state.sessionId)
-    expect(reports[0]!.report).toContain("claude_view")
-    expect(reports[0]!.messageId).toBe("msg_claude_view")
+    expect(reports[0]?.sessionId).toBe(state.sessionId)
+    expect(reports[0]?.report).toContain("claude_view")
+    expect(reports[0]?.messageId).toBe("msg_claude_view")
   })
 
   test("stale session refused through Claude entrypoint", async () => {
@@ -364,8 +375,8 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
       messageId: "msg_fin",
     })
     expect(finished).toHaveLength(1)
-    expect(finished[0]!.sessionId).toBe(state.sessionId)
-    expect(finished[0]!.command).toBe("printf finished_cmd")
+    expect(finished[0]?.sessionId).toBe(state.sessionId)
+    expect(finished[0]?.command).toBe("printf finished_cmd")
   })
 
   test("timeout: command killed at time limit", async () => {
@@ -532,8 +543,8 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
       messageId: "msg_fin",
     })
     expect(finished).toHaveLength(1)
-    expect(finished[0]!.threadId).toBe(state.sessionId)
-    expect(finished[0]!.command).toBe("printf codex_fin")
+    expect(finished[0]?.threadId).toBe(state.sessionId)
+    expect(finished[0]?.command).toBe("printf codex_fin")
   })
 
   test("timeout: command killed at time limit", async () => {
@@ -636,7 +647,12 @@ describe("Claude Code no-wake context path", () => {
   })
 
   test("transcript boundary: report is distinct from person turn input", () => {
-    const report = shellCommandReport("!echo test", { output: "test", status: "exit 0", cut: false, keptBytes: 4 })
+    const report = shellCommandReport("!echo test", {
+      output: "test",
+      status: "exit 0",
+      cut: false,
+      keptBytes: 4,
+    })
     const message = shellCommandMessage(report)
     expect(message).toContain("A person ran this shell command")
     expect(message).toContain("Nothing is asked of you")
@@ -701,7 +717,7 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
 
     const hookTaken = await takeInbox(inboxDir, "hook")
     expect(hookTaken).toHaveLength(1)
-    const item = hookTaken[0]!.item
+    const item = hookTaken[0]?.item
     expect(item.status).toBe(true)
 
     const modelContext = inboxContext([item])
@@ -1020,7 +1036,11 @@ async function writeHookFixture(pluginDir: string, hookTs: string, stdoutFile: s
 }
 
 interface NativeAppProcess {
-  readonly stdin: { write(data: string): void; flush(): number | Promise<number>; end(): Promise<void> }
+  readonly stdin: {
+    write(data: string): void
+    flush(): number | Promise<number>
+    end(): Promise<void>
+  }
   readonly stdout: ReadableStream<Uint8Array>
   readonly stderr: ReadableStream<Uint8Array>
   readonly exited: Promise<number>
@@ -1035,7 +1055,9 @@ function nativeRpcHarness(app: NativeAppProcess) {
   let readFailure: unknown
   const reading = (async () => {
     let buffer = ""
-    for await (const chunk of app.stdout.pipeThrough(new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>)) {
+    for await (const chunk of app.stdout.pipeThrough(
+      new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>,
+    )) {
       buffer += chunk
       for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
         frames.push(NativeFrame.parse(JSON.parse(buffer.slice(0, nl))))
@@ -2332,9 +2354,9 @@ describe("production adapter acceptance: real host factories", () => {
     expect(outcome?.result?.output).toBe("prod_claude_output")
     expect(outcome?.result?.status).toBeUndefined()
     expect(injections).toHaveLength(1)
-    expect(injections[0]!.sid).toBe("ses_prod_claude")
-    expect(injections[0]!.mid).toBe("msg_prod_claude")
-    expect(injections[0]!.report).toContain("prod_claude_output")
+    expect(injections[0]?.sid).toBe("ses_prod_claude")
+    expect(injections[0]?.mid).toBe("msg_prod_claude")
+    expect(injections[0]?.report).toContain("prod_claude_output")
     expect(getRunningCommand("ses_prod_claude")).toBeUndefined()
 
     server.close()
@@ -2411,13 +2433,16 @@ describe("production adapter acceptance: real host factories", () => {
     expect(claudeOutcome?.result?.output?.trim()).toBe(claudeDir)
     expect(claudeOutcome?.injected).toBe(true)
     expect(claudeInjections).toHaveLength(1)
-    expect(claudeInjections[0]!.report).toContain(claudeDir)
+    expect(claudeInjections[0]?.report).toContain(claudeDir)
     expect(claudeReports).toHaveLength(1)
-    expect(claudeReports[0]!.report).toContain(claudeDir)
+    expect(claudeReports[0]?.report).toContain(claudeDir)
 
     const codexItems: Array<{ content: string; status?: boolean }> = []
     const notifier = codexCardNotifier(async (item) => {
-      codexItems.push({ content: item.content, ...(item.status !== undefined ? { status: item.status } : {}) })
+      codexItems.push({
+        content: item.content,
+        ...(item.status !== undefined ? { status: item.status } : {}),
+      })
     })
     const codexSt = codexState("thread_prog_codex", codexDir)
     const codexAdapter = createCodexShellHostAdapter(codexSt, notifier)
@@ -2429,8 +2454,8 @@ describe("production adapter acceptance: real host factories", () => {
     expect(codexOutcome?.result?.output?.trim()).toBe(codexDir)
     expect(codexOutcome?.injected).toBe(true)
     expect(codexItems).toHaveLength(1)
-    expect(codexItems[0]!.status).toBe(true)
-    expect(codexItems[0]!.content).toContain(codexDir)
+    expect(codexItems[0]?.status).toBe(true)
+    expect(codexItems[0]?.content).toContain(codexDir)
 
     expect(claudeInjections).toHaveLength(1)
   })
