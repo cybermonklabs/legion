@@ -264,6 +264,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 		return nil, err
 	}
 	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: options.AccessMode == pgx.ReadOnly}
+	state.snapshot, _ = ctx.Value(snapshotKey{}).(bool)
 	settings, _ := ctx.Value(beginSettingsKey{}).(string)
 	class, err := state.admittedClass(settings, nil)
 	if err != nil {
