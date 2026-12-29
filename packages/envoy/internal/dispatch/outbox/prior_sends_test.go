@@ -369,6 +369,35 @@ func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	scene.assertStored(t, append(first, fresh...), "")
 }
 
+func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, subject string
+		state         sendState
+		want          bool
+	}{
+		{"a wake that has no answer", laneWakeSubject(), lost, true},
+		{"a session's copy that has no answer", laneReaderSubject(), lost, true},
+		{"a wake that arrived", laneWakeSubject(), reached, true},
+		{"a wake that never went", laneWakeSubject(), unsent, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			prior := &priorSends{}
+			prior.startTurn(0)
+			event := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 1}}}
+			event.sends = []*chainSend{
+				{event: event, dest: destination{subject: laneSubjects()[0]}, state: unsent},
+				{event: event, dest: destination{subject: row.subject}, state: row.state},
+			}
+			prior.note([]*batchEvent{event})
+			if got := prior.mayInclude(1); got != row.want {
+				t.Fatalf("an event whose topic never went, with %s, counts as sent before: %t, want %t", row.name, got, row.want)
+			}
+		})
+	}
+}
+
 func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())

@@ -52,9 +52,10 @@ type laneRecordingPublisher struct {
 	plainActive      int
 	plainPeak        int
 	batchActive      int
-	// firstGate holds the first batch's outcome and answers back from the outbox, so the test
-	// reads the stream before the lane sends again.
+	// firstGate holds the outcome and answers of the batch at index gated, the first by default, back
+	// from the outbox, so the test reads the stream before the lane sends again.
 	firstGate chan struct{}
+	gated     int
 	release   sync.Once
 	stopped   chan struct{}
 	stopOnce  sync.Once
@@ -119,7 +120,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []cont
 	index := len(p.calls)
 	p.calls = append(p.calls, laneBatchCall{items: copied, overlapped: overlapped})
 	p.batchActive++
-	gated := index == 0 && p.firstGate != nil
+	gated := index == p.gated && p.firstGate != nil
 	p.mu.Unlock()
 	acted := make(chan struct{})
 	sends := relayBatch(s.Sender.PublishBatchAsync(ctx, items), func(outcome bus.BatchOutcome) {
@@ -312,29 +313,40 @@ func (s *laneScene) scanHandingOff(t *testing.T, count int, withheld ...*testnat
 
 func (s *laneScene) firstBatch(t *testing.T, run *laneScan) laneBatchCall {
 	t.Helper()
-	return testwait.Until(t, "the first fast batch's outcome", func() (laneBatchCall, bool) {
+	return s.batchAt(t, run, 0)
+}
+
+func (s *laneScene) batchAt(t *testing.T, run *laneScan, index int) laneBatchCall {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the outcome of fast batch %d", index), func() (laneBatchCall, bool) {
 		calls, _ := s.publisher.snapshot()
-		if len(calls) != 0 && calls[0].answered {
-			return calls[0], true
+		if len(calls) > index && calls[index].answered {
+			return calls[index], true
 		}
 		select {
 		case <-run.done:
-			t.Fatalf("the pass ended %+v with no fast batch answered; batches %+v", run.end, calls)
+			t.Fatalf("the pass ended %+v with no answer to fast batch %d; batches %+v", run.end, index, calls)
 		default:
 		}
 		return laneBatchCall{}, false
 	})
 }
 
-func laneSubjects() []string {
+func laneSubjects() []string { return laneSubjectsOf("message.created") }
+
+func laneSubjectsOf(typ string) []string {
 	return []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
-		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
+		contracts.LegacyDispatchIssueSubject("T-1", typ),
+		contracts.DispatchIssueSubject("TT", "T-1", typ),
 	}
 }
 
 func (s *laneScene) assertStored(t *testing.T, written []model.Event, holder string) {
 	t.Helper()
+	if holder == "" {
+		s.assertStoredOn(t, written, laneSubjects()...)
+		return
+	}
 	want := make([]int64, len(written))
 	for index, event := range written {
 		want[index] = event.ID
@@ -346,10 +358,26 @@ func (s *laneScene) assertStored(t *testing.T, written []model.Event, holder str
 		}
 		delete(bySubject, subject)
 	}
-	if holder != "" {
-		subject := contracts.LegacyAgentSubject(holder)
-		if got := bySubject[subject]; !slices.Equal(got, []int64{written[9].ID}) {
-			t.Fatalf("%s holds %v, want the tenth event %d alone", subject, got, written[9].ID)
+	subject := contracts.LegacyAgentSubject(holder)
+	if got := bySubject[subject]; !slices.Equal(got, []int64{written[9].ID}) {
+		t.Fatalf("%s holds %v, want the tenth event %d alone", subject, got, written[9].ID)
+	}
+	delete(bySubject, subject)
+	if len(bySubject) != 0 {
+		t.Fatalf("the stream holds other subjects too: %v", bySubject)
+	}
+}
+
+func (s *laneScene) assertStoredOn(t *testing.T, written []model.Event, subjects ...string) {
+	t.Helper()
+	want := make([]int64, len(written))
+	for index, event := range written {
+		want[index] = event.ID
+	}
+	bySubject, _ := streamOrder(t, s.conn)
+	for _, subject := range subjects {
+		if got := bySubject[subject]; !slices.Equal(got, want) {
+			t.Fatalf("%s holds events %v, want each once in order %v", subject, got, want)
 		}
 		delete(bySubject, subject)
 	}

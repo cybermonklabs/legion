@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 const (
@@ -27,46 +28,50 @@ func (d Deps) laneWindow() int {
 	return d.LaneWindow
 }
 
-func ownerTopicSend(dest destination) bool {
-	return dest.key() == ownerTopicKey
+// batchable reports whether s may go in a fast batch: a plain publish - no role forward, no delivery
+// intent, no copy decided behind a mention - that waits for no topic send still open (after).
+//
+// A send whose event an earlier pass or holder may have sent when the pass read it (priorSends) goes
+// alone: on a stream with more than one copy a fast batch counts as stored a message whose earlier
+// copy the stream has not committed yet, where a single publish answers that the message is still in
+// process. So does a send on another form of its destination's name: a single publish of it carries
+// the old form's message id (publishCopy) and a batch the id of the subject as it is, so a stopped
+// batch's rest, sent again alone, would be stored twice.
+func (s *chainSend) batchable() bool {
+	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
+		(s.after == nil || s.after.passed()) && !s.event.mayBeSent &&
+		subjectnames.OldForm(s.dest.subject) == s.dest.subject
 }
 
-// laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends
-// of the owner's topic family, ending before the first whose event an earlier pass or holder may
-// have sent when the pass read it (priorSends). On a stream with more than one copy a fast batch
-// counts as stored a message whose earlier copy the stream has not committed yet, where a single
-// publish answers that the message is still in process. Every send of a chain shares its key, so the
-// chain's next send says whether it is the topic family's.
+// laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends,
+// ending before the first that is not batchable.
 func laneRun(c *chain, window int) []*chainSend {
-	if !ownerTopicSend(c.sends[c.next].dest) {
-		return nil
-	}
 	end := c.next
-	for end < len(c.sends) && end-c.next < window && !c.sends[end].event.mayBeSent {
+	for end < len(c.sends) && end-c.next < window && c.sends[end].batchable() {
 		end++
 	}
 	return c.sends[c.next:end]
 }
 
-// issueRun sends the run of plain publishes of the owner's topic family from c's next send as one
-// fast batch of the window (laneRun, Deps.LaneWindow), each send of the run taking the batch's own
-// answer for it (bus.BatchSends.Answers), and reports whether c's next send is in flight, false
-// where it goes alone. Where the batch's outcome is not in as PublishBatchAsync returns, it answers
-// that outcome too, which sendChains counts once the window has stopped (countWindow, noteBatches).
-// A lane sends its next run only once every send of the run before it is answered: one batch in
-// flight per lane. Each send the stream's answers cover settles reached, in the chain's order, as
-// the bus reads the acknowledgement that covers it. Past what the stream's answers cover, each
-// send's own answer says whether the bus handed it to NATS (bus.ErrUnsent answers one it did not).
+// issueRun sends the run of plain publishes from c's next send as one fast batch of the window
+// (laneRun, Deps.LaneWindow), each send of the run taking the batch's own answer for it
+// (bus.BatchSends.Answers), and reports whether c's next send is in flight, false where it goes
+// alone. Where the batch's outcome is not in as PublishBatchAsync returns, it answers that outcome
+// too, which sendChains counts once the window has stopped (countWindow, noteBatches). A chain sends
+// its next run only once every send of the run before it is answered: one batch in flight per chain,
+// beside those of the owner's other chains. Each send the stream's answers cover settles reached, in
+// the chain's order, as the bus reads the acknowledgement that covers it. Past what the stream's
+// answers cover, each send's own answer says whether the bus handed it to NATS (bus.ErrUnsent answers
+// one it did not).
 // Where the batch stopped (bus.ErrBatchStopped), the rest goes again at once, one at a time, before
-// the lane's next run (chain.alone, chain.stopRun), and the stop counts nothing; any other answer
-// settles the first send the batch did not cover as a single send's answer settles. An event an
-// earlier pass or holder may have sent goes one publish at a time (laneRun).
+// the chain's next run (chain.alone, chain.stopRun), and the stop counts nothing; any other answer
+// settles the first send the batch did not cover as a single send's answer settles.
 //
 // A send the bus refuses before it is sent (bus.ErrRefused) goes in the batch in its own place as
 // its stand-in (standInEnvelope), so the batch has no gap. Any other refusal of a send - among them
 // bus.ErrBatchSubjectTooLong, a subject a single publish takes and a batch message's longer reply
 // leaves no room for - or a stand-in refused in its turn, cuts the run before that send, which goes
-// alone, as it is, before the lane's next run. A refusal of the window itself, BatchRefusals'
+// alone, as it is, before the chain's next run. A refusal of the window itself, BatchRefusals'
 // second answer (the hold's deadline, a failed pin, the window's stop or its fence), is c's next
 // send's answer, and no send of the run goes, in a batch or alone. A batch refused before it sent
 // anything, answered as PublishBatchAsync returns, sends its run one at a time at once: read in its
@@ -135,7 +140,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	default:
 	}
 	for i, send := range run[:cut] {
-		send.answer, send.batched, send.published = sends.Answers[i], true, sendOwnerTopic
+		send.answer, send.batched, send.published = sends.Answers[i], true, plainSendKind(send.dest.subject)
 	}
 	return true, pending
 }

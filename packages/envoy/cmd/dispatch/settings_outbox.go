@@ -13,7 +13,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 45,
 	Settings: []setting{
 		{Name: outboxLaneWindowSetting, Default: "`" + strconv.Itoa(outbox.DefaultLaneWindow) + "`", Required: "no",
-			Description: "How many of one lane's topic publishes the outbox sends as one JetStream fast batch, a whole number from 1 to " + strconv.Itoa(outbox.MaxLaneWindow) + "; `1` sends one publish at a time, each after the one before it is acknowledged. Any other value refuses startup."},
+			Description: "How many of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox sends as one JetStream fast batch, a whole number from 1 to " + strconv.Itoa(outbox.MaxLaneWindow) + "; `1` sends one publish at a time, each after the one before it is acknowledged. Any other value refuses startup."},
 	},
 })
 

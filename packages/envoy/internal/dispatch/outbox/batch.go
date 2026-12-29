@@ -300,15 +300,15 @@ func (s *chainSend) heldByHolder() *roleForward {
 }
 
 // chain is the sends of one owner's events to one destination key, in id order. Its next send is
-// made only once the one before it reached its destination or was refused for good - a run of the
-// owner's topic family goes as one fast batch, which the stream stores in order and never past a
-// missing message (laneRun) - and once the earlier event's topic send it waits for
+// made only once the one before it reached its destination or was refused for good - a run of plain
+// publishes goes as one fast batch, which the stream stores in order and never past a missing
+// message (laneRun) - and once the earlier event's topic send it waits for
 // (chainSend.after) reached the topic family or was refused for good; an intent's relay may start
 // before that, launched ahead, and makes its listener send only once the intent before it handed
 // its turn on (chainRelayWindow, sendChains). next is the send the loop reads next. owner is whose
 // lane the chain runs in: a batch settles and releases an owner once every chain of that owner has
 // finished (sendChains, publishBatch). Up to alone the chain's sends go one at a time: a stopped
-// batch's rest, which goes again before the lane's next run, and a run its refusals cut short.
+// batch's rest, which goes again before the chain's next run, and a run its refusals cut short.
 // afterLost is that a send of the chain settled unsent or lost: the loop then settles only the
 // sends that went out behind it, each by its own answer (settledBehindLoss, in sendChains).
 type chain struct {
@@ -353,8 +353,8 @@ type chain struct {
 // that stops before the stand-in goes leaves the send lost, so the next scan sends the event
 // again, and its stand-in after it.
 //
-// The topic family's chain sends its runs of plain publishes as fast batches, one batch in flight
-// per lane (issueRun).
+// A chain sends its runs of plain publishes as fast batches, one batch in flight per chain
+// (issueRun).
 //
 // The intent sends of a chain relay side by side, up to chainRelayWindow of them, and their
 // listener sends still go one at a time and in the chain's order. Behind a chain's intent send in
