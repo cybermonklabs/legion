@@ -43,7 +43,13 @@ async function press(page: Page, how: Press, { x, y }: { x: number; y: number })
 }
 
 async function load(page: Page, how: Press, width = how === "mouse" ? 1440 : 390) {
-  await openPage(page, { hash: "popup-press", heading: "Popup presses", scheme: "light", width });
+  await openPage(page, {
+    hash: "popup-press",
+    heading: "Popup presses",
+    height: 1200,
+    scheme: "light",
+    width,
+  });
   await windowOfThePage(page, width);
 }
 
