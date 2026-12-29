@@ -307,6 +307,12 @@ The three share one module, which pins their dependency versions, and one image;
   Custom static grants stay supported: a user passes with denies that cover what its allow admits.
   The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
 
+- `infra/gcp` imports `topology`, so that a hub's disk and memory follow the byte limits and counts of the table that `envoy-infra topology apply` makes.
+  That makes the table a release input of the plugin, so each change of a row cuts a plugin release.
+
+- The topology Job withholds each row that would add a capture of a protected family (`natsgrant.ProtectedFamilies`) that production does not capture yet, until it can read that the auth service denies the family to every client that is no writer of it.
+  A stream keeps whatever any client publishes on its subjects, so a capture made before the deny would hand a family's readers messages that no writer of it sent.
+
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
   The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider and refuses any other version.
