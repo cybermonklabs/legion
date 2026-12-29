@@ -155,6 +155,10 @@ How a signal ends no such call (`src/guard.rs`):
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
 
+A program that uses the recorder may start others beside the work, and hears itself how they ended. The recorder knows an orphan of
+the work by its filter, which such a child has not. A child that sets up a seccomp filter of its own looks like an orphan: do not
+start one while work is watched.
+
 ## Try it
 
 ```sh
