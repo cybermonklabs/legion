@@ -3188,7 +3188,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.pending) == 0 || !position.Reached(a.target) {
+	if len(a.pending) == 0 {
 		return nil
 	}
 	return maps.Clone(a.pending)
