@@ -174,7 +174,7 @@ func (w callWindow) live(now time.Time) callWindow {
 	return w
 }
 
-func (m callMinute) frees() time.Time { return m.At.Add(callsLive) }
+func (m callMinute) frees() time.Time { return m.At.Add(callsLive - time.Minute) }
 
 func (w callWindow) spent() int {
 	n := 0
