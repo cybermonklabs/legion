@@ -39,14 +39,15 @@ import (
 //
 // View is conversation on a read of the exchange that writes the issue's spec (view=conversation):
 // Nodes is then a flat list in pre-order, at most 200 nodes a page, of the tree one reaches from
-// the issue. Its roots, by when each was made, are each ask, comment, message and constraint that
+// the issue. Its roots are each ask, comment, message, constraint, requirement and check that
 // stands under the issue by a current part_of, and each ask, root comment or root message with no
 // part_of of its own that a requirement or check stands under. Below a node stand, by when each
 // was made, its replies (reply_to, answers, ask_id, in_reply_to) and the asks, comments and
-// messages its current part_of names, and then its requirements and checks. A thread no such
-// place reaches is not in the read. MayWrite is whether the issue is open and the reader's
-// credential would be admitted by a write of the issue's project; MaySettle is MayWrite and the
-// credential holds approve. Both are absent on every other read.
+// messages its current part_of names, and then its requirements and checks by rank; the roots
+// stand in the same order. A thread no such place reaches is not in the read. MayWrite is whether
+// the issue is open and the reader's credential would be admitted by a write of the issue's
+// project; MaySettle is MayWrite and the credential holds approve. Both are absent on every other
+// read.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	View           string                  `json:"view,omitempty" enum:"plan,conversation"`

@@ -71,7 +71,12 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 		"its issue read by an expression": strings.ReplaceAll(conversationWalk, `t.to_kind = 'issue' and t.to_id = $1`, `t.to_kind || '' = 'issue' and t.to_id = $1`),
 		"its rank read by an expression":  strings.ReplaceAll(conversationWalk, `v.kind = 'rank'`, `v.kind || '' = 'rank'`),
 		"its replies read by an expression": strings.ReplaceAll(conversationWalk, `from comments r where r.reply_to = `,
-			`from comments r where coalesce(r.reply_to, r.id) = `),
+			`from comments r where coalesce(r.reply_to, r.answers) = `),
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "json"))
+		t.Logf("the walk's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "text"))
+		check(t, mode, plan)
 	}
 	for name, unindexed := range controls {
 		if unindexed == conversationWalk {
@@ -79,9 +84,6 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
-		plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "json"))
-		t.Logf("the walk's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "text"))
-		check(t, mode, plan)
 		for name, unindexed := range controls {
 			control := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(unindexed), mode, "json"))
 			explaintest.RequireControlFails(t, "the walk with "+name+" under "+mode, "the control",

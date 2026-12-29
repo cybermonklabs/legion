@@ -101,6 +101,13 @@
         "string"
       ]
     },
+    "rejected_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "rejected_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
     "replies_to_block": {
       "$ref": "#/components/schemas/IssueTreeEnd"
     },
@@ -127,7 +134,8 @@
         "gone",
         "proposed",
         "settled",
-        "overtaken"
+        "overtaken",
+        "rejected"
       ],
       "type": "string"
     },
@@ -149,6 +157,9 @@
         "type"
       ],
       "type": "object"
+    },
+    "under": {
+      "type": "string"
     },
     "visibility": {
       "enum": [
