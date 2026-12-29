@@ -464,7 +464,7 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 	if batch[plan.ID] == nil || batch[owned.ID] == nil {
 		t.Fatalf("the batch read events %v, want plan record %d and event %d in the one batch", ids, plan.ID, owned.ID)
 	}
-	if _, err := resolveDestinations(ctx, deps, read); err != nil {
+	if err := resolveDestinations(ctx, deps, read); err != nil {
 		t.Fatalf("resolve the batch's destinations: %v", err)
 	}
 	wake := contracts.DispatchIssueSubject("TT", recordIssueKey, report.TaskDependencyChangedEvent)
