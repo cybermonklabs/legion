@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The agent lists (`GET /api/v1/agents`, `GET /api/v1/agents/states` and their v2 forms) leave out a role whose name gives
+  a private project that the reader may not see. The filter `role` of the states finds no agent by such a role, as for a
+  role that nobody holds.
+time: 2026-12-28T19:20:00Z

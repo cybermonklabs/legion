@@ -275,7 +275,11 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
 	reason = judgeInventory(req.StatefulSetName, after.hub, reading)
 	if reason == nil {
-		reason = evaluate(reading, req.DropKinds, req.DropUsers, deps.rule)
+		var holdListing *natsversion.HubRule
+		if req.HoldID != "" {
+			holdListing = &deps.rule
+		}
+		reason = evaluate(reading, req.DropKinds, req.DropUsers, holdListing)
 	}
 	if reason != nil {
 		return Result{NoReading: reason, Health: health}, nil
