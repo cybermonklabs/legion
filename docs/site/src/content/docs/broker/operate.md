@@ -1000,10 +1000,10 @@ binding refuses the registration, not that the name belongs to another person: n
 have registered the name yet, or its registration may record the machine's own person. A binding
 that has lapsed refuses nothing. A pod
 whose account no `BROKER_EXCHANGE_ACCOUNTS` entry lists acts for no person the broker knows, so its
-binding refuses no registration: another person's machine can still register a pane for that
-pod's name, and that registration then binds the name to that other person, refusing the pod's
-person's own machines. The pod's binding was not claimed through a pane's trade, so no pane takes
-the name from the pod. A write of a lower generation than
+binding refuses no registration while it has an expiry: another person's machine can still
+register a pane for that pod's name, and that registration then binds the name to that other
+person, refusing the pod's person's own machines. The pod's binding was not claimed through a
+pane's trade, so no pane takes the name from the pod. A write of a lower generation than
 the machine's live registration of the name changes nothing, is answered the registration as it
 stands and is logged `broker: a pane's session registration was not written: the registration
 holds a later generation` at WARN, so a write an old launch sent that lands after the new launch's
