@@ -655,17 +655,9 @@ fn without_places(project: &Project, text: &str) -> String {
     below(&below(text, &first.0, first.1), &second.0, second.1)
 }
 
-/// Whether a text names a path that leaves the project: a `..` among the names of a path. The same words then mean
-/// another file in another checkout, as `../shared/x.h` does, and what a step reads outside the root is asked by its
-/// whole name, which is the first checkout's. A step that holds one keeps its own place (case 46 of the contract).
-fn leaves(text: &str) -> bool {
-    let ends = |rest: &str| rest.is_empty() || rest.starts_with(['/', ',', ':', '=', ' ', '"', '\'']);
-    text.match_indices("..").any(|(at, _)| !text[..at].ends_with('.') && ends(&text[at + 2..]))
-}
-
 /// Whether a text asks for debug sections that are compressed. The place of the project in an output is then no text
-/// of it, and the look for that place ([`crate::place`] of the engine) does not find it, so the step keeps its own
-/// place as a path that leaves the project does.
+/// of it, and the look for that place ([`incremental::place`]) does not find it, so a step with one keeps its own
+/// place: what it made in one checkout is no file of another.
 fn hides(text: &str) -> bool {
     text.split([',', '=', ' ']).any(|part| part == "-gz" || part == "--compress-debug-sections")
 }
@@ -673,15 +665,17 @@ fn hides(text: &str) -> bool {
 /// The identity of a step, for the question `{"own": ["native", name]}`: its command and the arguments of its link, the
 /// environment of its tool, the toolchain, and what the compiler or linker is. Each path of the project or of the
 /// toolchain stands in it as a path from the one or the other ([`without_places`]), so that one store serves two
-/// checkouts. Where an argument names a path that leaves the project ([`leaves`]), or hides the project's place in the
-/// output ([`hides`]), the identity holds the project's own place and no other checkout takes the step's outputs.
+/// checkouts. A path that leaves the project again (`<root>/../shared/x.h`) stands there as it was named, and what a
+/// step reads is asked for by the name from the root ([`reads`]), so each checkout answers with its own file. Where an
+/// argument hides the project's place in the output ([`hides`]), the identity holds the project's own place and no
+/// other checkout takes the step's outputs.
 pub fn identity(project: &Project, step: &Step) -> Result<String> {
     let tools = tools(project)?;
     let (tool, link) = tool_of(project, step)?;
     let said = |text: &String| without_places(project, text);
     let command = command(project, step, &step.output, Path::new("<src>"), Path::new("<rsp>"))?;
     let values: Vec<&String> = tools.env.iter().map(|(_, value)| value).collect();
-    let bound = command.iter().chain(&link).chain(values).any(|text| leaves(text) || hides(text));
+    let bound = command.iter().chain(&link).chain(values).any(|text| hides(text));
     let place = bound.then(|| project.root.display().to_string());
     let command: Vec<String> = command.iter().map(said).collect();
     let link: Vec<String> = link.iter().map(said).collect();
@@ -855,7 +849,7 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
             None => missing.push(format!("{} wrote no list of the files that it read", tools.cc)),
             Some(listed) => {
                 let root = &project.root;
-                let listed: Vec<PathBuf> = listed.iter().map(|path| reads::lexical(root, Path::new(path))).collect();
+                let listed: Vec<reads::Named> = listed.iter().map(|path| reads::named(root, path)).collect();
                 match listed_asks(project, tools, step, &src, &own, &listed) {
                     Ok((more, why)) => {
                         asked.extend(more);
@@ -865,7 +859,7 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
                 }
                 let is_toolchain = |path: &Path| cc::is_under(path, &project.sysroot);
                 for (arg, file) in reads::named_files(root, &own) {
-                    if !is_toolchain(&file) && !listed.contains(&file) {
+                    if !is_toolchain(&file) && !listed.iter().any(|one| one.path == file) {
                         let tool = if step.made == Made::Object { "the C compiler" } else { "the linker" };
                         missing.push(format!(
                             "`{arg}` names {}, which {tool} does not list among what it read",
@@ -887,7 +881,7 @@ fn listed_asks(
     step: &Step,
     src: &Path,
     own: &[String],
-    listed: &[PathBuf],
+    listed: &[reads::Named],
 ) -> std::result::Result<(Vec<Asked>, Vec<String>), String> {
     let root = &project.root;
     let is_toolchain = |path: &Path| cc::is_under(path, &project.sysroot);
@@ -900,9 +894,10 @@ fn listed_asks(
     let lib = &project.libs[step.lib].native;
     let (dirs, gone) = cc::search_list(tools, &compile_args(tools, lib), root)
         .map_err(|why| format!("where the C compiler looks for headers can not be told: {why}"))?;
-    let absolute = |dirs: Vec<PathBuf>| dirs.iter().map(|dir| reads::lexical(root, dir)).collect::<Vec<_>>();
-    let (dirs, gone) = (absolute(dirs), absolute(gone));
-    let hashed: Vec<&PathBuf> = dirs.iter().filter(|dir| cc::is_hashed(dir, &project.sysroot, root)).collect();
+    let named = |dirs: Vec<PathBuf>| dirs.iter().map(|dir| reads::named_path(root, dir)).collect::<Vec<_>>();
+    let (dirs, gone) = (named(dirs), named(gone));
+    let hashed: Vec<&PathBuf> =
+        dirs.iter().filter(|dir| cc::is_hashed(&dir.path, &project.sysroot, root)).map(|dir| &dir.path).collect();
     let is_hashed = |path: &Path| hashed.iter().any(|dir| path.starts_with(dir));
     // `-iquote` names the directory of the `.c`, which a `#include "…"` looks at first
     let quote = inputs[0].parent().map(Path::to_path_buf).unwrap_or_else(|| root.clone());
@@ -913,7 +908,7 @@ fn listed_asks(
         staged: &[reads::lexical(root, src), inputs[0].clone()],
         dirs: &dirs,
         gone: &gone,
-        includers: &[root.clone(), quote],
+        includers: &[reads::named_path(root, root), reads::named_path(root, &quote)],
         made: &made,
     };
     Ok(compile.asked(listed))
@@ -1020,17 +1015,6 @@ mod tests {
         assert_eq!(below("/w/a2/x.c", "/w/a2", "<root>"), "<root>/x.c");
         assert_eq!(below("-L/w/a/n:/w/a2/n", "/w/a", "<root>"), "-L<root>/n:/w/a2/n");
         assert_eq!(below("/w/a/x.c", "", "<root>"), "/w/a/x.c");
-    }
-
-    /// An argument that names a file beside the project means another file in another checkout.
-    #[test]
-    fn a_path_that_leaves_the_project_is_seen() {
-        for text in ["../shared/shim.h", "-I../shared", "-L..", "-Wl,-rpath,../shared", "/w/a/../shared/libfoo.a"] {
-            assert!(leaves(text), "{text}");
-        }
-        for text in ["native/shim.h", "/w/a/native/libfoo.a", "-I/w/a/native", "-DNAME=a..b", "-ffinite-math-only"] {
-            assert!(!leaves(text), "{text}");
-        }
     }
 
     /// Debug sections that are compressed hide the place of the project in an output from the look for it.

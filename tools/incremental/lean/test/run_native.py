@@ -626,13 +626,14 @@ BESIDE = {
     "beside-include": {"files": {"shim.h": SHIM}, "runs": C_O},
     "beside-link": {"files": {"foo.c": FOO}, "after": "sh setup.sh", "runs": SHARED},
     "beside-header": {"files": {"shim.h": SHIM}, "runs": C_O},
-    "beside-args": {"files": {"foo.c": FOO}, "after": "sh setup.sh", "runs": SHARED},
+    # the linker does not list the response file itself, so the record of such a step is never used and it runs anyway
+    "beside-args": {"files": {"foo.c": FOO}, "after": "sh setup.sh", "runs": SHARED, "runs_anyway": True},
     "beside-system": {"files": {"sys/shim.h": SHIM}, "runs": C_O, "runs_anyway": True},
     "beside-first": {"files": {"first/shim.h": SHIM}, "runs": C_O, "planted": True},
-    "beside-whole": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@",
-                     "runs_anyway": True},
+    "beside-whole": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@"},
     "beside-elsewhere": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@", "one": True},
 }
+
 
 def put_beside(where, files, number):
     """Writes the files that lie beside a checkout, with the number that their code adds."""
@@ -669,8 +670,11 @@ def beside(builds, cases, number):
                 where = one if how.get("one") else tree.parent / "shared"
                 where.mkdir(parents=True, exist_ok=True)
                 if mark := how.get("at"):
+                    # a whole path that the lakefile makes from its own directory, as `{__dir__}/../shared` does, or
+                    # one that is the same in both checkouts
+                    at = str(where) if how.get("one") else f"{tree}/../{where.name}"
                     lakefile = tree / "lakefile.toml"
-                    lakefile.write_text(lakefile.read_text().replace(mark, str(where)))
+                    lakefile.write_text(lakefile.read_text().replace(mark, at))
                 return where
 
             # the first checkout of each program: the project in a directory of its own, with its files beside it
