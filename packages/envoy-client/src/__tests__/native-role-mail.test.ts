@@ -809,6 +809,50 @@ describe("the program's end", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
+  test("E5: so does each of the two alone, and a receipt that had gone out before the break", async () => {
+    for (const [isHandled, isLetGo, wasSent] of [
+      [true, false, false],
+      [true, false, true],
+      [false, true, false],
+    ]) {
+      const rig = new Rig().holds(1);
+      if (wasSent) rig.given[0]?.answer("handled");
+      rig.mail.down();
+      if (isHandled && !wasSent) rig.given[0]?.answer("handled");
+      if (!isHandled) rig.given[0]?.answer("not-now");
+      if (isLetGo) void rig.mail.release(REVIEWER, "release");
+      void rig.mail.close(1_000);
+      await rig.wait(615);
+      rig.since();
+      rig.mail.up();
+      await rig.wait(SECOND);
+      const seen = rig.since();
+      const said = isHandled ? "receipt reviewer" : "release reviewer";
+      expect(seen).toContain(said);
+      expect(seen.indexOf("end")).toBeGreaterThan(seen.indexOf(said));
+    }
+  });
+
+  test("E1: a receipt that the service told to wait does not hold up the end", async () => {
+    const rig = new Rig().holds(1);
+    rig.given[0]?.answer("handled");
+    rig.answer("receipt", { result: "unavailable", retry_after_ms: MINUTE }).since();
+    void rig.mail.close(1_000);
+    await rig.wait(610);
+    expect(rig.since()).toEqual(["end"]);
+  });
+
+  test("rule 16: a role that is let go goes, though the host names it again after the end has begun", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.release(REVIEWER, "release");
+    void rig.mail.close(5 * SECOND);
+    rig.mail.take(REVIEWER);
+    rig.mail.want(REVIEWER);
+    rig.given[0]?.answer("handled");
+    rig.answer("receipt", DONE);
+    expect(rig.since()).toContain("release reviewer");
+  });
+
   test("rule 16: the release goes before the end, also where one of two receipts has its answer", async () => {
     for (const isAnswered of [true, false]) {
       const rig = new Rig().holds(1, 2);
@@ -861,6 +905,39 @@ describe("the program's end", () => {
     rig.answer("claim", { result: "refused", reason: "held_by_other", holder: HOLDER });
     await rig.wait(SECOND);
     expect(rig.sent.filter(({ request }) => request.verb === "claim")).toHaveLength(1);
+  });
+
+  test("rule 7: nor does a claim that comes due with the word lost, where the host lets the role go inside it", async () => {
+    const rig = new Rig().holds(1);
+    rig.mail.want(REVIEWER);
+    rig.given[0]?.answer("handled");
+    rig.answer("receipt", { result: "superseded" });
+    const claims = () => rig.sent.filter(({ request }) => request.verb === "claim").length;
+    const before = claims();
+    rig.onTell = () => void rig.mail.release(REVIEWER, "release");
+    await rig.wait(5 * SECOND);
+    expect(rig.since()).toContain("reviewer lost");
+    expect(claims()).toBe(before);
+  });
+
+  test("after the end a word of the host sends nothing, and no timer keeps the program alive", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.close(SECOND);
+    await rig.wait(2 * SECOND);
+    rig.since();
+    rig.given[0]?.answer("handled");
+    expect([rig.since(), rig.clock.waiting]).toEqual([[], 0]);
+  });
+
+  test("nor does a timer stay where the program crashes inside a word to the host", async () => {
+    const rig = new Rig().holds(1);
+    rig.onTell = () => rig.mail.crash();
+    rig.answer("receipt", DONE);
+    const taken = rig.mail.release(REVIEWER, "release");
+    rig.mail.want(REVIEWER);
+    expect(rig.since()).toContain("reviewer held");
+    expect(await taken).toBe("going-on");
+    expect(rig.clock.waiting).toBe(0);
   });
 
   test("rule 16: an end without any time asks once and ends", async () => {

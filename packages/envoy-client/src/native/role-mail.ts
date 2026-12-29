@@ -73,7 +73,7 @@ export class RoleMail {
     const by = this.#clock.now() + RELEASED_WITHIN_MS;
     return this.#until(
       () => actor.role.hasLetGo >= letsGo,
-      () => by
+      () => (this.#ended ? this.#clock.now() : by)
     ).then((taken) => (taken ? "taken" : "going-on"));
   }
 
@@ -163,6 +163,7 @@ export class RoleMail {
     this.#up = false;
     this.#heartbeat = { ...this.#heartbeat, ending: "done" };
     this.#dropBeats();
+    this.#look();
     this.#options.wire.close();
   }
 

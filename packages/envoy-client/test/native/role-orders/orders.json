@@ -845,6 +845,18 @@
         "want",
         "ends"
       ]
+    },
+    {
+      "name": "E3, fourth run: a receipt goes first on a new connection, also after a release that had no answer",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release",
+        "handled",
+        "rights come"
+      ]
     }
   ],
   "endings": [

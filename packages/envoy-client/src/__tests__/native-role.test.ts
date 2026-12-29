@@ -7,7 +7,7 @@ import { epochInUse, epochOf } from "../native/lease";
 import {
   type EndTimes,
   endTimes,
-  isSettled,
+  isMailClear,
   newRole,
   type RoleEvent,
   type RoleRequest,
@@ -472,7 +472,8 @@ describe("a lost connection", () => {
     expect(told.since()).toContain("told silent");
     expect(told.on({ kind: "no-rights" }).wait(MINUTE).since()).toEqual([]);
     const lease = { result: "lease", holder: HOLDER, holder_epoch: 7n } as const;
-    told.on({ kind: "rights" }).answer("read", lease).answer("catchup", page([]));
+    expect(told.on({ kind: "rights" }).since()).not.toContain("told answers");
+    told.answer("read", lease).answer("catchup", page([]));
     expect(told.since()).toContain("told answers");
     const quiet = new Rig().holds().on({ kind: "who", ask: 1 }).wait(MINUTE);
     quiet
@@ -719,9 +720,9 @@ describe("answers that end a hold", () => {
       .on({ kind: "let-go", mode: "release" })
       .on({ kind: "end" })
       .wait(9 * SECOND);
-    expect(isSettled(rig.role)).toBe(false);
+    expect(isMailClear(rig.role)).toBe(false);
     rig.answer("read", { result: "no_lease" }).wait(SECOND).answer("read", { result: "no_lease" });
-    expect(isSettled(rig.role)).toBe(true);
+    expect(isMailClear(rig.role)).toBe(true);
   });
 
   test("a claim that waits for a named pause does not go once a page said not_allowed", () => {
@@ -765,6 +766,43 @@ describe("a gap that the host puts off", () => {
       expect(rig.answer("catchup", page([1])).since()).toEqual(["give gap 5", "give m1"]);
     });
   }
+});
+
+describe("G4: a gap that the host answers with never", () => {
+  const NEVER = { never: { kind: "host_refused" } } as const;
+  const withGap = () =>
+    new Rig()
+      .start()
+      .answer("claim", HELD)
+      .answer("catchup", page([], false, 0, 5));
+
+  test("is an error at once, until the host has saved it", () => {
+    const rig = withGap();
+    rig.since();
+    expect(rig.word("gap 5", NEVER).since()).toEqual(["line refused-gap"]);
+    expect(
+      rig
+        .wait(5 * SECOND)
+        .word("gap 5", "handled")
+        .since()
+    ).toEqual(["give gap 5", "line refused-gap moves"]);
+  });
+
+  test("is an error of its own, also where the host was waited for before", () => {
+    const rig = withGap();
+    expect(rig.wait(3 * MINUTE).since()).toContain("line host");
+    expect(rig.word("gap 5", NEVER).since()).toContain("line refused-gap");
+  });
+});
+
+test("P14: a role that was let go and is not held is not silent while no connection stands", () => {
+  const rig = new Rig().holds().on({ kind: "let-go", mode: "release" }).answer("release", DONE);
+  expect(
+    rig
+      .on({ kind: "down" })
+      .wait(10 * MINUTE)
+      .since()
+  ).not.toContain("told silent");
 });
 
 test("K9: a look goes with the heartbeat of each new connection, but where a claim goes", () => {
@@ -1061,6 +1099,14 @@ describe("the host's word while a call is open", () => {
     ]);
   });
 
+  test("after a break a claim by force goes before the read for a question of the host", () => {
+    const rig = new Rig().start().answer("claim", refused("s2")).on({ kind: "take", seen: 8n });
+    rig.on({ kind: "who", ask: 1 }).on({ kind: "down" }).since();
+    expect(rig.on({ kind: "up" }).since()).toEqual(["claim hard"]);
+    rig.answer("claim", { ...HELD, holder_epoch: 9n });
+    expect(rig.since()).toEqual(["told held", "read", "catchup 9 after 0"]);
+  });
+
   test("a claim that the host asked for outlasts a loss and an older refusal", () => {
     const rig = new Rig()
       .holds(1)
@@ -1278,17 +1324,27 @@ describe("the end of the program", () => {
         rig.answer("read", { result: "no_lease" }).word("m2", "handled").since();
         if (isLetGo) rig.on({ kind: "let-go", mode: "release" });
         rig.on({ kind: "end" });
-        expect(isSettled(rig.role)).toBe(false);
+        expect(isMailClear(rig.role)).toBe(false);
         expect(rig.since()).toEqual(["read"]);
         rig.answer("read", mine(8n));
         expect(rig.since()).toEqual(["receipt 8 m1", "receipt 8 m2"]);
         if (answer === "late") rig.answer("claim", { ...HELD, holder_epoch: 8n });
         rig.answer("receipt", DONE, 1).answer("receipt", DONE);
         expect(rig.since()).toEqual(isLetGo ? ["release 8"] : []);
-        expect(isSettled(rig.role)).toBe(true);
+        expect(isMailClear(rig.role)).toBe(true);
       });
     }
   }
+
+  test("E1: a role that the host was still to take is not taken by force after it", () => {
+    const rig = new Rig()
+      .holds(1)
+      .word("m1", "handled")
+      .answer("receipt", { result: "superseded" });
+    rig.answer("read", { result: "no_lease" }).on({ kind: "down" }).on({ kind: "take" }).since();
+    rig.on({ kind: "end" }).on({ kind: "up" }).wait(MINUTE);
+    expect(rig.since().filter((what) => what.startsWith("claim"))).toEqual([]);
+  });
 
   test("E1: a claim by force that has won, its answer lost, a superseded, then the end", () => {
     const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "take", seen: 7n });
@@ -1322,7 +1378,7 @@ describe("the end of the program", () => {
       rig.answer("read", { result: "no_lease" });
       if (isLetGo) rig.on({ kind: "let-go", mode: "release" });
       rig.on({ kind: "end" }).answer("read", { result: "no_lease" }).since();
-      expect(isSettled(rig.role)).toBe(false);
+      expect(isMailClear(rig.role)).toBe(false);
       rig.answer("claim", { ...HELD, holder_epoch: 8n });
       expect(rig.since()).toContain("receipt 8 m1");
       expect(rig.answer("receipt", DONE).since()).toEqual(isLetGo ? ["release 8"] : []);
@@ -1333,12 +1389,12 @@ describe("the end of the program", () => {
     const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "who", ask: 1 });
     rig.answer("read", { result: "no_lease" }).on({ kind: "end" }).since();
     for (let i = 0; i < 10; i += 1) {
-      expect(isSettled(rig.role)).toBe(false);
+      expect(isMailClear(rig.role)).toBe(false);
       rig.answer("read", { result: "no_lease" }).wait(SECOND);
     }
     expect(rig.since()).toEqual(Array.from({ length: 10 }, () => "read"));
     rig.answer("read", { result: "no_lease" });
-    expect(isSettled(rig.role)).toBe(true);
+    expect(isMailClear(rig.role)).toBe(true);
     expect(rig.wait(MINUTE).since()).toEqual([]);
   });
 
@@ -1390,13 +1446,13 @@ describe("the end of the program", () => {
         const rig = new Rig().holds(1).on({ kind: "end" }).word("m1", word);
         expect(rig.since()).toEqual([`${call} 7 m1`]);
         expect(rig.answer(call, { result: over }).since()).toEqual(["read"]);
-        expect(isSettled(rig.role)).toBe(false);
+        expect(isMailClear(rig.role)).toBe(false);
         expect(rig.answer("read", mine(8n)).since()).toEqual([`${call} 8 m1`]);
         rig.answer(call, DONE);
-        expect(isSettled(rig.role)).toBe(true);
+        expect(isMailClear(rig.role)).toBe(true);
         const none = new Rig().holds(1).on({ kind: "end" }).word("m1", word);
         none.answer(call, { result: over }).answer("read", { result: "no_lease" }).since();
-        expect(isSettled(none.role)).toBe(true);
+        expect(isMailClear(none.role)).toBe(true);
         expect(none.wait(MINUTE).since()).not.toContain("read");
       });
     }
@@ -1411,7 +1467,7 @@ describe("the end of the program", () => {
       .answer("read", { result: "no_lease" })
       .since();
     expect(rig.wait(MINUTE).since()).toEqual([]);
-    expect(isSettled(rig.role)).toBe(true);
+    expect(isMailClear(rig.role)).toBe(true);
   });
 });
 
@@ -1824,6 +1880,32 @@ test("rule 5: a read that the service told to wait is not hurried by a supersede
   expect(rig.timesOf("read")).toHaveLength(1);
   expect(rig.since()).toContain("told lost");
   expect(rig.wait(1).since()).toEqual(["read"]);
+});
+
+test("P5: two minutes without an answer are told, though the connection breaks again and again", () => {
+  const rig = new Rig().start();
+  for (let turn = 0; turn < 3; turn += 1) {
+    rig
+      .wait(39 * SECOND)
+      .on({ kind: "down" })
+      .wait(SECOND)
+      .on({ kind: "up" });
+  }
+  expect(rig.wait(SECOND).since()).toContain("told silent");
+});
+
+test("P14: a role that was let go is not silent, though its lease is gone and a receipt has no answer", () => {
+  const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "beat" });
+  rig.on({ kind: "let-go", mode: "release" }).answer("read", { result: "no_lease" });
+  expect(rig.wait(5 * MINUTE).since()).not.toContain("told silent");
+});
+
+test("rule 2: a page that was given up still ends the epoch, also with claim_again", () => {
+  for (const result of ["superseded", "claim_again"] as const) {
+    const rig = new Rig().start().answer("claim", HELD).on({ kind: "let-go", mode: "release" });
+    rig.answer("catchup", { result }).since();
+    expect(epochOf(rig.role.lease)).toBeUndefined();
+  }
 });
 
 test("P5: a claim without an answer goes on for hours", () => {

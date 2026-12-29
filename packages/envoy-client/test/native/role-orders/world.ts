@@ -414,8 +414,7 @@ export class OrderWorld {
         const flight = calls.of("claim").find((claim) => claim.isServed && !claim.isPutOff);
         if (flight === undefined || service.ours !== undefined) return false;
         service.answer(flight.request, flight.isAllowed, this.#now, true);
-        const { hold: won } = service;
-        if (won !== undefined) won.isAgain = true;
+        judge.isDoubled = true;
         return true;
       }
       case "pages are slow":

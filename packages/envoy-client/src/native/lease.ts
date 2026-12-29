@@ -339,7 +339,7 @@ function duesOf(lease: Lease, now: number, beside: Beside): readonly Due[] {
   const { loss, refusal, question } = lease.looks;
   const isMereLook = (loss ?? refusal ?? question) === undefined;
   const isRepeat = (lease.waits.read?.tries ?? 0) > 0;
-  const isWished = !lease.word.isAnswered && isMereLook;
+  const isWished = !lease.word.isAnswered && (isMereLook || lease.word.kind === "take");
   const order = isWished || isRepeat ? [release, claim, read] : [release, read, claim];
   return order.filter((due) => due !== undefined);
 }
@@ -347,8 +347,8 @@ function duesOf(lease: Lease, now: number, beside: Beside): readonly Due[] {
 function releaseDue(lease: Lease, now: number, beside: Beside): Due | undefined {
   const epoch = epochOf(lease);
   if (epoch === undefined) return undefined;
-  const { isRefused, releases, tried, endedAfter } = lease;
-  const isAgain = tried?.epoch === epoch;
+  const { isRefused, releases, tried, endedAfter, cutAfter } = lease;
+  const isAgain = tried?.epoch === epoch && (tried.call > cutAfter || !beside.isOwing);
   const isEnding = endedAfter !== undefined;
   const isTime = isAgain || now >= beside.lateAt || beside.isClear;
   const goes = isRefused || (isWanted(lease) ? releases.length > 0 && !isEnding : isTime);
@@ -770,8 +770,13 @@ export function connected(before: Lease, now: number): Lease {
 }
 
 export function rightsChanged(before: Lease, now: number): Lease {
-  const isRefused = false;
-  const lease = { ...cutOff(before, now), isRefused, isRefusedSince: isRefused, rightsAt: now };
+  const lease: Lease = {
+    ...cutOff(before, now),
+    isRefused: false,
+    isRefusedSince: false,
+    looks: { ...before.looks, refusal: undefined },
+    rightsAt: now,
+  };
   if (!isWanted(before) || before.endedAfter !== undefined) return looksOrClaims(lease, now);
   if (isBarred(before)) return spoken(lease, "want", now);
   return looksOrClaims(before.toldLostBy === undefined ? claimedNow(lease, now) : lease, now);

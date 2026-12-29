@@ -33,7 +33,6 @@ export interface Hold {
   readonly handedBack: boolean;
   readonly at: number;
   readonly isLate: boolean;
-  isAgain?: true;
 }
 
 export const isMine = (holder: { readonly session: string; readonly process: string }): boolean =>

@@ -54,6 +54,7 @@ export class RoleJudge {
   isHeard = false;
   pendingAt: number | undefined;
   isPending = false;
+  isDoubled = false;
   hasLookedLast = false;
   moves = 0;
   lastRead = 0;
@@ -246,7 +247,8 @@ export class RoleJudge {
       this.isWish &&
       told?.kind === "held" &&
       verb !== "release" &&
-      this.believed === epochOf(flight);
+      this.believed === epochOf(flight) &&
+      !this.#calls.of("read").some((read) => this.#calls.isHere(read));
     if (verb === "release") {
       for (const other of this.#calls.of("release")) {
         if (epochOf(other) === epochOf(flight)) other.isSettled = true;
@@ -289,6 +291,7 @@ export class RoleJudge {
     }
     if (isOther && answer.result === "lease" && this.#isBlind && word !== undefined) {
       word.isEnded ||= word.claims > 0;
+      if (word.isEnded) this.claimOwedAt = undefined;
     }
     const isOurs = holder !== undefined && isMine(holder);
     this.wasOurs ||= isOurs || answer.result === "held";
@@ -365,7 +368,8 @@ export class RoleJudge {
   }
 
   isLookDue(now: number): boolean {
-    const isFree = this.#calls.busyUntil() <= now && !this.isNamed("read", now);
+    const isAsking = this.#calls.of("read").some((read) => this.#calls.isHere(read));
+    const isFree = this.#calls.busyUntil() <= now && !isAsking && !this.isNamed("read", now);
     const { believed } = this;
     const isGoing = this.isLetGo && believed !== undefined && !this.over.has(believed);
     const waitsForMail = isGoing || this.isWithHost;
@@ -429,7 +433,7 @@ export class RoleJudge {
       }
       return;
     }
-    if (ours.isAgain) return;
+    if (this.isDoubled) return;
     if (isEarly) this.fail("the program ends though a claim of its own can still have the role");
     else if (
       (this.named.get("read") ?? 0) < overAt &&

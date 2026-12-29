@@ -223,7 +223,7 @@ export function newRole(inputs: RoleInputs): Role {
   };
 }
 
-export function isSettled({ mail, lease }: Role): boolean {
+export function isMailClear({ mail, lease }: Role): boolean {
   return hostIsDone(mail) && (mail.endings.length === 0 || !canStillHold(lease));
 }
 
@@ -232,7 +232,7 @@ export function hasEnded(role: Role, now: number): boolean {
   const end = inputs.end();
   if (end === undefined) return false;
   const isOver = isWanted(lease) || isGivenBack(lease);
-  if (isOver && (isSettled(role) || (now >= end.host && mail.endings.length === 0))) return true;
+  if (isOver && (isMailClear(role) || (now >= end.host && mail.endings.length === 0))) return true;
   return now >= receiptsBy(role, end) && !hasMoreToSay(role, now);
 }
 
@@ -534,7 +534,6 @@ class Step {
 
   #epochEnded(call: number, result: "claim_again" | "superseded"): void {
     const { lease, inputs } = this.#role;
-    if (epochOf(lease) === undefined && result === "claim_again") return;
     const end = result === "superseded" ? superseded : claimAgain;
     this.#changeLease(end(lease, call, this.#now, inputs.random));
   }
@@ -557,7 +556,7 @@ class Step {
   }
 
   #speaks(): boolean {
-    return this.#acts.some(({ kind }) => kind === "tell" || kind === "holder");
+    return this.#acts.some(({ kind }) => kind === "tell");
   }
 
   #moves(): void {
@@ -617,7 +616,7 @@ class Step {
     const receipts = end === undefined ? NEVER_ENDS : receiptsBy(this.#role, end);
     const goesBy = Math.min(letGoBy, isOwing ? receipts : host);
     return {
-      isClear: isSettled(this.#role),
+      isClear: isMailClear(this.#role),
       isOwing,
       lateAt: isOwing ? Math.max(goesBy, Math.min(backAt + ENDS_FIRST_MS, receipts)) : goesBy,
       ...(end && { askEvery: end.askEvery }),
