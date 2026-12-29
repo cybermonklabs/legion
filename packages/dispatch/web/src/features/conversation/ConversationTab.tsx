@@ -1,3 +1,4 @@
+import { JumpToLatest } from "@legion/design/ui";
 import {
   type MutationKey,
   useInfiniteQuery,
@@ -22,6 +23,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { armHeldClick } from "../../components/held-press";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -37,8 +39,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   secondaryButtonBorder,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
@@ -574,15 +574,16 @@ export const ConversationTab = memo(function ConversationTab({
           </div>
           {}
           {jumpShown ? (
-            <button
-              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            <JumpToLatest
+              className="fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
               data-testid="jump-to-latest"
-              onClick={follow.jumpToLatest}
+              newCount={unreadCount}
+              onClick={(event) => {
+                armHeldClick(event);
+                follow.jumpToLatest();
+              }}
               ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-            </button>
+            />
           ) : null}
           {}
           {failures.map((failure) => (
