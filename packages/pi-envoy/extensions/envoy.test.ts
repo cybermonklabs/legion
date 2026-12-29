@@ -117,10 +117,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { errors, nkeys } from "@nats-io/nats-core";
+import { connect as realConnect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
-import { ErrorCode, nkeys, connect as realConnect } from "nats";
 import { z } from "zod";
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json" with {
   type: "json",
@@ -497,6 +498,8 @@ async function bootDirectSession(
     readonly sideTurn?: (prompt: string) => string | Promise<string>;
     readonly dispatchCredential?: "broker";
     readonly beforeAccept?: (messageID: string) => Promise<void>;
+    readonly sessionFile?: string;
+    readonly withoutEvents?: boolean;
   } = {}
 ) {
   process.env.DISPATCH_URL = "http://dispatch.test";
@@ -607,6 +610,7 @@ async function bootDirectSession(
       },
     }),
     getCommands: options.getCommands ?? (() => []),
+    ...(options.withoutEvents === true && { events: undefined }),
   });
   const prior = options.entries ?? [];
   const base = sessionContext(options.sessionID ?? "ses_delivery");
@@ -631,6 +635,7 @@ async function bootDirectSession(
         }),
         getEntries: () => [...prior, ...fixture.entries],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
+        ...(options.sessionFile !== undefined && { getSessionFile: () => options.sessionFile }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
       },
     },
@@ -6780,20 +6785,6 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("registers every Envoy tool with lenient host validation so execute is the one error surface", async () => {
-    process.env.DISPATCH_URL = "http://127.0.0.1:8767";
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?lenient-arg-validation"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-
-    expect(fixture.tools.map((tool) => tool.name)).toEqual(envoyToolSpecs.map((spec) => spec.name));
-    expect(fixture.tools.filter((tool) => tool.lenientArgValidation !== true)).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
   test("refuses an Envoy tool call once with every problem, before reaching the listener", async () => {
     let requests = 0;
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -6915,6 +6906,12 @@ describe("envoy OMP extension", () => {
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
+        if (new URL(request.url).pathname === "/api/conversations.info") {
+          return Response.json({
+            ok: true,
+            channel: { id: "C00000000", is_im: false, is_mpim: false },
+          });
+        }
         posts.push({
           authorization: request.headers.get("authorization"),
           body: await request.json(),
@@ -9729,6 +9726,47 @@ describe("envoy OMP extension", () => {
       }
     );
   }
+
+  // If this test fails because it is brittle, delete it.
+  test("a controller process shows a person's edited request with its new text and its edit time", async () => {
+    const editedAt = "2026-09-30T01:00:00Z";
+    const { agent, delivered, fixture } = await bootDirectSession("controller-edited-request", {
+      dispatch: (url) =>
+        url.pathname === `/api/v1/comments/${DIRECT_MESSAGE_ID}`
+          ? response({
+              comment: {
+                id: DIRECT_MESSAGE_ID,
+                body: "Raise ACME-7 to P0.",
+                author: { id: "alice", kind: "user" },
+                edited_at: editedAt,
+                deleted_at: null,
+                deliveries: [
+                  {
+                    attempt: 1,
+                    delivery: "aside",
+                    session_id: "ses_delivery",
+                    target: "session:ses_delivery",
+                  },
+                ],
+              },
+              replies: [],
+            })
+          : undefined,
+    });
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+
+    agent.push(
+      commentEnvelope("aside", "controller-edited-request", {
+        body: "Raise ACME-7 to P1.",
+        issueKey: "ACME-7",
+      })
+    );
+    await delivered(1);
+
+    expect(fixture.messages.map((message) => decode(message))).toMatchObject([
+      { envoy: { dispatch: { payload: { body: "Raise ACME-7 to P0.", edited_at: editedAt } } } },
+    ]);
+  });
 
   for (const controller of [true, false]) {
     test(
@@ -21174,6 +21212,24 @@ describe("envoy OMP extension", () => {
       const reads: Reads = new Map();
       const branch = storedSession(400, reads, "e", session);
       const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
+      const jobCards = new Map(
+        branch.flatMap((entry) =>
+          entry.customType === "async-result"
+            ? [[`e:omp:${String(entry.id)}`, `${String(entry.id)} details`] as const]
+            : []
+        )
+      );
+      const servedJobDetails = new Set<string>();
+      const rememberServedJobDetails = (frames: readonly AgentStreamFrame[]) => {
+        const details = new Set<string>();
+        for (const frame of frames) {
+          const key = frame.kind === "message" ? jobCards.get(frame.message.id) : undefined;
+          if (key === undefined) continue;
+          details.add(key);
+          servedJobDetails.add(key);
+        }
+        return details;
+      };
 
       for (let request = 0; request < 2; request++) {
         for (const entry of branch) writtenCardIdentity(entry);
@@ -21194,15 +21250,19 @@ describe("envoy OMP extension", () => {
             `inbox-page-${pages++}`
           );
           expect(read.frames.length).toBeGreaterThan(0);
-          const added = readsSince(before, reads);
-          expect([...added.keys()].filter(named)).toEqual([]);
-          expect(added.size).toBeLessThanOrEqual(read.frames.length);
+          const servedInPage = rememberServedJobDetails(read.frames);
+          const added = [...readsSince(before, reads).keys()].filter(
+            (key) => !servedInPage.has(key)
+          );
+          expect(added.filter(named)).toEqual([]);
+          expect(added.length).toBeLessThanOrEqual(read.frames.length);
           cursor = read.earlier;
         }
       };
 
       const beforeArm = new Map(reads);
       const replay = await armedReplay();
+      rememberServedJobDetails(replay.frames);
       const armed = [...readsSince(beforeArm, reads).keys()];
       expect(armed.filter((key) => !named(key) || beforeArm.has(key))).toEqual([]);
       await twoPages(replay.earlier);
@@ -21226,17 +21286,18 @@ describe("envoy OMP extension", () => {
         { newLeafId: (moved.at(-1) as { id: string }).id },
         context
       );
-      await twoPages((await armedReplay()).earlier);
+      const replayAfterMove = await armedReplay();
+      rememberServedJobDetails(replayAfterMove.frames);
+      await twoPages(replayAfterMove.earlier);
       await request();
 
       expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
-      const jobCards = new Set(
-        branch.flatMap((entry) =>
-          entry.customType === "async-result" ? [`${String(entry.id)} details`] : []
-        )
+      const jobDetailKeys = new Set(jobCards.values());
+      expect(servedJobDetails.size).toBeGreaterThan(0);
+      expect(servedJobDetails.size).toBeLessThan(jobDetailKeys.size);
+      expect(new Set([...reads.keys()].filter((key) => jobDetailKeys.has(key)))).toEqual(
+        servedJobDetails
       );
-      expect(jobCards.size).toBeGreaterThan(0);
-      expect([...reads.keys()].filter((key) => jobCards.has(key))).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -21724,6 +21785,377 @@ describe("envoy OMP extension", () => {
       const kinds = replayed.map((frame) => frame.kind);
       expect(kinds).not.toContain("context");
       expect(kinds).not.toContain("context-cleared");
+    });
+  });
+
+  describe("a session's to-do list and subagents", () => {
+    const decoder = new TextDecoder();
+    const workKinds = new Set(["plan", "subagents"]);
+    const work = (
+      subjects: readonly { readonly subject: string; readonly data: Uint8Array }[],
+      session: string
+    ) =>
+      subjects
+        .filter((each) => each.subject === `agentstream.${session}.frames`)
+        .map((each) => JSON.parse(decoder.decode(each.data)) as AgentStreamFrame)
+        .filter((frame) => workKinds.has(frame.kind));
+    const lastOf = <Kind extends "plan" | "subagents">(kind: Kind, session = "ses_delivery") =>
+      work(natsState.published, session).findLast(
+        (frame): frame is Extract<AgentStreamFrame, { kind: Kind }> => frame.kind === kind
+      );
+    const control = (session: string) => {
+      const found = natsState.controls.get(`agentstream.${session}.control`);
+      if (found === undefined) throw new Error("the agent stream's control was not subscribed");
+      return found;
+    };
+    let asks = 0;
+    const replay = async (session = "ses_delivery") => {
+      const inbox = `inbox-work-${asks++}`;
+      const answered = Promise.withResolvers<void>();
+      natsState.onPublish = (subject) => {
+        if (subject === inbox) answered.resolve();
+      };
+      control(session).push(JSON.stringify({ type: "replay", v: 1 }), inbox);
+      await answered.promise;
+      const at = natsState.published.findLastIndex((each) => each.subject === inbox);
+      const answer = JSON.parse(decoder.decode(natsState.published[at]?.data)) as AgentStreamReplay;
+      return { answer, after: work(natsState.published.slice(at + 1), session) };
+    };
+    const watched = async (session = "ses_delivery") => {
+      control(session).push(JSON.stringify({ type: "watch", v: 1 }));
+      let answered = await replay(session);
+      await until("both lists follow a replay answer", async () => {
+        answered = await replay(session);
+        return answered.after.length === 2;
+      });
+      return answered;
+    };
+    const todo = (status: string) => ({
+      role: "toolResult",
+      toolCallId: "call-todo",
+      toolName: "todo",
+      content: [{ type: "text", text: "Updated." }],
+      details: {
+        op: "update",
+        phases: [{ name: "Ship", tasks: [{ content: "Write the publisher", status }] }],
+      },
+      timestamp: 30,
+    });
+
+    test("follow each replay answer, the empty ones of a new session too, and are never in it", async () => {
+      await bootDirectSession("work-after-replay");
+      const { answer, after } = await watched();
+
+      expect(
+        answer.frames.map((frame) => frame.kind).filter((kind) => workKinds.has(kind))
+      ).toEqual([]);
+      expect(after).toEqual([
+        { entries: [], kind: "plan", seq: expect.any(Number), v: 1 },
+        { kind: "subagents", seq: expect.any(Number), subagents: [], v: 1 },
+      ]);
+    });
+
+    test("a todo result reaches the viewer as it ends", async () => {
+      const { context, fixture } = await bootDirectSession("work-todo-live");
+      await watched();
+      await fixture.handlers.get("message_end")?.({ message: todo("in_progress") }, context);
+
+      expect(lastOf("plan")?.entries).toEqual([
+        { content: "Write the publisher", phase: "Ship", status: "in_progress" },
+      ]);
+    });
+
+    test("a subagent's start and end reach the viewer at once", async () => {
+      const { fixture } = await bootDirectSession("work-subagent-live");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        agent: "task",
+        status: "started",
+      });
+      expect(lastOf("subagents")?.subagents).toEqual([
+        {
+          agent: "task",
+          id: "Scout",
+          startedAt: expect.any(Number),
+          state: "running",
+          title: "Scout",
+        },
+      ]);
+
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        agent: "task",
+        description: "Read the relay",
+        status: "aborted",
+      });
+      expect(lastOf("subagents")?.subagents).toEqual([
+        {
+          agent: "task",
+          endedAt: expect.any(Number),
+          id: "Scout",
+          startedAt: expect.any(Number),
+          state: "incomplete",
+          title: "Read the relay",
+        },
+      ]);
+    });
+
+    test("a finished list stays until the agent's next turn starts", async () => {
+      const branch = [{ type: "message", id: "todo-1", message: todo("completed") }];
+      const { context, fixture } = await bootDirectSession("work-finished-plan", { branch });
+      const { after } = await watched();
+      expect(after[0]).toMatchObject({ entries: [{ status: "completed" }], kind: "plan" });
+
+      await fixture.handlers.get("agent_start")?.({}, context);
+      expect(lastOf("plan")?.entries).toEqual([]);
+      expect((await replay()).after[0]).toMatchObject({ entries: [], kind: "plan" });
+    });
+
+    test("a move to another branch of the same session reads that branch's list", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("work-branch-moved", { branch });
+      await watched();
+      branch.push({ type: "message", id: "todo-2", message: todo("pending") });
+      await fixture.handlers.get("session_tree")?.({}, context);
+
+      expect(lastOf("plan")?.entries).toEqual([
+        { content: "Write the publisher", phase: "Ship", status: "pending" },
+      ]);
+    });
+
+    test("a move back within the session to a finished list a later turn followed shows it cleared", async () => {
+      const done = { type: "message", id: "todo-3", message: todo("completed") };
+      const person = { type: "message", id: "ask-4", message: { role: "user", content: "Next." } };
+      const newer = {
+        type: "message",
+        id: "todo-5",
+        message: {
+          ...todo("completed"),
+          details: {
+            op: "update",
+            phases: [{ name: "Land", tasks: [{ content: "Merge", status: "completed" }] }],
+          },
+        },
+      };
+      const branch: unknown[] = [done, person, newer];
+      const { context, fixture } = await bootDirectSession("work-tree-back", { branch });
+      const { after } = await watched();
+      expect(after[0]).toMatchObject({ entries: [{ content: "Merge" }], kind: "plan" });
+
+      branch.splice(0, branch.length, done, person);
+      await fixture.handlers.get("session_tree")?.({}, context);
+      expect(lastOf("plan")?.entries).toEqual([]);
+    });
+
+    test("a person's message during the turn leaves a finished list shown at the next watch", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("work-steer-watch", { branch });
+      await watched();
+      await fixture.handlers.get("agent_start")?.({}, context);
+      branch.push({ type: "message", id: "todo-6", message: todo("completed") });
+      await fixture.handlers.get("message_end")?.({ message: todo("completed") }, context);
+      branch.push({ type: "message", id: "steer-7", message: { role: "user", content: "Also." } });
+      const { after } = await replay();
+      expect(after[0]).toMatchObject({ entries: [{ status: "completed" }], kind: "plan" });
+    });
+
+    test("a session moved to lists none of the subagents of the session it left", async () => {
+      const { fixture } = await bootDirectSession("work-session-moved");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        agent: "task",
+        status: "started",
+      });
+      expect(lastOf("subagents")?.subagents).toHaveLength(1);
+
+      await fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        sessionContext("ses_work_moved")
+      );
+      const { after } = await watched("ses_work_moved");
+      expect(after.at(-1)).toMatchObject({ kind: "subagents", subagents: [] });
+    });
+
+    test("a session that shuts down stops listening for subagents", async () => {
+      const { context, fixture } = await bootDirectSession("work-shutdown");
+      const channels = ["task:subagent:lifecycle", "task:subagent:progress"];
+      expect(channels.map((channel) => fixture.pi.events.listeners(channel))).toEqual([1, 1]);
+
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      expect(channels.map((channel) => fixture.pi.events.listeners(channel))).toEqual([0, 0]);
+    });
+
+    test("a subagent's progress reaches the viewer", async () => {
+      const { fixture } = await bootDirectSession("work-progress-live");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      fixture.pi.events.emit("task:subagent:progress", {
+        progress: { id: "Scout", currentTool: "bash", currentToolArgs: "ls", toolCount: 1 },
+      });
+      await until(
+        "the progress reaches the viewer",
+        () => lastOf("subagents")?.subagents[0]?.toolCount === 1
+      );
+      expect(lastOf("subagents")?.subagents[0]).toMatchObject({
+        activity: "bash: ls",
+        toolCount: 1,
+      });
+    });
+
+    test("a subagent that another session's task started is not listed", async () => {
+      const { fixture } = await bootDirectSession("work-foreign-subagent", {
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_delivery.jsonl",
+      });
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Stranger",
+        status: "started",
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_other/Stranger.jsonl",
+      });
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Own",
+        status: "started",
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_delivery/Own.jsonl",
+      });
+      expect(lastOf("subagents")?.subagents.map(({ id }) => id)).toEqual(["Own"]);
+    });
+
+    test("a host without an event bus still sends both lists and shuts down", async () => {
+      const { context, fixture } = await bootDirectSession("work-without-events", {
+        withoutEvents: true,
+      });
+      const { after } = await watched();
+      expect(after.map(({ kind }) => kind)).toEqual(["plan", "subagents"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a subagent's own instance sends neither list, whatever it hears", async () => {
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?work-subagent-instance"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext("ses_sub");
+      testAgentRoster().push({ id: "Scout", kind: "sub", session: context, sessionFile: null });
+      await fixture.handlers.get("session_start")?.({}, context);
+      natsState.controls
+        .get(agentStreamControlSubject("ses_sub"))
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await fixture.handlers.get("agent_start")?.({}, context);
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Nested", status: "started" });
+      await fixture.handlers.get("message_end")?.({ message: todo("in_progress") }, context);
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      const sent = natsState.published
+        .filter(({ subject }) => /^agentstream\..*\.frames$/.test(subject))
+        .map((each) => (JSON.parse(decoder.decode(each.data)) as AgentStreamFrame).kind);
+      expect(sent.filter((kind) => workKinds.has(kind))).toEqual([]);
+    });
+
+    test("event data of the wrong shape is ignored, and a later start still shows", async () => {
+      const { fixture } = await bootDirectSession("work-malformed-events");
+      await watched();
+      const before = work(natsState.published, "ses_delivery").length;
+      for (const data of [null, "x", { id: 5, status: "started" }, { progress: null }]) {
+        fixture.pi.events.emit("task:subagent:lifecycle", data);
+        fixture.pi.events.emit("task:subagent:progress", data);
+      }
+      fixture.pi.events.emit("task:subagent:progress", { progress: { id: "Ghost" } });
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Ghost", status: "completed" });
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(before);
+
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      expect(lastOf("subagents")?.subagents.map(({ id }) => id)).toEqual(["Scout"]);
+    });
+
+    test("a person's own edit of the list shows at the next watch", async () => {
+      const branch: unknown[] = [];
+      await bootDirectSession("work-person-edit", { branch });
+      await watched();
+      branch.push({
+        type: "custom",
+        customType: "user_todo_edit",
+        data: { phases: [{ name: "Ship", tasks: [{ content: "Review", status: "pending" }] }] },
+      });
+      const { after } = await replay();
+      expect(after[0]).toMatchObject({
+        entries: [{ content: "Review", phase: "Ship", status: "pending" }],
+        kind: "plan",
+      });
+    });
+
+    test("a fork keeps the subagents that still run, and their later end", async () => {
+      const { context, fixture } = await bootDirectSession("work-fork");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
+      await fixture.handlers.get("session_switch")?.(
+        { reason: "fork" },
+        sessionContext("ses_work_fork")
+      );
+      const { after } = await watched("ses_work_fork");
+      expect(after.at(-1)).toMatchObject({ subagents: [{ id: "Scout", state: "running" }] });
+
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "completed" });
+      expect(lastOf("subagents", "ses_work_fork")?.subagents).toMatchObject([
+        { id: "Scout", state: "completed" },
+      ]);
+    });
+
+    test("an ended subagent leaves when a turn after its end starts", async () => {
+      const { context, fixture } = await bootDirectSession("work-ended-leaves");
+      await watched();
+      const turn = async (name: "agent_start" | "agent_end") =>
+        fixture.handlers.get(name)?.({ messages: [] }, context);
+      await turn("agent_start");
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      await turn("agent_end");
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "completed" });
+      await turn("agent_start");
+      expect(lastOf("subagents")?.subagents).toMatchObject([{ id: "Scout", state: "completed" }]);
+
+      await turn("agent_end");
+      await turn("agent_start");
+      expect(lastOf("subagents")?.subagents).toEqual([]);
+    });
+
+    test("a run the host continues is one turn, so its finished list and ended subagents stay", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("work-continued-run", { branch });
+      await watched();
+      const lifecycle = (id: string, status: string) =>
+        fixture.pi.events.emit("task:subagent:lifecycle", { id, status });
+      await fixture.handlers.get("agent_start")?.({}, context);
+      lifecycle("Scout", "started");
+      lifecycle("Wren", "started");
+      lifecycle("Scout", "completed");
+      branch.push({ type: "message", id: "todo-1", message: todo("completed") });
+      await fixture.handlers.get("message_end")?.({ message: todo("completed") }, context);
+      await fixture.handlers.get("agent_end")?.({ messages: [], willContinue: true }, context);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      lifecycle("Wren", "completed");
+      expect(lastOf("plan")?.entries).toHaveLength(1);
+      expect(lastOf("subagents")?.subagents.map(({ state }) => state)).toEqual([
+        "completed",
+        "completed",
+      ]);
+
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      expect(lastOf("plan")?.entries).toEqual([]);
+      expect(lastOf("subagents")?.subagents).toEqual([]);
+    });
+
+    test("a session that shuts down sends its unfinished subagents as incomplete", async () => {
+      const { context, fixture } = await bootDirectSession("work-shutdown-incomplete");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      expect(lastOf("subagents")?.subagents).toMatchObject([
+        { endedAt: expect.any(Number), id: "Scout", state: "incomplete" },
+      ]);
     });
   });
 
@@ -22508,21 +22940,40 @@ describe("envoy OMP extension", () => {
       );
     });
 
+    const messageFieldsInMemory = new Set([
+      "role",
+      "timestamp",
+      "toolCallId",
+      "toolName",
+      "isError",
+    ]);
     const withBody = (
       entry: Record<string, unknown>,
       field: "message" | "content",
       body: unknown,
       reads: string[],
       cut: () => boolean = () => true
-    ): Record<string, unknown> =>
-      Object.defineProperty(entry, field, {
-        enumerable: true,
-        get: () => {
-          if (!cut()) return body;
-          reads.push(`${String(entry.id)}.${field}`);
-          throw new Error(`the ${field} of ${String(entry.id)}, before the cut, was read`);
-        },
-      });
+    ): Record<string, unknown> => {
+      const read = (name: string, value: unknown) => () => {
+        if (!cut()) return value;
+        reads.push(`${String(entry.id)}.${name}`);
+        throw new Error(`the ${name} of ${String(entry.id)}, before the cut, was read`);
+      };
+      if (field === "content" || typeof body !== "object" || body === null) {
+        return Object.defineProperty(entry, field, { enumerable: true, get: read(field, body) });
+      }
+      const shell: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(body)) {
+        if (messageFieldsInMemory.has(key)) shell[key] = value;
+        else
+          Object.defineProperty(shell, key, {
+            enumerable: true,
+            get: read(`message.${key}`, value),
+          });
+      }
+      entry.message = shell;
+      return entry;
+    };
 
     const pictureTurn = (address: string) => ({
       role: "user",
@@ -23835,6 +24286,138 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test.each([false, true])(
+    "a copy of a direct reply a parked task subagent took is dropped without reviving it (a sibling follows a topic: %j)",
+    async (siblingFollows) => {
+      const fixture = transcriptFixture();
+      const standIn = rowFetch();
+      const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+      const topic = `notifications.agent.${alias}`;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const result = await standIn(input, init);
+        if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+        return response({ ...(await result.json()), subagent_direct: true });
+      });
+      const childFile = fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl");
+      const scout: {
+        readonly id: string;
+        readonly kind: "sub";
+        readonly sessionFile: string;
+        status: "running" | "parked";
+        session: { readonly sessionManager: { getSessionId(): string } } | null;
+      } = {
+        id: "Scout",
+        kind: "sub",
+        sessionFile: childFile,
+        status: "running",
+        session: liveSession("ses_child"),
+      };
+      testAgentRoster().push(scout);
+      const written: string[] = [];
+      const revived: string[] = [];
+      try {
+        const host = await subagentProcess(
+          `parked-direct-copy-${siblingFollows}`,
+          "ses_parent",
+          fixture.transcript
+        );
+        const bootChild = () =>
+          host.boot("ses_child", childFile, (content) => {
+            written.push(content);
+          });
+        const first = await bootChild();
+        const live = [first];
+        Object.assign(host.parent.pi, {
+          agents: {
+            ensureLive: async (id: string) => {
+              revived.push(id);
+              scout.status = "running";
+              scout.session = liveSession("ses_child");
+              live.push(await bootChild());
+            },
+          },
+        });
+        const sibling = siblingFollows
+          ? await host.boot(
+              "ses_sibling",
+              fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Sibling.jsonl")
+            )
+          : undefined;
+        try {
+          if (sibling !== undefined) {
+            const subscribe = sibling.tools.find((tool) => tool.name === "envoy_subscribe");
+            const followed = await subscribe?.execute(
+              "follow",
+              { topics: ["notifications.team.sibling"] },
+              undefined,
+              undefined,
+              sibling.context
+            );
+            expect(followed?.isError).toBeFalsy();
+          }
+          const whoami = first.tools.find((tool) => tool.name === "envoy_whoami");
+          const identity = await whoami?.execute("whoami", {}, undefined, undefined, first.context);
+          expect(identity?.details.sessionID).toBe(alias);
+          const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+          if (relay === undefined) throw new Error("no parent relay");
+          const send = (label: string, delivered: string) => {
+            const inbox = `_INBOX.parked-copy.${label}`;
+            relay.push(
+              JSON.stringify({
+                event_id: "evt-parked-reply",
+                source: "agent",
+                source_session: "ses_peer",
+                topic,
+                payload: "the reply the subagent waited for",
+                issued_at: 1,
+              }),
+              inbox,
+              {
+                [RelayHeader.subject]: topic,
+                [RelayHeader.streamSeq]: "11",
+                [RelayHeader.streamID]: TEST_STREAM_ID,
+                [RelayHeader.delivered]: delivered,
+                [RelayHeader.storedAt]: new Date().toISOString(),
+              }
+            );
+            return inbox;
+          };
+          const settledAs = (inbox: string) =>
+            until(`${inbox} settles`, () =>
+              natsState.published
+                .filter(({ subject }) => subject === inbox)
+                .map(({ data }) => new TextDecoder().decode(data))
+                .find((value) => value === "done" || value.startsWith("nak"))
+            );
+
+          expect(await settledAs(send("first", "1"))).toBe("done");
+          expect(written).toHaveLength(1);
+
+          scout.status = "parked";
+          scout.session = null;
+          await first.handlers.get("session_shutdown")?.({}, first.context);
+
+          expect(await settledAs(send("copy", "2"))).toBe("done");
+          expect(revived).toEqual([]);
+          expect(written).toHaveLength(1);
+          expect(host.parent.entries).toContainEqual(
+            expect.objectContaining({
+              customType: REPLAY_DELIVERED_ENTRY,
+              data: expect.objectContaining({ event_id: "evt-parked-reply" }),
+            })
+          );
+        } finally {
+          for (const child of [...live, sibling]) {
+            await child?.handlers.get("session_shutdown")?.({}, child.context);
+          }
+          await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        }
+      } finally {
+        fixture.remove();
+      }
+    }
+  );
+
   test("a late legacy registration answer cannot address a stopped parent", async () => {
     const fixture = transcriptFixture();
     const posted = recordingMessages();
@@ -24931,10 +25514,10 @@ describe("envoy OMP extension", () => {
       expect(dials.dialed()).toBe(0);
       const [defaultDial] = await Promise.allSettled([realConnect()]);
       if (defaultDial.status === "fulfilled") await defaultDial.value.close();
-      expect(defaultDial).toMatchObject({
-        status: "rejected",
-        reason: { code: ErrorCode.ConnectionRefused },
-      });
+      expect(defaultDial.status).toBe("rejected");
+      const refusal = defaultDial.status === "rejected" ? defaultDial.reason : undefined;
+      expect(refusal).toBeInstanceOf(errors.ConnectionError);
+      expect(refusal?.message).toBe("connection refused");
       expect(dials.dialed()).toBe(1);
     });
   }

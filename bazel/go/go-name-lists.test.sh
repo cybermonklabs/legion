@@ -1536,6 +1536,8 @@ for pattern, want in [
     (r"^TestA$/x\/y", (("^TestA$", r"x\/y"),)),
     ("^TestA$/one", (("^TestA$", "one"),)),
     ("^TestA$/^(a[|]b|c)$", (("^TestA$", "^(a[|]b|c)$"),)),
+    ("^TestA$/^(?:one|two)$", (("^TestA$", "^one$"), ("^TestA$", "^two$"))),
+    ("^TestA$/^()$", (("^TestA$", "^$"),)),
 ]:
     assert selector_levels(pattern) == want, (pattern, selector_levels(pattern))
 names = {"TestA", "TestB", "TestC"}
@@ -1548,7 +1550,7 @@ for run, skip, want in [
     assert select_go_names(names, run, skip) == want, (run, skip)
 PY
 ) || status=$?
-check "a grouped or escaped slash splits no level, unanchored levels stay unanchored, and skip order follows Go" "$(is "$status:$out" '0:')"
+check "a grouped or escaped slash splits no level, unanchored levels stay unanchored, a list below a slash is read name by name, and skip order follows Go" "$(is "$status:$out" '0:')"
 
 echo "case: rule 1 passes a benchmark part's -test.run ^\$, which names no test, and fails one with no -test.bench"
 defaults
@@ -1658,6 +1660,73 @@ check "still checks that target's list" \
   "$(contains "$out" "^$pkg:daemon_dashes_chatty_test: its -test.run names TestGoneChatty, which no _test.go file")"
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 9)"
 extra=
+
+echo "case: a filter written ^(?:A|B)$ is read name by name"
+defaults
+extra="$(rule "$pkg:daemon_bare_group_test" go_test auto - "$pkg:all_files" -test.run '^(?:TestB|TestGoneBare)$$')
+$(rule "$pkg:daemon_bare_twin_test" go_test auto - "$pkg:all_files" -test.run '^(TestB)$$')
+"
+run_check bare_group
+check "exits 1" "$(is "$status" 1)"
+check "names the one name no test file declares, without the ?:" \
+  "$(contains "$out" "^$pkg:daemon_bare_group_test: its -test.run names TestGoneBare, which no _test.go file of $dir")"
+check "holds the other name against a target that runs it too" \
+  "$(contains "$out" "TestB is in the -test.run of both $pkg:daemon_bare_group_test and $pkg:daemon_bare_twin_test")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+
+echo "case: a filter this check cannot read is refused by its target, and only the other packages are checked"
+other=packages/daemon/internal/other
+mkdir -p "$root/$other"
+printf 'package other\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$root/$other/other_test.go"
+extra="$(rule "$pkg:daemon_flag_group_test" go_test auto - "$pkg:all_files" -test.run '^(?i:testa|testgoneflag)$$')
+$(rule "$pkg:daemon_named_group_test" go_test auto - "$pkg:all_files" -test.run '^(?P<name>TestA|TestGoneNamed)$$')
+$(rule "$pkg:daemon_bracket_test" go_test auto - "$pkg:all_files" -test.run '^(TestB|Test[A|B])$$')
+$(rule "$pkg:daemon_unread_skip_test" go_test auto - "$pkg:all_files" -test.skip '^(?U:TestC)$$')
+$(rule "$pkg:daemon_unread_bench_test" go_test auto - "$pkg:all_files" -test.run '^$$' -test.bench '^(?<name>BenchmarkA)$$')
+$(rule "$pkg:daemon_dead_name_test" go_test auto - "$pkg:all_files" -test.run '^(TestGoneBeside)$$')
+$(rule "//$other:other_part_test" go_test auto - "//$other:all_files" -test.run '^(TestOther|TestGoneOther)$$')
+"
+run_check unread_filters
+check "exits 1" "$(is "$status" 1)"
+check "refuses a group with a flag, whose dead name it would not see, and says which targets it leaves unchecked" \
+  "$(contains "$out" "^$pkg:daemon_flag_group_test: this check cannot read its -test.run '^(?i:testa|testgoneflag)\$' (a group with a flag or a name.*checks no target of $dir:")"
+check "refuses a group with a name, though Python can compile it" \
+  "$(contains "$out" "^$pkg:daemon_named_group_test: this check cannot read its -test.run '^(?P<name>TestA|TestGoneNamed)\$'")"
+check "refuses a list with a bar in brackets, and names the piece it cannot read" \
+  "$(contains "$out" "^$pkg:daemon_bracket_test: this check cannot read its -test.run .* of 'Test\[A'")"
+check "refuses such a -test.skip" \
+  "$(contains "$out" "^$pkg:daemon_unread_skip_test: this check cannot read its -test.skip")"
+check "refuses such a -test.bench" \
+  "$(contains "$out" "^$pkg:daemon_unread_bench_test: this check cannot read its -test.bench")"
+check "still names a dead name in another package" \
+  "$(contains "$out" "^//$other:other_part_test: its -test.run names TestGoneOther, which no _test.go file of $other")"
+check "names nothing else of the package" "$(is "$(grep -c . <<<"$out")" 6)"
+defaults
+pack_run='^(TestPackOne)$$'
+extra="$(rule "//$other:other_part_test" go_test auto - "//$other:all_files" -test.run '^(?i:testother)$$')
+"
+run_check unread_elsewhere
+check "refuses the list of the other package" \
+  "$(contains "$out" "^//$other:other_part_test: this check cannot read its -test.run")"
+check "still names a test that the plugin-pack part leaves out" \
+  "$(contains "$out" " declares TestPackTwo, which $pkg:daemon_plugin_pack_test does not name")"
+extra=
+rm -r "${root:?}/$other"
+
+echo "case: no fault is found in the targets that rest on a refused filter"
+pack_run='^(?i:TestPackOne|TestPackTwo)$$'
+run_check unread_pack
+check "a refused plugin-pack part gives neither a test it leaves out nor a skip that no part runs" \
+  "$(is "$status:$(contains "$out" "^$pkg:daemon_plugin_pack_test: this check cannot read its -test.run"):$(grep -c . <<<"$out")" 1:true:1)"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^(?<name>TestB)$"}],"depths":{"ci":{"legs":[{"name":"quint","stages":["typecheck"]},{"name":"go-tests","stages":["go-tests"]}]}}}]}
+JSON
+run_check unread_model
+check "a refused run of the model manifest names the model, its test and the package it leaves unchecked, and gives no skip that nothing runs" \
+  "$(is "$status:$(contains "$out" "^tests/models/manifest.json: this check cannot read the run '^(?<name>TestB)\$' of fixture go_tests replay (.*checks no target of $dir:"):$(grep -c . <<<"$out")" 1:true:1)"
+printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 
 echo "case: rule 1 reads each name of a test_groups.bzl list, on any line, and none of a docstring or comment"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'
@@ -2147,6 +2216,27 @@ check "names those two parts" \
 check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 rm "$root/$dir/alpha_beta.go"
+
+echo "case: a flattened configured tag list and its default branch are the same build"
+for tag in testhooks smoke; do printf '//go:build %s\n\npackage daemon\n' "$tag" > "$root/$dir/${tag}_only.go"; done
+extra=$(
+  RULE_GOTAGS=testhooks,smoke,testhooks part daemon_configured_test on '^(TestA)$$'
+  RULE_GOTAGS=testhooks part daemon_default_test on '^(TestA)$$'
+)$'\n'
+run_check configured_default
+check "the two parts both run TestA: exits 1" "$(is "$status" 1)"
+check "names the configured and explicit-default parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_configured_test and $pkg:daemon_default_test")"
+check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=$(
+  RULE_GOTAGS=testhooks,smoke,testhooks part daemon_configured_test on '^(TestA)$$'
+  RULE_GOTAGS=testhooks,smoke part daemon_default_test on '^(TestA)$$'
+)$'\n'
+run_check configured_feature
+check "the control: a real feature tag makes a different build: exits 0" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+extra=
+rm "$root/$dir/testhooks_only.go" "$root/$dir/smoke_only.go"
 
 echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
 defaults

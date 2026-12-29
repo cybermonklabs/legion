@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A task goes on to its merge after its owner accepts it when an earlier version of the plan had
+  another role's step at the same place of the task. Before the merge, the daemon reads whether the
+  task's branch holds the work it needs, and that read names the run of the step the task stands at.
+  The daemon took the run with the greatest entry number at the place, whatever its role. An owner's
+  acceptance has entry 0, so the read named an old reviewer's run, was dropped as stale each time,
+  and the merger never started. The daemon now takes the run of the role that stands at the place.
+  A task that is stuck this way goes on the next time the daemon handles an event of its issue.
+  Three messages no longer go to a worker whose role left the place: the one that tells a task about a
+  new head of the work it needs, a hook's prompt to a role of the task, and the notice that the checks
+  of a pull request have settled.
+  When an issue is closed as done before the implementer's step of a changed plan has started, its
+  retro goes to the implementer, and no longer to a worker whose role was at that place before.
+time: 2026-12-28T19:10:00Z
+custom:
+    Issue: INFRA-6533

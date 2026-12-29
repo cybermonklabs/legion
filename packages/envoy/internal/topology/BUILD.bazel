@@ -10,7 +10,7 @@ _DRIFT_CASES = [
 
 _SECOND_PART_CASES = [
     "TestAConsumerUpdateDoesNotRecreateALostDurable",
-    "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
+    "TestApplyNamesTheChangeOfAWriteTheHubMayHaveMade",
     "TestApplyUnderTheTopologyGrantAloneSucceeds",
     "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
     "TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace",
@@ -43,6 +43,7 @@ go_test(
         "create_test.go",
         "export_test.go",
         "isolation_test.go",
+        "presence_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "write_wait_test.go",
