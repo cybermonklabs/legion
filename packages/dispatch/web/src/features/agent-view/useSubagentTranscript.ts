@@ -7,7 +7,7 @@ import {
   EMPTY_CONVERSATION,
   mergeHistory,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import { readRenderableFrame } from "./renderable-frame";
 import { type EarlierTurns, type HistoryPageFrames, readHistoryPage } from "./useAgentStream";
 
 export type SubagentRead = "failed" | "loading" | "no-answer" | "read";
@@ -37,8 +37,9 @@ const NOTHING_HELD: HeldRows = {
   replaced: 0,
 };
 
-function rowKey(frame: unknown): string | undefined {
-  if (!isRenderableFrame(frame)) return undefined;
+function rowKey(value: unknown): string | undefined {
+  const frame = readRenderableFrame(value);
+  if (frame === undefined) return undefined;
   if (frame.kind === "message") return `m:${frame.message.id}`;
   return frame.kind === "tool-result" ? `r:${frame.result.toolCallId}` : undefined;
 }
