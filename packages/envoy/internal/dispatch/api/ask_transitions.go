@@ -39,10 +39,11 @@ type answerRevision struct {
 }
 
 type answerOptions struct {
-	Revision       *answerRevision
-	ReplacesAnswer *time.Time
-	WriteBlock     func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
-	NamedTargets   []string
+	Revision         *answerRevision
+	ReplacesAnswer   *time.Time
+	ReviewCorrection func(context.Context, pgx.Tx, model.Ask) error
+	WriteBlock       func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
+	NamedTargets     []string
 }
 
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
@@ -59,14 +60,22 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			}
 			if ask.State == "answered" {
 				switch {
-				case ask.Kind == "approval":
+				case ask.Kind == "approval" && options.ReviewCorrection == nil:
 					return model.Ask{}, errorf(apicode.AskApprovalReview, "an approval is a review of a document version; record a new review on the document instead")
-				case !ask.Answer.At.Equal(*options.ReplacesAnswer):
+				case ask.Answer == nil || !ask.Answer.At.Equal(*options.ReplacesAnswer):
 					return model.Ask{}, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
 				case model.CanonicalLogin(ask.Answer.User) != model.CanonicalLogin(actor.ID):
 					return model.Ask{}, errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
 				}
 				previousAnswer = ask.Answer
+			}
+			if options.ReviewCorrection != nil {
+				if ask.Kind != "approval" || previousAnswer == nil {
+					return model.Ask{}, errorf(apicode.AskApprovalReview, "only an answered approval request can be corrected")
+				}
+				if err := options.ReviewCorrection(ctx, tx, ask); err != nil {
+					return model.Ask{}, err
+				}
 			}
 			hasText := text != nil && strings.TrimSpace(*text) != ""
 			switch ask.Kind {

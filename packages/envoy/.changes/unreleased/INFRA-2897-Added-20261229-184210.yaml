@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The person who answered a closed approval request can correct its answer and all
+  of its current document reviews in one request to
+  `POST /api/v2/asks/{id}/approval-review-corrections`. Dispatch refuses the
+  correction if the answer, request edit, document version, or review has changed.
+time: 2026-12-29T18:42:10Z
+custom:
+  Issue: INFRA-2897

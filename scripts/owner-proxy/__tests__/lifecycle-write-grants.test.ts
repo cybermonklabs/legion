@@ -29,8 +29,7 @@ case "$1 $2" in
     case "$*" in
       */auth/whoami) printf '%s\\n' '{"event_head":"42"}' ;;
       */api/v1/events/log*) printf '%s\\n' '[]' ;;
-      *kind=approval*) printf '%s\\n' '{"status":"none_waiting"}' ;;
-      *kind=ask*)
+      *kind="$FIXTURE_QUERY_KIND"*)
         if [ "$FIXTURE_PHASE" = lost-release ] || [ "$FIXTURE_PHASE" = lost-list ]; then
           grep -q 'No usable write grant for WRITER' "$FIXTURE_LEDGER" || exit 93
         fi
@@ -42,12 +41,13 @@ case "$1 $2" in
 esac
 `;
 
-for (const [loss, project] of [
-  ["lost-list", undefined],
-  ["lost-release", undefined],
-  ["lost-release", "EXAMPLE"],
+for (const [loss, kind, project] of [
+  ["lost-list", "questions", undefined],
+  ["lost-release", "questions", undefined],
+  ["lost-release", "questions", "EXAMPLE"],
+  ["lost-release", "approvals", "EXAMPLE"],
 ] as const) {
-  test(`wake reports ${loss} once and gates ${project ?? "owner-wide"} writes before reading work`, async () => {
+  test(`wake reports ${loss} once and gates ${project ?? "owner-wide"} ${kind} before reading work`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-grants-"));
     try {
       const config = join(dir, "config.yaml");
@@ -68,7 +68,7 @@ for (const [loss, project] of [
       const round = await ledger.append(
         newEntry({
           type: "round",
-          kind: "questions",
+          kind,
           project,
           actor: session,
           session,
@@ -80,7 +80,7 @@ for (const [loss, project] of [
       await ledger.append(
         newEntry({
           type: "shadow_report",
-          kind: "questions",
+          kind,
           project,
           actor: session,
           session,
@@ -97,8 +97,8 @@ for (const [loss, project] of [
           ledger: ledgerPath,
           report_to: "dispatch://EXAMPLE-1",
           kinds: {
-            approvals: "off",
-            questions: "decide",
+            approvals: kind === "approvals" ? "decide" : "off",
+            questions: kind === "questions" ? "decide" : "off",
             code_owner_reviews: "off",
             deployments: "off",
           },
@@ -113,7 +113,10 @@ for (const [loss, project] of [
             id: ask,
             project: "EXAMPLE",
             issue_key: "EXAMPLE-1",
-            kind: "question",
+            kind: kind === "approvals" ? "approval" : "question",
+            ...(kind === "approvals" && {
+              approval: { documents: [{ artifact_id: "example-artifact", version: 1 }] },
+            }),
             created_at: at(-2000),
             revision: 1,
           },
@@ -147,6 +150,7 @@ esac
               FIXTURE_COMMANDS: commands,
               FIXTURE_ITEM: item,
               FIXTURE_LEDGER: ledgerPath,
+              FIXTURE_QUERY_KIND: kind === "approvals" ? "approval" : "ask",
             },
             stdout: "pipe",
             stderr: "pipe",
@@ -160,6 +164,13 @@ esac
         if (code !== 0) throw new Error(err || out);
         return JSON.parse(out);
       }
+      if (project) {
+        const coldWake = await invoke("wake", "before-start");
+        expect(coldWake.work).toMatchObject([
+          { item: `dispatch://EXAMPLE-1/ask/${ask}`, mode: "shadow" },
+        ]);
+        expect(readFileSync(commands, "utf8")).not.toMatch(/^request WRITER\b/m);
+      }
       expect((await invoke("start", "start")).grants).toMatchObject([
         { secret: "READER", permission: "read" },
         { secret: "WRITER", permission: "write" },
@@ -169,7 +180,9 @@ esac
       expect((await invoke("wake", "unavailable")).work).toMatchObject([{ mode: "shadow" }]);
       expect(readFileSync(commands, "utf8").match(/^request WRITER\b/gm)).toHaveLength(1);
       if (loss === "lost-list") writeSelf([]);
-      expect((await invoke("wake", loss)).work).toMatchObject([{ mode: "shadow" }]);
+      const lostWake = await invoke("wake", loss);
+      expect(lostWake.sources[kind]).toMatchObject({ ok: true, count: 1 });
+      expect(lostWake.work).toMatchObject([{ kind, mode: "shadow" }]);
       expect((await invoke("wake", loss)).work).toMatchObject([{ mode: "shadow" }]);
       const records = await ledger.readDays();
       const lost = records.filter((entry) => entry.failure_type === "grant_lost");

@@ -5,6 +5,9 @@ import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
+  if (entry.mode === "decide" && !entry.instructions_revision) {
+    throw new Error("A deciding verdict requires its instruction revision");
+  }
   const matching = records.filter(
     (record) =>
       record.item === entry.item &&
@@ -17,6 +20,7 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
     !entry.verdict_before ||
     entry.verdict_before_hash !== first.verdict_before_hash ||
     entry.verdict_before_at !== first.verdict_before_at ||
+    entry.instructions_revision !== first.instructions_revision ||
     !isDeepStrictEqual(entry.verdict_before, first.verdict_before)
   ) {
     throw new Error("The final verdict needs its persisted first verdict and hash");

@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "artifact_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "expected_review_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "version",
+    "expected_review_id"
+  ],
+  "type": "object"
+}

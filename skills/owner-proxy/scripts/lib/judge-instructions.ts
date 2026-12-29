@@ -1,55 +1,165 @@
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { captureCommand } from "./commands.ts";
-import type { Principles, ProxyConfig } from "./config.ts";
+import { activePrincipleLines } from "./active-principles.ts";
+import { captureCommand, dispatchApiAnswer, getOk } from "./commands.ts";
+import { effectiveMode, loadConfig, type Principles, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { field, stringField } from "./json.ts";
+import type { JudgeJob } from "./judge-work.ts";
 
-async function principleText(value: Principles, path: string, cut?: string) {
-  if (value.text !== undefined) return { source: `${path}#principles.text`, text: value.text };
-  if (value.path !== undefined) {
-    const source = resolve(dirname(path), value.path);
-    return { source, text: await Bun.file(source).text() };
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const DOCUMENT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+async function bundledInstructions(path: string) {
+  const source = `skills/owner-proxy/${path}`;
+  const text = await Bun.file(join(import.meta.dir, "../..", path)).text();
+  return { text, provenance: { source, head: hash(text) } };
+}
+
+async function documentPrinciples(source: string, cut?: string) {
+  const ref =
+    /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)(?:\/(?:artifact\/([^/@?#]+)|spec))?(?:@v([1-9]\d*))?$/u.exec(
+      source
+    );
+  const owner = ref?.[1];
+  const reference = ref?.[2] && decodeURIComponent(ref[2]);
+  const pinned = ref?.[3];
+  if (!owner || (!reference && !owner.includes("-"))) {
+    throw new Error(`Invalid Dispatch principles document reference: ${source}`);
   }
-  const args = ["dispatch", "doc-read", "--ref", value.document];
-  if (cut) args.push("--as-of", cut);
-  const result = await captureCommand(args, { timeoutMs: 45_000 });
-  if (result.code !== 0) throw new Error(`Could not read ${value.document}`);
-  return { source: value.document, text: result.stdout };
+  const request = async (path: string) => {
+    const target = cut ? `${path}?as_of=${encodeURIComponent(cut)}` : path;
+    const result = await captureCommand(["dispatch", "api", "--path", target], {
+      timeoutMs: 45_000,
+    });
+    return dispatchApiAnswer(result.code, result.stdout, result.stderr);
+  };
+  const get = (path: string) => getOk(request, path);
+  const issue = owner.includes("-");
+  const root = `/api/v1/${issue ? "issues" : "projects"}/${owner}`;
+  let artifact: string;
+  if (!reference) {
+    artifact = stringField(await get(root), "primary_artifact_id");
+  } else {
+    const path = `${root}/artifacts/${encodeURIComponent(reference)}`;
+    if (!DOCUMENT_ID.test(reference)) {
+      artifact = stringField(await get(path), "id");
+    } else {
+      const scoped = await request(path);
+      if (scoped.status === 200 && field(scoped.body, "slug") === reference) {
+        artifact = stringField(scoped.body, "id");
+      } else {
+        if (![200, 400, 404].includes(scoped.status))
+          throw new Error(`${path} answered ${scoped.status}`);
+        const identified = await get(`/api/v1/artifacts/${reference}`);
+        const ownsDocument = issue
+          ? field(identified, "issue_key") === owner
+          : field(identified, "project") === owner && field(identified, "issue_key") === null;
+        artifact = ownsDocument && field(identified, "id") === reference ? reference : "";
+      }
+    }
+  }
+  if (!artifact) throw new Error(`No document ID for ${source}`);
+  const route = `/api/v1/artifacts/${encodeURIComponent(artifact)}`;
+  const snapshot = await get(pinned ? `${route}/versions/${pinned}` : `${route}/text`);
+  const text = field(snapshot, "markdown");
+  const version = field(snapshot, pinned ? "number" : "version");
+  if (
+    typeof text !== "string" ||
+    (version !== null &&
+      (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1)) ||
+    (pinned !== undefined && version !== Number(pinned))
+  ) {
+    throw new Error(`Could not establish the document revision for ${source}`);
+  }
+  return { source, artifact, version, head: hash(text), text };
+}
+
+async function principleText(value: Principles, config: ProxyConfig, scope: string, cut?: string) {
+  if (value.text !== undefined) {
+    return {
+      source: `${config.path}#${scope}principles.text`,
+      version: config.changed_at,
+      text: value.text,
+    };
+  }
+  if (value.path !== undefined) {
+    const source = resolve(dirname(config.path), value.path);
+    const text = await Bun.file(source).text();
+    return { source, head: hash(text), text };
+  }
+  return documentPrinciples(value.document, cut);
+}
+
+export async function readJudgeInstructions(
+  config: ProxyConfig,
+  project: string,
+  records: readonly ProxyEntry[],
+  asOf?: string
+) {
+  const local = config.projects[project];
+  const override = local?.principles ?? config.principles;
+  const cut = asOf === undefined ? Infinity : Date.parse(asOf);
+  if (Number.isNaN(cut)) throw new Error("The instructions need a valid evidence cut");
+  const learned = activePrincipleLines(records, cut).filter(
+    (entry) => entry.project === undefined || entry.project === project
+  );
+  const skill = await bundledInstructions("SKILL.md");
+  const holds = await bundledInstructions("references/never-decide.md");
+  const instructions = {
+    skill: skill.text,
+    mandatory_holds: holds.text,
+    instructions: local?.instructions ?? config.instructions,
+    principles: override
+      ? await principleText(override, config, local?.principles ? `projects.${project}.` : "", asOf)
+      : undefined,
+    always_ask: config.always_ask,
+    learned,
+  };
+  const revision = hash(
+    JSON.stringify({
+      instructions,
+      source: `${config.path}#${local?.instructions === undefined ? "" : `projects.${project}.`}instructions`,
+      version: config.changed_at,
+      bundled: [skill.provenance, holds.provenance],
+    })
+  );
+  return { instructions, revision };
+}
+
+export async function finalJudgeMode(
+  job: JudgeJob,
+  records: readonly ProxyEntry[],
+  cut: string | undefined,
+  judged: string,
+  materialized: string
+) {
+  const { kind, project, mode: workMode } = job.work;
+  const config = loadConfig(job.configPath);
+  const mode = effectiveMode(config, records, kind, project);
+  if (mode !== "decide") return mode;
+  if (workMode === "shadow" || judged !== materialized) return "shadow";
+  if (cut === undefined) return "decide";
+  try {
+    return (await readJudgeInstructions(config, project, records)).revision === judged
+      ? "decide"
+      : "shadow";
+  } catch {
+    return "shadow";
+  }
 }
 
 export async function writeJudgeInstructions(
   directory: string,
   config: ProxyConfig,
   project: string,
-  records: ProxyEntry[],
+  records: readonly ProxyEntry[],
   asOf?: string
-): Promise<void> {
-  const local = config.projects[project];
-  const override = local?.principles ?? config.principles;
-  const cut = asOf ? Date.parse(asOf) : Infinity;
-  const retired = new Set(
-    records
-      .filter((entry) => entry.type === "principle_retired" && Date.parse(entry.at) <= cut)
-      .map((entry) => entry.principle_id)
-  );
-  const learned = records.filter(
-    (entry) =>
-      entry.type === "principle_line" &&
-      (entry.project === undefined || entry.project === project) &&
-      Date.parse(entry.at) <= cut &&
-      !retired.has(entry.id)
-  );
-  const instructions = {
-    skill: await Bun.file(join(import.meta.dir, "../../SKILL.md")).text(),
-    mandatory_holds: await Bun.file(
-      join(import.meta.dir, "../../references/never-decide.md")
-    ).text(),
-    instructions: local?.instructions ?? config.instructions,
-    principles: override ? await principleText(override, config.path, asOf) : undefined,
-    always_ask: config.always_ask,
-    learned,
-  };
+): Promise<string> {
+  const { instructions, revision } = await readJudgeInstructions(config, project, records, asOf);
   await writeFile(join(directory, "instructions.json"), JSON.stringify(instructions), {
     mode: 0o600,
   });
+  return revision;
 }
