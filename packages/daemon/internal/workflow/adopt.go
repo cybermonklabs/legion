@@ -267,17 +267,14 @@ func joinedTheTree(issue, root, from string) record.Notice {
 		Reason: fmt.Sprintf("%s joined the tree of %s from %s", issue, root, from)}
 }
 
-// CatchUpOnWhatTheTreeIsOwed queues a catch-up for the root of tree where something is owed to it that no
-// message holds.
+// CatchUpOnWhatTheTreeIsOwed queues a catch-up for the root of tree where something is owed to it that can
+// be told now and that no message holds.
 func (e *Engine) CatchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, tree string) error {
-	decisions, approvals, err := e.store.UnclaimedKept(ctx, tx, tree)
+	owed, err := e.dropReplacedKept(ctx, tx, []string{tree})
 	if err != nil {
 		return err
 	}
-	if len(decisions) == 0 && len(approvals) == 0 {
-		return nil
-	}
-	return e.CatchUpTheTreesOwed(ctx, tx, []string{tree}, e.now())
+	return e.CatchUpTheTreesOwed(ctx, tx, owed, e.now())
 }
 
 func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue, root record.Issue, child intake.AdoptedChild) error {

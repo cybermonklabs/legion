@@ -3232,7 +3232,6 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		kept(t, tx, KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4})
-		kept(t, tx, KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4})
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 4, Latest: 5}))
