@@ -28,7 +28,18 @@ class RequiredTest(unittest.TestCase):
 set -eu
 printf "%s\n" "$@" > query
 case "$*" in
-    *'attr(size,'*) cat results ;;
+    *'attr(size,'*)
+        cat results
+        case "$*" in
+            *'//bazel/go:check_go_work_sum'*)
+                pattern=${*#*'attr(size, "'}
+                pattern=${pattern%%'"'*}
+                if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
+                    printf '\n%s\n' '{"type":"RULE","rule":{"name":"//bazel/go:check_go_work_sum","ruleClass":"sh_test"}}'
+                fi
+                ;;
+        esac
+        ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
 esac
@@ -36,6 +47,7 @@ exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
         self.write('.github/scripts/ci-required.py', SCRIPT.read_text())
+        self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
@@ -206,6 +218,79 @@ go_test rule //{root}/store:store_test
         self.assertEqual(['//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live'],
                          result.stdout.splitlines())
 
+    def test_a_changelog_entry_selects_its_own_test_and_not_its_package(self):
+        entries = ('packages/envoy/.changes/unreleased/INFRA-1-Fixed.yaml', 'plugins/one/.changes/unreleased/one.yaml')
+        for path in ('packages/envoy/BUILD.bazel', 'plugins/one/BUILD.bazel'):
+            self.write(path)
+        commits = [self.commit()]
+        for operation in ('add', 'change', 'delete'):
+            for entry in entries:
+                if operation == 'delete':
+                    (self.root / entry).unlink()
+                else:
+                    self.write(entry, operation)
+            commits.append(self.commit())
+        for self.base, head in zip(commits, commits[1:]):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                workspace = self.comparison('')
+                self.assertEqual('//:changelog_fragments_test\n', self.select(head).stdout)
+                self.assertEqual('', self.select(head, mode=('larger',)).stdout)
+                self.assertFalse((self.root / 'query').exists())
+                self.git('worktree', 'remove', '--force', str(workspace))
+
+    def test_a_changelog_entry_beside_other_files_adds_only_its_test(self):
+        self.write('packages/envoy/BUILD.bazel')
+        self.base = self.commit()
+        self.write('packages/envoy/.changes/unreleased/INFRA-1-Fixed.yaml')
+        self.write('pkg/new')
+        head = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(build)
+        result = self.select(head, build + 'sh_test rule //pkg:unit\n')
+        self.assertEqual(['//:changelog_fragments_test', '//pkg:unit'], result.stdout.splitlines())
+
+    def test_another_file_beside_the_entries_selects_its_package(self):
+        self.write('packages/envoy/BUILD.bazel')
+        commits = [self.commit()]
+        for path in ('.changes/v1.0.0.md', '.changes/unreleased/sub/one.yaml', '.changes/unreleased/one.go',
+                     '.changie.yaml', 'internal/packages/envoy/.changes/unreleased/one.yaml'):
+            self.write(f'packages/envoy/{path}')
+            commits.append(self.commit())
+        link = self.root / 'packages/envoy/.changes/unreleased/link.yaml'
+        link.symlink_to('one.go')
+        commits.append(self.commit())
+        link.unlink()
+        self.write('packages/envoy/.changes/unreleased/link.yaml')
+        commits.append(self.commit())
+        build = 'source file //packages/envoy:BUILD.bazel\n'
+        for self.base, head in zip(commits, commits[1:]):
+            with self.subTest(path=self.git('diff', '--name-only', self.base, head)):
+                self.git('checkout', '-q', '--detach', head)
+                workspace = self.comparison(build)
+                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                                 self.select(head, build).stdout.splitlines())
+                self.git('worktree', 'remove', '--force', str(workspace))
+
+    def test_an_entry_that_the_changelog_test_does_not_read_selects_its_package(self):
+        self.write('pkg/.changes/unreleased/one.yaml')
+        head = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(build)
+        result = self.select(head, build + 'sh_test rule //pkg:unit\n')
+        self.assertEqual(['//pkg:unit'], result.stdout.splitlines())
+
+    def test_without_the_list_of_changelog_packages_an_entry_selects_its_package(self):
+        self.write('plugins/one/BUILD.bazel')
+        self.base = self.commit()
+        self.write('plugins/one/.changes/unreleased/one.yaml')
+        head = self.commit()
+        build = 'source file //plugins/one:BUILD.bazel\n'
+        workspace = self.comparison(build)
+        (workspace / '.github/changelog-packages').unlink()
+        result = self.select(head, build + 'sh_test rule //plugins/one:unit\n')
+        self.assertEqual(['//plugins/one:unit'], result.stdout.splitlines())
+
     def test_modules_together(self):
         self.write('packages/daemon/sub/new')
         self.write('packages/envoy/sub/new')
@@ -255,12 +340,13 @@ service_test rule //packages/envoy/sub:smoke
 
     def test_native_vet_required_even_with_zero_labels(self):
         self.write('scripts/red-at-base/go.mod')
+        self.base = self.commit()
         self.write('scripts/red-at-base/verdict/main.go')
         head = self.commit()
         rows = 'source file //scripts:BUILD\n'
         self.comparison(rows)
         log = self.stub_go()
-        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
         self.assertFalse(log.exists())
         result = self.select(head, rows, mode=('required',))
         self.assertEqual('', result.stdout)
@@ -378,7 +464,9 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, fails=True)
         self.assertIn("'scripts/moved' needs vet coverage", result.stderr)
         self.assertFalse(log.exists())
-        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
+        guard = '//bazel/go:check_go_work_sum'
+        result = self.select(head, rows + f'sh_test rule {guard}\n', mode=('larger',))
+        self.assertEqual(f'{guard}\n', result.stdout)
 
     def test_new_nested_module_cannot_hide_existing_sources_from_tools(self):
         self.write('tools/go.mod')
@@ -397,9 +485,13 @@ service_test rule //packages/envoy/sub:smoke
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_larger_checks_workspace_inputs_on_add_change_and_delete(self):
+    def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
         inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile')
+        guard = '//bazel/go:check_go_work_sum'
+        rows = 'source file //:BUILD.bazel\n'
+        comparison = self.comparison(rows)
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
         for path in (*inputs, 'other/go.work', 'other/go.mod.bak', 'other/worker.Dockerfile'):
             for operation in ('add', 'change', 'delete'):
                 with self.subTest(path=path, operation=operation):
@@ -410,9 +502,21 @@ service_test rule //packages/envoy/sub:smoke
                     self.git('add', '-A', '--', path)
                     self.git('commit', '-qm', 'fixture')
                     head = self.git('rev-parse', 'HEAD')
-                    result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+                    related = path in inputs
+                    for mode, size in (('required', '^small$'), ('larger', '^(medium|large|enormous)$')):
+                        selected = related and mode == 'required'
+                        result = self.select(head, rows, mode=(mode,))
+                        expected = [guard] if selected else []
+                        if path == 'packages/daemon/docker/worker.Dockerfile' and mode == 'required':
+                            expected += ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+                        self.assertEqual(expected, result.stdout.splitlines())
+                        query = (self.root / 'query').read_text()
+                        self.assertEqual(related, guard in query)
+                        self.assertIn(f'attr(size, "{size}"', query)
+                        self.assertNotIn('//bazel/go:*', query)
+                        self.assertNotIn('//...', query)
+                    self.git('-C', str(comparison), 'checkout', '-q', '--detach', head)
                     self.base = head
-                    self.assertEqual(['//bazel/go:check_go_work_sum'] if path in inputs else [], result.stdout.splitlines())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
