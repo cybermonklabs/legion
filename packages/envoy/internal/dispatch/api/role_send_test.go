@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -179,6 +180,54 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {
 		t.Errorf("both tries carried the event id %q, want one of its own for each", first)
+	}
+}
+
+// A finding of a failed CI run is for the session of its fix alone. For a role it ends before any
+// send, also where that session holds the role, since the role service would choose the holder itself.
+func TestAFindingForARoleIsRefusedBeforeAnySend(t *testing.T) {
+	t.Parallel()
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("owed"))
+	joiner := f.reportJoin(t, f.take(t, "join", f.team), taskWorkflowHead, taskWorkflowHead)
+	owed, reviewer := f.take(t, "owed", f.team), f.worker(t, "session-reviewer")
+	binding := f.confirmAt(t, owed, reviewer, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, failedBuild())
+	f.confirmAt(t, f.workflow(t).CIFailures[0].Fix, joiner, taskWorkflowHead)
+	f.reportReview(t, owed, binding, reviewer, "fail")
+	var finding string
+	if err := f.database.Pool.QueryRow(t.Context(), `select dedupe_id from delivery_intents where starts_with(dedupe_id, $1)`,
+		taskFixFindingIntentPrefix).Scan(&finding); err != nil {
+		t.Fatalf("read the finding that the failed review owes the active fix: %v", err)
+	}
+
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		joiner.Token: {title: "joiner", capabilities: []string{"steer"}},
+	}, map[string]string{servedRole: joiner.Token})
+	listened, roles := newListenerLog(t, listener.url), &toldRoleSender{}
+	deps := f.served.deps
+	deps.Envoy = envoy.New(listened.url, envoy.WithTimeout(pastAnyRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listened.url)))
+	deps.RoleSender = roles
+	relay := directServer(deps)
+	for _, row := range []struct {
+		target, addressee, state string
+		sends                    int
+	}{
+		{"role:" + servedRole, servedRole, model.IntentRefused, 0},
+		{"session:" + joiner.Token, joiner.Token, model.IntentSent, 1},
+	} {
+		post := seedKeptAttempt(t, relay, f.database, f.issue.Key, listenerwire.DispatchPostMessage, row.target).post
+		if _, err := f.database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2, addressee = $3 where post_id = $1`,
+			post.ID, finding, row.addressee); err != nil {
+			t.Fatalf("make the message for %s the finding: %v", row.target, err)
+		}
+		requireRelayed(t, relay, post.ID)
+		if intent := intentOfPost(t, f.database, post.ID); intent.State != row.state {
+			t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, deref(intent.LastError), row.state)
+		}
+		if asked, sends := roles.requests(), listened.sendsOf("For the role."); len(asked) != 0 || len(sends) != row.sends {
+			t.Errorf("after the finding for %s the role service was asked %+v and the listener took %+v, want no ask and %d sends",
+				row.target, asked, sends, row.sends)
+		}
 	}
 }
 
