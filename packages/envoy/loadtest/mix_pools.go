@@ -23,6 +23,7 @@ type mixSourceRef struct {
 type mixPools struct {
 	ids           map[string][]string
 	idReplicas    map[string]map[string][]string
+	search        *searchPools
 	sources       map[string][]mixSourceRef
 	words         []string
 	docs          map[string][]mixDoc
@@ -150,6 +151,16 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return p, fmt.Errorf("mix pools: the issues' titles: %w", err)
 	}
 	p.words = mixWords(titles)
+	if s.opt.searchProfile != nil {
+		if s.opt.searchPoolPath != "" {
+			p.search, err = readSearchPoolFile(s.opt.searchPoolPath, s.copySHA, s.opt.searchProfile.SHA256)
+		} else {
+			p.search, err = loadSearchPools(ctx, conn, s.opt.searchProfile.Profile, func(string) {})
+		}
+		if err != nil {
+			return p, fmt.Errorf("mix pools: search text: %w", err)
+		}
+	}
 	var keys []string
 	if h := s.issueRead; h != nil {
 		keys = append(slices.Clone(h.top), h.rest...)
