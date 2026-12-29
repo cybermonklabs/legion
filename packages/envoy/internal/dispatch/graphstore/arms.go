@@ -102,7 +102,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		}
 		where := conditional.Where
 		if after != "" {
-			where = after + " and " + where
+			where = after + " and (" + where + ")"
 		}
 		add(func(at int) string {
 			return `graph_conditional_relations_appended as (
