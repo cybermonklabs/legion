@@ -1109,7 +1109,12 @@ for (const font of [16, 24]) {
       const heading = issueHeader(page).getByRole("heading", { level: 1 });
       const title = await heading.innerText();
       const frame = await heading.boundingBox();
-      if (frame === null) throw new Error("the title is not drawn");
+      const key = await identityBand(page)
+        .getByText(HEADER_PROJECT, { exact: true })
+        .first()
+        .boundingBox();
+      if (frame === null || key === null) throw new Error("the header is not drawn");
+      expect(frame.x + 1 + font / 4, "the title does not start below its key").toBeCloseTo(key.x);
       const middle = frame.y + frame.height / 2;
 
       await editTitleButton(page).click();
