@@ -11,7 +11,7 @@ Ask for the decision or act only the person can provide.
 Give them enough context to answer from their inbox.
 They triage many issues and may not remember this one.
 
-**Done when:** You have fixed each valid finding, and the ask has 100 visible words at most. From the ask alone, a fresh reader can state the question, the facts it rests on and what the answer changes.
+**Done when:** You have fixed each valid finding, and the final ask follows the strict mode of `skill://asd-ste100` and has 100 visible words at most. From the ask alone, a fresh reader can state the question, the facts it rests on and what the answer changes.
 
 ## 1. Decide whether a question is needed
 
@@ -31,7 +31,7 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 
 Write the whole ask in the strict mode of `skill://asd-ste100`.
 Make its question and options short enough to read in about 20 seconds, with 100 visible words at most.
-The facts that change the answer come first.
+Keep every fact that changes the answer, and put those facts first.
 Link the records that hold the rest.
 
 For example:
@@ -58,7 +58,7 @@ The [disk move plan, section 3](dispatch://OPS-12/artifact/disk-move-plan-md) gi
 
 - **Links.** Open each link before you send the ask. Its words say what the record holds, as `skill://plain-words` explains.
   If the person cannot open a record, link one with the same evidence that they can open.
-  If you do not know whether they can, put the facts from it that change the answer first in the ask, within the same limit.
+  If you do not know whether they can, put every fact they need from it in the ask.
 
 - **Earlier answers.** Give each valid `skill://dispatch-decision-support` item one short dated sentence with its link. Its quotes and context stay in the linked source.
   For a repeated question, say what changed since the earlier answer, or that nothing changed.
@@ -80,7 +80,7 @@ The [disk move plan, section 3](dispatch://OPS-12/artifact/disk-move-plan-md) gi
 
 - **Approval request.** Write the summary as this section says, in the form that `dispatch request-approval --help` gives.
   The sentence limit of `skill://asd-ste100` still applies. Leave details that do not change the answer in the document.
-  After an earlier approval, give each change that affects the answer: what the approved version allowed, and what this version allows.
+  After an earlier approval, give each change that affects the answer: what the approved version said, and what this version says.
   Put the earlier answers and warnings in one reply in the request's thread right after you send it, not in the summary.
   If there are none, post no reply.
 
