@@ -32,10 +32,16 @@ describe("a record that holds 32 gaps", () => {
     lose(34);
     expect(await program.beat()).toMatchObject({
       presence: "stands",
-      mail: { state: "unknown", retry_after_ms: 1_000 },
+      mail: { state: "unknown", retry_after_ms: 1_000, gaps_full: true },
     });
-    expect(await program.list()).toEqual(TRY_AGAIN);
-    expect(await program.mail()).toEqual(TRY_AGAIN);
+    expect(await program.list()).toEqual({ ...TRY_AGAIN, gaps_full: true });
+    expect(await program.page()).toMatchObject({
+      gaps_full: true,
+      gaps: full,
+      copies: [],
+      through: new Map(),
+      retry_after_ms: 1_000,
+    });
     expect(service.gaps(SESSION)).toEqual(full);
   });
 
@@ -80,8 +86,8 @@ describe("a record that holds 32 gaps", () => {
     const { service, program } = bench();
     await program.signIn();
     for (let noted = 0; noted < 32; noted += 1) service.noteGap(SESSION, { kind: "went_back" });
-    const base = { log_id: "log-1", list_seq: 1_000_002n };
-    expect(await program.list({ base })).toEqual(TRY_AGAIN);
+    const base = { log_id: "log-1", list_seq: 1_000_002n, write: "f".repeat(32) };
+    expect(await program.list({ base })).toEqual({ ...TRY_AGAIN, gaps_full: true });
     expect(service.gaps(SESSION).every(({ kind }) => kind === "went_back")).toBe(true);
   });
 });
@@ -111,7 +117,7 @@ test("a loss that a receipt finds takes no name of a gap that the receipt ends",
   const [again, ...others] = service.gaps(SESSION);
   expect(others).toEqual([]);
   expect(again).toMatchObject({ last_lost: 1n });
-  expect(again?.since).not.toBe(gaps[0]?.since);
+  expect(again?.gap_id).not.toBe(gaps[0]?.gap_id);
 });
 
 test("a lost list that joins an open gap takes no name of one that the same receipt ends", async () => {
@@ -121,14 +127,16 @@ test("a lost list that joins an open gap takes no name of one that the same rece
   await program.stored({ start: false, base, add: [B] });
   service.holdFanout(true);
   const [ended, open] = [-1, 10].map((ms) =>
-    service.noteGap(SESSION, { ...openLost(ms), kind: "lost" })
+    service.noteGap(SESSION, { since: 1_800_000_000_000 + ms - 72 * HOUR, open_start: true })
   );
   if (ended === undefined || open === undefined) throw new Error("no gaps");
   const { sessions } = service.moment().records;
   service.restore({ log, records: { ...records, sessions } });
   await program.receipt({ gaps: [ended] });
   const gaps = service.gaps(SESSION);
-  expect(gaps).toEqual([{ ...open, since: ended.since - 1 }]);
+  expect(gaps).toEqual([openLost(0)]);
+  expect(gaps[0]?.gap_id).not.toBe(ended.gap_id);
+  expect(gaps[0]?.gap_id).not.toBe(open.gap_id);
   await program.receipt({ gaps: [ended] });
   expect(service.gaps(SESSION)).toEqual(gaps);
 });
@@ -136,9 +144,16 @@ test("a lost list that joins an open gap takes no name of one that the same rece
 test.each([
   [
     "whose gap cannot be noted",
-    { start: false, base: { log_id: "log-1", list_seq: 1n }, add: [B] },
+    {
+      start: false,
+      base: { log_id: "log-1", list_seq: 1n, write: "1".padStart(32, "0") },
+      add: [B],
+    },
   ],
-  ["whose start is far too high", { base: { log_id: "log-1", list_seq: 2_000_000n } }],
+  [
+    "whose start is far too high",
+    { base: { log_id: "log-1", list_seq: 2_000_000n, write: "f".repeat(32) } },
+  ],
 ] as const)(
   "a list %s stores nothing, the time of the last writing and its presence included",
   async (_name, change) => {

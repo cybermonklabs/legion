@@ -92,8 +92,10 @@ const ORDERS = [
       const { log, records } = service.moment();
       service.restore({ log, records }, { log: "log-2", records: "records-2" });
       const taken_off = new Map([["no_right", [A]]]);
-      expect(await program.list({ base })).toEqual({ status: "no_list" });
-      const { list } = await program.stored({ base, whole: true, add: [B] });
+      const changed = await program.list({ base });
+      expect(changed).toMatchObject({ status: "changed", list: { topics: [B], taken_off } });
+      if (!("list" in changed)) throw new Error("no retained list");
+      const { list } = await program.stored({ base: changed.list, add: [B] });
       expect(list.topics).toEqual([B]);
       expect(list.taken_off).toEqual(taken_off);
       expect((await program.known()).taken_off).toEqual(taken_off);
@@ -208,14 +210,14 @@ const ORDERS = [
       "Part 2, `log_id` in `list.<session>`: It changes alone where the log has a new identity and the entry still stands at its number, by its id: first the gap goes into the session's record, then the copy takes the new identity.",
     play: async () => {
       const { service, program } = bench();
-      await program.signIn();
+      const first = await program.signIn();
       service.restore({ log: service.moment().log }, { log: "log-2" });
       expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 1n });
       expect(await program.list()).toMatchObject({
         status: "changed",
         list: { log_id: "log-2", list_seq: 1n, topics: [A] },
       });
-      expect(await program.stored({ base: { log_id: "log-2", list_seq: 1n } })).toMatchObject({
+      expect(await program.stored({ base: { ...first, log_id: "log-2" } })).toMatchObject({
         list: { log_id: "log-2", list_seq: 2n },
       });
       expect(service.gaps(SESSION)).toEqual([lost(0)]);

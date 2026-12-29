@@ -299,6 +299,20 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 ## Session mail
 
+Session mail is one pure step over three parts, and each of them can be read and tested alone.
+The mailbox (`mailbox.ts`) alone decides what a copy's number means: which live copy is the next one, when a page is due, and up to which place everything is handled.
+A receipt never passes a copy that is neither handled nor refused, and a page that shows a lower place than the answered one takes that place back.
+The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes) keeps the agent's changes until the service has answered them and the host has saved that answer.
+Each change that the host has to keep goes out in one `save`, in order (`session-news.ts`), and a call that rests on it waits for the host's answer to that `save`.
+The host is asked for its whole list only where the service's list cannot be compared with the saved one: no list on either side, a list of another log, or a number below the call's `base`.
+After such an answer the sign-in waits for the `save` of the new list, in this recovery alone: a program that stops before that `save` starts the same way again, with the same notice for the agent.
+A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
+
+`step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
+Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
+A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
+A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so what the library decides is held against the words of the calls and not against itself.
 Both sides use the codecs of `packages/contracts`, whose own tests hold the wire.
@@ -307,16 +321,24 @@ Its state is plain data without a function, so a search can copy it at any momen
 `listInForce` (`view.ts`) alone says which stored list counts for service answers and writes, also before a call has repaired the stores.
 Fan-out's own store has its place in the log and the last list it read for each session.
 Fan-out copies by that list until the log gives it a later one; it does not infer the list from the service's answer.
+How late it reads changes nothing: what stood in the log before a message, and how old that list was when the message was stored, decide on its copy.
+After the log came back it goes on at the lowest end that the log has had since, and so skips nothing that it has not read.
 Where a later one was not written on the list that fan-out had read, it puts a gap of its own before its first copy, and knows nothing of the service's gap for the same loss.
 So one lost list can be told more than once, and fan-out tells it once.
+After a loss of fan-out's bucket, no old row counts: each is read again from the log without another fan-out gap, since the service tells the bucket's loss.
+A missing row under the same bucket is a loss only when its entry lies at or above that bucket's immutable first place, or that place cannot be compared.
 Each stored list has two numbers: the name that callers see, which a renewal keeps, and its own place in the log, by which the stores are compared.
+Each public list has its own write ID, kept by renewals and recovery, so an equal log number never proves that two lists are the same.
+Gaps have independent IDs: joining draws a new one even when the description is unchanged, and a receipt ends only the named IDs.
+Lists retain the rights that returned after an intervening loss, so a later program can hear what was missing even when the newest rights are whole.
+The fixture can name the move that began a stay without modelling the move's inherited mail.
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.
-`Ledger.settle` writes what follows in the session's record at once, or nothing where no gap can be noted; it writes an older list again only after the wait for a whole one.
+`Ledger.settle` writes what follows in the session's record at once, or nothing where no gap can be noted.
 A `list` is admitted before anything is written: one that is answered `unavailable` for want of a gap, a presence or fan-out's place changes no store.
 Fan-out's place in the log is one of the facts below which no list may be written, and no return of another store sets it back.
-The service knows that the log lacks the list in force only by the log's new identity, by fan-out's row, which names another list although fan-out has passed this one, or by a write that the log refuses, a renewal included.
+The service knows that the log lacks the list in force only by the log's new identity, by fan-out's row, which names another list although fan-out has passed this one, by a newer entry that stands no higher than the number in the records, or by a write that the log refuses, a renewal included.
 Until then every call goes by the copy in the records.
 From then on the list goes back in with its gap, and no call is decided by it until it stands again.
 A receipt moves the session's place before a loss is noted, so a copy that it confirms owes no gap.

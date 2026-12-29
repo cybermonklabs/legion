@@ -93,7 +93,9 @@ describe("the list in force", () => {
     const { log, records } = service.moment();
     service.restore({ log }, { log: "log-2" });
     await program.known();
-    const { list: base } = await program.stored({ base: { log_id: "log-2", list_seq: 1n } });
+    const listed = await program.list();
+    if (!("list" in listed)) throw new Error("no recovered list");
+    const { list: base } = await program.stored({ base: listed.list });
     service.restore({ records }, { records: "records-2" });
     expect(await program.list()).toEqual({ status: "no_list" });
     expect(await program.stored({ base })).toMatchObject({ list: { list_seq: 3n, topics: [A] } });
@@ -138,7 +140,7 @@ describe("the number below which no list is written", () => {
     const { service, program, pass } = bench();
     const { log_id } = await program.signIn();
     await pass(73 * 3_600_000);
-    const base = { log_id, list_seq: 5n };
+    const base = { log_id, list_seq: 5n, write: "f".repeat(32) };
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     expect(await program.list({ whole: true, base, add: [A] })).toEqual(TRY_AGAIN);
     service.growLog(5n);
@@ -229,16 +231,28 @@ describe("what is owed", () => {
     await program.signIn();
     service.growLog(2n);
     const none = { status: "no_list" } as const;
-    expect(await program.list({ base: { log_id: "log-1", list_seq: 2n } })).toEqual(none);
+    expect(
+      await program.list({ base: { log_id: "log-1", list_seq: 2n, write: "f".repeat(32) } })
+    ).toEqual(none);
+    const first = service.gaps(SESSION)[0];
+    expect(first).toEqual(openLost(0));
     service.restore({ log: service.moment().log }, { log: "log-2" });
     expect(await program.list()).toEqual(none);
+    const recovered = service.gaps(SESSION)[1];
+    expect(service.gaps(SESSION)).toEqual([first, lost(0)]);
     service.growLog(3n);
-    expect(await program.list({ base: { log_id: "log-2", list_seq: 3n } })).toEqual(none);
-    expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(-1)]);
+    expect(
+      await program.list({ base: { log_id: "log-2", list_seq: 3n, write: "e".repeat(32) } })
+    ).toEqual(none);
+    expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(0)]);
+    expect(service.gaps(SESSION)[0]).toEqual(first);
+    expect(service.gaps(SESSION)[1]?.gap_id).not.toBe(recovered?.gap_id);
     expect(await program.list()).toEqual(none);
     service.growLog(4n);
-    expect(await program.list({ base: { log_id: "log-2", list_seq: 4n } })).toEqual(none);
-    expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(-2)]);
+    expect(
+      await program.list({ base: { log_id: "log-2", list_seq: 4n, write: "d".repeat(32) } })
+    ).toEqual(none);
+    expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(0)]);
     await program.stored({ whole: true, add: [B] });
     expect(await program.list()).toMatchObject({ status: "changed", list: { topics: [B] } });
   });

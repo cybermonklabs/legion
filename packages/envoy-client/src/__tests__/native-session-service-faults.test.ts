@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { decodeSessionListAnswer } from "@legion/contracts/envoy-native";
+import {
+  decodeHeartbeatAnswer,
+  decodeSessionListAnswer,
+  decodeSessionMailAnswer,
+  encodeHeartbeatRequest,
+} from "@legion/contracts/envoy-native";
 import {
   A,
   B,
@@ -27,12 +32,9 @@ describe("faults by call", () => {
   for (const { name, fault, arrives, answered } of cases) {
     test(`${name}: what arrives works, and only what is answered is heard`, async () => {
       const { service, program, pass } = bench();
-      const { log_id, list_seq } = await program.signIn();
+      const base = await program.signIn();
       service.plan("list", fault);
-      program.send(
-        "list",
-        program.listBody({ start: false, base: { log_id, list_seq }, add: [B] })
-      );
+      program.send("list", program.listBody({ start: false, base, add: [B] }));
       await pass(39);
       const isEarly = arrives.some((ms) => ms === 0);
       expect(service.list(SESSION)?.topics).toEqual(isEarly ? [A, B] : [A]);
@@ -46,11 +48,11 @@ describe("faults by call", () => {
 
   test("a late request works on the state at its arrival", async () => {
     const { service, clock, program, pass } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     service.plan("list", { request: { lateBy: 40 } });
-    program.send("list", program.listBody({ start: false, base: { log_id, list_seq }, add: [B] }));
+    program.send("list", program.listBody({ start: false, base, add: [B] }));
     const other = new Program(service, clock, "program-2");
-    await other.stored({ base: { log_id, list_seq }, add: [C] });
+    await other.stored({ base, add: [C] });
     await pass(40);
     const late = program.answers().at(-1);
     expect(late && decodeSessionListAnswer(late.body)).toMatchObject({
@@ -60,8 +62,8 @@ describe("faults by call", () => {
 
   test("`unavailable`, `bad_request` and an unknown code do nothing, and garbled bytes hide what was done", async () => {
     const { service, program } = bench();
-    const { log_id, list_seq } = await program.signIn();
-    const change = { start: false, base: { log_id, list_seq }, add: [B] };
+    const base = await program.signIn();
+    const change = { start: false, base, add: [B] };
     service.plan(
       "list",
       { answer: { tryAgain: 10 } },
@@ -100,5 +102,52 @@ describe("faults by call", () => {
     expect(program.live()).toMatchObject([{ seq: 1n }]);
     service.settings.isAway = false;
     expect(numbers(await program.page())).toEqual([1]);
+  });
+
+  test("one heartbeat can have two different valid answers", async () => {
+    const { service, program, pass, store } = bench();
+    await program.signIn();
+    const before = program.answers().length;
+    service.plan("heartbeat", { request: { twiceBy: 40 } });
+    program.send(
+      "heartbeat",
+      encodeHeartbeatRequest({
+        request_id: program.id(),
+        presence: program.presence,
+        mail: {},
+      })
+    );
+    await pass(0);
+    store(1);
+    await pass(40);
+    const answers = program
+      .answers()
+      .slice(before)
+      .map(({ body }) => decodeHeartbeatAnswer(body));
+    expect(answers).toMatchObject([
+      { result: { mail: { state: "known", newest: new Map([[SESSION, 0n]]) } } },
+      { result: { mail: { state: "known", newest: new Map([[SESSION, 1n]]) } } },
+    ]);
+    expect(answers[0]?.request_id).toBe(answers[1]?.request_id);
+  });
+
+  test("one mail read can have two different valid pages", async () => {
+    const { service, program, pass, store } = bench();
+    await program.signIn();
+    const before = program.answers().length;
+    service.plan("mail", { request: { twiceBy: 40 } });
+    program.send("mail", program.mailBody());
+    await pass(0);
+    store(1);
+    await pass(40);
+    const answers = program
+      .answers()
+      .slice(before)
+      .map(({ body }) => decodeSessionMailAnswer(body));
+    expect(answers).toMatchObject([
+      { result: { copies: [] } },
+      { result: { copies: [{ seq: 1n }] } },
+    ]);
+    expect(answers[0]?.request_id).toBe(answers[1]?.request_id);
   });
 });

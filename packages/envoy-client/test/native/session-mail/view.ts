@@ -1,5 +1,5 @@
-import type { SessionListChange, SessionMailGap } from "@legion/contracts/envoy-native";
-import { hasRoom, sameGap } from "./gaps";
+import type { SessionGapId, SessionListChange } from "@legion/contracts/envoy-native";
+import { hasRoom, type Loss } from "./gaps";
 import { type Confirmed, RETAIN_MS, type Recovery, recoveryOf } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
 
@@ -25,7 +25,8 @@ export interface InForce {
 export interface Look {
   readonly base?: ListNumber;
   readonly confirmed?: Confirmed;
-  readonly ended?: readonly SessionMailGap[];
+  readonly ended?: readonly SessionGapId[];
+  readonly baseLoss?: Loss;
 }
 
 export interface ServiceView extends Recovery {
@@ -46,7 +47,7 @@ export interface ServiceView extends Recovery {
   readonly isListLost: boolean;
   /** @internal Fan-out copies by the list in force. */
   readonly isRead: boolean;
-  readonly toldList: SessionRecord["told_list"];
+  readonly writeBack: SessionRecord["write_back"];
   readonly takenOff: ReadonlyMap<string, readonly string[]>;
   /** @internal Another gap can go into the session's record. */
   readonly canNote: boolean;
@@ -73,10 +74,22 @@ export function isSameEntry(a: StoredList | undefined, b: StoredList | undefined
 }
 
 /** @internal The one answer to which stored list counts. */
-export function listInForce({ log, records }: ServiceState, session: string, now: number): InForce {
+export function listInForce(
+  { log, records, cameBy }: ServiceState,
+  session: string,
+  now: number
+): InForce {
   const [logged, copy] = [log, records].map(({ lists }) => {
     const entry = lists.get(session);
-    return entry !== undefined && now - entry.writtenAt < RETAIN_MS ? entry : undefined;
+    if (
+      entry === undefined ||
+      now - entry.writtenAt >= RETAIN_MS ||
+      entry.list.came_by !== cameBy.get(session)
+    )
+      return undefined;
+    return entry.came_back === undefined || entry.writtenLog === log.id
+      ? entry
+      : { ...entry, came_back: { ...entry.came_back, after: 0n } };
   });
   const saved = logged === undefined || copy?.writtenRecords === records.id ? copy : undefined;
   const isSameWriting = logged !== undefined && logged.write_id === saved?.write_id;
@@ -121,14 +134,16 @@ export function serviceView(
   state: ServiceState,
   session: string,
   now: number,
-  { base, ended = [], confirmed }: Look = {}
+  { base, ended = [], confirmed, baseLoss }: Look = {}
 ): ServiceView {
   const { log, records, fanout, settings } = state;
   const { current, isOutOfPlace, isCopyOlder, isBelowCopy } = listInForce(state, session, now);
   const recovery = recoveryOf(state, session, now, current, confirmed);
-  const { record, losses, isNewLog, isNewRecords, isNewMailbox } = recovery;
-  record.gaps = record.gaps.filter((gap) => !ended.some((saved) => sameGap(gap, saved)));
-  const row = fanout.rows.get(session);
+  const { record, isNewLog, isNewRecords, isNewMailbox } = recovery;
+  const losses = baseLoss === undefined ? recovery.losses : [...recovery.losses, baseLoss];
+  record.gaps = record.gaps.filter((gap) => !ended.some((saved) => gap.gap_id === saved.gap_id));
+  const storedRow = fanout.rows.get(session);
+  const row = storedRow?.list.came_by === state.cameBy.get(session) ? storedRow : undefined;
   let wanted = record.whole_wanted;
   if (wanted !== undefined && wanted.log_id !== log.id)
     wanted = { log_id: log.id, every: true, since: wanted.since };
@@ -137,7 +152,8 @@ export function serviceView(
     (current === undefined && (isNewLog || isNewRecords || isNewMailbox))
   )
     wanted = { ...wanted, log_id: log.id, every: true, since: wanted?.since ?? now };
-  const logged = log.lists.get(session);
+  const storedLog = log.lists.get(session);
+  const logged = storedLog?.list.came_by === state.cameBy.get(session) ? storedLog : undefined;
   const { byRow, byBase } = lostNumber(log.id, { current, logged, row }, base);
   const isNamedLost = highest(byRow, byBase) > (wanted?.above ?? 0n);
   if (isNamedLost)
@@ -145,13 +161,18 @@ export function serviceView(
   const isPlaced = fanout.place.log_id === log.id;
   const passed = isPlaced ? fanout.place.log_seq : 0n;
   const above = wanted?.above ?? 0n;
-  const floor = highest(passed, placeIn(log.id, records.lists.get(session)), above);
+  const pending = record.write_back?.write_id === current?.write_id ? record.write_back : undefined;
+  const floor = highest(
+    passed,
+    placeIn(log.id, records.lists.get(session)),
+    above,
+    pending?.log_id === log.id ? pending.above : 0n
+  );
   const isLogClosed = !isPlaced || log.last < floor;
   const isRenewalDue =
     !isLogClosed &&
     above > highest(placeIn(log.id, current), placeIn(log.id, logged)) &&
     now - (wanted?.since ?? now) >= WHOLE_WAIT_MS;
-  const isTold = current !== undefined && record.told_list === current.write_id;
   const isPassedOver =
     byRow === 0n &&
     current?.list.log_id === log.id &&
@@ -161,12 +182,16 @@ export function serviceView(
   const isLacking =
     current !== undefined &&
     (isPassedOver ||
-      (isOutOfPlace && (current.list.log_id !== log.id || isBelowCopy || isTold || isRefused)));
+      (isOutOfPlace &&
+        (pending !== undefined || current.list.log_id !== log.id || isBelowCopy || isRefused)));
   const isListLost =
-    isNamedLost || (!isNewLog && ((isLacking && !isTold) || (isCopyOlder && !isNewRecords)));
+    baseLoss !== undefined ||
+    isNamedLost ||
+    (!isNewLog && pending === undefined && (isLacking || (isCopyOlder && !isNewRecords)));
   const canNote = settings.canNoteGaps && hasRoom(record, state.mailboxes.id);
   return {
     ...recovery,
+    losses,
     current,
     isOutOfPlace,
     floor,
@@ -176,7 +201,7 @@ export function serviceView(
     isRenewalDue,
     isListLost,
     isRead: current !== undefined && !current.ended && isSameEntry(row, current),
-    toldList: isLacking ? current.write_id : undefined,
+    writeBack: isLacking ? { write_id: current.write_id, log_id: log.id, above: floor } : undefined,
     takenOff: current?.list.taken_off ?? new Map(),
     canNote,
     canSettle: canNote || (losses.length === 0 && !isListLost),
@@ -201,6 +226,7 @@ export function listBasis(
   return {
     isNone,
     isNew,
-    isGapDue: isNone && whole && current?.ended !== true && !isNew && wanted === undefined,
+    isGapDue:
+      isNone && whole && current?.ended !== true && !isNew && record.first_list_open !== true,
   };
 }

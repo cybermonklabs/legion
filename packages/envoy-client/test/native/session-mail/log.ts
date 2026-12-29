@@ -4,5 +4,6 @@ import type { ServiceState } from "./types";
 export function growLog({ log }: ServiceState, at: number, through = log.last + 1n): bigint {
   log.last = through;
   log.lastAt = at;
+  log.writes.push({ through, at });
   return through;
 }

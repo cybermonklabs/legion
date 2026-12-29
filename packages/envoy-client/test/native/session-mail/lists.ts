@@ -3,8 +3,10 @@ import type {
   SessionCallRefusal,
   SessionListChange,
   SessionListResult,
+  SessionMailPageGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
+import { cameBack, lacksOf } from "./lacks";
 import type { Ledger } from "./ledger";
 import { listBasis, type ServiceView } from "./view";
 
@@ -130,13 +132,15 @@ export class Lists {
     )
       return { answer: { code: "list_too_large" } };
     const { current } = view;
+    if (view.isLacking) return { answer: TRY_AGAIN };
     const basis = listBasis(view, change);
     if (basis.isNone && !change.whole) return { answer: { status: "no_list" } };
-    if (view.isLacking) return { answer: TRY_AGAIN };
     if (
       !basis.isNone &&
       current !== undefined &&
-      (change.whole || change.base?.list_seq !== current.list.list_seq)
+      (change.whole ||
+        change.base?.list_seq !== current.list.list_seq ||
+        change.base.write !== current.list.write)
     )
       return { answer: { status: "changed", list: current.list, context_id: current.context } };
     const topics = this.#topics(session, change, view, basis);
@@ -152,18 +156,30 @@ export class Lists {
     session: string,
     change: SessionListChange,
     context: string,
-    scope: CanonicalScope
+    scope: CanonicalScope,
+    baseGap?: SessionMailPageGap
   ): SessionListResult | SessionCallRefusal {
     const view = this.ledger.view(session);
     const { current } = view;
     const { answer, topics: result, isGapDue } = this.#decide(session, change, view);
-    if (result === undefined) return answer;
+    if (result === undefined) {
+      if (!("status" in answer) || (answer.status !== "changed" && answer.status !== "no_list"))
+        return answer;
+      const lacks = current === undefined ? {} : lacksOf(current, scope, change.base);
+      const came_by = this.ledger.state.cameBy.get(session);
+      return {
+        ...answer,
+        ...lacks,
+        ...(answer.status === "no_list" && came_by !== undefined ? { came_by } : {}),
+      };
+    }
     if ((isGapDue || result.gaps.length > 0) && !view.canNote) return TRY_AGAIN;
     const written = this.ledger.write(
       session,
       {
         log_id: this.ledger.state.log.id,
         list_seq: 1n,
+        write: "",
         list_id: change.start
           ? `list-${++this.ledger.state.serial}`
           : (current?.list.list_id ?? `list-${++this.ledger.state.serial}`),
@@ -171,21 +187,26 @@ export class Lists {
         taken_off: result.taken,
         leaves_out: [],
       },
-      { context, scope, waiting: result.waiting }
+      { context, scope, waiting: result.waiting, ...cameBack(current, scope) }
     );
     if (written === undefined) return TRY_AGAIN;
     const waited = result.gaps.map((since) => ({ since }));
-    if (isGapDue) this.ledger.noteLostList(session, waited);
-    else this.ledger.noteFound(session, waited);
+    if (view.wanted !== undefined) waited.push({ since: view.wanted.since });
+    const gap =
+      isGapDue || view.wanted !== undefined
+        ? this.ledger.noteLostList(session, waited)
+        : this.ledger.noteFound(session, waited);
     const record = this.ledger.record(session);
     record.context = context;
     if (change.start) record.stated_records_id = this.ledger.state.records.id;
     delete record.whole_wanted;
+    delete record.first_list_open;
     return {
       status: "stored",
       list: written.list,
       added: [],
       refused: result.refused,
+      ...(gap === undefined && baseGap === undefined ? {} : { gap: gap ?? baseGap }),
       ...(result.later.length === 0
         ? {}
         : { later: { topics: result.later, retry_after_ms: result.wait } }),

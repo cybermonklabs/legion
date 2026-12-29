@@ -15,27 +15,27 @@ import {
 } from "../../test/native/session-mail/bench";
 
 describe("a store set back to an earlier moment", () => {
-  test("the log under a new id: the list goes back above, and no ended topic returns", async () => {
+  test("the log under a new id: a recovered base counts and no ended topic returns", async () => {
     const { service, program } = bench();
-    const { log_id, list_seq } = await program.signIn([A, B]);
+    const first = await program.signIn([A, B]);
     const earlier = service.moment();
-    await program.stored({ start: false, base: { log_id, list_seq }, remove: [A] });
+    const { list: second } = await program.stored({ start: false, base: first, remove: [A] });
     service.restore({ log: earlier.log }, { log: "log-2" });
     expect(service.gaps(SESSION)).toEqual([]);
     expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 2n, gaps: true });
-    const changed = { status: "changed", list: { log_id: "log-2", list_seq: 2n, topics: [B] } };
-    expect(await program.list({ base: { log_id, list_seq: 2n } })).toMatchObject(changed);
+    expect(await program.stored({ base: second })).toMatchObject({
+      list: { log_id: "log-2", list_seq: 3n, topics: [B] },
+    });
     expect(service.gaps(SESSION)).toEqual([lost(0)]);
   });
 
   test("the log under its own id: only a write finds it, once the log has the old number, and the list goes above that", async () => {
     const { service, program, store } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const first = await program.signIn();
     const earlier = service.moment();
     store(1);
-    await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
+    const { list: base } = await program.stored({ start: false, base: first, add: [B] });
     service.restore({ log: earlier.log });
-    const base = { log_id, list_seq: 3n };
     expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
     expect(numbers(await program.page())).toEqual([1]);
     expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
@@ -53,12 +53,12 @@ describe("a store set back to an earlier moment", () => {
 
   test("the records alone: the log's list counts, the place is the old one, and a start is asked for", async () => {
     const { service, program, store } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const first = await program.signIn();
     store(1);
     await program.page();
     const earlier = service.moment();
     await program.receipt({ place: at(1, 2) });
-    await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
+    const { list: base } = await program.stored({ start: false, base: first, add: [B] });
     service.restore({ records: earlier.records }, { records: "records-2" });
     expect(await program.known()).toMatchObject({
       list_seq: 3n,
@@ -66,7 +66,6 @@ describe("a store set back to an earlier moment", () => {
       replaces_wanted: true,
     });
     expect(await program.page()).toMatchObject({ copies: [{ seq: 1n }] });
-    const base = { log_id, list_seq: 3n };
     expect((await program.stored({ base })).list.topics).toEqual([A, B]);
     expect((await program.known()).replaces_wanted).toBe(false);
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
@@ -96,12 +95,11 @@ describe("a store set back to an earlier moment", () => {
 
   test("both under their own ids: the older list stays in force until the lost one comes whole", async () => {
     const { service, clock, program } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const first = await program.signIn();
     const { log, records } = service.moment();
-    await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
+    const { list: base } = await program.stored({ start: false, base: first, add: [B] });
     service.restore({ log, records });
     expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: false, gaps: true });
-    const base = { log_id, list_seq: 2n };
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     expect((await program.page()).gaps).toEqual([openLost(0)]);
     expect(await program.list({ whole: true, base, add: [A, B] })).toEqual(TRY_AGAIN);
@@ -117,19 +115,19 @@ describe("a store set back to an earlier moment", () => {
     expect(await other.list({ whole: true, base, add: [C] })).toMatchObject({ status: "changed" });
   });
 
-  test("both under new ids: no base counts until one program has stored its whole list", async () => {
+  test("both under new ids: a retained base counts before a request for the whole list", async () => {
     const { service, clock, program } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     const { log, records } = service.moment();
     service.restore({ log, records }, { log: "log-2", records: "records-2" });
     expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 1n, gaps: true });
     expect(await program.list()).toEqual({ status: "no_list" });
-    expect(await program.list({ base: { log_id, list_seq } })).toEqual({ status: "no_list" });
-    expect(await program.stored({ whole: true, add: [B] })).toMatchObject({
-      list: { log_id: "log-2", list_seq: 2n, topics: [B] },
+    expect(await program.list({ base })).toMatchObject({
+      status: "stored",
+      list: { log_id: "log-2", list_seq: 2n, topics: [A] },
     });
     const other = new Program(service, clock, "program-2");
-    expect(await other.list()).toMatchObject({ status: "changed", list: { topics: [B] } });
+    expect(await other.list()).toMatchObject({ status: "changed", list: { topics: [A] } });
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 
@@ -151,11 +149,12 @@ describe("a store set back to an earlier moment", () => {
 
   test("the log alone: copies and places of the log before keep its name, and a message can come twice", async () => {
     const { service, program, store } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    await program.signIn();
     store(1);
     service.restore({ log: service.moment().log }, { log: "log-2" });
-    await program.list({ base: { log_id, list_seq } });
-    await program.stored({ base: { log_id: "log-2", list_seq: 1n } });
+    const changed = await program.list();
+    if (!("list" in changed)) throw new Error("no recovered list");
+    await program.stored({ base: changed.list });
     store(2);
     service.copyAgain(SESSION, digest(1));
     const { log_id: now, copies } = await program.page();

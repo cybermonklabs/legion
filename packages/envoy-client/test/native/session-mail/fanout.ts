@@ -1,31 +1,20 @@
 import {
   decodeSessionLiveCopy,
-  encodeSessionLiveCopy,
   formatNatsTimeStamp,
   type NativeHeaders,
   type SessionMailCopy,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
-import { contentOf } from "./copies";
+import { contentOf, wireOf } from "./copies";
+import { hadRow, listsWithoutRow, nextRow, readThrough } from "./fanout-log";
 import type { Ledger } from "./ledger";
 import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
 import { RETAIN_MS } from "./recovery-view";
-import type { Delivery, Entry, FanoutRow, Message, StoredList } from "./types";
-import { isSameEntry } from "./view";
+import type { Delivery, Entry, FanoutRow, Message } from "./types";
 
 const bytes = new TextEncoder();
-
-/** @internal The row after fan-out has read `entry`. A list that rests on another one than the row names shows a loss. */
-function nextRow(row: FanoutRow | undefined, entry: StoredList, now: number): FanoutRow {
-  const isBroken =
-    row !== undefined &&
-    now - row.writtenAt < RETAIN_MS &&
-    row.write_id !== entry.write_id &&
-    row.write_id !== entry.write_before;
-  return { ...structuredClone(entry), isGapDue: isBroken || row?.isGapDue === true };
-}
 
 /** @internal Fan-out alone writes its own store and the mailboxes, and `send` takes each entry there to the live readers. */
 export class Fanout {
@@ -45,6 +34,7 @@ export class Fanout {
       first_at: clock.now(),
       log_id: state.log.id,
       log_seq: growLog(state, clock.now()),
+      since: ++state.writeSerial,
       origin_subject:
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
@@ -61,19 +51,19 @@ export class Fanout {
   }
 
   /** @internal Reads the log from fan-out's place to the end: a list goes into the session's row, and a message is copied by the
-   * list that stands there, unless the mailbox holds it already. A log that was set back under its own identity is read again only
+   * list that stood before it, unless the mailbox holds it already. A log that was set back under its own identity is read again only
    * above the place, so fan-out goes on by a list that the log has lost until a later one comes. In a log of a new identity it
-   * takes each session's list wherever it stands, and copies only what came after the restore. */
+   * takes each session's list wherever it stands, and copies what came after the restore and what it had not read before. How late
+   * it reads changes nothing: what held when a message was stored decides on it. */
   read(): void {
     const { log, fanout, settings } = this.ledger.state;
     if (settings.isFanoutHeld) return;
-    const now = this.ledger.clock.now();
     const isNew = fanout.place.log_id !== log.id;
-    const from = isNew ? (log.recovery?.through ?? 0n) : fanout.place.log_seq;
+    const from = readThrough(fanout, log);
     for (const read of log.entries) {
       const row = fanout.rows.get(read.session);
-      if (read.kind === "list" && row !== undefined && isSameEntry(row, read.entry))
-        row.writtenAt = read.entry.writtenAt;
+      if (read.kind === "list" && row?.write_id === read.entry.write_id)
+        row.writtenAt = Math.max(row.writtenAt, read.entry.writtenAt);
     }
     for (const read of log.entries) {
       const row = fanout.rows.get(read.session);
@@ -82,11 +72,27 @@ export class Fanout {
         if (message.log_seq > from && this.#copyOf(read.session, message.id) === undefined)
           this.copy(read.session, message);
       } else if (isNew)
-        fanout.rows.set(read.session, { ...structuredClone(read.entry), isGapDue: false });
+        fanout.rows.set(read.session, {
+          ...structuredClone(read.entry),
+          isGapDue: row?.isGapDue === true,
+        });
       else if (read.entry.log_seq > from)
-        fanout.rows.set(read.session, nextRow(row, read.entry, now));
+        fanout.rows.set(read.session, nextRow(row, read.entry, read.storedAt));
     }
     if (isNew || log.last > from) fanout.place = { log_id: log.id, log_seq: log.last };
+  }
+
+  /** @internal A store that came back needs rows for the lists already passed before its place is used. A row that this bucket had
+   * is lost; a row below the bucket's first place was never written there. */
+  restored(): void {
+    const from = readThrough(this.ledger.state.fanout, this.ledger.state.log);
+    const { log, fanout } = this.ledger.state;
+    const now = this.ledger.clock.now();
+    for (const [session, entry] of listsWithoutRow(fanout, log, from, now)) {
+      fanout.rows.set(session, { ...structuredClone(entry), isGapDue: false });
+      if (hadRow(fanout, log, entry.log_seq))
+        this.gap(session, { reason: "row_lost", since: now - RETAIN_MS });
+    }
   }
 
   copyAgain(session: string, id: string): Entry | undefined {
@@ -94,17 +100,8 @@ export class Fanout {
       (entry) => entry.kind === "message" && entry.message.id === id
     );
     if (read?.kind !== "message") throw new Error("no message in the log");
-    return this.copy(session, read.message);
-  }
-
-  /** @internal The list by which fan-out copies: the last one that it has read. */
-  #list(session: string): FanoutRow | undefined {
-    const { fanout, settings } = this.ledger.state;
-    if (settings.isFanoutHeld) throw new Error("fan-out is held back");
-    const row = fanout.rows.get(session);
-    return row !== undefined && this.ledger.clock.now() - row.writtenAt < RETAIN_MS
-      ? row
-      : undefined;
+    const row = this.ledger.state.fanout.rows.get(session);
+    return row === undefined ? undefined : this.#copyBy(row, session, read.message);
   }
 
   #append(session: string, entry: Entry): Entry {
@@ -114,11 +111,19 @@ export class Fanout {
   }
 
   copy(session: string, message: Message): Entry | undefined {
-    const row = this.#list(session);
-    if (row === undefined) return undefined;
+    const row = this.ledger.state.fanout.rows.get(session);
+    const isWanted =
+      row !== undefined &&
+      row.since < message.since &&
+      row.list.came_by === this.ledger.state.cameBy.get(session) &&
+      message.first_at - row.writtenAt < RETAIN_MS;
+    return isWanted ? this.#copyBy(row, session, message) : undefined;
+  }
+
+  #copyBy(row: FanoutRow, session: string, message: Message): Entry {
     if (row.isGapDue) {
       row.isGapDue = false;
-      this.gap(session);
+      this.gap(session, { reason: "list_lost" });
     }
     const name = {
       session,
@@ -161,9 +166,16 @@ export class Fanout {
     });
   }
 
-  gap(session: string, last_lost_log_seq?: bigint): Entry {
+  gap(
+    session: string,
+    {
+      last_lost_log_seq,
+      reason,
+      since = this.ledger.clock.now(),
+    }: { readonly last_lost_log_seq?: bigint; readonly reason: string; readonly since?: number }
+  ): Entry {
     const { state, clock } = this.ledger;
-    const row = this.#list(session);
+    const row = state.fanout.rows.get(session);
     if (row === undefined) throw new Error("a gap entry needs a list");
     const before = this.ledger.entries(session).at(-1);
     return this.#append(session, {
@@ -175,57 +187,15 @@ export class Fanout {
       context: row.context,
       list_seq: row.list.list_seq,
       first_at: clock.now(),
+      reason,
+      since,
     });
-  }
-
-  #wire(session: string, entry: Entry): { headers: NativeHeaders; body: string } {
-    const { state } = this.ledger;
-    if (entry.type === "gap")
-      return {
-        headers: [
-          ["Envoy-Mailbox-Id", state.mailboxes.id],
-          ["Envoy-Mailbox-Before", entry.before.toString()],
-          ["Envoy-Log-Id", entry.log_id],
-          ["Envoy-Log-Seq", entry.log_seq.toString()],
-          ["Envoy-List-Seq", entry.list_seq.toString()],
-          ["Envoy-Kind", "gap"],
-        ],
-        body: "{}",
-      };
-    const { copy, message } = entry;
-    const name = {
-      session,
-      before: copy.before ?? 0n,
-      log_id: copy.log_id,
-      log_seq: copy.log_seq,
-      list_seq: copy.list_seq ?? 1n,
-      message_id: copy.message_id,
-    };
-    if (message.kind === "project_removed")
-      return encodeSessionLiveCopy(state.mailboxes.id, {
-        ...name,
-        kind: "project_removed",
-        first_at: message.first_at,
-        origin_project: message.project,
-      });
-    const encoded = encodeSessionLiveCopy(state.mailboxes.id, {
-      ...name,
-      ...contentOf(message),
-      kind: message.kind === "too_large" ? "too_large" : "message",
-    });
-    return {
-      headers: encoded.headers.map(([key, value]) => [
-        key,
-        key === "Envoy-Kind" ? message.kind : value,
-      ]),
-      body: message.isDamaged ? "{" : encoded.body,
-    };
   }
 
   frames(session: string, entry: Entry): Delivery[] {
-    const { state } = this.ledger;
-    const current = this.#list(session);
-    if (current === undefined) return [];
+    const { state, clock } = this.ledger;
+    const current = state.fanout.rows.get(session);
+    if (current === undefined || clock.now() - current.writtenAt >= RETAIN_MS) return [];
     if (
       entry.type === "copy" &&
       entry.message.kind !== "project_removed" &&
@@ -239,7 +209,7 @@ export class Fanout {
       if (other.seq >= entry.seq) break;
       if (other.context === entry.context) previous = other.seq;
     }
-    const wire = this.#wire(session, entry);
+    const wire = wireOf(state.mailboxes.id, session, entry);
     const first = entry.type === "copy" ? entry.message.first_at : entry.first_at;
     const headers: NativeHeaders = [
       ...wire.headers,

@@ -35,9 +35,9 @@ describe("the list", () => {
 
   test("a change stands only on the list in force, and a second whole list is not merged", async () => {
     const { service, clock, program } = bench();
-    const { log_id } = await program.signIn();
-    const base = { log_id, list_seq: 1n };
-    expect(await program.stored({ start: false, base, add: [B] })).toMatchObject({
+    const base = await program.signIn();
+    const second = await program.stored({ start: false, base, add: [B] });
+    expect(second).toMatchObject({
       list: { list_seq: 2n, list_id: "list-1", topics: [A, B] },
     });
     const newer = { status: "changed", list: { list_seq: 2n, topics: [A, B] } };
@@ -45,16 +45,16 @@ describe("the list", () => {
     const other = new Program(service, clock, "program-2");
     expect(await other.list()).toMatchObject(newer);
     expect(await other.list({ whole: true, add: [C] })).toMatchObject(newer);
-    expect(await other.stored({ base: { log_id, list_seq: 2n }, remove: [A] })).toMatchObject({
+    expect(await other.stored({ base: second.list, remove: [A] })).toMatchObject({
       list: { list_seq: 3n, list_id: "list-2", topics: [B] },
     });
   });
 
   test("the same change twice: the second hears the state that it made", async () => {
     const { service, program, pass } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     service.plan("list", { request: { twiceBy: 100 } });
-    program.send("list", program.listBody({ start: false, base: { log_id, list_seq }, add: [B] }));
+    program.send("list", program.listBody({ start: false, base, add: [B] }));
     await pass(100);
     const answers = program
       .answers()
@@ -68,12 +68,11 @@ describe("the list", () => {
 
   test("one topic that is refused, waits or leaves something out holds up no other one", async () => {
     const { service, program } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     service.topic(A, { leaves_out: ["direct_mail"] });
     service.topic(B, { refused: "a_later_word", instead: C });
     service.topic(C, { later: 30_000 });
     const open = "notifications.dispatch.ACME-4.>";
-    const base = { log_id, list_seq };
     expect(await program.stored({ start: false, base, add: [B, C, open] })).toMatchObject({
       list: { topics: [A, open], leaves_out: [{ topic: A, what: ["direct_mail"] }] },
       refused: [{ topic: B, reason: "a_later_word", instead: C }],
@@ -106,13 +105,11 @@ describe("the list", () => {
     const { service, program, pass } = bench();
     service.topic(B, { later: 30_000 });
     await program.list();
-    await program.stored({ whole: true, add: [A, B] });
-    const gaps = [openLost(0)];
-    await program.page();
+    const { list: base } = await program.stored({ whole: true, add: [A, B] });
+    const { gaps } = await program.page();
     await program.receipt({ gaps });
     await pass(30_000);
     service.topic(B);
-    const base = { log_id: "log-1", list_seq: 1n };
     await program.stored({ start: false, base, add: [B] });
     expect((await program.page()).gaps).toEqual([lost(0)]);
   });
@@ -123,8 +120,7 @@ describe("the list", () => {
       { length: 700 },
       (_, n) => `notifications.dispatch.${n}.${"x".repeat(70)}`
     );
-    const { log_id, list_seq } = await program.signIn();
-    const base = { log_id, list_seq };
+    const base = await program.signIn();
     expect(await program.list({ start: false, base, add: many })).toEqual({
       code: "list_too_large",
     });
@@ -141,10 +137,10 @@ describe("the list", () => {
   test("the topics of a list and those taken off it have 64,000 bytes together, and nothing else counts", async () => {
     const { service, program } = bench();
     const long = (length: number) => "notifications.dispatch.".padEnd(length, "x");
-    const base = await program.signIn();
+    await program.signIn();
     service.topic(A, { refused: "a_word_of_the_service" });
     await program.known();
-    const change = { start: false, base: { ...base, list_seq: 2n } };
+    const change = { start: false, base: service.list(SESSION) };
     const free = 64_000 - JSON.stringify([A, ""]).length;
     expect(await program.list({ ...change, add: [long(free + 1)] })).toEqual({
       code: "list_too_large",
@@ -188,9 +184,9 @@ describe("the list", () => {
 
   test("a presence that cannot be written leaves the list unchanged", async () => {
     const { service, program } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     service.settings.canWritePresence = false;
-    expect(await program.list({ base: { log_id, list_seq }, add: [B] })).toEqual(TRY_AGAIN);
+    expect(await program.list({ base, add: [B] })).toEqual(TRY_AGAIN);
     expect(service.list(SESSION)).toMatchObject({ list_seq: 1n, topics: [A] });
   });
 
@@ -213,8 +209,7 @@ describe("the list", () => {
 
   test("a name in `replaces` is unknown here, and the list is stored", async () => {
     const { program } = bench();
-    const { log_id, list_seq } = await program.signIn();
-    const base = { log_id, list_seq };
+    const base = await program.signIn();
     expect(await program.stored({ base, replaces: ["an-earlier-session"] })).toEqual(
       expect.objectContaining({
         replaced: new Map([["an-earlier-session", { status: "unknown" }]]),
@@ -245,12 +240,18 @@ describe("the list's implausible base", () => {
     const { service, program } = bench();
     await program.signIn();
     expect(
-      await program.list({ start: false, base: { log_id: "log-1", list_seq: 1_000_001n } })
+      await program.list({
+        start: false,
+        base: { log_id: "log-1", list_seq: 1_000_001n, write: "f".repeat(32) },
+      })
     ).toEqual({ status: "no_list" });
     const other = bench();
     await other.program.signIn();
     expect(
-      await other.program.list({ start: false, base: { log_id: "log-1", list_seq: 1_000_002n } })
+      await other.program.list({
+        start: false,
+        base: { log_id: "log-1", list_seq: 1_000_002n, write: "f".repeat(32) },
+      })
     ).toMatchObject({
       status: "changed",
       list: { log_id: "log-1", list_seq: 1n, topics: [A] },
@@ -263,13 +264,17 @@ describe("the list's implausible base", () => {
     const { service, program } = bench();
     await program.signIn();
     service.growLog(2n);
-    expect(await program.list({ base: { log_id: "log-1", list_seq: 2n } })).toEqual({
+    expect(
+      await program.list({ base: { log_id: "log-1", list_seq: 2n, write: "f".repeat(32) } })
+    ).toEqual({
       status: "no_list",
     });
     service.growLog(3n);
-    expect(await program.list({ base: { log_id: "log-1", list_seq: 3n } })).toEqual({
+    expect(
+      await program.list({ base: { log_id: "log-1", list_seq: 3n, write: "e".repeat(32) } })
+    ).toEqual({
       status: "no_list",
     });
-    expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 });

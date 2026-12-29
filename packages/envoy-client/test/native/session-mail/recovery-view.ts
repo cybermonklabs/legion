@@ -105,7 +105,16 @@ function entriesLost(
   untold: readonly Entry[],
   now: number
 ): readonly Loss[] {
-  const gaps = untold.flatMap((entry) => (entry.type === "gap" ? [{ since: entry.first_at }] : []));
+  const gaps = untold.flatMap((entry) =>
+    entry.type === "gap"
+      ? [
+          {
+            since: entry.since,
+            ...(entry.reason === "subagent_mail_before_list" ? {} : { open_start: true as const }),
+          },
+        ]
+      : []
+  );
   const copies = untold.filter((entry) => entry.type === "copy");
   const first = copies[0];
   const last = copies.at(-1);
@@ -146,7 +155,7 @@ export function recoveryOf(
   );
   const losses: readonly Loss[] = [
     ...(isNewMailbox ? [recovered(mailboxes.recovery, record.mailbox_id, now)] : []),
-    ...(isNewLog ? [recovered(log.recovery, record.log_id, now)] : []),
+    ...(isNewLog ? [recovered(log.returns.at(-1), record.log_id, now)] : []),
     ...(isNewRecords || record.fanout_id !== state.fanout.id ? [unknownLoss(now)] : []),
     ...entriesLost(entries, untold, now),
   ];

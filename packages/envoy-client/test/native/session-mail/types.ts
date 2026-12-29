@@ -64,6 +64,7 @@ export interface Settings {
   isFanoutHeld: boolean;
   pageSize: number;
   seesUpTo?: bigint;
+  unreadableLog?: readonly bigint[];
 }
 export type TopicRule =
   | { readonly refused: string; readonly instead?: string }
@@ -76,6 +77,8 @@ export interface StoredList {
   /** @internal The entry's own number in the log. */
   log_seq: bigint;
   readonly write_id: string;
+  /** @internal Its first writing's place among all writes, which no restore takes back. */
+  readonly since: number;
   /** @internal The write id of the entry on which this one was written, absent if there was none. */
   readonly write_before?: string;
   readonly writtenLog: string;
@@ -87,6 +90,11 @@ export interface StoredList {
   context: string;
   scope: CanonicalScope;
   waiting: Map<string, number>;
+  came_back?: {
+    readonly after: bigint;
+    readonly projects: readonly string[];
+    readonly others: boolean;
+  };
 }
 export interface Message {
   readonly id: string;
@@ -96,6 +104,8 @@ export interface Message {
   readonly first_at: number;
   readonly log_id: string;
   readonly log_seq: bigint;
+  /** @internal Its writing's place among all writes. */
+  readonly since: number;
   readonly isDamaged: boolean;
   readonly origin_subject: string;
   readonly publisher: string;
@@ -112,19 +122,28 @@ export interface GapEntry extends SessionPlace {
   readonly type: "gap";
   readonly before: bigint;
   readonly list_seq: bigint;
+  /** @internal Why fan-out wrote it, and since when it says that mail can be missing. */
+  readonly reason: string;
+  readonly since: number;
   readonly context: string;
   readonly first_at: number;
 }
 export type Entry = CopyEntry | GapEntry;
 export type LogEntry =
-  | { readonly kind: "list"; readonly session: string; readonly entry: StoredList }
+  | {
+      readonly kind: "list";
+      readonly session: string;
+      readonly entry: StoredList;
+      readonly storedAt: number;
+    }
   | { readonly kind: "message"; readonly session: string; readonly message: Message };
 export interface LogStore {
   id: string;
   last: bigint;
   lastAt?: number;
-  /** @internal `through` is the log's last number when it came back under this identity. */
-  recovery?: { readonly before: string; readonly at: number; readonly through: bigint };
+  writes: { readonly through: bigint; readonly at: number }[];
+  /** @internal Each identity that the log has left, and up to which number and time it still held the same under the next one. */
+  returns: readonly { readonly before: string; readonly at: number; readonly through: bigint }[];
   lists: Map<string, StoredList>;
   entries: LogEntry[];
 }
@@ -145,8 +164,10 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  /** @internal The write id of the list that has to go into the log again, once its loss has a gap. */
-  told_list?: string;
+  first_list_open?: true;
+  /** @internal The list that has to go into the log again, and the number of that log above which it has to stand. Its loss has
+   * its gap. */
+  write_back?: { readonly write_id: string; readonly log_id: string; readonly above: bigint };
   whole_wanted?: {
     readonly log_id: string;
     readonly above?: bigint;
@@ -174,6 +195,8 @@ export interface FanoutRow extends StoredList {
 export interface FanoutStore {
   id: string;
   place: { readonly log_id: string; readonly log_seq: bigint };
+  /** @internal The first place that was written under this bucket's identity. */
+  readonly began?: { readonly log_id: string; readonly log_seq: bigint };
   rows: Map<string, FanoutRow>;
 }
 export interface Moment {
@@ -232,10 +255,12 @@ export interface ServiceState extends Moment {
     readonly notice: string;
   }[];
   topicRules: Map<string, TopicRule>;
+  cameBy: Map<string, bigint>;
   holds: Record<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;
   order: number;
   writeSerial: number;
+  gapSerial: number;
 }

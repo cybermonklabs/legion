@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import {
   type CanonicalScope,
   decodeHeartbeatAnswer,
@@ -62,6 +63,7 @@ const at = (seq: number, log_seq: number, log_id = "log-1"): SessionPlace => ({
   log_seq: BigInt(log_seq),
 });
 const lost = (since: number, last?: number, mailbox_id = "mailbox-1") => ({
+  gap_id: expect.stringMatching(/^[0-9a-f]{32}$/),
   kind: "lost",
   session: SESSION,
   mailbox_id,
@@ -224,7 +226,7 @@ class Program {
       log_id: "log-1",
       places: new Map(place === undefined ? [] : [[SESSION, place]]),
       handled: null,
-      gaps: gaps.map(({ open_start: _, ...name }) => name),
+      gaps: gaps.map(({ session, gap_id }) => ({ session, gap_id })),
       given_again: [],
       ...rest,
     });

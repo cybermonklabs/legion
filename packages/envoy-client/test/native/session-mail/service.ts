@@ -36,10 +36,22 @@ export class SessionService {
     this.#state =
       state === undefined
         ? {
-            log: { id: "log-1", last: 0n, lists: new Map(), entries: [] },
+            log: {
+              id: "log-1",
+              last: 0n,
+              returns: [],
+              writes: [],
+              lists: new Map(),
+              entries: [],
+            },
             records: { id: "records-1", sessions: new Map(), lists: new Map() },
             mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
-            fanout: { id: "fanout-1", place: { log_id: "log-1", log_seq: 0n }, rows: new Map() },
+            fanout: {
+              id: "fanout-1",
+              began: { log_id: "log-1", log_seq: 0n },
+              place: { log_id: "log-1", log_seq: 0n },
+              rows: new Map(),
+            },
             settings: {
               isAway: false,
               canWritePresence: true,
@@ -56,12 +68,14 @@ export class SessionService {
             liveFaults: {},
             notices: [],
             topicRules: new Map(),
+            cameBy: new Map(),
             holds: {},
             serial: 0,
             connectionSerial: 0,
             noticeSerial: 0,
             order: 0,
             writeSerial: 0,
+            gapSerial: 0,
           }
         : structuredClone(state);
     this.#ledger = new Ledger(this.#state, clock, () => this.#fanout.read());
@@ -137,6 +151,7 @@ export class SessionService {
 
   restore(stores: Partial<Moment>, ids: StoreIds = {}, through = 0n): void {
     restore(this.#state, stores, ids, through, this.clock.now());
+    this.#fanout.restored();
     this.#fanout.read();
   }
 
@@ -157,6 +172,12 @@ export class SessionService {
     else this.#state.topicRules.set(topic, structuredClone(rule));
   }
 
+  /** @internal The move's mailbox and handovers are outside the read-service model. */
+  move(session: string, place: bigint): void {
+    this.#state.cameBy.set(session, place);
+    this.#ledger.record(session).first_list_open = true;
+  }
+
   hold(seq: bigint, retry_after_ms?: number): void {
     const key = `${this.#state.mailboxes.id}/${seq}`;
     if (retry_after_ms === undefined) delete this.#state.holds[key];
@@ -171,8 +192,11 @@ export class SessionService {
     if (this.#fanout.copyAgain(session, id) === undefined) throw new Error("no list to copy by");
   }
 
-  storeGap(session: string, options: { readonly last_lost_log_seq?: bigint } = {}): void {
-    this.#fanout.gap(session, options.last_lost_log_seq);
+  storeGap(
+    session: string,
+    options: { readonly last_lost_log_seq?: bigint; readonly reason?: string } = {}
+  ): void {
+    this.#fanout.gap(session, { reason: "list_lost", ...options });
   }
 
   loseCopy(session: string, seq: bigint): void {

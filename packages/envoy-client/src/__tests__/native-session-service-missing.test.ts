@@ -7,6 +7,7 @@ import {
   C,
   HOUR,
   openLost,
+  Program,
   SESSION,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
@@ -108,8 +109,7 @@ test("a list that went back in and stands lower in the log again is found by a w
   service.growLog(2n);
   expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true });
   expect(service.moment().log.last).toBe(2n);
-  const { log_id } = base;
-  expect(await program.list({ start: false, base: { log_id, list_seq: 2n } })).toEqual(TRY_AGAIN);
+  expect(await program.list({ start: false, base: { ...base, list_seq: 2n } })).toEqual(TRY_AGAIN);
   expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true });
 });
 
@@ -163,7 +163,7 @@ test("a base that an old entry of the log still has is lost all the same", async
 test("while fan-out has no place in the log's new identity, no list is taken and none goes back", async () => {
   const { service, program } = bench();
   const { log: empty } = service.moment();
-  const { list_id } = await program.signIn();
+  const { list_id, write } = await program.signIn();
   for (const [log, id] of [
     [service.moment().log, "log-2"],
     [empty, "log-3"],
@@ -171,7 +171,7 @@ test("while fan-out has no place in the log's new identity, no list is taken and
     service.holdFanout(true);
     service.restore({ log }, { log: id });
     const { last } = service.moment().log;
-    const base = { log_id: id, list_seq: 1n };
+    const base = { log_id: id, list_seq: 1n, write };
     expect(await program.list()).toEqual(TRY_AGAIN);
     expect(await program.list({ start: false, base, add: [B] })).toEqual(TRY_AGAIN);
     expect(await program.end(list_id)).toEqual(TRY_AGAIN);
@@ -199,4 +199,44 @@ test("a receipt and a refusal are answered while a list goes back", async () => 
   expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
   expect(await program.refuse(2)).toBe("refused");
   expect(service.moment().log.last).toBe(3n);
+});
+
+test("a base above a list that goes back in waits like every other call", async () => {
+  const { service, program, clock } = bench();
+  const base = await program.signIn();
+  const { log, records, fanout } = service.moment();
+  const { list: second } = await program.stored({ start: false, base, add: [B] });
+  service.growLog(10n);
+  const later = service.moment();
+  const { list: third } = await program.stored({ start: false, base: second, add: [C] });
+  service.restore({ log, records, fanout });
+  await new Program(service, clock, "program-2").stored({ base, add: [C] });
+  service.restore({ fanout: later.fanout });
+  expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
+  expect(await program.list({ start: false, base: third })).toEqual(TRY_AGAIN);
+  service.growLog(third.list_seq);
+  expect(await program.list({ start: false, base: third })).toMatchObject({
+    status: "changed",
+    list: { list_seq: third.list_seq + 1n, topics: [A, C] },
+  });
+  expect(service.gaps(SESSION)).toMatchObject([{ kind: "lost", open_start: true }]);
+});
+
+test("while the session's own end goes back in, its calls wait", async () => {
+  const { service, program } = bench();
+  const base = await program.signIn();
+  const { log, records, fanout } = service.moment();
+  await program.stored({ start: false, base, add: [B] });
+  service.growLog(5n);
+  const later = service.moment();
+  service.restore({ log, records, fanout });
+  await program.end(base.list_id);
+  service.restore({ fanout: later.fanout });
+  for (let call = 0; call < 2; call += 1) {
+    expect(await program.mail()).toEqual(TRY_AGAIN);
+    expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
+  }
+  service.growLog(5n);
+  expect(await program.mail()).toEqual({ code: "no_list" });
+  expect(await program.list({ start: false, base })).toEqual({ status: "no_list" });
 });

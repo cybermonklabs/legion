@@ -106,6 +106,70 @@ test("fan-out begins a log of a new identity at the end that it had when it came
   expect((await program.page()).copies).toHaveLength(1);
 });
 
+test("in a log of a new identity fan-out goes on with the messages that it had not read", async () => {
+  const { service, program, store, pass } = bench();
+  await program.signIn();
+  store(1);
+  service.holdFanout(true);
+  store(2);
+  await pass(60_000);
+  store(3);
+  const { log } = service.moment();
+  store(4);
+  service.restore({ log }, { log: "log-2" });
+  service.holdFanout(false);
+  const { copies } = await program.page();
+  expect(copies.map(({ log_seq }) => log_seq)).toEqual([2n, 3n, 4n]);
+});
+
+test("a list under a new identity of the log proves no loss of the one that fan-out read before", async () => {
+  const { service, program, store } = bench();
+  const { log, records } = service.moment();
+  const base = await program.signIn();
+  service.restore({ log, records }, { log: "log-2", records: "records-2" });
+  await program.known();
+  await program.receipt({ gaps: service.gaps(SESSION) });
+  await program.stored({ whole: true, base, add: [A] });
+  const told = service.gaps(SESSION);
+  store(1);
+  expect((await program.page()).copies).toHaveLength(1);
+  expect(service.gaps(SESSION)).toEqual(told);
+});
+
+test("in a log of a new identity that ends below fan-out's place each new message has its copy", async () => {
+  const { service, program, store } = bench();
+  await program.signIn();
+  const { log } = service.moment();
+  for (const n of [1, 2, 3]) store(n);
+  service.holdFanout(true);
+  service.restore({ log }, { log: "log-2" });
+  store(4);
+  service.holdFanout(false);
+  expect((await program.page()).copies.map(({ log_id, log_seq }) => [log_id, log_seq])).toEqual([
+    ["log-1", 2n],
+    ["log-1", 3n],
+    ["log-1", 4n],
+    ["log-2", 2n],
+  ]);
+});
+
+test("a gap that fan-out still owes goes in under a new identity of the log too", async () => {
+  const { service, program, store } = bench();
+  const base = await program.signIn();
+  const { log, records } = service.moment();
+  await program.stored({ start: false, base, add: [B] });
+  service.restore({ log, records });
+  service.growLog(2n);
+  await program.stored({ start: false, base, add: [C] });
+  service.restore({ log: service.moment().log }, { log: "log-2" });
+  store(1);
+  const types = service
+    .moment()
+    .mailboxes.entries.get(SESSION)
+    ?.map(({ type }) => type);
+  expect(types).toEqual(["gap", "copy"]);
+});
+
 test("a new identity of fan-out's store is a loss that is told once", async () => {
   const { service, program, pass } = bench();
   await program.signIn();
@@ -195,7 +259,7 @@ for (const later of [false, true]) {
     store(1);
     store(2);
     const { gaps, copies } = await program.page();
-    expect(gaps).toEqual([lost(0)]);
+    expect(gaps).toEqual([{ ...lost(0), open_start: true }]);
     expect(copies.map(({ seq }) => seq)).toEqual([2n, 3n]);
     expect(program.live().map(({ kind }) => kind)).toEqual(["gap", "message", "message"]);
   });

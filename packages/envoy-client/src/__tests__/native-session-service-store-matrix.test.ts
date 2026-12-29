@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { SessionListBase } from "@legion/contracts/envoy-native";
 import {
   A,
   B,
@@ -11,8 +12,7 @@ import type { SessionService } from "../../test/native/session-mail/service";
 import type { Moment } from "../../test/native/session-mail/types";
 
 /** @internal A write without a change. Where the log lacks the list in force, that refuses it and the list goes in again. */
-const write = (program: Program, base: { readonly log_id: string; readonly list_seq: bigint }) =>
-  program.list({ start: false, base });
+const write = (program: Program, base: SessionListBase) => program.list({ start: false, base });
 
 /** @internal Each store goes back to an earlier moment, under its own identity or a new one. The mailboxes always get a new one. */
 const COLUMNS = {
@@ -196,7 +196,9 @@ async function prepare(fact: Fact, b: Bench): Promise<Fixture> {
   }
   if (fact === "whole_wanted.above") {
     service.holdFanout(true);
-    expect(await program.list({ base: { log_id: first.log_id, list_seq: 9n } })).toEqual({
+    expect(
+      await program.list({ base: { log_id: first.log_id, list_seq: 9n, write: "f".repeat(32) } })
+    ).toEqual({
       status: "no_list",
     });
     const page = await program.page();
@@ -232,7 +234,11 @@ async function prepare(fact: Fact, b: Bench): Promise<Fixture> {
       service.growLog(3n);
       const before = await program.known();
       if (before.list_seq === null) throw new Error("no list stands");
-      await write(program, { log_id: before.log_id, list_seq: before.list_seq });
+      await write(program, {
+        log_id: before.log_id,
+        list_seq: before.list_seq,
+        write: before.list_write as string,
+      });
       const answer = await program.list();
       expect(answer).toMatchObject({
         status: "changed",
