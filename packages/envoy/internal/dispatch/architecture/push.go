@@ -29,22 +29,25 @@ type pushedSource struct {
 	at     []time.Time
 }
 
-func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
+// Pushed is BASE's hand-off under the transactional signature, a red stub: it marks the sources
+// through the pool in a statement of its own, not in tx, starts their import before it answers,
+// and answers no start.
+func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error) {
 	if !i.HasApp() {
-		return nil
+		return nil, nil
 	}
 	sources, err := i.markDue(ctx, repo, branch)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if i.owner.Err() != nil {
 		slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
-		return nil
+		return nil, nil
 	}
 	for _, source := range sources {
 		i.recordPush(source, branch)
 	}
-	return nil
+	return nil, nil
 }
 
 func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {

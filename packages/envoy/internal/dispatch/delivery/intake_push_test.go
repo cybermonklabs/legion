@@ -11,28 +11,36 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 type recordedPush struct {
-	repo, branch    string
-	holdsConnection bool
+	repo, branch string
 }
 
+// recordingPushes stands for the architecture importer: it records each push the intake hands it
+// (Pushed) and each import the intake starts for one (the start Pushed answers).
 type recordingPushes struct {
-	mu     sync.Mutex
-	pushes []recordedPush
+	mu      sync.Mutex
+	pushes  []recordedPush
+	started []recordedPush
 }
 
-func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
+func (r *recordingPushes) Pushed(_ context.Context, _ pgx.Tx, repo, branch string) (func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx)})
-	return nil
+	push := recordedPush{repo: repo, branch: branch}
+	r.pushes = append(r.pushes, push)
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.started = append(r.started, push)
+	}, nil
 }
 
 func (r *recordingPushes) recorded() []recordedPush {
@@ -41,17 +49,23 @@ func (r *recordingPushes) recorded() []recordedPush {
 	return slices.Clone(r.pushes)
 }
 
+func (r *recordingPushes) imports() []recordedPush {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.started)
+}
+
 type failingPushes struct {
 	recordingPushes
 	failures atomic.Int32
 }
 
-func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
-	_ = f.recordingPushes.Pushed(ctx, repo, branch)
+func (f *failingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	start, _ := f.recordingPushes.Pushed(ctx, tx, repo, branch)
 	if f.failures.Add(-1) >= 0 {
-		return errors.New("read the architecture sources: the test refuses it")
+		return nil, errors.New("read the architecture sources: the test refuses it")
 	}
-	return nil
+	return start, nil
 }
 
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
@@ -107,7 +121,7 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
-		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
+		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names",
 			got, want)
 	}
 

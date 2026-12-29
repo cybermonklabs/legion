@@ -490,11 +490,14 @@ func requireOnlyTheLinkAfterTheParkStands(t *testing.T, ctx context.Context, poo
 
 // A revocation the intake delivers, not one the reconcile replays, ends each connection of its
 // user that is not unlinked and deletes the user's reader proofs, also those of a connection
-// written after the listener received the revocation. Only an envelope a row of a park owes
-// leaves a connection, one written after the park.
+// linked after the listener received the revocation. Only an envelope a row of a park owes
+// leaves a connection, one linked after the park. The connection is written through the link
+// completion (CompleteLink), so its link time is the time of the link, an hour after the
+// envelope's IssuedAt.
 //
 // Fails at e2d631e0, where a revocation the intake delivers leaves each connection written after
-// the envelope's IssuedAt, with its proofs.
+// the envelope's IssuedAt, with its proofs, and where a revocation the intake delivers ends only
+// the connections linked by the time the listener received it.
 func TestARevocationTheIntakeDeliversEndsAConnectionWrittenAfterItWasReceived(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -502,9 +505,19 @@ func TestARevocationTheIntakeDeliversEndsAConnectionWrittenAfterItWasReceived(t 
 	revocation := githubAuthorityEnvelope(t, "github_app_authorization", "revoked-live", map[string]any{
 		"action": "revoked", "sender": map[string]any{"id": float64(user), "login": "octocat", "type": "User"}})
 	revocation.IssuedAt = time.Now().Add(-time.Hour).UnixMilli()
-	if _, err := pool.Exec(ctx, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, updated_at)
-		values ($1, $2, 'connected', $3, 'octocat', 'gh1:linked-after-the-receipt', clock_timestamp())`, issuer, subject, user); err != nil {
-		t.Fatal(err)
+	connections := store.NewGitHubConnections(pool, auth.SingleSigningKey("signing-key"))
+	linked := auth.Principal{Issuer: issuer, Subject: subject}
+	const nonce, person = "the-link-after-the-receipt", "octocat@example.com"
+	if err := connections.StartLink(ctx, nonce, person, linked, time.Hour); err != nil {
+		t.Fatalf("start the link: %v", err)
+	}
+	claim, err := connections.ClaimLink(ctx, nonce, person, linked, time.Hour)
+	if err != nil {
+		t.Fatalf("claim the link: %v", err)
+	}
+	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: user, Login: "octocat"},
+		githuboauth.Tokens{AccessToken: "linked_after_the_receipt_not_a_secret"}, nil); err != nil {
+		t.Fatalf("complete the link: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into github_reader_proofs
 		(issuer, subject, github_user_id, connection_generation, token_generation, repository, repository_generation, granted, validated_at)
@@ -512,19 +525,24 @@ func TestARevocationTheIntakeDeliversEndsAConnectionWrittenAfterItWasReceived(t 
 		from github_connections`); err != nil {
 		t.Fatal(err)
 	}
+	connection := func() (state string, token bool, proofs int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select state, access_token is not null,
+			(select count(*) from github_reader_proofs p where p.issuer = c.issuer and p.subject = c.subject)
+			from github_connections c where issuer = $1 and subject = $2`, issuer, subject).Scan(&state, &token, &proofs); err != nil {
+			t.Fatal(err)
+		}
+		return state, token, proofs
+	}
+	if state, token, proofs := connection(); state != "connected" || !token || proofs != 1 {
+		t.Fatalf("control: the link completed after the receipt is %s, holds a token %t and %d reader proofs, want connected with its token and its proof",
+			state, token, proofs)
+	}
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	if handled, err := in.route(ctx, nil, revocation); handled || err != nil {
 		t.Fatalf("route the revocation: handled=%t error=%v", handled, err)
 	}
-	var state string
-	var token bool
-	var proofs int
-	if err := pool.QueryRow(ctx, `select state, access_token is not null,
-		(select count(*) from github_reader_proofs p where p.issuer = c.issuer and p.subject = c.subject)
-		from github_connections c where issuer = $1 and subject = $2`, issuer, subject).Scan(&state, &token, &proofs); err != nil {
-		t.Fatal(err)
-	}
-	if state != "reconnect_required" || token || proofs != 0 {
+	if state, token, proofs := connection(); state != "reconnect_required" || token || proofs != 0 {
 		t.Fatalf("the connection written after the revocation was received is %s, holds a token %t and %d reader proofs, want reconnect_required with no token and no proof",
 			state, token, proofs)
 	}

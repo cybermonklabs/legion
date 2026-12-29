@@ -39,6 +39,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -158,7 +159,7 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // may write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands
 // the message back for redelivery, as it does one whose head row was not stored.
 type PushImports interface {
-	Pushed(ctx context.Context, repo, branch string) error
+	Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error)
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
@@ -308,7 +309,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 			"repo", payload["repo"], "branch", branch, "heads", left)
 	}
 	if in.pushes != nil {
-		if err := in.pushes.Pushed(ctx, payload["repo"], branch); err != nil {
+		if err := in.handPushOver(ctx, payload["repo"], branch); err != nil {
 			return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 		}
 	}
@@ -318,6 +319,28 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if err := appliedOnce(ctx, in.pool, effectPushHandOff, func(dbWriter) error { return nil }); err != nil && !fencedOut(ctx) {
 		in.tuning.log.Warn("dispatch delivery: a push was handed over, but its delivery could not be recorded as applied; a later delivery of it is handed over again",
 			"delivery_guid", deliveryIDOf(ctx), "repo", payload["repo"], "branch", branch, "error", err)
+	}
+	return nil
+}
+
+// handPushOver is BASE's hand-off under the transactional PushImports, a red stub: the importer's
+// mark commits in a transaction of its own, unfenced as BASE's mark through the pool is, and the
+// import it answers starts at once, before the claim.
+func (in *Intake) handPushOver(ctx context.Context, repo, branch string) error {
+	tx, err := in.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	start, err := in.pushes.Pushed(ctx, tx, repo, branch)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if start != nil {
+		start()
 	}
 	return nil
 }
@@ -1094,4 +1117,9 @@ func containsString(values []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// withDeliveryMetadata is a red stub: it carries nothing, as the round-6 deliver carries its own.
+func (in *Intake) withDeliveryMetadata(ctx context.Context, msg *natsgo.Msg) context.Context {
+	return ctx
 }

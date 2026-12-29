@@ -1,0 +1,373 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	authorityHandedBack = "dispatch delivery: a GitHub authority event was not applied; handing the envelope back"
+	authorityParkFailed = "dispatch delivery: a GitHub authority delivery could not be parked past the cap; handing the envelope back, still holding an in-flight slot"
+	authorityParked     = "dispatch delivery: a GitHub authority delivery was parked past the cap"
+	authorityAgeUnknown = "dispatch delivery: neither the stream nor the envelope says when a GitHub authority envelope was received, so it cannot be parked; handing the envelope back"
+)
+
+// shiftIntakeClock gives the intakes of t a clock that reads the real time plus a shift, and
+// returns the move of that shift and the clock's reading. Its timers and deadlines are the real
+// clock's, so only a reading of the time moves with the shift, as the age of an envelope does
+// (pastParkAge). A test sets a park age that real time does not reach within the test, an hour, and
+// moves the shift by that age at the moment it chooses: before the move no delivery is past the
+// park age, and after it each one is, however the broker or the machine schedules the deliveries.
+func shiftIntakeClock(t *testing.T) (shift func(by time.Duration), now func() time.Time) {
+	t.Helper()
+	var shifted atomic.Int64
+	now = func() time.Time { return time.Now().Add(time.Duration(shifted.Load())) }
+	tuningFor(t).clock = clocktest.WithNow(clock.Real(), now)
+	return func(by time.Duration) { shifted.Add(int64(by)) }, now
+}
+
+// loggedAge is the age a log record of the intake gives (its age field, in nanoseconds).
+func loggedAge(t *testing.T, record map[string]any) time.Duration {
+	t.Helper()
+	age, ok := record["age"].(float64)
+	if !ok {
+		t.Fatalf("the log record %v gives no age", record)
+	}
+	return time.Duration(age)
+}
+
+// authorityRecords are the log records of message that name delivery guid, in the order logged.
+func authorityRecords(records []map[string]any, guid, message string) []map[string]any {
+	var found []map[string]any
+	for _, record := range records {
+		if record["delivery_guid"] == guid && record["msg"] == message {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+// storedAt is the time the stream stored its message seq, by the NATS server's clock.
+func storedAt(t *testing.T, client *bus.Client, seq uint64) time.Time {
+	t.Helper()
+	stored, err := client.JS().GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read message %d of the stream: %v", seq, err)
+	}
+	return stored.Time
+}
+
+func renameTable(t *testing.T, ctx context.Context, pool *store.Pool, from, to string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `alter table `+from+` rename to `+to); err != nil {
+		t.Fatalf("rename %s to %s: %v", from, to, err)
+	}
+}
+
+// A GitHub authority envelope whose transaction keeps failing is handed back while it is younger
+// than the park age, and parked and acknowledged once its age, the time since the stream stored it,
+// reaches the park age, whatever count of deliveries its consumer gives it. Partway, the intake that
+// delivers it stops and another takes the durable over; the take-over creates the consumer again,
+// so the new consumer counts the envelope's deliveries from 1. The cap on deliveries is set past
+// any count the test reaches, so only the envelope's age can park it. The transaction fails because
+// github_repository_generations, which a privatized repository updates, is renamed away. The age
+// reaches the park age when the test moves the intakes' clock (shiftIntakeClock), once the new
+// consumer has handed the envelope back.
+//
+// Fails at 12dce21d, where only the consumer's delivery headWriteMaxDeliveries parks the envelope:
+// it is never parked, and the ack floor never moves past it (awaitAcknowledged gives up).
+func TestAGitHubAuthorityEnvelopeIsParkedOnceItsStreamAgeReachesTheParkAgeAcrossANewConsumer(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	renameTable(t, ctx, pool, "github_repository_generations", "github_generations_away")
+	logs := captureIntakeLogs(t)
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	shift, _ := shiftIntakeClock(t)
+	capHeadWriteDeliveriesAt(t, 1<<20)
+	tuningFor(t).headWriteRedeliverAfter = 250 * time.Millisecond
+	ackWaitPastTheRun(t)
+	client := intakeTestClient(t)
+	intakeOf := func() *Intake {
+		return newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+			loadedSettingsCache(t, ctx, pool), NewAttributor())
+	}
+	stopFirst := runIntake(t, intakeOf())
+	awaitBoundDurable(t, client)
+	envelope := authorityTestEnvelope(t, "parked-by-its-age", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(authorityRecords(logs(), envelope.SourceEventID, authorityHandedBack)) >= 2 },
+		func() string {
+			return fmt.Sprintf("the first intake handed the envelope back fewer than twice: %v", logs())
+		})
+	first := deliveryConsumerInfo(t, client)
+	stopFirst()
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 0 {
+		t.Fatalf("the envelope was parked below the park age %s: %d rows owe it", parkAge, owed)
+	}
+
+	mark := len(logs())
+	runIntake(t, intakeOf())
+	second := awaitPushBound(t, client, first.Config.DeliverSubject, "the second intake never took the durable over")
+	if !second.Created.After(first.Created) {
+		t.Fatalf("control: the take-over kept the consumer created at %s (now created at %s), want it created again, so its deliveries count from 1",
+			first.Created, second.Created)
+	}
+	waitFor(t, func() bool {
+		return len(authorityRecords(logs()[mark:], envelope.SourceEventID, authorityHandedBack)) >= 1
+	},
+		func() string {
+			return fmt.Sprintf("control: the new consumer never handed the envelope back below the park age: %v", logs()[mark:])
+		})
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 0 {
+		t.Fatalf("the new consumer parked the envelope below the park age %s: %d rows owe it", parkAge, owed)
+	}
+	shifted := len(logs())
+	shift(parkAge)
+	awaitAcknowledged(t, client)
+	handedBack := authorityRecords(logs()[mark:], envelope.SourceEventID, authorityHandedBack)
+	if delivery, _ := handedBack[0]["delivery"].(float64); delivery != 1 {
+		t.Fatalf("control: the new consumer's first hand-back = %v, want its delivery 1", handedBack[0])
+	}
+	for _, record := range handedBack {
+		if age := loggedAge(t, record); age >= parkAge {
+			t.Errorf("the new consumer handed the envelope back at an age of %s, past the park age %s: %v", age, parkAge, record)
+		}
+	}
+	parked := authorityRecords(logs()[shifted:], envelope.SourceEventID, authorityParked)
+	if len(parked) != 1 || parked[0]["level"] != "ERROR" {
+		t.Fatalf("the new consumer logged the park %v once its age passed the park age, want one ERROR line", parked)
+	}
+	if age := loggedAge(t, parked[0]); age < parkAge {
+		t.Fatalf("the envelope was parked at an age of %s, want at least the park age %s", age, parkAge)
+	}
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 1 {
+		t.Fatalf("%d rows owe the envelope, want the one the park wrote", owed)
+	}
+}
+
+// A GitHub authority envelope whose park fails past the park age, because delivery_owed_envelopes
+// refuses its write, is handed back and holds the ack floor. The intake stops during that outage,
+// the table takes writes again, and another intake takes the durable over, which creates the
+// consumer again. The new consumer's first delivery parks the envelope and has it acknowledged:
+// its age passed the park age before, and a new consumer's count does not hold it back. The age
+// passes the park age when the test moves the intakes' clock (shiftIntakeClock), before the first
+// intake's failed parks the test waits for, and a control reads that clock against the stream's
+// time of the envelope before the take-over.
+//
+// Fails at 12dce21d, where a park needs the consumer's delivery headWriteMaxDeliveries (3 here):
+// the new consumer hands the envelope back on its deliveries 1 and 2 and parks it on its delivery 3.
+func TestAGitHubAuthorityEnvelopeWhoseParkFailedPastTheParkAgeIsParkedOnTheFirstDeliveryOfANewConsumer(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	renameTable(t, ctx, pool, "github_repository_generations", "github_generations_away")
+	renameTable(t, ctx, pool, "delivery_owed_envelopes", "delivery_owed_envelopes_away")
+	logs := captureIntakeLogs(t)
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	shift, intakeNow := shiftIntakeClock(t)
+	capHeadWriteDeliveriesAt(t, 3)
+	tuningFor(t).headWriteRedeliverAfter = 100 * time.Millisecond
+	ackWaitPastTheRun(t)
+	client := intakeTestClient(t)
+	intakeOf := func() *Intake {
+		return newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+			loadedSettingsCache(t, ctx, pool), NewAttributor())
+	}
+	stopFirst := runIntake(t, intakeOf())
+	awaitBoundDurable(t, client)
+	envelope := authorityTestEnvelope(t, "park-failed-then-taken", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	last := streamLastSeq(t, client)
+	stored := storedAt(t, client, last)
+	waitFor(t, func() bool { return len(authorityRecords(logs(), envelope.SourceEventID, authorityHandedBack)) >= 1 },
+		func() string {
+			return fmt.Sprintf("the first intake never handed the envelope back below the park age: %v", logs())
+		})
+	shift(parkAge)
+	if age := intakeNow().Sub(stored); age < parkAge {
+		t.Fatalf("control: the intakes' clock reads the envelope %s old after the move, want at least the park age %s", age, parkAge)
+	}
+	waitFor(t, func() bool { return len(authorityRecords(logs(), envelope.SourceEventID, authorityParkFailed)) >= 2 },
+		func() string {
+			return fmt.Sprintf("the first intake did not fail to park the envelope twice: %v", logs())
+		})
+	first := deliveryConsumerInfo(t, client)
+	if first.AckFloor.Stream >= last {
+		t.Fatalf("the envelope was acknowledged while delivery_owed_envelopes could not keep it: %+v", first)
+	}
+	stopFirst()
+	renameTable(t, ctx, pool, "delivery_owed_envelopes_away", "delivery_owed_envelopes")
+
+	mark := len(logs())
+	runIntake(t, intakeOf())
+	second := awaitPushBound(t, client, first.Config.DeliverSubject, "the second intake never took the durable over")
+	if !second.Created.After(first.Created) {
+		t.Fatalf("control: the take-over kept the consumer created at %s (now created at %s), want it created again, so its deliveries count from 1",
+			first.Created, second.Created)
+	}
+	awaitAcknowledged(t, client)
+	later := logs()[mark:]
+	handedBack := authorityRecords(later, envelope.SourceEventID, authorityHandedBack)
+	parked := authorityRecords(later, envelope.SourceEventID, authorityParked)
+	if len(handedBack) != 0 || len(parked) != 1 {
+		t.Fatalf("the new consumer handed the envelope back %d times and parked it %d times, want no hand-back and one park: %v",
+			len(handedBack), len(parked), later)
+	}
+	if deliveries, _ := parked[0]["deliveries"].(float64); deliveries != 1 {
+		t.Fatalf("the park = %v, want it on the new consumer's delivery 1", parked[0])
+	}
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 1 {
+		t.Fatalf("%d rows owe the envelope, want the one the park wrote", owed)
+	}
+}
+
+// A GitHub authority event past the park age whose transaction waits on a lock that another
+// session holds through the delivery is parked and acknowledged on that delivery: a delivery that
+// can park gives the transaction half the delivery's budget, so the park keeps the other half. The
+// budget is shortened to 10 s, so the transaction gives up at 5 s, and the park age to a
+// nanosecond, so the first delivery can park.
+//
+// Fails at 12dce21d, where only the consumer's delivery headWriteMaxDeliveries (30) gets the half
+// budget: the first delivery's transaction waits out the whole budget, the park finds none left,
+// and the envelope is handed back and delivered again.
+func TestAGitHubAuthorityEventPastTheParkAgeWhoseTransactionWaitsOnALockIsParkedOnThatDelivery(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	logs := captureIntakeLogs(t)
+	tuningFor(t).envelopeParkAge = time.Nanosecond
+	redeliverHeadWritesSoon(t)
+	tuningFor(t).messageTimeout = 10 * time.Second
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	before := deliveryConsumerInfo(t, client).Delivered.Consumer
+
+	locker, lockerPID := oneConnectionPool(t, pool)
+	locking, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locking.Rollback(context.Background()) })
+	if _, err := locking.Exec(ctx, `lock table github_repository_generations in access exclusive mode`); err != nil {
+		t.Fatalf("lock github_repository_generations: %v", err)
+	}
+	envelope := authorityTestEnvelope(t, "parked-past-a-lock", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	last := streamLastSeq(t, client)
+	info := deliveryConsumerInfo(t, client)
+	waitFor(t, func() bool {
+		info = deliveryConsumerInfo(t, client)
+		return info.Delivered.Consumer > before+1 || (info.AckFloor.Stream >= last && info.NumAckPending == 0)
+	}, func() string {
+		return fmt.Sprintf("the durable neither acknowledged the envelope nor delivered it again: %+v", info)
+	})
+	var locked bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from pg_locks where relation = 'github_repository_generations'::regclass
+		and mode = 'AccessExclusiveLock' and granted and pid = $1)`, lockerPID).Scan(&locked); err != nil || !locked {
+		t.Fatalf("control: the other session holds its lock of github_repository_generations after the delivery: %t (%v), want true", locked, err)
+	}
+	if delivered := info.Delivered.Consumer - before; delivered != 1 || info.AckFloor.Stream < last {
+		t.Fatalf("the durable delivered the envelope %d times and acknowledged through %d, want 1 delivery acknowledged through %d: the transaction that waited on the lock spent the delivery's budget",
+			delivered, info.AckFloor.Stream, last)
+	}
+	if parked := authorityRecords(logs(), envelope.SourceEventID, authorityParked); len(parked) != 1 {
+		t.Fatalf("logged the park %v, want one line", parked)
+	}
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 1 {
+		t.Fatalf("%d rows owe the envelope, want the one the park wrote", owed)
+	}
+}
+
+// A delivery of a GitHub authority envelope whose stream metadata gives no time takes the
+// envelope's age from its receipt by the listener (the envelope's IssuedAt): an envelope received
+// longer ago than the park age is parked and acknowledged, one received since is handed back, and
+// one that carries no receipt time is handed back with an ERROR line, since nothing says how old it
+// is and a park sooner than the park age after its receipt would break the revocation cut-off. The
+// metadata gives no time where the message has no reply subject, so it does not read, and where the
+// reply subject's timestamp is not a number, which nats.go reads as the Unix epoch with no error.
+// A reply subject whose timestamp is two hours old, for an envelope received now, parks it: the
+// stream's time, where there is one, is the age's start. Each delivery carries what its metadata
+// gives as a delivery of the intake does (Intake.withDeliveryMetadata).
+//
+// Fails at 12dce21d, where a delivery whose metadata does not read is handed back with a WARN line
+// at a count of 0, whatever its receipt: the envelope received two hours ago is handed back, not
+// parked.
+func TestAGitHubAuthorityEnvelopeWithoutAStreamTimeIsAgedFromItsReceiptByTheListener(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	cause := fmt.Errorf("%w: the authority transaction failed", errGitHubAuthorityNotApplied)
+	twoHoursAgo := fmt.Sprint(time.Now().Add(-2 * time.Hour).UnixNano())
+	for _, row := range []struct {
+		delivery string
+		stamp    string
+		receipt  bool
+		received time.Duration
+		handBack bool
+		message  string
+		level    string
+		owed     int
+	}{
+		{delivery: "no-metadata-received-two-hours-ago", receipt: true, received: 2 * time.Hour, message: authorityParked, level: "ERROR", owed: 1},
+		{delivery: "no-metadata-received-now", receipt: true, handBack: true, message: authorityHandedBack, level: "WARN"},
+		{delivery: "no-metadata-no-receipt", handBack: true, message: authorityAgeUnknown, level: "ERROR"},
+		{delivery: "stored-two-hours-ago-received-now", stamp: twoHoursAgo, receipt: true, message: authorityParked, level: "ERROR", owed: 1},
+		{delivery: "stamp-not-a-time-received-now", stamp: "notatime", receipt: true, handBack: true, message: authorityHandedBack, level: "WARN"},
+		{delivery: "stamp-not-a-time-no-receipt", stamp: "notatime", handBack: true, message: authorityAgeUnknown, level: "ERROR"},
+	} {
+		envelope := authorityTestEnvelope(t, row.delivery, "privatized")
+		envelope.IssuedAt = 0
+		if row.receipt {
+			envelope.IssuedAt = time.Now().Add(-row.received).UnixMilli()
+		}
+		msg := &natsgo.Msg{Subject: envelope.Topic, Sub: &natsgo.Subscription{}}
+		if row.stamp != "" {
+			msg.Reply = "$JS.ACK." + bus.Stream + ".delivery-under-test.1.7.1." + row.stamp + ".0"
+		}
+		meta, err := msg.Metadata()
+		switch {
+		case row.stamp == "" && err == nil:
+			t.Fatalf("%s: control: a message with no reply subject reads its metadata", row.delivery)
+		case row.stamp != "" && err != nil:
+			t.Fatalf("%s: control: the reply subject %q does not read as metadata: %v", row.delivery, msg.Reply, err)
+		case row.stamp == "notatime" && !meta.Timestamp.Equal(time.Unix(0, 0)):
+			t.Fatalf("%s: control: the timestamp %q reads as %s, want the Unix epoch", row.delivery, row.stamp, meta.Timestamp)
+		}
+		delivered := in.withDeliveryMetadata(ctx, msg)
+		mark := len(logs())
+		if handBack := in.githubAuthorityHandBack(delivered, msg, envelope, cause); handBack != row.handBack {
+			t.Fatalf("%s: the delivery handed the envelope back: %t, want %t: %v", row.delivery, handBack, row.handBack, logs()[mark:])
+		}
+		if records := authorityRecords(logs()[mark:], envelope.SourceEventID, row.message); len(records) != 1 || records[0]["level"] != row.level {
+			t.Fatalf("%s: logged %v for %q, want one %s line: %v", row.delivery, records, row.message, row.level, logs()[mark:])
+		}
+		if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != row.owed {
+			t.Fatalf("%s: %d rows owe the envelope, want %d", row.delivery, owed, row.owed)
+		}
+	}
+}
