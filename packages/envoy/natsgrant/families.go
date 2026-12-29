@@ -105,7 +105,8 @@ func protectedFamilies() []protectedFamily {
 		family(native.MailboxFencePrefix+">", writerFanout),
 		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(native.SessionMailboxPrefix+">", writerFanout),
-		family(native.RoleMailboxPrefix+">", writerRoleStorage, "kind:role-move"),
+		family(native.RoleMailboxPrefix+">", writerRoleStorage, "kind:role-move", writerHeldOperator, writerStoreOperator),
+		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", writerCatchupStore, writerHeldOperator, writerStoreOperator, "Edge"),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
@@ -123,9 +124,20 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+"envoy_access_list.>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.MarksBucket+".>", "kind:owner", writerFanout, "kind:end-tool", writerHeldOperator, writerStoreOperator),
 	}
-	for _, bucket := range append(copiedBuckets(), consumernames.SessionBucket) {
+	stores := holdMarkedBuckets()
+	for _, row := range rows {
+		bucket, whole := strings.CutSuffix(strings.TrimPrefix(row.deny, kvSubjects), ".>")
+		if whole && strings.HasPrefix(row.deny, kvSubjects) && !slices.Contains(stores, bucket) {
+			stores = append(stores, bucket)
+		}
+	}
+	for _, bucket := range stores {
 		for _, suffix := range []string{"hold.barrier", "hold.barrier.*"} {
-			rows = append(rows, family(kvSubjects+bucket+"."+suffix, writerHeldOperator, writerStoreOperator))
+			key := kvSubjects + bucket + "." + suffix
+			if slices.Contains(RoleLeaseKeys(), key) {
+				continue
+			}
+			rows = append(rows, family(key, writerHeldOperator, writerStoreOperator))
 		}
 	}
 	return rows
@@ -139,6 +151,12 @@ func ProtectedFamilies() []ProtectedFamily {
 		families[index].Level, _ = natslevel.FirstDeny(row.deny)
 	}
 	return families
+}
+
+// holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
+func holdMarkedBuckets() []string {
+	return append(copiedBuckets(), consumernames.SessionBucket, topology.MergeStateBucket, bus.DPoPProofBucket, bus.LegionAgentBucket,
+		bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
 }
 
 type FamilyGrant uint8

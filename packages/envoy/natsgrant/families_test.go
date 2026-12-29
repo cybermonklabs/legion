@@ -22,11 +22,21 @@ type earlyFamilyRow struct {
 	writers       []string
 }
 
+func barrierStores() []string {
+	return []string{
+		"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state", "envoy_session_consumers",
+		"envoy_merge_state", "envoy_dpop_proofs", "legion_agents", "envoy_consumer_repairs", "envoy_webhook_redelivery", "envoy_context_records",
+		"envoy_presence", "envoy_session_records", "envoy_fanout", "envoy_fanout_liveness", "envoy_role_leases", "envoy_role_succession",
+		"envoy_role_outcomes", "envoy_role_groups", "envoy_role_groups_copy", "envoy_transfers", "envoy_private_projects",
+		"envoy_privacy_answer", "envoy_access_list", "envoy_session_marks",
+	}
+}
+
 func earlyFamilyRows() []earlyFamilyRow {
 	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
 	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
 	writers := func(first []string, last ...string) []string { return slices.Concat(first, listeners, last, statics) }
-	return []earlyFamilyRow{
+	rows := []earlyFamilyRow{
 		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", []string{"kind:role-storage", "kind:fanout", "Operator(held)", "OperatorHeldIn", "kind:role-move"}},
 		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.context.>", "notifications.envoy.context.>", nil},
@@ -69,7 +79,8 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.fence.>", []string{"kind:fanout"}},
 		{"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.session.>", []string{"kind:fanout"}},
-		{"notifications.envoy.mailbox.role.>", "notifications.envoy.mailbox.role.>", []string{"kind:role-storage", "kind:role-move"}},
+		{"notifications.envoy.mailbox.role.>", "notifications.envoy.mailbox.role.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
+		{"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_presence.>", "$KV.envoy_presence.>", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn", "Edge", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "static:gke", "static:envoy-hub"}},
 		{"$KV.envoy_presence._read_service", "$KV.envoy_presence._read_service", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_session_records.>", "$KV.envoy_session_records.>", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
@@ -86,19 +97,15 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"$KV.envoy_privacy_answer.>", "$KV.envoy_privacy_answer.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_access_list.>", "$KV.envoy_access_list.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_session_marks.>", "$KV.envoy_session_marks.>", []string{"kind:owner", "kind:fanout", "kind:end-tool", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_interests.hold.barrier", "$KV.envoy_interests.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_interests.hold.barrier.*", "$KV.envoy_interests.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_roles.hold.barrier", "$KV.envoy_roles.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_roles.hold.barrier.*", "$KV.envoy_roles.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_sessions.hold.barrier", "$KV.envoy_sessions.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_sessions.hold.barrier.*", "$KV.envoy_sessions.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_known_sessions.hold.barrier", "$KV.envoy_known_sessions.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_known_sessions.hold.barrier.*", "$KV.envoy_known_sessions.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_ci_state.hold.barrier", "$KV.envoy_ci_state.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_ci_state.hold.barrier.*", "$KV.envoy_ci_state.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_session_consumers.hold.barrier", "$KV.envoy_session_consumers.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_session_consumers.hold.barrier.*", "$KV.envoy_session_consumers.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
 	}
+	for _, store := range barrierStores() {
+		for _, key := range []string{"$KV." + store + ".hold.barrier", "$KV." + store + ".hold.barrier.*"} {
+			if key != "$KV.envoy_role_leases.hold.barrier" {
+				rows = append(rows, earlyFamilyRow{key, key, []string{"Operator(held)", "OperatorHeldIn"}})
+			}
+		}
+	}
+	return rows
 }
 
 func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {

@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
-	return map[string][]string{
+	subjects := map[string][]string{
 		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
 		"notifications.envoy.agentinput.cut":                   {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":                        {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
@@ -79,18 +80,68 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_privacy_answer.>":                           {"$KV.envoy_privacy_answer.answer"},
 		"$KV.envoy_access_list.>":                              {"$KV.envoy_access_list.example"},
 		"$KV.envoy_session_marks.>":                            {"$KV.envoy_session_marks.mark.example.ses_a"},
-		"$KV.envoy_interests.hold.barrier":                     {"$KV.envoy_interests.hold.barrier"},
-		"$KV.envoy_interests.hold.barrier.*":                   {"$KV.envoy_interests.hold.barrier.example"},
-		"$KV.envoy_roles.hold.barrier":                         {"$KV.envoy_roles.hold.barrier"},
-		"$KV.envoy_roles.hold.barrier.*":                       {"$KV.envoy_roles.hold.barrier.example"},
-		"$KV.envoy_sessions.hold.barrier":                      {"$KV.envoy_sessions.hold.barrier"},
-		"$KV.envoy_sessions.hold.barrier.*":                    {"$KV.envoy_sessions.hold.barrier.example"},
-		"$KV.envoy_known_sessions.hold.barrier":                {"$KV.envoy_known_sessions.hold.barrier"},
-		"$KV.envoy_known_sessions.hold.barrier.*":              {"$KV.envoy_known_sessions.hold.barrier.example"},
-		"$KV.envoy_ci_state.hold.barrier":                      {"$KV.envoy_ci_state.hold.barrier"},
-		"$KV.envoy_ci_state.hold.barrier.*":                    {"$KV.envoy_ci_state.hold.barrier.example"},
-		"$KV.envoy_session_consumers.hold.barrier":             {"$KV.envoy_session_consumers.hold.barrier"},
-		"$KV.envoy_session_consumers.hold.barrier.*":           {"$KV.envoy_session_consumers.hold.barrier.example"},
+		"notifications.envoy.mailbox.role.*.hold.barrier":      {"notifications.envoy.mailbox.role.0.hold.barrier"},
+	}
+	for _, store := range barrierStores() {
+		subjects["$KV."+store+".hold.barrier"] = []string{"$KV." + store + ".hold.barrier"}
+		subjects["$KV."+store+".hold.barrier.*"] = []string{"$KV." + store + ".hold.barrier.example"}
+	}
+	return subjects
+}
+
+// Each identity acts with every subject allowed and the denies of the newest level that do not exempt it,
+// since this module builds no grant for most of the stores' writers.
+func TestAWriterIsRefusedTheBarrierOfItsOwnStore(t *testing.T) {
+	const heldOperator = "Operator(held)"
+	rows := []struct{ identity, own, barrier string }{
+		{"kind:role-storage", "$KV.envoy_role_leases.example", "$KV.envoy_role_leases.hold.barrier"},
+		{"kind:role-storage", "$KV.envoy_role_outcomes.example", "$KV.envoy_role_outcomes.hold.barrier"},
+		{"kind:role-storage", "notifications.envoy.mailbox.role.0.example", "notifications.envoy.mailbox.role.0.hold.barrier"},
+		{"kind:role-move", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups.hold.barrier"},
+		{"Dispatch", "$KV.envoy_access_list.example", "$KV.envoy_access_list.hold.barrier"},
+		{"kind:fanout", "$KV.envoy_fanout.readiness", "$KV.envoy_fanout.hold.barrier"},
+		{"Listener", "$KV.envoy_presence.example.ses_a", "$KV.envoy_presence.hold.barrier"},
+	}
+	records := natslevel.Records()
+	seeds := map[string]string{}
+	var users []testnats.GrantedUser
+	add := func(identity string) {
+		if seeds[identity] != "" {
+			return
+		}
+		grant := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}
+		for _, deny := range records[len(records)-1].Denies {
+			if !deny.Example && !slices.Contains(deny.Exempt, identity) {
+				grant.PublishDeny = append(grant.PublishDeny, deny.Subject)
+			}
+		}
+		seed, public := testnats.User(t)
+		seeds[identity] = seed
+		users = append(users, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(grant)})
+	}
+	add(heldOperator)
+	for _, row := range rows {
+		add(row.identity)
+	}
+	server := testnats.StartGranted(t, users...)
+	js, err := testnats.Connect(t, server.AdminURL).JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage, Subjects: []string{"notifications.envoy.>", "$KV.>"}})
+	require.NoError(t, err)
+	operator, operatorErrs := intakeSeedConnection(t, server.URL(), seeds[heldOperator])
+	for _, row := range rows {
+		t.Run(row.identity+"/"+row.barrier, func(t *testing.T) {
+			conn, errs := intakeSeedConnection(t, server.URL(), seeds[row.identity])
+			require.NotNil(t, publishAnswer(t, conn, errs, row.own, row.identity), "%s is refused its own %s", row.identity, row.own)
+			barriers := []string{row.barrier}
+			if strings.HasPrefix(row.barrier, "$KV.") {
+				barriers = append(barriers, row.barrier+".example")
+			}
+			for _, barrier := range barriers {
+				require.Nil(t, publishAnswer(t, conn, errs, barrier, row.identity), "%s publishes %s", row.identity, barrier)
+				require.NotNil(t, publishAnswer(t, operator, operatorErrs, barrier, heldOperator), "the held operator is refused %s", barrier)
+			}
+		})
 	}
 }
 

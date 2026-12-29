@@ -18,7 +18,7 @@ A hub user with `permissions` is the exception: the hub adds none of these denie
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
 The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
-No grant owns catch-up's durables, `catchup-retirements` on `ENVOY_NOTIFICATIONS` and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
+No grant owns catch-up's durables, `catchup-retirements` and, from level 2 onward, `catchup-topic-1` to `catchup-topic-12` on `ENVOY_NOTIFICATIONS`, `catchup-old-mail` on `ENVOY_MAILBOXES`, and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
 The machine-id list also accepts `json=` followed by a JSON string array to preserve static ids with interior spaces.
@@ -49,7 +49,7 @@ The four listener grants and `Edge` are exempt from the denies of `notifications
 No grant gives a listener the right to write presence yet.
 The read service's own key, `$KV.envoy_presence._read_service`, is denied to the listeners too.
 Only the daemons and Dispatch write `notifications.envoy.github_rate.>`.
-The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` and `notifications.envoy.mailbox.fence.>` to fan-out, `notifications.envoy.mailbox.role.>` to role storage and `role-move`, and `notifications.envoy.mailbox.hold.barrier` to the held operator.
+The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` and `notifications.envoy.mailbox.fence.>` to fan-out, `notifications.envoy.mailbox.role.>` to role storage and `role-move`, and the barriers `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to the held operator.
 The wider mailbox deny remains, with `role-move` exempt from level 2 onward.
 From level 2 onward, no login but these publishes what a listener writes for the roles and sessions that it serves:
 
@@ -78,9 +78,10 @@ The store-key families also have level-2 denies, with the held operator exempt b
 | `$KV.envoy_private_projects.>`, `$KV.envoy_privacy_answer.>`, `$KV.envoy_access_list.>` | Dispatch |
 | `$KV.envoy_session_marks.>` | The mark's owner; fan-out and `end-tool` only end a mark |
 
-Each store whose barrier key the held operator's grant reaches has denies of both `$KV.<store>.hold.barrier` and `$KV.<store>.hold.barrier.*`, derived from that grant's store list rather than a wildcard over all stores.
-Only the held operator is exempt.
-The barrier key's layout row belongs with the change that narrows the existing whole-bucket crossings from `CLIENTS`.
+A hold marks a store with its barrier key, `$KV.<store>.hold.barrier` or `$KV.<store>.hold.barrier.*`.
+Each store of the table above and each other store that a hold marks (`holdMarkedBuckets` in `natsgrant/families.go`) has a deny of both, from which only the held operator is exempt: a store's own writer is refused its barrier key.
+The denies name each store, because a wildcard over all stores would tie every new store to the level.
+These keys, and the barriers of the role mail streams, have no row in the layout's table: its crossings carry whole stores and streams, and a row belongs with the change that narrows them.
 The transfers row permits no crossing from a service account until the declaration places `session-move` and that row names its account.
 The project-wake rows name role storage as a writer but give it no writer account until the declaration has that crossing.
 The layout's closed list includes Dispatch's private-project keys and checks each family's own store account.

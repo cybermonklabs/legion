@@ -340,6 +340,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"notifications.envoy.deadletter.r.*.*": unused,
 		"notifications.envoy.kept.for.>":       "the deny covers the cursors too, which role-move writes",
 		"notifications.envoy.mailbox.>":        "the deny covers the barrier too, which the held operator writes",
+		"notifications.envoy.mailbox.role.>":   "the deny covers the barriers too, which the held operator writes",
 	}
 	wantReviewedAlone := []string{
 		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
@@ -347,10 +348,8 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"notifications.envoy.fanout.>",
 	}
 	wantReleasedAlone := []string{
-		"$KV.envoy_ci_state.hold.barrier", "$KV.envoy_interests.hold.barrier", "$KV.envoy_known_sessions.hold.barrier",
-		"$KV.envoy_roles.hold.barrier", "$KV.envoy_session_consumers.hold.barrier", "$KV.envoy_sessions.hold.barrier",
 		"notifications.envoy.control", "notifications.envoy.fanout.owner", "notifications.envoy.kept.fence",
-		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
+		"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
 	}
 	identities := map[string]string{
 		"Listener": IdentityListener, "ListenerHost": IdentityListener,
@@ -358,11 +357,13 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"Edge": IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
 		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Topology": IdentityTopology,
 	}
-	// Dispatch's one login serves both of its identities.
 	dispatch := []string{IdentityDispatchListener, IdentityDispatchOutbox}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
 	released := map[string][]string{}
 	for _, family := range natsgrant.ProtectedFamilies() {
+		if strings.HasPrefix(family.Capture, "$KV.") && strings.HasSuffix(stem(family.Capture), ".hold.barrier") {
+			continue
+		}
 		var writers []string
 		for _, writer := range family.Writers {
 			kind, service := strings.CutPrefix(writer, "kind:")
