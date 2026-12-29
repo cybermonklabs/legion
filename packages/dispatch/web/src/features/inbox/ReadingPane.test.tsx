@@ -1420,14 +1420,14 @@ test("an approval none of whose documents awaits review opens on its lead docume
   }
 });
 
-test("an approval of a document with one version draws no version picker", async () => {
+test("an approval of a document with one version draws its version picker", async () => {
   const { view } = renderPane({
     ask: approvalAsk(),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
   });
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: /^Version / })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -2381,6 +2381,21 @@ test("Open page of a decision block in a second document opens the ask's own pag
   try {
     expect(opened).toEqual([]);
     expect(openPage()).toHaveAttribute("href", ASK_PAGE);
+    await drawnAt(runtime, "ship_it");
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block with no heading above it in a second document opens the ask's own page", async () => {
+  const { runtime, view } = renderPane({
+    ask: talkDecisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
     await drawnAt(runtime, "ship_it");
     expect(openPage()).toHaveAttribute("href", ASK_PAGE);
   } finally {

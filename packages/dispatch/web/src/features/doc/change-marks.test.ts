@@ -228,13 +228,29 @@ test("an absent baseline marks nothing", () => {
   });
 });
 
-test("a baseline whose version held no text marks nothing", () => {
-  expect(
-    changeMarksAgainst(baselineWithoutTree(""), render("# Plan\n\nA first approval request.\n"))
-  ).toEqual({
+test("a baseline that held no text marks every block of the version as added", () => {
+  const markdown = "# Plan\n\nA first approval request.\n";
+  const first = "Plan";
+  const second = "A first approval request.";
+
+  expect(changeMarksAgainst(baselineWithoutTree(""), render(markdown))).toEqual({
+    text: [
+      { blockIndex: 0, className: CHANGED_BLOCK_CLASS },
+      { blockIndex: 0, className: ADDED_WORDS_CLASS, range: { from: 0, to: first.length } },
+      { blockIndex: 1, className: CHANGED_BLOCK_CLASS },
+      { blockIndex: 1, className: ADDED_WORDS_CLASS, range: { from: 0, to: second.length } },
+    ],
+    widgets: [],
+  });
+  expect(changeCount(warmEngine(), baselineWithoutTree(""), baselineOf(markdown))).toBe(2);
+});
+
+test("a baseline and a version that both held no text mark nothing and count none", () => {
+  expect(changeMarksAgainst(baselineWithoutTree(""), render(""))).toEqual({
     text: [],
     widgets: [],
   });
+  expect(changeCount(warmEngine(), baselineWithoutTree(""), baselineWithoutTree(""))).toBe(0);
 });
 
 test("a baseline whose answer carried no reading is parsed into the same marks", () => {

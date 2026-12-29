@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { act } from "react";
 
 import type { AskApprovalDocument, Version } from "../../api/types";
 import { DocumentTabs, REQUEST_DOCUMENTS_LABEL, VersionControl } from "./ApprovalDocumentPicks";
@@ -73,6 +74,36 @@ test("a tab press names the document the reader picked", async () => {
   }
 });
 
+test("the arrow keys move the focus along the tabs, and only the shown tab takes the Tab key", async () => {
+  const user = userEvent.setup();
+  const picked: string[] = [];
+  const view = render(
+    <DocumentTabs
+      documents={[requestDocument(), VERIFICATION]}
+      onPick={(artifactId) => picked.push(artifactId)}
+      shown="artifact-1"
+    />
+  );
+  try {
+    const [spec, verification] = tabs();
+    expect(spec?.getAttribute("tabindex")).toBe("0");
+    expect(verification?.getAttribute("tabindex")).toBe("-1");
+
+    act(() => spec?.focus());
+    await user.keyboard("{ArrowRight}");
+    expect(verification).toHaveFocus();
+    expect(picked).toEqual([]);
+
+    await user.keyboard("{Enter}");
+    expect(picked).toEqual(["artifact-v"]);
+
+    await user.keyboard("{ArrowLeft}");
+    expect(spec).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a request over one document draws no tab row", () => {
   const view = render(
     <DocumentTabs documents={[requestDocument()]} onPick={() => {}} shown="artifact-1" />
@@ -124,6 +155,20 @@ test("a document with no version draws no picker", () => {
   const view = render(<VersionControl onPick={() => {}} shown={1} versions={[]} />);
   try {
     expect(screen.queryByRole("combobox")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a document with one version draws its picker", () => {
+  const view = render(<VersionControl onPick={() => {}} shown={4} versions={[version(4)]} />);
+  try {
+    const picker = screen.getByRole("combobox", { name: "Version 4" });
+    expect(
+      within(picker)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["Version 4"]);
   } finally {
     view.unmount();
   }
