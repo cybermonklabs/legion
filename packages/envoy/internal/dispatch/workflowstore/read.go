@@ -384,7 +384,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			select a.issue_key, a.id::text as id, jsonb_build_object(
 				'generation', (p.attributes->>'generation')::bigint,
 				'started_at', a.started_at,
-				'ended_at', coalesce(accepted.ended_at, r.ended_at, latest_launch.ended_at),
+				'ended_at', coalesce(r.ended_at, latest_launch.ended_at),
 				'failed', r.task_decision = 'fail' and a.task->>'role' not in ('retro', 'merger'),
 				'rating', case when a.task->>'role' = 'retro' then r.rating end,
 				'rating_reason', r.rating_reason
