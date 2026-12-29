@@ -210,6 +210,7 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 			bothFail bool
 		}{
 			{name: "usable"},
+			{name: "malformed generation alongside usable"},
 			{name: "index missing", failure: "index"},
 			{name: "base missing", failure: "usable"},
 			{name: "stale commit", failure: "lag"},
@@ -240,6 +241,15 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 				failedRepo := gateRepo
 				wantLines := 2
 				switch test.name {
+				case "malformed generation alongside usable":
+					newer := fixture.entry(t, badBucket, gateRepo, gateNewer, gateHead, 2)
+					fixture.index(t, badBucket, gateRepo, gateTestIndex(entry, newer))
+					key := gateObjectKey{badBucket, gateIndexName(gateRepo), ""}
+					member := []byte(`"generation":"` + gateNewer + `"`)
+					if !bytes.Contains(fixture.objects[key], member) {
+						t.Fatal("fixture omitted the newer generation")
+					}
+					fixture.objects[key] = bytes.Replace(fixture.objects[key], member, []byte(`"generation":null`), 1)
 				case "index missing":
 					delete(fixture.objects, gateObjectKey{badBucket, gateIndexName(gateRepo), ""})
 				case "base missing":

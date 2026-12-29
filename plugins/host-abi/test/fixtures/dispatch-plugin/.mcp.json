@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "host-abi-dispatch": {
+      "command": "bun",
+      "args": ["run", "${CLAUDE_PLUGIN_ROOT}/dispatch-mcp.ts"],
+      "env": {
+        "HOST_ABI_SESSION": "${HOST_ABI_SESSION}",
+        "HOST_ABI_METHOD": "${HOST_ABI_METHOD}"
+      }
+    }
+  }
+}

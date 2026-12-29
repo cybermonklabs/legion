@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
@@ -168,7 +167,7 @@ func openCodegraphBackend(ctx context.Context, config codegraphConfig, github *g
 	if err != nil {
 		return nil, fmt.Errorf("open build manager Workloads: %w", err)
 	}
-	objects, err := storage.NewClient(ctx)
+	objects, err := codegraphbases.NewClient(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("open Cloud Storage: %w", err)
 	}

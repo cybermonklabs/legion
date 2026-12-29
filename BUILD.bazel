@@ -316,6 +316,7 @@ tool_harness_test(
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
         ".github/workflows/ci.yaml",
+        "REPO.bazel",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
@@ -889,6 +890,7 @@ filegroup(
         "//packages/design:package.json",
         "//packages/dispatch:e2e/package.json",
         "//packages/dispatch:package.json",
+        "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
         "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
         "//packages/pi-envoy:package.json",
@@ -898,6 +900,7 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/host-abi:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],

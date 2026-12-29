@@ -170,7 +170,7 @@ func TestPodPhaseReceiptsUseExactIdentityAndCreateOnlyStorage(t *testing.T) {
 	j.request.Repo, j.request.RepositoryID, j.request.Engine = publicationRepo, publicationRepositoryID, publicationEngine()
 	j.result.Job = "example-fetch-probe"
 	j.receiptBuckets = [2]string{publicationWest, publicationCentral}
-	j.receipts = j.phaseRecorder(store, nil)
+	j.receipts = j.phaseRecorder(store, false)
 	prefix := publicationRunPrefix + j.request.Engine.Hash + "/example-fetch-probe/" + fixturePodUID
 	fake.refuseWrite(publicationWest, prefix+".phase-1.json")
 	resolved := SourceResolution{
@@ -193,7 +193,7 @@ func TestPodPhaseReceiptsUseExactIdentityAndCreateOnlyStorage(t *testing.T) {
 	var finished phaseReceipt
 	if !ok || json.Unmarshal(obj.body, &finished) != nil || finished.Sequence != 2 ||
 		finished.Event != "complete" || finished.RepositoryID != publicationRepositoryID ||
-		finished.Generation != fixtureGeneration || finished.Source == nil || *finished.Source != resolved {
+		finished.Generation != fixtureGeneration || finished.Source == nil || *finished.Source != resolved || finished.DiskPeak != "" {
 		t.Fatalf("completed source audit evidence absent or wrong: %s", obj.body)
 	}
 	if _, ok := fake.object(publicationWest, prefix+".json"); ok {

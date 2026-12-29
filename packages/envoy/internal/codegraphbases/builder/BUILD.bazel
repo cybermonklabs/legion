@@ -17,6 +17,7 @@ go_library(
         "run.go",
         "source.go",
         "source_bundle.go",
+        "trace_receipt.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/codegraphbases/builder",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -28,6 +29,7 @@ go_library(
         "//packages/envoy/internal/codegraphbases/testguard",
         "//packages/envoy/internal/procgroup",
         "@com_github_google_uuid//:uuid",
+        "@com_github_klauspost_compress//zstd",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
@@ -40,6 +42,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "disk_measurement_test.go",
+        "disk_peak_test.go",
         "engine_phases_test.go",
         "engine_test.go",
         "execute_test.go",
@@ -55,12 +58,14 @@ go_test(
         "run_test.go",
         "source_bundle_test.go",
         "source_test.go",
+        "trace_receipt_test.go",
     ],
     data = [
         "//packages/envoy/internal/codegraphbases:list_run_result_schema",  # keep
         "//packages/envoy/internal/codegraphbases:run_result_schema",  # keep
     ],
     embed = [":builder"],
+    tools = ["zstd"],  # keep
     deps = [
         "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/codegraphbases/jobspec",

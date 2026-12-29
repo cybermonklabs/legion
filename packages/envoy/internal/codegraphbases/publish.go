@@ -64,6 +64,9 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID
 	if err := validateIndexEntries(index, repositoryID); err != nil {
 		return err
 	}
+	if err := validateIndexObjectNames(repo, repositoryID, index); err != nil {
+		return err
+	}
 	if index.Engine.Settings == nil {
 		index.Engine.Settings = map[string]string{}
 	}
@@ -80,7 +83,7 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID
 }
 
 // UpdateIndex reapplies edit to a fresh index whenever a conditional write loses a race.
-// The edit receives a new index for an absent object and can return false to skip the write.
+// The engine initializes an absent index. The edit can return false to skip the write.
 func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, edit func(*Index) (bool, error)) error {
 	for attempt := 0; ; attempt++ {
 		index, generation, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
@@ -94,7 +97,7 @@ func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryI
 		if err != nil || !changed {
 			return err
 		}
-		index.Engine = engine
+		index.Engine.Hash = engine.Hash
 		err = s.WriteIndex(ctx, bucket, repo, repositoryID, index, generation)
 		if !storePreconditionFailed(err) || attempt == storeCASRetries {
 			return err
@@ -288,6 +291,7 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 				}
 			}
 		}
+		index.Engine = engine
 		published.Withdrawn = EntryWithdrawn(*index, entry)
 		now := s.Now
 		if now == nil {
@@ -320,11 +324,11 @@ func (s Store) publicationDecision(ctx context.Context, bucket, repo string, ind
 		if err != nil {
 			return "", err
 		}
-		if prior.RunSequence > entry.RunSequence {
-			return "superseded", nil
-		}
 		if prior.Commit == entry.Commit {
 			return "skipped", nil
+		}
+		if prior.RunSequence > entry.RunSequence {
+			return "superseded", nil
 		}
 		break
 	}

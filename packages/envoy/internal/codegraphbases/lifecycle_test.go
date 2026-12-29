@@ -137,6 +137,26 @@ printf 'gc\n' >> "$LIFECYCLE_GC_CALLED"
 	lifecycleExists(t, installed, false)
 }
 
+func TestStoreGCPreservesLeasedBaseUnderReservedHost(t *testing.T) {
+	root := t.TempDir()
+	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	base := filepath.Join(root, retired, "list", "team", "project", "bases", lifecycleGeneration)
+	lifecycleWrite(t, filepath.Join(base, "codegraph.db"), "leased database")
+	lifecycleWrite(t, filepath.Join(base, "lease"), "")
+	lease := lifecycleFlock(t, filepath.Join(base, "lease"), unix.LOCK_SH)
+	defer lifecycleRelease(t, lease)
+	empty := filepath.Join(root, strings.Repeat("c", 64))
+	if err := os.Mkdir(empty, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := Consumer{Root: root}
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, filepath.Join(base, "codegraph.db"), true)
+	lifecycleExists(t, empty, false)
+}
+
 func TestStoreGCResumesInterruptedGenerationDeletion(t *testing.T) {
 	root := t.TempDir()
 	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)

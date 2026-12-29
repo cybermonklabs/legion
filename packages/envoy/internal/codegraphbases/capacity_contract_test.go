@@ -2,16 +2,20 @@ package codegraphbases
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,13 +47,7 @@ func TestPrepareCapacityContract(t *testing.T) {
 	indexName := prepareContractIndexName(engine.index.Hash)
 	fake.putJSON(indexName, index)
 
-	consumer := prepareContractConsumer(t, objects)
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(capacityCollectorBinary, binary)
-	consumer.CodeGraph = lifecycleCLI(t, `exec "$CODEGRAPHBASES_CAPACITY_COLLECTOR_BINARY" '-test.run=^TestPrepareCapacityContract$' -- "$@"`)
+	consumer := capacityConsumer(t, objects)
 	repoDir := prepareContractRepo(consumer, engine.index.Hash)
 	if room, err := hasFreeSpace(consumer.Root, 180*mib); err != nil || !room {
 		t.Fatalf("capacity fixture needs free space for 180 MiB plus the reserve: room=%t, %v", room, err)
@@ -103,6 +101,173 @@ func TestPrepareCapacityContract(t *testing.T) {
 	assertCapacityStore(t, repoDir, map[string]int64{a.entry.Generation: 100 * mib}, 100*mib)
 }
 
+func TestPrepareConcurrentRecoveryReusesFirstDownload(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("checking the staging lock handoff requires Linux procfs")
+	}
+	const mib = 1 << 20
+	fake, objects := newObjectTestStore(t)
+	fCheckout, initial := prepareContractCheckout(t)
+	gCheckout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepareContractGit(t, fCheckout, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", gCheckout, initial.commit)
+	fRevision := prepareContractCommit(t, fCheckout, "package first\n", "first recovery candidate")
+	gRevision := prepareContractCommit(t, gCheckout, "package second\n", "second recovery candidate")
+	engine := prepareContractIdentity(1000)
+	archive100, raw100 := capacityArchive(t, 100*mib)
+	archive80, raw80 := capacityArchive(t, 80*mib)
+	a := seedCapacityBase(t, fake, engine, 1, initial, archive100, raw100)
+	e := seedCapacityBase(t, fake, engine, 5, initial, archive100, raw100)
+	f := seedCapacityBase(t, fake, engine, 6, fRevision, archive80, raw80)
+	g := seedCapacityBase(t, fake, engine, 7, gRevision, archive80, raw80)
+	index := Index{Engine: engine.index, Entries: []Entry{f.entry, g.entry}, Withdrawn: []string{a.entry.Generation, e.entry.Generation}}
+	indexName := prepareContractIndexName(engine.index.Hash)
+	fake.putJSON(indexName, index)
+
+	consumer := capacityConsumer(t, objects)
+	repoDir := prepareContractRepo(consumer, engine.index.Hash)
+	if room, err := hasFreeSpace(consumer.Root, 160*mib); err != nil || !room {
+		t.Fatalf("recovery fixture needs room for two 80 MiB downloads plus the reserve: room=%t, %v", room, err)
+	}
+	held := map[string]int64{a.entry.Generation: 100 * mib, e.entry.Generation: 100 * mib}
+	for _, base := range []objectTestGenerationFixture{a, e} {
+		installSparseCapacityBase(t, repoDir, base)
+		if err := consumer.register(t.TempDir(), objectTestRepo, engine.index.Hash, base.entry.Generation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertCapacityStore(t, repoDir, held, 200*mib)
+	aLease := lifecycleFlock(t, filepath.Join(repoDir, "bases", a.entry.Generation, "lease"), unix.LOCK_SH)
+	eLease := lifecycleFlock(t, filepath.Join(repoDir, "bases", e.entry.Generation, "lease"), unix.LOCK_SH)
+
+	fTransfer, releaseF := make(chan struct{}), make(chan struct{})
+	gIndex, gTransfer := make(chan struct{}), make(chan struct{})
+	var firstF, firstGIndex, firstG sync.Once
+	fake.handleRequest = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Query().Get("alt") != "media" {
+			return false
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/o/"+f.entry.Database.Object):
+			firstF.Do(func() { close(fTransfer) })
+			select {
+			case <-releaseF:
+			case <-r.Context().Done():
+			}
+		case strings.HasSuffix(r.URL.Path, "/o/"+g.entry.Database.Object):
+			firstG.Do(func() { close(gTransfer) })
+			<-r.Context().Done()
+		case strings.HasSuffix(r.URL.Path, "/o/"+indexName):
+			select {
+			case <-fTransfer:
+				firstGIndex.Do(func() { close(gIndex) })
+			default:
+			}
+		}
+		return false
+	}
+	for _, fixture := range []struct {
+		checkout string
+		want     Entry
+	}{{fCheckout, f.entry}, {gCheckout, g.entry}} {
+		guess := estimates{checkout: fixture.checkout, byCommit: make(map[string]candidate)}
+		candidates := consumer.remoteCandidates(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.index.Hash, 0, index, nil, &guess)
+		if len(candidates) != 2 || chooseBase(candidates).id != fixture.want.Generation || fixture.want.Raw.Size != 80*mib {
+			t.Fatalf("checkout %s candidates = %+v, want two candidates with preferred 80 MiB generation %s", fixture.checkout, candidates, fixture.want.Generation)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	var prepares sync.WaitGroup
+	defer func() {
+		cancel()
+		prepares.Wait()
+	}()
+	type outcome struct {
+		prepared Prepared
+		err      error
+	}
+	startPrepare := func(checkout string) <-chan outcome {
+		finished := make(chan outcome, 1)
+		prepares.Go(func() {
+			result, err := consumer.prepareRepo(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket})
+			finished <- outcome{result, err}
+		})
+		return finished
+	}
+	fOwner := startPrepare(fCheckout)
+	select {
+	case <-fTransfer:
+	case got := <-fOwner:
+		t.Fatalf("first prepare exited before starting F: %+v", got)
+	case <-ctx.Done():
+		t.Fatal("first prepare did not start F's download")
+	}
+	for generation := range held {
+		lifecycleExists(t, filepath.Join(repoDir, "bases", generation, "withdrawn"), true)
+	}
+	assertCapacityRecoveryReservation(t, repoDir, held, f.entry.Generation)
+
+	beforeG := len(fake.history())
+	gWaiter := startPrepare(gCheckout)
+	select {
+	case <-gIndex:
+	case got := <-gWaiter:
+		t.Fatalf("second prepare exited before reading its index: %+v", got)
+	case <-ctx.Done():
+		t.Fatal("second prepare did not read the index")
+	}
+	fetchLock, err := lockRepo(ctx, consumer.Root, objectTestRepo)
+	if err != nil {
+		t.Fatalf("second prepare did not release fetch.lock while F was paused: %v", err)
+	}
+	defer fetchLock.Close()
+	if _, err := os.Stat(filepath.Join(repoDir, "staging", g.entry.Generation)); err == nil {
+		select {
+		case <-gTransfer:
+			t.Fatal("second prepare started G's database download while F's recovery reservation was live")
+		case got := <-gWaiter:
+			t.Fatalf("second prepare started a G reservation and returned before F was released: %+v", got)
+		case <-ctx.Done():
+			t.Fatal("second prepare reserved G while F's recovery reservation was live")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	assertPrepareContractStageWaiter(t, fetchLock, filepath.Join(repoDir, "staging", f.entry.Generation, "staging.lock"))
+	assertCapacityDownloads(t, fake.history()[beforeG:])
+	assertCapacityRecoveryReservation(t, repoDir, held, f.entry.Generation)
+
+	close(releaseF)
+	for _, prepare := range []struct {
+		checkout  string
+		finished  <-chan outcome
+		wantBytes int64
+	}{{fCheckout, fOwner, int64(len(archive80))}, {gCheckout, gWaiter, 0}} {
+		select {
+		case got := <-prepare.finished:
+			want := Prepared{Generation: f.entry.Generation, Store: filepath.Join(consumer.Root, engine.index.Hash), DownloadedBytes: prepare.wantBytes}
+			if got.err != nil || got.prepared != want {
+				t.Fatalf("prepare for %s returned %+v, %v, want %+v", prepare.checkout, got.prepared, got.err, want)
+			}
+			assertPrepareContractRegistration(t, repoDir, prepare.checkout, f)
+		case <-ctx.Done():
+			t.Fatalf("prepare for %s did not finish after releasing F", prepare.checkout)
+		}
+	}
+	assertCapacityDownloads(t, fake.history(), f.entry)
+	assertCapacityStore(t, repoDir, map[string]int64{a.entry.Generation: 100 * mib, e.entry.Generation: 100 * mib, f.entry.Generation: 80 * mib}, 280*mib)
+
+	lifecycleRelease(t, aLease)
+	lifecycleRelease(t, eLease)
+	if err := consumer.GC(ctx, engine.index.Hash); err != nil {
+		t.Fatal(err)
+	}
+	assertCapacityStore(t, repoDir, map[string]int64{f.entry.Generation: 80 * mib}, 80*mib)
+}
+
 func TestPrepareTwoBaseCountWhenBytesFit(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	checkout, revision := prepareContractCheckout(t)
@@ -132,6 +297,19 @@ func TestPrepareTwoBaseCountWhenBytesFit(t *testing.T) {
 	}
 	assertCapacityDownloads(t, fake.history())
 	assertCapacityStore(t, repoDir, map[string]int64{a.entry.Generation: 100, b.entry.Generation: 100}, 200)
+}
+
+func capacityConsumer(t *testing.T, objects Store) Consumer {
+	t.Helper()
+	consumer := prepareContractConsumer(t, objects)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(capacityCollectorBinary, binary)
+	consumer.CodeGraph = lifecycleCLI(t, `unset TEST_TOTAL_SHARDS
+exec "$CODEGRAPHBASES_CAPACITY_COLLECTOR_BINARY" '-test.run=^TestPrepareCapacityContract$' -- "$@"`)
+	return consumer
 }
 
 func capacityCheckout(t *testing.T) (string, prepareContractRevision, prepareContractRevision) {
@@ -238,6 +416,33 @@ func installSparseCapacityBase(t *testing.T, repoDir string, fixture objectTestG
 
 func assertCapacityStore(t *testing.T, repoDir string, want map[string]int64, wantTotal int64) {
 	t.Helper()
+	assertCapacityInstalled(t, repoDir, want, wantTotal)
+	assertPrepareContractNoStaging(t, repoDir)
+}
+
+func assertCapacityRecoveryReservation(t *testing.T, repoDir string, held map[string]int64, generation string) {
+	t.Helper()
+	const mib = 1 << 20
+	installed := assertCapacityInstalled(t, repoDir, held, 200*mib)
+	staging := filepath.Join(repoDir, "staging")
+	entries, err := os.ReadDir(staging)
+	if err != nil || len(entries) != 1 || entries[0].Name() != generation || !entries[0].IsDir() {
+		t.Fatalf("staging entries = %v, %v, want just F (%s)", entries, err, generation)
+	}
+	stage := filepath.Join(staging, generation)
+	raw, err := os.ReadFile(filepath.Join(stage, "raw-size"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || reserved != 80*mib || installed+reserved != 280*mib {
+		t.Fatalf("installed=%d and F reserved=%d raw bytes (%v), want 200 MiB plus one 80 MiB reservation", installed, reserved, err)
+	}
+	lifecycleExists(t, filepath.Join(stage, "recovery"), true)
+}
+
+func assertCapacityInstalled(t *testing.T, repoDir string, want map[string]int64, wantTotal int64) int64 {
+	t.Helper()
 	bases := filepath.Join(repoDir, "bases")
 	entries, err := os.ReadDir(bases)
 	if err != nil || len(entries) != len(want) {
@@ -260,7 +465,7 @@ func assertCapacityStore(t *testing.T, repoDir string, want map[string]int64, wa
 	if total != wantTotal {
 		t.Fatalf("installed database bytes = %d, want %d", total, wantTotal)
 	}
-	assertPrepareContractNoStaging(t, repoDir)
+	return total
 }
 
 func assertCapacityDownloads(t *testing.T, requests []storageTestRequest, entries ...Entry) {

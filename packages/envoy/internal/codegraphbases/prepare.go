@@ -306,7 +306,7 @@ func (c Consumer) remoteCandidates(ctx context.Context, bucket, repo string, rep
 	var result []candidate
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
-		if withdrawn[entry.Generation] {
+		if !ValidGeneration(entry.Generation) || withdrawn[entry.Generation] {
 			continue
 		}
 		if baseIsWithdrawn(filepath.Join(c.Root, engine, repo), entry.Generation) {
@@ -395,7 +395,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 	indices := make(map[string]Index, len(order))
 	withdrawn := make(map[string]bool)
 	for _, bucket := range order {
-		index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, repositoryID, engine)
+		index, _, err := c.Objects.readCandidateIndex(ctx, bucket, repo, repositoryID, engine)
 		if err != nil {
 			if !errors.Is(err, storage.ErrObjectNotExist) {
 				c.log("read index for %s from %s: %v", repo, bucket, err)

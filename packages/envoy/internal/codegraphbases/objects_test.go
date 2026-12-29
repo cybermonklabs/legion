@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -83,7 +84,7 @@ func (f *objectTestServer) putLocked(name string, raw []byte) int64 {
 
 func (f *objectTestServer) putJSON(name string, value any) int64 {
 	f.t.Helper()
-	raw, err := json.Marshal(value)
+	raw, err := jsonv2.Marshal(value, jsonv2.Deterministic(true))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func (f *objectTestServer) serveLocked(w http.ResponseWriter, r *http.Request) {
 		storageTestHTTPError(w, http.StatusForbidden, "write refused")
 		return
 	}
-	if match != strconv.FormatInt(f.live[name], 10) {
+	if match != "" && match != strconv.FormatInt(f.live[name], 10) {
 		storageTestHTTPError(w, http.StatusPreconditionFailed, "generation changed")
 		return
 	}
@@ -305,6 +306,152 @@ func TestReadIndexAndRunResultUseV1Names(t *testing.T) {
 	if err != nil || result.Job != job || result.PodUID != objectTestPodUID || result.Generation != "0b6f4c1e-2d0a-4f7e-9a51-3c8e7d2b9f10" ||
 		result.Outcome != "" || result.Buckets["us-west1"].Result != "ok" || result.Parent == nil || len(result.Phases) != 1 {
 		t.Fatalf("ReadRunResult: %+v, %v", result, err)
+	}
+}
+
+func TestReadIndexRequiresCanonicalChainFields(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	canonical := string(readObjectGolden(t, "index"))
+	for _, tc := range []struct{ name, member, replacement string }{
+		{"listed entries", `"entries":`, `"Entries":`},
+		{"entry generation", `"generation": "` + objectTestGeneration + `"`, `"Generation": "` + objectTestGeneration + `"`},
+		{"withdrawal list", `"withdrawn": [`, `"Withdrawn": [`},
+		{"retirement list", `"retired":`, `"Retired":`},
+		{"retirement generation", `"retired": [{"generation":`, `"retired": [{"Generation":`},
+		{"run sequence", `"runSequence": 2`, `"RunSequence": 2`},
+		{"entry withdrawal", `"withdrawn": true`, `"Withdrawn": true`},
+		{"missing engine settings", `"settings":`, `"Settings":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(canonical, tc.member, tc.replacement, 1)
+			if body == canonical {
+				t.Fatal("control did not alter the canonical index")
+			}
+			fake.put(objectTestIndexName(), []byte(body))
+			_, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+			if !errors.Is(err, ErrObjectIntegrity) {
+				t.Fatalf("ReadIndex returned %v, want an integrity error", err)
+			}
+		})
+	}
+	fake.put(objectTestIndexName(), []byte(canonical))
+	index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+	if err != nil || len(index.Entries) != 2 || len(index.Retired) != 1 || !index.Entries[0].Withdrawn {
+		t.Fatalf("ReadIndex on the canonical chain = %+v, %v", index, err)
+	}
+}
+
+func TestAdministrativeIndexRefusesMalformedGeneration(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	canonical := string(readObjectGolden(t, "index"))
+	for _, generation := range []string{`"../outside-staging"`, `null`, `123`} {
+		t.Run(generation, func(t *testing.T) {
+			body := strings.Replace(canonical, `"generation": "`+objectTestOtherGeneration+`"`, `"generation": `+generation, 1)
+			if body == canonical {
+				t.Fatal("fixture did not change")
+			}
+			fake.put(objectTestIndexName(), []byte(body))
+			_, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+			if !errors.Is(err, ErrObjectIntegrity) {
+				t.Errorf("administrative read = %v, want an integrity error", err)
+			}
+			start := len(fake.history())
+			if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), objectTestGeneration); err == nil {
+				t.Error("withdrawal rewrote an index with a malformed generation")
+			}
+			for _, request := range fake.history()[start:] {
+				if request.kind == "upload" {
+					t.Errorf("administrative edit attempted to rewrite an invalid index: %+v", request)
+				}
+			}
+		})
+	}
+	var index Index
+	if err := json.Unmarshal([]byte(canonical), &index); err != nil {
+		t.Fatal(err)
+	}
+	start := len(fake.history())
+	index.Entries[0].Generation = "../outside-staging"
+	if err := store.WriteIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index, 0); !errors.Is(err, ErrObjectIntegrity) {
+		t.Errorf("write with malformed generation = %v, want an integrity error", err)
+	}
+	index.Entries[0].Generation = objectTestGeneration
+	index.Retired[0].Generation = ""
+	if err := store.WriteIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index, 0); !errors.Is(err, ErrObjectIntegrity) {
+		t.Errorf("write with malformed retirement = %v, want an integrity error", err)
+	}
+	if requests := fake.history()[start:]; len(requests) != 0 {
+		t.Errorf("malformed write reached Storage: %v", requests)
+	}
+}
+
+func TestAdministrativeIndexRequiresMatchingObjectNames(t *testing.T) {
+	const unlisted = "00000000-0000-4000-8000-000000000099"
+	for _, tc := range []struct {
+		name   string
+		damage func(*Index)
+	}{
+		{"substituted generation", func(index *Index) { index.Entries[1].Generation = unlisted }},
+		{"manifest from sibling", func(index *Index) { index.Entries[1].Manifest = index.Entries[0].Manifest }},
+		{"database from sibling", func(index *Index) { index.Entries[1].Database = index.Entries[0].Database }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			var index Index
+			canonical := readObjectGolden(t, "index")
+			if err := json.Unmarshal(canonical, &index); err != nil {
+				t.Fatal(err)
+			}
+			fake.put(objectTestIndexName(), canonical)
+			if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index.Engine.Hash); err != nil {
+				t.Fatalf("canonical index was refused: %v", err)
+			}
+			tc.damage(&index)
+			fake.putJSON(objectTestIndexName(), index)
+			if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index.Engine.Hash); !errors.Is(err, ErrObjectIntegrity) {
+				t.Errorf("administrative read returned %v, want an integrity error", err)
+			}
+			start := len(fake.history())
+			if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index.Engine, unlisted); !errors.Is(err, ErrObjectIntegrity) {
+				t.Errorf("withdrawal returned %v, want an integrity error", err)
+			}
+			for _, request := range fake.history()[start:] {
+				if request.kind == "upload" {
+					t.Errorf("administrative edit attempted to rewrite an invalid index: %+v", request)
+				}
+			}
+			start = len(fake.history())
+			if err := store.WriteIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index, 0); !errors.Is(err, ErrObjectIntegrity) {
+				t.Errorf("direct write returned %v, want an integrity error", err)
+			}
+			if requests := fake.history()[start:]; len(requests) != 0 {
+				t.Errorf("malformed write reached Storage: %v", requests)
+			}
+		})
+	}
+}
+
+func TestPublishSourcesRejectsMissingCanonicalRevision(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	for _, body := range []string{`{"Revision":10,"sources":[]}`, `{"revision":null,"sources":[]}`, `{"sources":[]}`} {
+		t.Run(body, func(t *testing.T) {
+			fake.put(SourcesObjectName, []byte(body))
+			start := len(fake.history())
+			changed, err := store.PublishSources(t.Context(), objectTestBucket, Sources{Revision: 9, Sources: []Source{}})
+			if err == nil || changed {
+				t.Errorf("PublishSources = %t, %v, want an invalid revision error", changed, err)
+			}
+			for _, request := range fake.history()[start:] {
+				if request.kind == "upload" {
+					t.Errorf("malformed source list triggered a revision overwrite: %+v", request)
+				}
+			}
+		})
+	}
+	fake.put(SourcesObjectName, []byte(`{"revision":0,"sources":[]}`))
+	list, _, err := store.ReadSources(t.Context(), objectTestBucket)
+	if err != nil || list.Revision != 0 || list.Sources == nil {
+		t.Fatalf("ReadSources on a legitimate empty revision = %+v, %v", list, err)
 	}
 }
 

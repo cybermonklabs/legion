@@ -103,7 +103,7 @@ type parentCandidate struct {
 }
 
 type parentStore interface {
-	ReadIndex(context.Context, string, string, int64, string) (codegraphbases.Index, int64, error)
+	ReadParentCandidates(context.Context, string, string, int64, string) (codegraphbases.Index, error)
 	Download(context.Context, string, string, int64, string, codegraphbases.Entry, string) (int64, error)
 }
 
@@ -116,7 +116,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		reads.Go(func() {
 			readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			indexes[i], _, errs[i] = store.ReadIndex(readCtx, req.Buckets[region], req.Repo, req.RepositoryID, req.Engine.Hash)
+			indexes[i], errs[i] = store.ReadParentCandidates(readCtx, req.Buckets[region], req.Repo, req.RepositoryID, req.Engine.Hash)
 		})
 	}
 	reads.Wait()
@@ -265,6 +265,13 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutput, tracePath string) (preparedBuild, error) {
 	var prepared preparedBuild
 	err := j.phase(ctx, "compress", func() error {
+		if tracePath != "" {
+			target := tracePath + ".zst"
+			if err := compressParseTrace(ctx, tracePath, target); err != nil {
+				return fmt.Errorf("UNKNOWN: package codegraph parser trace: %w", err)
+			}
+			prepared.trace = target
+		}
 		var err error
 		prepared.generation, err = codegraphbases.PrepareGenerationWithCompressor(ctx, filepath.Dir(output.ManifestPath), CompressDatabaseStream)
 		if err != nil {
@@ -276,11 +283,7 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 			Generation:   manifest.Generation, Parent: manifest.Parent, Commit: manifest.Commit, Tree: manifest.Tree,
 			Created: j.now().UTC(), Run: b.request.Run, RunSequence: b.request.RunSequence, Kind: string(j.kind),
 		}
-		if tracePath == "" {
-			return nil
-		}
-		prepared.trace = tracePath + ".zst"
-		return CompressDatabase(ctx, tracePath, prepared.trace)
+		return nil
 	})
 	if err == nil && b.measurements != nil {
 		err = j.phase(ctx, "measure-compression", func() error {
