@@ -16,6 +16,9 @@
 -- before names its columns of people and reads none of these, and its sign-in writes signed_in_at,
 -- which ends a hold or a sign-out recorded here. An image rollback leaves these additive columns in
 -- place; no down migration is needed.
+-- dispatch_reader reads the six columns, since none holds a credential. Where the read role's
+-- cutover (20261224052013) runs after this migration, it ends this grant, and 20261229070031
+-- grants the columns again.
 alter table people
   add column held_since timestamptz,
   add column held_earlier_sub text,
@@ -23,3 +26,12 @@ alter table people
   add column signed_out_at timestamptz,
   add column confirm_tried_at timestamptz,
   add column outliving_checked_at timestamptz;
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (confirm_tried_at, held_earlier_sub, held_since, hosted_domain, outliving_checked_at,
+    signed_out_at) on public.people to dispatch_reader;
+end
+$$;
