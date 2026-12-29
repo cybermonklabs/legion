@@ -515,11 +515,6 @@ func (r *sweepRun) permit(kind callKind) func(context.Context) error {
 		if err := r.ensure(kind); err != nil {
 			return err
 		}
-		if began, ok := ctx.Value(callBegan{}).(time.Time); ok {
-			if took := r.s.clock().Now().Sub(began); took >= callSend {
-				return r.stopCalls(&callsUnread{err: fmt.Errorf("the allowance granted a call %s after it began, not within %s", took, callSend)}, callWindow{})
-			}
-		}
 		r.pools[kind].calls--
 		return nil
 	}
