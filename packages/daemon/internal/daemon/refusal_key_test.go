@@ -2094,13 +2094,9 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 					continue
 				}
 				runner, id, _ := row.queue(t, newListenerStandIn(t, 0, ""))
-				queued, ok := outboxRowOf(t, runner.pool, id)
-				if !ok {
-					t.Fatalf("%s: row %d is gone before it ran", row.name, id)
-				}
 				payload := reflect.New(stored)
-				if err := json.Unmarshal(queued.Payload, payload.Interface()); err != nil {
-					t.Fatalf("%s: read row %d: %v", row.name, id, err)
+				if err := runner.pool.QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(payload.Interface()); err != nil {
+					t.Fatalf("%s: read the payload of row %d: %v", row.name, id, err)
 				}
 				for i := range stored.NumField() {
 					if field := payload.Elem().Field(i); field.Kind() == reflect.Pointer && !field.IsNil() {
