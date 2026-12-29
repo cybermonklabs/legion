@@ -76,14 +76,21 @@ func intentFailure(intent model.DeliveryIntent, outcome sendOutcome) string {
 	if outcome.failure == "" || routeRole(intent.Target) == "" {
 		return outcome.failure
 	}
-	return outcome.told(deref(intent.LastError)).Failure
+	return outcome.told(earlierCause(intent)).Failure
+}
+
+func earlierCause(intent model.DeliveryIntent) string {
+	if intent.FirstTriedAt != nil && deref(intent.LastError) == "" && !intent.FoundNobody {
+		return rolesend.UnconfirmedCause
+	}
+	return deref(intent.LastError)
 }
 
 func undeliveredOnAnswer(intent model.DeliveryIntent, outcome sendOutcome) *rolesend.Account {
 	if outcome.failure == "" || outcome.answer == nil && !waitsForItsLimit(outcome) {
 		return nil
 	}
-	return undeliveredToRole(intent, outcome.told(deref(intent.LastError)))
+	return undeliveredToRole(intent, outcome.told(earlierCause(intent)))
 }
 
 func undeliveredToRole(intent model.DeliveryIntent, known rolesend.Account) *rolesend.Account {
