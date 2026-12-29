@@ -2863,12 +2863,6 @@ func countExceededError(code apicode.Code, field string, count, limit int) *apiE
 // (itemblocks.DecisionBlock) carries DECISION_BLOCK_IN_BODY, since what it is refused for is
 // what it holds rather than how long it is. Every route that checks a body calls this one
 // helper, so a route added later cannot word the same refusal differently.
-//
-// An ask write, a review and a handoff take an ask block unrefused. An ask already reaches a
-// person, so a block inside its wording, its answer or a resolution's reason is ugly rather than
-// silent, and refusing a person's answer text would stop the person answering. A review's reason
-// can answer an open approval request, so it is taken as an answer's text is. A handoff's readers
-// get its fields as JSON, so no card is drawn from it.
 func blockBoundError(err error) *apiError {
 	if err == nil {
 		return nil

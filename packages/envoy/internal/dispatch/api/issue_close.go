@@ -729,9 +729,6 @@ type verifiedCloseCheckRead struct {
 	checks       []displaymodel.CheckBlock
 }
 
-// readVerifiedCloseChecks writes through the pool alone, each write in a transaction it commits
-// before it returns. It takes no transaction of its caller: one that held the lock of the event
-// append made here would deadlock when closeIssue then takes the copy lock.
 func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
