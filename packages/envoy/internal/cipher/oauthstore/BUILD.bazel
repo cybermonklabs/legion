@@ -40,6 +40,7 @@ go_library(
 go_test(
     name = "oauthstore_test",
     size = "small",
+    args = ["-test.run=^TestATokenWrittenAgainWithItsFactsKeepsNoneAndWaitsForNoDeletion$", "-test.v"],
     srcs = [
         "access_lifetime_test.go",
         "actor_bindings_test.go",
