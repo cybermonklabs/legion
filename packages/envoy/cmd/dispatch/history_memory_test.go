@@ -29,6 +29,12 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		words = append(words, fmt.Sprintf("w%03d", index))
 	}
 	spec := "Before sentinel.\n\n" + strings.Join(words, " ") + "\n"
+	// Each history declares the updates and the bytes its log must reach, and the row below
+	// fails the build under either. Both floors are over the 32 MiB a fold buffers
+	// (foldBufferBytes in //packages/envoy/internal/dispatch/docs:fold.go), so a cold read and
+	// a compaction of these logs take the streamed branch of foldRead, which is the branch a
+	// stored history of this size meets in production. Lowering a floor under 32 MiB moves
+	// both off that branch.
 	histories := []struct {
 		name    string
 		updates int
@@ -38,8 +44,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		live    bool
 	}{
 		{
-			name:    "two hundred and fifty 400-byte replies to one anchored comment",
-			updates: 250, bytes: 400 * 250 * 251 / 2,
+			name:    "four hundred 400-byte replies to one anchored comment",
+			updates: 400, bytes: 34_000_000,
 			write: func(t *testing.T, memory *memoryHarness) createdIssue {
 				var root struct{ ID string }
 				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
@@ -51,34 +57,34 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 					server.comment(t, issue.Key, map[string]any{"body": replyBody(0), "reply_to": root.ID})
 					return issue
 				})
-				memory.appendReplies(t, issue, 1, 249)
+				memory.appendReplies(t, issue, 1, 399)
 				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
-					server.comment(t, issue.Key, map[string]any{"body": replyBody(249), "reply_to": root.ID})
+					server.comment(t, issue.Key, map[string]any{"body": replyBody(399), "reply_to": root.ID})
 					return issue
 				})
 			},
 			holds: func(t *testing.T, marks map[string]any) {
 				for _, value := range marks {
 					record, _ := value.(map[string]any)
-					if replies, _ := record["replies"].([]any); len(replies) == 250 {
+					if replies, _ := record["replies"].([]any); len(replies) == 400 {
 						return
 					}
 				}
-				t.Fatalf("no margin record holds the thread's 250 replies: %d records", len(marks))
+				t.Fatalf("no margin record holds the thread's 400 replies: %d records", len(marks))
 			},
 		},
 		{
-			name:    "sixteen 1 MB versions of one document",
-			updates: 16, bytes: 16_000_000,
+			name:    "thirty-six 1 MB versions of one document",
+			updates: 36, bytes: 36_000_000,
 			write: func(t *testing.T, memory *memoryHarness) createdIssue {
 				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
 					issue := server.createIssue(t, "History of versions", "Before sentinel.\n")
 					server.uploadHistoryVersion(t, issue, 0)
 					return issue
 				})
-				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 15)
+				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 35)
 				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
-					server.uploadHistoryVersion(t, issue, 15)
+					server.uploadHistoryVersion(t, issue, 35)
 					return issue
 				})
 			},

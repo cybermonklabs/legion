@@ -168,37 +168,44 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	for index := range artifactIDs {
 		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
 	}
-	memory.env = []string{"DISPATCH_PPROF_PORT=0", fmt.Sprintf("GOMEMLIMIT=%d", coldReadCacheLimit)}
-	reader := memory.start(t)
-	memory.env = nil
-	var listening []string
-	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		listening = pprofListening.FindStringSubmatch(reader.output.String())
-		select {
-		case <-reader.exited:
-			return true
-		default:
-			return listening != nil
-		}
-	})
-	if listening == nil {
-		t.Fatalf("the reader logged no line naming its profiler's address:\n%s", reader.outputTail())
-	}
-	cache := func() docs.ReadCacheFigures {
+	cacheOf := func(server *memoryServer, name string) docs.ReadCacheFigures {
 		t.Helper()
+		var listening []string
+		testwait.Eventually(t, "the "+name+"'s line naming its profiler's address, or its exit", func() bool {
+			listening = pprofListening.FindStringSubmatch(server.output.String())
+			select {
+			case <-server.exited:
+				return true
+			default:
+				return listening != nil
+			}
+		})
+		if listening == nil {
+			t.Fatalf("the %s logged no line naming its profiler's address:\n%s", name, server.outputTail())
+		}
 		response, err := http.Get("http://" + listening[1] + "/debug/vars")
 		if err != nil {
-			t.Fatalf("GET /debug/vars on the reader's profiler: %v", err)
+			t.Fatalf("GET /debug/vars on the %s's profiler: %v", name, err)
 		}
 		defer response.Body.Close()
 		var vars struct {
 			Rooms *docs.RoomFigures `json:"dispatch_rooms"`
 		}
 		if err := json.NewDecoder(response.Body).Decode(&vars); err != nil || response.StatusCode != http.StatusOK || vars.Rooms == nil {
-			t.Fatalf("GET /debug/vars on the reader's profiler = %d (%v), want the process's expvar variables with dispatch_rooms", response.StatusCode, err)
+			t.Fatalf("GET /debug/vars on the %s's profiler = %d (%v), want the process's expvar variables with dispatch_rooms", name, response.StatusCode, err)
 		}
 		return vars.Rooms.ReadCache
 	}
+	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
+	unlimited := memory.start(t)
+	if held := cacheOf(unlimited, "server under no Go memory limit"); held.Budget != docs.ColdReadBudgetDefault {
+		t.Errorf("a server with no Go memory limit holds a %d MiB cold-read cache budget, want the %d MiB default production gives a process with no limit (docs.ColdReadBudgetDefault)", held.Budget>>20, docs.ColdReadBudgetDefault>>20)
+	}
+	unlimited.kill(t)
+	memory.env = []string{"DISPATCH_PPROF_PORT=0", fmt.Sprintf("GOMEMLIMIT=%d", coldReadCacheLimit)}
+	reader := memory.start(t)
+	memory.env = nil
+	cache := func() docs.ReadCacheFigures { return cacheOf(reader, "reader") }
 	read := func(ids []string) {
 		for _, artifactID := range ids {
 			reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
