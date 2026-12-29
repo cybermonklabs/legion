@@ -585,6 +585,7 @@ go_test(
         "room_ask_test.go",
         "room_behind_head_hooks_test.go",
         "room_behind_head_test.go",
+        "room_catch_up_connection_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
         "room_commit_failure_test.go",

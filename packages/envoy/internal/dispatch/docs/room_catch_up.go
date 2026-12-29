@@ -11,6 +11,7 @@ import (
 	"weak"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -123,7 +124,25 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 	return bounds, rows, nil
 }
 
+func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	conn, err := rooms.Acquire(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
+	}
+	defer conn.Release()
+	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
+		defer conn.Release()
+		return readCatchUp(ctx, conn, room, through)
+	})
+}
+
 func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
+		return readCatchUp(ctx, q, room, through)
+	})
+}
+
+func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crdt.Doc, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
@@ -134,7 +153,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
-	bounds, rows, err := readCatchUp(ctx, q, room, through)
+	bounds, rows, err := read(through)
 	if s.catchUps.afterRead != nil {
 		s.catchUps.afterRead(room)
 	}
@@ -439,7 +458,7 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 	rooms, err := service.store.Pool.Rooms()
 	var outcome catchUpOutcome
 	if err == nil {
-		outcome, err = service.catchUpRoom(ctx, rooms, room, live)
+		outcome, err = service.catchUpRoomFromPool(ctx, rooms, room, live)
 	}
 	switch {
 	case err != nil:

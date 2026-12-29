@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,10 +64,10 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
-		outcome, err := s.catchUpRoom(ctx, rooms, room, live)
+		outcome, err := s.catchUpRoomFromPool(ctx, rooms, room, live)
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
 		}

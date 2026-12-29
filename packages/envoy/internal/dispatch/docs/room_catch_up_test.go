@@ -715,7 +715,7 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 		})
 	}
 	for range rooms {
-		testwait.Receive(t, "both catch-ups to hold their room lock and ask for a read connection", barrier.entered)
+		testwait.Receive(t, "both catch-ups to ask for a read connection", barrier.entered)
 	}
 	release()
 	for range rooms {
