@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func namedIssuers(t *testing.T) boot.Settings {
@@ -227,7 +228,7 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err, "%s as %s", row.token, row.user)
 		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
-		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
 		require.Nil(t, refused, "%s", row.name)
 		require.Equal(t, row.grant, natsgrant.Permissions{
 			Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,

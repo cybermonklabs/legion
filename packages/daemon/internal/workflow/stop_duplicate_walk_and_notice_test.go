@@ -47,12 +47,6 @@ const (
 	laterEvent      = 507
 )
 
-// walkClaimsTheFence says whether a walk's stop claims the issue_stops_seen row of the stop it
-// applies. On 275c9ba9 it does not: only a notice claims the row. E6's FixReview3 item 4 makes every
-// stop that knows its (by, seq) claim the row, the walk included. On a tree that carries that change
-// this is true, and the first stop of each case below must then have written exactly one row.
-const walkClaimsTheFence = false
-
 // TestDuplicateWalkAndNotice takes one stop twice: R's backlog, which the daemon walks down to G,
 // and G's own issue.stopped notice for the same stop. Each order, a replay after the intake
 // restarts, and a readmission of G between the two must end G's work once, set stopped_by once,
@@ -73,7 +67,8 @@ func TestDuplicateWalkAndNotice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDuplicateStopRig(t, true)
 			walk := intake.DispatchIssue{Key: stopRoot, Seq: walkSeq, Type: "issue.updated", Status: "backlog", StatusMoveSeq: walkSeq,
-				Title: stopRoot, Rank: "A", ResolvedRepo: stopRepo, StatusChanged: true, HandedOver: true, PersonActor: "alice"}
+				TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: walkSeq},
+				Title:           stopRoot, Rank: "A", ResolvedRepo: stopRepo, StatusChanged: true, HandedOver: true, PersonActor: "alice"}
 			notice := r.stopNotice(noticeEvent, stopRoot)
 			firstID, laterID := walkEvent, noticeEvent
 			first, later := intake.Fact(walk), notice
@@ -84,7 +79,7 @@ func TestDuplicateWalkAndNotice(t *testing.T) {
 
 			r.deliver(firstID, first, false)
 			r.admissionPass()
-			firstFence := r.checkStop("first stop", stopRoot, tc.noticeFirst || walkClaimsTheFence)
+			firstFence := r.checkStop("first stop", stopRoot, true)
 
 			if tc.readmit {
 				if tc.noticeFirst {
@@ -94,7 +89,7 @@ func TestDuplicateWalkAndNotice(t *testing.T) {
 				}
 				r.drainEnds(0)
 				r.checkReleases("original claim ended")
-				r.readmit()
+				r.readmit(noticeSeq)
 				before := r.snapshot()
 				var late intake.Result
 				if tc.noticeFirst {
@@ -173,7 +168,7 @@ func TestALateNoticeCannotStopANewerRun(t *testing.T) {
 			}
 			r.drainEnds(0)
 			r.checkReleases("G's own stop")
-			r.readmit()
+			r.readmit(tc.firstStop.Seq)
 			before := r.snapshot()
 			result := r.deliver(noticeEvent, r.stopNotice(noticeEvent, stopRoot), false)
 			r.admissionPass()
@@ -236,7 +231,7 @@ func TestALateNoticeCannotStopANewerRun(t *testing.T) {
 		r.admissionPass()
 		r.drainEnds(0)
 		r.checkReleases("G's own stop")
-		r.readmit()
+		r.readmit(ownBacklog.Seq)
 		before := r.snapshot()
 		later := r.stopNoticeAt(noticeEvent, stopRoot, laterNoticeSeq)
 		result := r.deliver(noticeEvent, later, false)
@@ -268,13 +263,13 @@ func TestALateNoticeCannotStopANewerRun(t *testing.T) {
 		r.admissionPass()
 		r.drainEnds(0)
 		r.checkReleases("G's own stop")
-		r.readmit()
+		r.readmit(ownBacklog.Seq)
 		running := r.snapshot()
 		r.deliver(noticeEvent, r.stopNoticeAt(noticeEvent, stopRoot, laterNoticeSeq), false)
 		r.admissionPass()
 		r.checkStop("later notice", stopRoot, true)
 		r.drainEnds(running.lastEnd)
-		before := r.readmitAt(laterEvent, laterEvent+10, furtherSeq, 2)
+		before := r.readmitAt(laterEvent, laterEvent+10, furtherSeq, 2, laterNoticeSeq)
 		result := r.deliver(freshReceipt, r.stopNoticeAt(freshReceipt, stopRoot, laterNoticeSeq), false)
 		r.admissionPass()
 		if result.OutdatedBy != furtherSeq {
@@ -314,7 +309,7 @@ func TestAListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove(t *testing.T
 			r.admissionPass()
 			r.drainEnds(0)
 			r.checkReleases("G's own stop")
-			before := r.readmitFromListing(listingSeq)
+			before := r.readmitFromListing(listingSeq, ownBacklog.Seq)
 			result := r.deliver(tc.event, r.stopNoticeAt(tc.event, stopRoot, tc.seq), false)
 			r.admissionPass()
 			if !tc.wantStop {
@@ -354,7 +349,8 @@ func TestAStopWithNoSequenceStillStopsAReadmittedRun(t *testing.T) {
 	}{
 		{name: "status_event_without_a_move_sequence", stop: func(t *testing.T, r *duplicateStopRig) {
 			r.deliver(laterEvent, intake.DispatchIssue{Key: stopDescendant, Seq: laterNoticeSeq, Type: "issue.updated", Status: "backlog",
-				Title: stopDescendant, Rank: "B", ResolvedRepo: stopRepo, HandedOver: true, PersonActor: "alice"}, false)
+				TaskRootHistory: &intake.TaskRootHistoryRead{After: resumeSeq, Through: laterNoticeSeq},
+				Title:           stopDescendant, Rank: "B", ResolvedRepo: stopRepo, HandedOver: true, PersonActor: "alice"}, false)
 		}},
 		// Dispatch's wire always names G's sequence, so this fact is the decoded notice with Seq cleared.
 		{name: "a_notice_with_no_sequence", stop: func(t *testing.T, r *duplicateStopRig) {
@@ -382,7 +378,8 @@ func TestAStopWithNoSequenceStillStopsAReadmittedRun(t *testing.T) {
 				// E6 3130c451: a listing proves its readmission only through TodoMoveSeq. This listing
 				// re-admits nothing (no legion label), so the daemon fills no TodoMoveSeq.
 				summary := intake.DispatchIssue{Key: stopDescendant, Title: stopDescendant, Rank: "B", ResolvedRepo: stopRepo,
-					Seq: laterNoticeSeq, Status: stored.DispatchStatus, StatusMoveSeq: resumeSeq, PersonActor: "alice", Listed: true}
+					TaskRootHistory: &intake.TaskRootHistoryRead{After: stored.LastDispatchSeq, Through: laterNoticeSeq},
+					Seq:             laterNoticeSeq, Status: stored.DispatchStatus, StatusMoveSeq: resumeSeq, PersonActor: "alice", Listed: true}
 				_, err = admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, 0, intake.DispatchConsumerPosition{})
 				return err
 			})
@@ -394,7 +391,7 @@ func TestAStopWithNoSequenceStillStopsAReadmittedRun(t *testing.T) {
 			r.admissionPass()
 			r.drainEnds(0)
 			r.checkReleases("G's own stop")
-			r.readmit()
+			r.readmit(ownBacklog.Seq)
 			before := r.snapshot()
 			tc.stop(t, r)
 			r.admissionPass()
@@ -519,10 +516,10 @@ func (r *duplicateStopRig) stopNoticeAt(id int, by string, seq int64) intake.Fac
 	return fact
 }
 
-func (r *duplicateStopRig) deliver(id int, fact intake.Fact, duplicate bool) intake.Result {
+func (r *duplicateStopRig) deliver(id int, fact intake.Fact, duplicate bool, before ...intake.Handler) intake.Result {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
-	result, err := intake.ApplyFact(r.t.Context(), r.store.Pool(), "dispatch", intake.DispatchEventID(int64(id)), fact, r.handlers...)
+	result, err := intake.ApplyFact(r.t.Context(), r.store.Pool(), "dispatch", intake.DispatchEventID(int64(id)), fact, append(before, r.handlers...)...)
 	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate != duplicate {
 		r.t.Fatalf("dispatch event %d (%T): duplicate=%t, outdatedBy=%d, refusal=%v, unspent=%t, err=%v; want duplicate=%t and no refusal",
 			id, fact, result.Duplicate, result.OutdatedBy, result.Refusal, result.Unspent, err, duplicate)
@@ -676,23 +673,46 @@ func (r *duplicateStopRig) checkReleaseCounts(stage string, bindings, slots, imp
 	}
 }
 
-func (r *duplicateStopRig) readmit() {
+type stopHistory struct {
+	records record.Store
+	seq     int64
+}
+
+func (history stopHistory) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move := fact.(intake.DispatchIssue)
+	issue, err := history.records.Issue(ctx, tx, move.Key)
+	if err != nil || issue == nil || issue.StoppedBy == "" || !workflow.TodoMoveClearsStop(*issue, move) {
+		return intake.Result{}, err
+	}
+	if _, err := history.records.HoldStopSeq(ctx, tx, issue.Key, issue.StoppedBy, history.seq); err != nil {
+		return intake.Result{}, err
+	}
+	issue.StopSeq = max(issue.StopSeq, history.seq)
+	if !issue.TodoClearsHold(move.Seq) {
+		return intake.Result{}, nil
+	}
+	_, err = history.records.ResumeStopped(ctx, tx, issue.Key)
+	return intake.Result{}, err
+}
+
+func (r *duplicateStopRig) readmit(stoppedAt int64) {
 	r.t.Helper()
-	r.readmitAt(resumeEvent, rankEvent, resumeSeq, 1)
+	r.readmitAt(resumeEvent, rankEvent, resumeSeq, 1, stoppedAt)
 }
 
 // readmitAt delivers a person's move of G back to todo at G's sequence seq as Dispatch event id,
 // ranks G with rank event rankID at revision, and checks G back in the workflow one generation on,
 // readmitted at seq, before starting its architect.
-func (r *duplicateStopRig) readmitAt(id, rankID int, seq, revision int64) duplicateStopSnapshot {
+func (r *duplicateStopRig) readmitAt(id, rankID int, seq, revision, stoppedAt int64) duplicateStopSnapshot {
 	r.t.Helper()
 	previous := r.snapshot()
 	todo := intake.DispatchIssue{Key: stopDescendant, Title: stopDescendant, Rank: "B", ResolvedRepo: stopRepo,
-		Seq: seq, Type: "issue.updated", Status: "todo", StatusMoveSeq: seq, HandedOver: true, StatusChanged: true, PersonActor: "alice"}
+		Seq: seq, Type: "issue.updated", Status: "todo", StatusMoveSeq: seq, TodoMoveSeq: seq, HandedOver: true, StatusChanged: true, PersonActor: "alice",
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: previous.seq, Through: seq}}
 	if r.ancestor {
 		todo.Parent = stopRoot
 	}
-	r.deliver(id, todo, false)
+	r.deliver(id, todo, false, stopHistory{r.records, stoppedAt})
 	r.deliver(rankID, intake.RankOrder{Project: stopProject, Seq: revision, Revision: revision, Keys: []string{stopDescendant}}, false)
 	r.admissionPass()
 	got := r.snapshot()
@@ -710,7 +730,7 @@ func (r *duplicateStopRig) readmitAt(id, rankID int, seq, revision int64) duplic
 // sequence. The listing itself carries no status-move sequence; the daemon adds the newest status
 // change it reads from the event log (daemon/workflow.go listedWrite), the person's move, so the
 // summary carries StatusMoveSeq resumeSeq and the person as its actor, and the move is not delivered.
-func (r *duplicateStopRig) readmitFromListing(listed int64) duplicateStopSnapshot {
+func (r *duplicateStopRig) readmitFromListing(listed, stoppedAt int64) duplicateStopSnapshot {
 	r.t.Helper()
 	admission, ok := r.handlers[2].(*admit.Admission)
 	if !ok {
@@ -720,6 +740,10 @@ func (r *duplicateStopRig) readmitFromListing(listed int64) duplicateStopSnapsho
 	summary := intake.DispatchIssue{Key: stopDescendant, Title: stopDescendant + " renamed", Rank: "B", ResolvedRepo: stopRepo,
 		Seq: listed, Status: "todo", HandedOver: true, StatusMoveSeq: resumeSeq, PersonActor: "alice", Listed: true, TodoMoveSeq: resumeSeq}
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		move := intake.DispatchIssue{Key: summary.Key, Seq: summary.TodoMoveSeq, Status: "todo", PersonActor: summary.PersonActor, StatusChanged: true}
+		if _, err := (stopHistory{r.records, stoppedAt}).Apply(ctx, tx, move); err != nil {
+			return err
+		}
 		_, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, 0, intake.DispatchConsumerPosition{})
 		return err
 	})
