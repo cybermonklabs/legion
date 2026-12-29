@@ -12,6 +12,7 @@ Each `testResult` event names the target, run, shard and attempt.
 Cached reports describe the earlier execution, not a test run on this pull request.
 
 The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
+It holds neither file for `//bazel/go:check_go_work_sum`, which runs in a command of its own; if that test fails, its output is in the job's log.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
