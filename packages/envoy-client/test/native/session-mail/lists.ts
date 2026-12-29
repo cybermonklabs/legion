@@ -9,6 +9,8 @@ import type { Ledger } from "./ledger";
 import { listBasis, type ServiceView } from "./view";
 
 const bytes = new TextEncoder();
+const TRY_AGAIN: SessionCallRefusal = { code: "unavailable", retry_after_ms: 1_000 };
+
 interface Topics {
   readonly topics: string[];
   readonly taken: Map<string, readonly string[]>;
@@ -117,8 +119,9 @@ export class Lists {
   ): SessionListResult | SessionCallRefusal {
     if (
       !change.whole &&
-      bytes.encode(JSON.stringify([...change.add, ...change.remove, ...change.saved])).length >
-        64_000
+      [change.add, change.remove, change.saved].some(
+        (names) => bytes.encode(JSON.stringify(names)).length > 64_000
+      )
     )
       return { code: "list_too_large" };
     const view = this.ledger.view(session);
@@ -134,15 +137,8 @@ export class Lists {
     const result = this.#topics(session, change, view, basis);
     if ("code" in result) return result;
     if ((basis.isGapDue || result.gaps.length > 0) && !this.ledger.state.settings.canNoteGaps)
-      return { code: "unavailable", retry_after_ms: 1_000 };
-    const waited = result.gaps.map((since) => ({ since }));
-    if (basis.isGapDue) this.ledger.noteLostList(session, waited);
-    else this.ledger.noteFound(session, waited);
-    const record = this.ledger.record(session);
-    record.context = context;
-    if (change.start) record.stated_records_id = this.ledger.state.records.id;
-    delete record.whole_wanted;
-    const list = this.ledger.write(
+      return TRY_AGAIN;
+    const written = this.ledger.write(
       session,
       {
         log_id: this.ledger.state.log.id,
@@ -155,10 +151,18 @@ export class Lists {
         leaves_out: [],
       },
       { context, scope, waiting: result.waiting }
-    ).list;
+    );
+    if (written === undefined) return TRY_AGAIN;
+    const waited = result.gaps.map((since) => ({ since }));
+    if (basis.isGapDue) this.ledger.noteLostList(session, waited);
+    else this.ledger.noteFound(session, waited);
+    const record = this.ledger.record(session);
+    record.context = context;
+    if (change.start) record.stated_records_id = this.ledger.state.records.id;
+    delete record.whole_wanted;
     return {
       status: "stored",
-      list,
+      list: written.list,
       added: [],
       refused: result.refused,
       ...(result.later.length === 0
@@ -174,9 +178,10 @@ export class Lists {
     };
   }
 
-  takeOff(session: string): void {
+  /** @internal False where the list without the closed topics could not be written now. */
+  takeOff(session: string): boolean {
     const entry = this.ledger.current(session);
-    if (entry === undefined || entry.ended) return;
+    if (entry === undefined || entry.ended) return true;
     const taken_off = new Map(entry.list.taken_off);
     const topics = entry.list.topics.filter((topic) => {
       const rule = this.ledger.state.topicRules.get(topic);
@@ -184,7 +189,9 @@ export class Lists {
       taken_off.set(rule.refused, [...(taken_off.get(rule.refused) ?? []), topic]);
       return false;
     });
-    if (topics.length !== entry.list.topics.length)
-      this.ledger.write(session, { ...entry.list, topics, taken_off }, entry);
+    return (
+      topics.length === entry.list.topics.length ||
+      this.ledger.write(session, { ...entry.list, topics, taken_off }, entry) !== undefined
+    );
   }
 }
