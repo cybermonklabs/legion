@@ -270,19 +270,26 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 				return err
 			})
+			// A batch's lock takes every message of the batch, and the intake hands back every
+			// message of a failed batch, so message 7's deliveries before the fifth come back with
+			// the other nine. The lock ApplyAlone takes before its apply holds message 7 alone. So
+			// a transaction whose lock holds message 7 and another message is a batch.
 			handler.Lock = func(ctx context.Context, tx pgx.Tx, msgs []cievents.Message) error {
+				seven, other := false, false
 				for _, msg := range msgs {
-					if msg.ID != "delivery-7" {
-						continue
-					}
-					var txid int64
-					if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
-						return err
-					}
-					mu.Lock()
-					batchTx = txid
-					mu.Unlock()
+					seven = seven || msg.ID == "delivery-7"
+					other = other || msg.ID != "delivery-7"
 				}
+				if !seven || !other {
+					return nil
+				}
+				var txid int64
+				if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+					return err
+				}
+				mu.Lock()
+				batchTx = txid
+				mu.Unlock()
 				return nil
 			}
 			r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})

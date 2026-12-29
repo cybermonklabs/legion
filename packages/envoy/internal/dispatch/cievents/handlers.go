@@ -70,12 +70,25 @@ type Handler struct {
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
 }
 
+// lockBatch takes the batch's locks before any apply writes: the repair key rows its answers name
+// (lockRepairKeys), then each handler's rows (Handler.Lock). A handler can lock only the rows that
+// exist; a row another transaction stores after that lock is taken in the apply. The key rows come
+// first, so two transactions whose answers share a key wait on the key before either holds such a
+// row, and neither then waits for a row the other took in its apply.
 func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {
+	var keys []repairKey
 	byKind := map[string][]Message{}
 	for _, d := range batch {
-		if d.err == nil {
-			byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
+		if d.err != nil {
+			continue
 		}
+		byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
+		if key, ok := answerKey(d.msg); ok {
+			keys = append(keys, key)
+		}
+	}
+	if err := lockRepairKeys(ctx, tx, keys); err != nil {
+		return err
 	}
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 		for _, handler := range registry.Handlers(kind) {
@@ -308,6 +321,14 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
+	batch := make([]decoded, 0, len(parked))
+	for _, row := range parked {
+		batch = append(batch, decodeRaw(Raw{Stream: parkedStream(row.subject), Subject: row.subject, Data: []byte(row.payload),
+			StreamEpoch: row.key.epoch, StreamSeq: row.key.seq, PublishedAt: row.published}))
+	}
+	if err := lockBatch(ctx, tx, r.registry, batch); err != nil {
+		return outcome, err
+	}
 	var applied []Applied
 	for _, row := range parked {
 		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied); err != nil {
@@ -360,7 +381,7 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	}
 	changed, _, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg, nil)
 	if applyErr == nil {
-		if err := finishReceipt(ctx, savepoint, msg, changed); err != nil {
+		if changed, err = finishReceipt(ctx, savepoint, msg, changed); err != nil {
 			return false, err
 		}
 		if err := savepoint.Commit(ctx); err != nil {

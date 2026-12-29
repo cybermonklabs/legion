@@ -82,17 +82,26 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
-	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, nil)
+	var until func(uint64) (time.Time, bool, error)
+	if claim != nil {
+		until = func(boundary uint64) (time.Time, bool, error) {
+			claimed, err := claim(boundary)
+			return time.Time{}, claimed, err
+		}
+	}
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, until, nil)
 }
 
-// ReadInEpochWith is ReadInEpoch that reads o with reader rather than Readers[o.Kind].
+// ReadInEpochWith is ReadInEpoch that reads o with reader rather than Readers[o.Kind], and whose
+// claim also answers the moment the claim ends: the object request's deadline, none where it is
+// zero. A request the deadline ends before it is sent never reaches GitHub.
 func (p *Publisher) ReadInEpochWith(ctx context.Context, o Object, callerKind string, epoch int64,
-	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	claim func(uint64) (time.Time, bool, error), reader Reader) (Read, bool, error) {
 	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, reader)
 }
 
 func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	claim func(uint64) (time.Time, bool, error), reader Reader) (Read, bool, error) {
 	if reader == nil {
 		reader = p.Readers[o.Kind]
 	}
@@ -123,9 +132,14 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	}
 	var attempt *githubreads.Attempt
 	if claim != nil {
-		claimed, err := claim(stream.LastSeq)
+		until, claimed, err := claim(stream.LastSeq)
 		if err != nil || !claimed {
 			return Read{}, false, err
+		}
+		if !until.IsZero() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, until)
+			defer cancel()
 		}
 		ctx, attempt = githubreads.Begin(ctx, githubreads.Read(callerKind))
 	}
@@ -206,9 +220,26 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 // it stored, in r's order, as it was published: a too-large answer's id is that of the answer with
 // no body. The backfill names them in a head's lane_start_cover answer.
 func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
+	acks, ids, _, err := p.publishInputs(ctx, subject, r, f)
+	return acks, ids, err
+}
+
+// PublishReadBodiless is PublishRead that also answers, for each answer it stored in r's order,
+// whether the hub refused its body as past its payload, so the answer was stored without it.
+func (p *Publisher) PublishReadBodiless(ctx context.Context, r Read, f Fields) ([]bool, error) {
+	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
+	acks, _, inputs, err := p.publishInputs(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
+	bodiless := make([]bool, len(acks))
+	for i := range acks {
+		bodiless[i] = inputs[i].TooLarge && !r.Answers[i].TooLarge
+	}
+	return bodiless, err
+}
+
+func (p *Publisher) publishInputs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, []contracts.RepairInput, error) {
 	r.Answers = slices.Clone(r.Answers)
 	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	inputs := r.inputs(f, newID())
 	acks := make([]bus.StoredAck, len(inputs))
@@ -223,10 +254,10 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 			ids[next] = contracts.RepairMessageID(inputs[next])
 		}
 		if err == nil {
-			return acks, ids, nil
+			return acks, ids, inputs, nil
 		}
 		if again == len(publishWaits) {
-			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
+			return acks[:next], ids[:next], inputs, fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), r.Object.Kind, r.Object.ID, r.Object.Repo, err)
 		}
 		timer := time.NewTimer(publishWaits[again])
@@ -234,7 +265,7 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
+			return acks[:next], ids[:next], inputs, fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
 		}
 	}
 }

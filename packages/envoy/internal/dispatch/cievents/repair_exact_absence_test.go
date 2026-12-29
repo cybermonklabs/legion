@@ -167,16 +167,34 @@ func requireUnresolvedCISequence(t *testing.T, seq uint64, err error) {
 	t.Errorf("unresolved sequence %d has no error naming it and its cause: %v", seq, err)
 }
 
+// ciReceiptKeyState joins each receipt row to the rows this release keeps its claim, its proof and
+// its mark on, since none of the three is on the receipt row any more: claimed_read is the boundary
+// of the read the repair made for the row's key (ci_receipt_repairs.claim_through while the claim is
+// held, the proof's boundary once the CI intake applied the answer and cleared the claim),
+// proved_through is the boundary a proof of the key covers, and marked is the loss scan's own
+// covered_seq mark. The release before kept the three as claimed_through, answered_through and
+// recovery_checked on the receipt row.
+const ciReceiptKeyState = `select d.*, greatest(coalesce(c.claim_through, 0), coalesce(p.covered, 0)) as claimed_read,
+		coalesce(p.covered, 0) as proved_through, d.covered_seq <> 0 as marked
+	from ci_receipt_debts d
+	left join ci_receipt_repairs c
+		on (c.raw_stream, c.stream_epoch, c.repo, c.kind, c.object_id, c.context, c.attempt, c.head_key) =
+			(d.raw_stream, d.stream_epoch, d.repo, d.kind, d.object_id, d.context, d.attempt,
+				case when d.kind = 'status' then d.head_sha else '' end)
+	left join lateral (select max(q.covered_through) as covered from ci_receipt_proofs q
+		where (q.raw_stream, q.stream_epoch, q.repo, q.head_sha, q.kind, q.object_id, q.context, q.attempt) =
+			(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)) p on true`
+
 func (r *exactCIRepairRig) requireUntouchedDebt(t *testing.T) {
 	t.Helper()
-	var claimed, answered, checked int
-	if err := r.pool.QueryRow(testwait.Context(t), `select count(*) filter (where claimed_through <> 0),
-		count(*) filter (where answered_through <> 0), count(*) filter (where recovery_checked) from ci_receipt_debts`).
-		Scan(&claimed, &answered, &checked); err != nil {
+	var claimed, answered, marked int
+	if err := r.pool.QueryRow(testwait.Context(t), `select count(*) filter (where claimed_read <> 0),
+		count(*) filter (where proved_through <> 0), count(*) filter (where marked) from (`+ciReceiptKeyState+`) s`).
+		Scan(&claimed, &answered, &marked); err != nil {
 		t.Fatal(err)
 	}
-	if claimed != 0 || answered != 0 || checked != 0 {
-		t.Errorf("unproven debts changed: claimed=%d answered=%d recovery_checked=%d", claimed, answered, checked)
+	if claimed != 0 || answered != 0 || marked != 0 {
+		t.Errorf("unproven debts changed: claimed=%d answered=%d marked=%d", claimed, answered, marked)
 	}
 	var through, after, receipt int64
 	var guid string
@@ -222,7 +240,8 @@ func (r *exactCIRepairRig) applyRepairAnswers(t *testing.T, want int) {
 		}
 	}
 	var answered int
-	if err := r.pool.QueryRow(testwait.Context(t), `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil {
+	if err := r.pool.QueryRow(testwait.Context(t), `select count(*) from (`+ciReceiptKeyState+`) s
+		where proved_through >= raw_seq`).Scan(&answered); err != nil {
 		t.Fatal(err)
 	}
 	if answered != want {
@@ -282,8 +301,8 @@ func TestCIFinalMetadataControlsDebtAndCursor(t *testing.T) {
 					t.Errorf("proven removal: object reads=%d, err=%v; want one repair", rig.objects.Load(), err)
 				}
 				var claimed, answered int
-				if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where claimed_through >= raw_seq),
-					count(*) filter (where answered_through >= raw_seq) from ci_receipt_debts`).Scan(&claimed, &answered); err != nil {
+				if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where claimed_read >= raw_seq),
+					count(*) filter (where proved_through >= raw_seq) from (`+ciReceiptKeyState+`) s`).Scan(&claimed, &answered); err != nil {
 					t.Fatal(err)
 				}
 				if claimed != 1 || answered != 0 {
@@ -478,8 +497,8 @@ func TestCIFailedFinalSnapshotKeepsCursorForRetry(t *testing.T) {
 		t.Errorf("failed final snapshot moved saved cursor to %d/%d/%d/%q, want 9/3/3/previous", through, raw, receipt, guid)
 	}
 	var changed int
-	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from ci_receipt_debts
-		where claimed_through <> 0 or answered_through <> 0 or recovery_checked`).Scan(&changed); err != nil {
+	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from (`+ciReceiptKeyState+`) s
+		where claimed_read <> 0 or proved_through <> 0 or marked`).Scan(&changed); err != nil {
 		t.Fatal(err)
 	}
 	if changed != 0 || len(rig.app.requests()) != 0 {
@@ -652,13 +671,13 @@ func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
 				t.Errorf("credential-exhausted budget started %d object reads, want zero", got)
 			}
 			var answered, claimed, checked int
-			if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where answered_through <> 0),
-				count(*) filter (where claimed_through <> 0), count(*) filter (where recovery_checked)
-				from ci_receipt_debts`).Scan(&answered, &claimed, &checked); err != nil {
+			if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where proved_through <> 0),
+				count(*) filter (where claimed_read <> 0), count(*) filter (where marked)
+				from (`+ciReceiptKeyState+`) s`).Scan(&answered, &claimed, &checked); err != nil {
 				t.Fatal(err)
 			}
 			if answered != 0 || claimed != 0 || checked != 0 {
-				t.Errorf("unsent object requests changed debts: claimed=%d answered=%d recovery_checked=%d", claimed, answered, checked)
+				t.Errorf("unsent object requests changed debts: claimed=%d answered=%d marked=%d", claimed, answered, checked)
 			}
 			if got := rig.info.Detailed(); got != 1 {
 				t.Errorf("credential-limited pass used %d detailed snapshots, want one", got)
@@ -741,7 +760,8 @@ func TestCIMixedProgressAdvancesOnlyPastProvenPrefixAndRetriesUnresolved(t *test
 		t.Errorf("mixed cursor saved %d/%d/%d/%q, want 9/4/6/first-deleted", through, after, receipt, guid)
 	}
 	var claimed int
-	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from ci_receipt_debts where raw_seq >= 5 and (claimed_through <> 0 or answered_through <> 0)`).Scan(&claimed); err != nil {
+	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from (`+ciReceiptKeyState+`) s
+		where raw_seq >= 5 and (claimed_read <> 0 or proved_through <> 0)`).Scan(&claimed); err != nil {
 		t.Fatal(err)
 	}
 	if claimed != 0 {
@@ -784,10 +804,10 @@ func TestCISentFailedRepairBeforeUnknownKeepsClaimAndProgress(t *testing.T) {
 	}
 	var claimed, answered, later int
 	if err := rig.pool.QueryRow(testwait.Context(t), `select
-		count(*) filter (where raw_seq=4 and claimed_through >= raw_seq),
-		count(*) filter (where answered_through <> 0),
-		count(*) filter (where raw_seq=5 and (claimed_through <> 0 or answered_through <> 0 or recovery_checked))
-		from ci_receipt_debts`).Scan(&claimed, &answered, &later); err != nil {
+		count(*) filter (where raw_seq=4 and claimed_read >= raw_seq),
+		count(*) filter (where proved_through <> 0),
+		count(*) filter (where raw_seq=5 and (claimed_read <> 0 or proved_through <> 0 or marked))
+		from (`+ciReceiptKeyState+`) s`).Scan(&claimed, &answered, &later); err != nil {
 		t.Fatal(err)
 	}
 	if claimed != 1 || answered != 0 || later != 0 {
@@ -883,8 +903,8 @@ func TestCICanonicalAnswerCoversSameObjectWithoutProvingUnreadableCopyAbsent(t *
 		t.Fatalf("proven sequence 4 authorized %d canonical reads, want one", got)
 	}
 	var claimed, answered int
-	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where claimed_through=9),
-		count(*) filter (where answered_through<>0) from ci_receipt_debts`).Scan(&claimed, &answered); err != nil {
+	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where claimed_read=9),
+		count(*) filter (where proved_through<>0) from (`+ciReceiptKeyState+`) s`).Scan(&claimed, &answered); err != nil {
 		t.Fatal(err)
 	}
 	if claimed != 2 || answered != 0 {

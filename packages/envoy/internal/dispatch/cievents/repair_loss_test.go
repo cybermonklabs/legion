@@ -245,14 +245,18 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+			_, err := finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 3 {
-		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts d where exists (select from ci_receipt_proofs p
+		where (p.raw_stream, p.stream_epoch, p.repo, p.head_sha, p.kind, p.object_id) =
+			(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id) and p.covered_through >= d.raw_seq)`).
+		Scan(&answered); err != nil || answered != 3 {
+		t.Fatalf("answers cover %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
 	}
 }
 
@@ -415,7 +419,8 @@ func TestDedicatedLossRefusesAnUncoveredReceiptWindow(t *testing.T) {
 		values (701,5,7,8,$1,$2,'waiting') returning id`, earliest, now).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	ready, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest, phase: "waiting"}, receiptCoverage{
+	ready, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest,
+		receiptThrough: earliest, phase: "waiting"}, receiptCoverage{
 		stream: bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 			FirstSeq: 2, LastSeq: 4, FirstTime: now.Add(-time.Minute), Now: now},
 		caughtUp: true,
@@ -599,15 +604,16 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 // for the attempt that stores the copy and for every earlier one, and past the copy for an attempt
 // that finds it stored already. Dispatch keeps one debt for the delivery and the lowest copy sequence
 // any of its receipts names, with that receipt's sequence, so the loss scan holds a lower bound of
-// the copy whatever order the receipts arrive in. The lowest bound is kept also while the repair
-// has claimed the debt's read or answered it, so a claim given back without a read leaves the debt
-// at the lowest copy any receipt named; a lower bound cannot open an answered debt again, and a
-// receipt of an answered delivery into a replaced copy stream adds no debt.
+// the copy whatever order the receipts arrive in. The lowest bound is kept also while the release
+// before's claim or this release's mark is on the row, so a claim given back without a read leaves
+// the debt at the lowest copy any receipt named; a lower bound cannot open a covered debt again; and
+// a receipt of the delivery into a replaced copy stream is a debt of its own, which no mark of the
+// earlier stream's row covers.
 // Mutants: a lower receipt dropped on conflict (the debt keeps copy 8; fails); a higher receipt
 // taken (copy 9 replaces 5; fails); a lower bound refused while the read is claimed (the debt keeps
-// copy 7 after the claim is given back; fails); a lower bound refused once answered (the debt keeps
-// copy 5; fails); an answered delivery given a debt in a replaced copy stream (fails); the move
-// applied to a notification stream copy (fails).
+// copy 7 after the claim is given back; fails); a lower bound refused once covered (the debt keeps
+// copy 5; fails); the replaced copy stream's receipt dropped on the earlier row's mark (fails); the
+// move applied to a notification stream copy (fails).
 func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -638,7 +644,7 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	if raw, receipt := debt("bounded"); raw != 5 || receipt != 2 {
 		t.Fatalf("a receipt naming the same copy 5 moved the debt to copy %d from receipt %d, want copy 5 from receipt 2", raw, receipt)
 	}
-	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set answered_through = 5 where delivery_guid = 'bounded'`); err != nil {
+	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set covered_seq = 5 where delivery_guid = 'bounded'`); err != nil {
 		t.Fatal(err)
 	}
 	apply(splitReceipt(t, 91, "bounded", 700, 3, 4, 901))
@@ -647,18 +653,19 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if raw, receipt := debt("bounded"); raw != 3 || receipt != 4 || uncovered {
-		t.Fatalf("a receipt naming copy 3 after the repair answered copy 5 left the debt at copy %d from receipt %d, uncovered %t; want copy 3 from receipt 4, answered", raw, receipt, uncovered)
+		t.Fatalf("a receipt naming copy 3 after the scan marked copy 5 covered left the debt at copy %d from receipt %d, uncovered %t; want copy 3 from receipt 4, covered", raw, receipt, uncovered)
 	}
 	apply(splitReceipt(t, 91, "bounded", 702, 3, 5, 901))
 	var debts int
 	if err := pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where delivery_guid = 'bounded'`).Scan(&debts); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded')`).Scan(&uncovered); err != nil {
+	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded' and stream_epoch = 702)`).
+		Scan(&uncovered); err != nil {
 		t.Fatal(err)
 	}
-	if debts != 1 || uncovered {
-		t.Fatalf("a receipt into a replaced copy stream after the repair answered the delivery left %d debts, uncovered %t; want the one answered debt", debts, uncovered)
+	if debts != 2 || !uncovered {
+		t.Fatalf("a receipt into a replaced copy stream after the scan marked the delivery's earlier row left %d debts, the new one uncovered %t; want two debts, the new one uncovered", debts, uncovered)
 	}
 	apply(splitReceipt(t, 96, "claimed", 700, 7, 6, 901))
 	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set claimed_through = 7 where delivery_guid = 'claimed'`); err != nil {
@@ -934,9 +941,16 @@ func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint
 	if err != nil || len(page) == 0 {
 		t.Fatalf("read selected allowance page after %+v: %d receipts, %v", cursor, len(page), err)
 	}
+	// The loss page keeps covered rows (the scan marks them) and rows under a live claim (still owed),
+	// and the pass reads the copy of neither, so its first exact read is of the first other row.
 	rig.fault.Heal()
-	if uint64(page[0].rawSeq) == unknown {
-		rig.fault.Fail(bustest.SequenceRead, "", -1)
+	for _, r := range page {
+		if !r.covered && !r.claimed {
+			if uint64(r.rawSeq) == unknown {
+				rig.fault.Fail(bustest.SequenceRead, "", -1)
+			}
+			break
+		}
 	}
 	before, snapshots := len(rig.fault.Reads()), rig.info.Detailed()
 	passErr := rig.step.recoverLoss(githubreads.WithBudget(testwait.Context(t), budget))
@@ -986,8 +1000,8 @@ func requireCIAllowanceDebts(t *testing.T, rig *exactCIRepairRig, claimed, answe
 	for i, receipt := range rig.receipts {
 		var gotClaimed, gotAnswered int64
 		var checked bool
-		if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_through,answered_through,recovery_checked
-			from ci_receipt_debts where stream_epoch=$1 and delivery_guid=$2`, rig.epoch, receipt.guid).
+		if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_read,proved_through,marked
+			from (`+ciReceiptKeyState+`) s where stream_epoch=$1 and delivery_guid=$2`, rig.epoch, receipt.guid).
 			Scan(&gotClaimed, &gotAnswered, &checked); err != nil {
 			t.Fatal(err)
 		}
@@ -1162,13 +1176,36 @@ func TestCICrossPageUnknownDoesNotRepeatSentRepair(t *testing.T) {
 			requireCIPageDebts(t, rig, 4, row.completed, 0)
 			requireUnresolvedCISequence(t, 132, passCIAllowance(t, rig, 132, []uint64{132}))
 			requireCIPageCursor(t, rig, interiorCursor{through: 261})
-			requireUnresolvedCISequence(t, 132, passCIAllowance(t, rig, 132, ciPageSequences(5, 132)))
+			// Receipt 4 stays in the loss page, owed under its live claim or covered by the applied
+			// answer until this scan marks it, so the wrapped page is 4..131: it proves 5..131 alone,
+			// with no final snapshot, and the Unknown at 132 comes on the next pass.
+			before, snapshots := len(rig.fault.Reads()), rig.info.Detailed()
+			if err := rig.pass(t); err != nil {
+				t.Fatalf("wrapped page 4..131: %v", err)
+			}
+			var reads []uint64
+			for _, read := range rig.fault.Reads()[before:] {
+				if read.Unread {
+					t.Errorf("wrapped page exact read %+v, want readable", read)
+				}
+				reads = append(reads, read.Seq)
+			}
+			if !slices.Equal(reads, ciPageSequences(5, 131)) || rig.info.Detailed() != snapshots {
+				t.Errorf("wrapped page exact reads = %v with %d final snapshots, want 5..131 and none",
+					reads, rig.info.Detailed()-snapshots)
+			}
 			requireCIPageCursor(t, rig, first)
+			requireUnresolvedCISequence(t, 132, passCIAllowance(t, rig, 132, []uint64{132}))
+			requireCIPageCursor(t, rig, interiorCursor{through: 261})
 			requireCIAllowanceRequests(t, rig, 3)
 			if got := rig.objects.Load(); got != 1 {
 				t.Errorf("wrapped sent repair made %d object requests, want one", got)
 			}
-			requireCIPageDebts(t, rig, 4, row.completed, 0)
+			checkedBefore := uint64(0)
+			if row.completed {
+				checkedBefore = 5
+			}
+			requireCIPageDebts(t, rig, 4, row.completed, checkedBefore)
 		})
 	}
 }
@@ -1207,7 +1244,7 @@ func TestCIInteriorErrorsWithUnknownDoNotWrap(t *testing.T) {
 				coverCIPageReceipts(t, rig, 132, 132)
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_checked() returns trigger language plpgsql as $$
 					begin raise exception 'checked write refused by test' using errcode = 'P0001'; end $$;
-					create trigger refuse_ci_checked before update of recovery_checked on ci_receipt_debts
+					create trigger refuse_ci_checked before update of covered_seq on ci_receipt_debts
 					for each row execute function refuse_ci_checked()`); err != nil {
 					t.Fatal(err)
 				}
@@ -1273,8 +1310,8 @@ func requireCIPageCursor(t *testing.T, rig *exactCIRepairRig, want interiorCurso
 
 func requireCIPageDebts(t *testing.T, rig *exactCIRepairRig, repaired uint64, answered bool, checkedBefore uint64) {
 	t.Helper()
-	rows, err := rig.pool.Query(testwait.Context(t), `select raw_seq,claimed_through,answered_through,recovery_checked
-		from ci_receipt_debts where stream_epoch=$1 order by raw_seq`, rig.epoch)
+	rows, err := rig.pool.Query(testwait.Context(t), `select raw_seq,claimed_read,proved_through,marked
+		from (`+ciReceiptKeyState+`) s where stream_epoch=$1 order by raw_seq`, rig.epoch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1309,15 +1346,21 @@ func requireCIPageDebts(t *testing.T, rig *exactCIRepairRig, repaired uint64, an
 
 func TestCIUnknownWithoutEligibleEarlierDebtKeepsSavedCursor(t *testing.T) {
 	t.Parallel()
+	const earlier = ` from ci_receipt_debts where delivery_guid='earlier-excluded'`
 	for _, row := range []struct {
 		name   string
 		change string
 	}{
-		{name: "claimed", change: "claimed_through=9"},
-		{name: "answered", change: "answered_through=9"},
-		{name: "checked", change: "recovery_checked=true"},
-		{name: "otherEpoch", change: "stream_epoch=stream_epoch-1"},
-		{name: "otherStream", change: "raw_stream='ENVOY_CI_COPIES'"},
+		{name: "claimed", change: `insert into ci_receipt_repairs (raw_stream, stream_epoch, repo, kind, object_id, context,
+			attempt, head_key, claim_gen, claim_through, claim_until)
+			select raw_stream, stream_epoch, repo, kind, object_id, context, attempt, '', nextval('ci_receipt_claim_gen'), 9,
+				clock_timestamp() + interval '30 minutes'` + earlier},
+		{name: "answered", change: `insert into ci_receipt_proofs (raw_stream, stream_epoch, repo, head_sha, kind, object_id,
+			context, attempt, covered_through, covered_status_at, covered_status_id)
+			select raw_stream, stream_epoch, repo, head_sha, kind, object_id, context, attempt, 9, '-infinity', 0` + earlier},
+		{name: "checked", change: `update ci_receipt_debts set covered_seq=raw_seq where delivery_guid='earlier-excluded'`},
+		{name: "otherEpoch", change: `update ci_receipt_debts set stream_epoch=stream_epoch-1 where delivery_guid='earlier-excluded'`},
+		{name: "otherStream", change: `update ci_receipt_debts set raw_stream='ENVOY_CI_COPIES' where delivery_guid='earlier-excluded'`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1325,8 +1368,7 @@ func TestCIUnknownWithoutEligibleEarlierDebtKeepsSavedCursor(t *testing.T) {
 				{raw: 4, receipt: 6, id: 91, guid: "earlier-excluded"},
 				{raw: 5, receipt: 7, id: 92, guid: "later-unknown"},
 			}, 5)
-			if _, err := rig.pool.Exec(testwait.Context(t), "update ci_receipt_debts set "+row.change+
-				" where delivery_guid='earlier-excluded'"); err != nil {
+			if _, err := rig.pool.Exec(testwait.Context(t), row.change); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := rig.pool.Exec(testwait.Context(t), `insert into ci_loss_interior_scan
@@ -1337,8 +1379,8 @@ func TestCIUnknownWithoutEligibleEarlierDebtKeepsSavedCursor(t *testing.T) {
 			requireCIPageCursor(t, rig, interiorCursor{through: 9, after: lossPosition{4, 6, "earlier-excluded"}})
 			requireCIAllowanceRequests(t, rig, 0)
 			var changed int
-			if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from ci_receipt_debts
-				where delivery_guid='later-unknown' and (claimed_through<>0 or answered_through<>0 or recovery_checked)`).Scan(&changed); err != nil {
+			if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from (`+ciReceiptKeyState+`) s
+				where delivery_guid='later-unknown' and (claimed_read<>0 or proved_through<>0 or marked)`).Scan(&changed); err != nil {
 				t.Fatal(err)
 			}
 			if changed != 0 {
@@ -1403,8 +1445,8 @@ func TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			if row.claimError {
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_claim() returns trigger language plpgsql as $$
 					begin raise exception 'claim update refused by test' using errcode = 'P0001'; end $$;
-					create trigger refuse_ci_claim before update of claimed_through on ci_receipt_debts
-					for each row when (old.raw_seq=132 and new.claimed_through > old.claimed_through)
+					create trigger refuse_ci_claim before update of claim_through on ci_receipt_repairs
+					for each row when (old.object_id=219 and new.claim_through > old.claim_through)
 					execute function refuse_ci_claim()`); err != nil {
 					t.Fatal(err)
 				}
@@ -1482,8 +1524,8 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			if row.releaseError {
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_release() returns trigger language plpgsql as $$
 					begin raise exception 'claim release refused by test' using errcode = 'P0001'; end $$;
-					create trigger refuse_ci_release before update of claimed_through on ci_receipt_debts
-					for each row when (old.raw_seq=132 and old.claimed_through > 0 and new.claimed_through=0)
+					create trigger refuse_ci_release before update of claim_through on ci_receipt_repairs
+					for each row when (old.object_id=219 and old.claim_through > 0 and new.claim_through=0)
 					execute function refuse_ci_release()`); err != nil {
 					t.Fatal(err)
 				}
@@ -1628,7 +1670,7 @@ func TestCIStopCauseAllowanceExitDoesNotRepeatEarlierClaim(t *testing.T) {
 				rig.applyRepairAnswers(t, 1)
 			}
 			requireCIPageDebts(t, rig, 4, row.completed, 0)
-			if _, err := rig.pool.Exec(testwait.Context(t), `update ci_receipt_debts set recovery_checked=true
+			if _, err := rig.pool.Exec(testwait.Context(t), `update ci_receipt_debts set covered_seq=raw_seq
 				where stream_epoch=$1 and raw_seq between 5 and 131`, rig.epoch); err != nil {
 				t.Fatal(err)
 			}
@@ -1653,8 +1695,8 @@ func TestCIStopCauseAllowanceExitDoesNotRepeatEarlierClaim(t *testing.T) {
 			for _, receipt := range rig.receipts {
 				var claimed, answered int64
 				var checked bool
-				if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_through,answered_through,recovery_checked
-					from ci_receipt_debts where stream_epoch=$1 and delivery_guid=$2`, rig.epoch, receipt.guid).
+				if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_read,proved_through,marked
+					from (`+ciReceiptKeyState+`) s where stream_epoch=$1 and delivery_guid=$2`, rig.epoch, receipt.guid).
 					Scan(&claimed, &answered, &checked); err != nil {
 					t.Fatal(err)
 				}
@@ -1794,11 +1836,15 @@ func TestCIStopCauseStatusVersionRuleFailureKeepsCheckpoint(t *testing.T) {
 			requireCIAllowanceRequests(t, rig, 0,
 				"GET /repos/octo-org/octo-repo/installation", "POST /app/installations/1/access_tokens")
 			requireCIStopCauseReadableFirstPage(t, rig)
+			// #15956's claim names no status-version rule (it claims on ci_receipt_repairs, not on the
+			// receipt rows), so the refusal also takes the claim's first statement of its own: the
+			// save of the statement_timeout that ExecLockWait sends before the claim row's insert, the
+			// pass's only lock wait.
 			if _, err := rig.pool.Exec(testwait.Context(t), `create schema ci_rule_fault;
 				create function ci_rule_fault.set_config(p_name text, p_value text, p_local boolean) returns text
 				language plpgsql as $$
 				begin
-					if p_name = 'dispatch.ci_receipt_rule' then
+					if p_name in ('dispatch.ci_receipt_rule', 'dispatch.statement_timeout_before') then
 						raise exception 'status-version rule refused by test' using errcode = 'P0001';
 					end if;
 					return pg_catalog.set_config(p_name, p_value, p_local);
@@ -1900,10 +1946,13 @@ func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 				t.Fatalf("apply the status receipt: %+v", r)
 			}
 			if row.refuse {
+				// #15956 gives no claim back after an answer that settles nothing: it counts the read
+				// toward CIRepairUnprovedReads in ci_receipt_ends (recordUnproved) and keeps the claim, so
+				// the refusal takes that count's write.
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_give_back() returns trigger language plpgsql as $$
 					begin raise exception 'give-back refused by test' using errcode = 'P0001'; end $$;
-					create trigger refuse_ci_give_back before update of claimed_through on ci_receipt_debts
-					for each row when (old.delivery_guid = 'status-version' and old.claimed_through > 0 and new.claimed_through = 0)
+					create trigger refuse_ci_give_back before insert or update of unproved_reads on ci_receipt_ends
+					for each row when (new.context = 'ci/s')
 					execute function refuse_ci_give_back()`); err != nil {
 					t.Fatal(err)
 				}
@@ -1915,10 +1964,39 @@ func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 			if refused := strings.Contains(rig.logs.String(), "give-back refused by test"); refused != row.refuse {
 				t.Errorf("logged give-back refusal = %t, want %t: %s", refused, row.refuse, rig.logs.String())
 			}
+			// The CI intake ends the claim of the answer's own generation when it applies the answer, so
+			// the control's claim ends once its answer is applied; the refused row published none.
+			stream, err := rig.js.StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for seq := rig.tail + 1; seq <= stream.State.LastSeq; seq++ {
+				msg, err := rig.js.GetMsg(bus.Stream, seq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var envelope contracts.Envelope
+				if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				answer := envelopeRaw(t, envelope, rig.epoch, seq)
+				answer.Stream = bus.Stream
+				if r := applyCommitted(t, rig.pool, NewRegistry(StatusHandler()), answer)[0]; r.Refused != "" || r.Parked != "" {
+					t.Fatalf("apply the repair's answer: %+v", r)
+				}
+			}
 			var claimed int64
 			var attempts int
-			if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_through, read_attempts from ci_receipt_debts
-				where delivery_guid = 'status-version'`).Scan(&claimed, &attempts); err != nil {
+			if err := rig.pool.QueryRow(testwait.Context(t), `select
+				coalesce((select c.claim_through from ci_receipt_repairs c
+					where (c.raw_stream, c.stream_epoch, c.repo, c.kind, c.object_id, c.context, c.attempt, c.head_key) =
+						(d.raw_stream, d.stream_epoch, d.repo, d.kind, d.object_id, d.context, d.attempt, d.head_sha)), 0),
+				coalesce((select e.unproved_reads from ci_receipt_ends e
+					where (e.raw_stream, e.stream_epoch, e.repo, e.head_sha, e.kind, e.object_id, e.context, e.attempt,
+						e.status_at, e.status_id) =
+						(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt,
+						coalesce(d.status_created_at, '-infinity'), coalesce(d.status_id, 0))), 0)
+				from ci_receipt_debts d where d.delivery_guid = 'status-version'`).Scan(&claimed, &attempts); err != nil {
 				t.Fatal(err)
 			}
 			if (claimed != 0) != row.wantClaimed || attempts != row.wantAttempts {

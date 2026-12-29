@@ -694,13 +694,15 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			t.Errorf("R2 carries %q, want the exact repair answer's ID %q", stored.delivery, answer.id)
 		}
 		var answered int64
-		if err := s.database.Pool.QueryRow(t.Context(), `select answered_through from ci_receipt_debts
-			where stream_epoch = $1 and raw_seq = $2 and delivery_guid = $3`,
+		if err := s.database.Pool.QueryRow(t.Context(), `select (select coalesce(max(p.covered_through), 0) from ci_receipt_proofs p
+				where (p.raw_stream, p.stream_epoch, p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt) =
+					(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt))
+			from ci_receipt_debts d where d.stream_epoch = $1 and d.raw_seq = $2 and d.delivery_guid = $3`,
 			s.lostRunEpoch, int64(s.lostRun.RawSequence), s.lostRun.DeliveryGUID).Scan(&answered); err != nil {
 			t.Fatalf("read the retained R2 receipt after applying the answer: %v", err)
 		}
 		if answered != int64(read.Boundary) {
-			t.Errorf("R2's receipt answered through %d, want boundary %d", answered, read.Boundary)
+			t.Errorf("the answers of R2's receipt cover it through %d, want boundary %d", answered, read.Boundary)
 		}
 	})
 

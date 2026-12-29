@@ -337,7 +337,28 @@ func decodeRaw(raw Raw) decoded {
 // the message back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict
 // with the error text, and the replayer applies it later.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
-	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
+	d := decodeRaw(raw)
+	if d.err == nil {
+		locks, err := tx.Begin(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := lockBatch(ctx, locks, registry, []decoded{d}); err != nil {
+			if rollbackErr := locks.Rollback(ctx); rollbackErr != nil {
+				return Result{}, errors.Join(err, rollbackErr)
+			}
+			result := Result{Kind: d.msg.Kind, Replay: d.msg.Replayed, Repair: d.msg.Repair}
+			if raw.ParkLockConflict && lockConflict(ctx, err) {
+				result.Parked, result.Err = ParkedLockConflict, err
+				return parkOn(ctx, tx, d.msg, raw.Data, result)
+			}
+			return result, err
+		}
+		if err := locks.Commit(ctx); err != nil {
+			return Result{}, err
+		}
+	}
+	return applyOne(ctx, tx, registry, d, true)
 }
 
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {
@@ -381,7 +402,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	switch {
 	case applyErr == nil:
-		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {
+		if applied, err = finishReceipt(ctx, savepoint, msg, applied); err != nil {
 			return result, err
 		}
 		if err := savepoint.Commit(ctx); err != nil {
@@ -457,7 +478,7 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		}
 		if err == nil && msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
 			if err := tx.QueryRow(ctx, `select exists (select from ci_receipt_debts where delivery_guid = $1
-				and kind = $2 and raw_seq > answered_through)`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
+				and kind = $2 and (raw_seq > answered_through or raw_seq > covered_seq))`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
 				return nil, outcome, err
 			}
 		}

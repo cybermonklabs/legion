@@ -153,11 +153,11 @@ func TestALossRangeWaitsForARetainedCopyHandedBackBelowTheAppliedPosition(t *tes
 			t.Fatal(err)
 		}
 		var claimed int64
-		if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where claimed_through > 0`).Scan(&claimed); err != nil {
+		if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_repairs where claim_through > 0`).Scan(&claimed); err != nil {
 			t.Fatal(err)
 		}
 		if got := reads.Load(); got != want || claimed != int64(want) {
-			t.Fatalf("cumulative GitHub object reads = %d and claimed receipts = %d, want %d of each", got, claimed, want)
+			t.Fatalf("cumulative GitHub object reads = %d and claimed objects = %d, want %d of each", got, claimed, want)
 		}
 	}
 	pass(0)

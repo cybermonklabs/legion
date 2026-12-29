@@ -545,6 +545,14 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 					t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", query, err)
 				}
 			}
+			readerSQL(t, tx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+				delivery_guid, stream_epoch, raw_seq, received_at) values ('acme/app', 1, 'abc', 'check_run', 1, '', 0, 'reader-receipt', 1, 1, now())`)
+			receiptViews := []string{"select * from public.ci_receipt_owed", "select * from public.ci_receipt_uncovered"}
+			for _, query := range receiptViews {
+				if err := readAs(t, tx, role, query); err != nil {
+					t.Errorf("%s as a member of dispatch_reader: %v", query, err)
+				}
+			}
 			for _, query := range []string{
 				"select response from public.request_keys limit 1",
 				"select activated_at, singleton from public.qualified_need_activation",
@@ -563,6 +571,19 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 					t.Errorf("%s as a member of dispatch_reader: %v", query, err)
 				}
 			}
+			t.Run("missing proof grant", func(t *testing.T) {
+				child, err := tx.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+				readerSQL(t, child, "revoke select on ci_receipt_proofs from dispatch_reader")
+				for _, query := range receiptViews {
+					if err := readAs(t, child, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+						t.Errorf("control: with ci_receipt_proofs ungranted, %s as a member of dispatch_reader: %v, want permission denied", query, err)
+					}
+				}
+			})
 			t.Run("missing safe-column grant", func(t *testing.T) {
 				child, err := tx.Begin(t.Context())
 				if err != nil {

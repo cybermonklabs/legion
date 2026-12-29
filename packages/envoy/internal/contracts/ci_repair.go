@@ -94,6 +94,8 @@ type RepairInput struct {
 	Body              json.RawMessage
 	EventID           string
 	TraceID           string
+	// ClaimGeneration is the generation of the claim the read was made under, 0 for none.
+	ClaimGeneration int64
 }
 
 type CIRepair struct {
@@ -118,6 +120,8 @@ type CIRepair struct {
 	Cut           []Cut           `json:"cut"`
 	ReplayOf      *ReplayOf       `json:"replay_of"`
 	Body          json.RawMessage `json:"body"`
+	// ClaimGeneration is the generation of the claim the read was made under, 0 for none.
+	ClaimGeneration int64 `json:"claim_generation"`
 }
 
 func (r CIRepair) IsRead() bool { return r.Reason != RepairReplay }
@@ -143,6 +147,8 @@ type repairRead struct {
 	Delivery      string          `json:"delivery,omitempty"`
 	Cut           []Cut           `json:"cut,omitempty"`
 	Body          json.RawMessage `json:"body,omitempty"`
+	// ClaimGeneration is no part of the message id (RepairMessageID).
+	ClaimGeneration int64 `json:"claim_generation,omitempty"`
 }
 
 type repairReplay struct {
@@ -176,7 +182,7 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 			Repair: true, Kind: in.Kind, Repo: in.Repo, ObjectID: in.ObjectID, ObjectName: in.ObjectName,
 			Attempt: in.Attempt, Need: in.Need, HeadSHA: in.HeadSHA, Reason: in.Reason, Boundary: in.Boundary,
 			BoundaryEpoch: in.BoundaryEpoch, ReadAt: in.ReadAt.UTC(), Status: in.Status, Phase: in.Phase,
-			TooLarge: in.TooLarge, ListingLast: in.ListingLast,
+			TooLarge: in.TooLarge, ListingLast: in.ListingLast, ClaimGeneration: in.ClaimGeneration,
 		}
 		if in.ListingLast {
 			read.ListingResult = in.ListingResult
