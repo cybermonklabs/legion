@@ -485,18 +485,18 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 }
 
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
-	walk := ""
+	walk, distance := "", "x.embedding <=> $9::vector"
 	if scope == meaningOneProject {
-		walk = " and x.project_key = $2"
+		walk, distance = " and x.project_key = $2", "("+distance+") + 0"
 	}
 	if windowFilter != "" {
 		walk += " and " + windowFilter
 	}
 	windows := `
-              select x.id, x.covers, x.embedding <=> $9::vector as distance
+              select x.id, x.covers, ` + distance + ` as distance
                 from embeddings x
                where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-               order by x.embedding <=> $9::vector
+               order by ` + distance + `
               offset 0`
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept

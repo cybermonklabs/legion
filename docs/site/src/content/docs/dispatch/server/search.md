@@ -195,9 +195,10 @@ Hash operations use `work_mem` times `hash_mem_multiplier` (2 by default); pgvec
 The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
-A search by meaning at a past time takes the texts of asks and messages nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
-For a search of one project PostgreSQL can sort all the embedded texts of that project by their distance rather than walk the vector index, and it then reads each of them and tests whether the reader may see it.
-Keep the test of one text cheap: the walk of the index is approximate, and once the estimated cost of the tests hides the difference between the two, PostgreSQL walks the index where it would have sorted.
+A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
+For one project it sorts all the embedded texts of that project by their distance (`searchAsOfWindows`): it orders by the distance plus 0, which no vector index can serve.
+The walk of a vector index is approximate, and PostgreSQL would take it in place of the sort wherever the estimated cost of the tests hides the difference between the two.
+A search of every project can take either way, so keep the test of one text cheap.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
 In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
