@@ -52,7 +52,7 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-  `listenerwire/native/role_service_generated.go` and `token_generated.go` come from
+  `listenerwire/native/role_service_generated.go`, `session_mail_generated.go` and `token_generated.go` come from
   `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
@@ -198,7 +198,7 @@ A client reads a message with `Nats-Stream` as a frame (`decodeFrame`) and any o
 It never gives the push reader a message that has this header, not even one that `decodeFrame` refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
 `Envoy-Frame` does not tell the two apart, because a republished frame has none.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the calls of session mail, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 A presence is not refused for such a field: both languages' decoders ignore it, in the record and in its `tmux_place`, whatever its value, so a field that a later release adds stops no older reader.

@@ -94,6 +94,11 @@ export function wholeNumberText(value: bigint | number, max: number): string {
   return big.toString();
 }
 
+/** The text of a JSON object: its fields in this order, each with the text of its value. */
+export function objectText(fields: readonly (readonly [name: string, text: string])[]): string {
+  return `{${fields.map(([name, text]) => `${JSON.stringify(name)}:${text}`).join(",")}}`;
+}
+
 export const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 export const BASE64URL_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
