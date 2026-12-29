@@ -1,4 +1,4 @@
-# nats-fanout-family-dropped: fan-out's authority records cross into FANOUT at neither step, so fan-out's stored publish of one gets no stream answer.
+# nats-fanout-family-dropped: fan-out's authority records do not cross from FANOUT, so fan-out's stored publish of one gets no stream answer.
 # package: ./natslayout/
 # must fail: TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone
 # package: ./infra/core/

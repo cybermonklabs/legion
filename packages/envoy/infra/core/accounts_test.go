@@ -360,16 +360,15 @@ var staticUserKinds = map[string]string{
 }
 
 // Each independently reviewed supported operation of each static user of the production input
-// fixture that crosses (reviewed.SupportedOperations) crosses at the first hold: its subject lies
-// under a service import of CLIENTS in the rendered text from an account that holds JetStream. The
-// inventory is the reviewed rows, never the users' grants, so a broad allow adds no operation and
-// no family to it.
+// fixture that crosses (reviewed.SupportedOperations) crosses at the containment cut: its subject
+// lies under a service import of CLIENTS in the rendered text from an account that holds JetStream.
+// The inventory is the reviewed rows, never the users' grants, so a broad allow adds no operation
+// and no family to it.
 func TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS(t *testing.T) {
 	t.Parallel()
-	a := stepRenderInput(t, natslayout.StepFirstHold)
+	a := stepRenderInput(t, natslayout.StepContainment)
 	accounts := renderedAccounts(t, renderedStep(t, a))
 	clients := accounts[natslayout.ClientsAccount]
-	step := string(natslayout.StepFirstHold)
 	judged := 0
 	for _, u := range a.Users {
 		kind, ok := staticUserKinds[u.Name]
@@ -377,7 +376,7 @@ func TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS(t *testing.T) {
 			continue
 		}
 		for _, operation := range reviewed.SupportedOperations() {
-			if operation.Kind != kind || !operation.Crosses || !operation.AppliesTo(step) {
+			if operation.Kind != kind || !operation.Crosses {
 				continue
 			}
 			judged++
@@ -415,7 +414,7 @@ func layoutServiceExportOf(t *testing.T, l *natslayout.Layout, account, subject 
 }
 
 func mutatedLayoutRows() []mutatedLayoutRow {
-	firstHold, containment := natslayout.StepFirstHold, natslayout.StepContainment
+	const containment = natslayout.StepContainment
 	jetStream, clients, store := natslayout.JetStreamAccount, natslayout.ClientsAccount, natslayout.StoreAccount
 	mapped := func(subject string, local natslayout.Local) func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
@@ -433,12 +432,15 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 	}
 	const controlKeyGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.visibility"
 	return []mutatedLayoutRow{
-		{"map-authority-pass", firstHold, mapped("ordinary.x", natslayout.MapTo("notifications.envoy.authority.pass")), verify.RuleProtectedStreamImport, "notifications.envoy.authority.pass"},
-		{"prefix-authority-pass", firstHold, mapped("pass", natslayout.WithPrefix("notifications.envoy.authority")), verify.RuleProtectedStreamImport, "notifications.envoy.authority.pass"},
-		{"map-kept-session", firstHold, mapped("ordinary.x", natslayout.MapTo("notifications.envoy.kept.session.p1.s1")), verify.RuleProtectedStreamImport, "notifications.envoy.kept.session.p1.s1"},
-		{"map-dollar-placeholder", firstHold, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
-		{"map-wildcard-function", firstHold, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.{{wildcard(1)}}.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
-		{"map-partial-overlap", firstHold, mapped("ordinary.*", natslayout.MapTo("notifications.envoy.kept.$1.p1")), verify.RuleProtectedStreamImport, "notifications.envoy.kept.*.p1"},
+		{"map-authority-pass", containment, mapped("ordinary.x", natslayout.MapTo("notifications.envoy.authority.pass")), verify.RuleProtectedStreamImport, "notifications.envoy.authority.pass"},
+		{"prefix-authority-pass", containment, mapped("pass", natslayout.WithPrefix("notifications.envoy.authority")), verify.RuleProtectedStreamImport, "notifications.envoy.authority.pass"},
+		{"map-kept-session", containment, mapped("ordinary.x", natslayout.MapTo("notifications.envoy.kept.session.p1.s1")), verify.RuleProtectedStreamImport, "notifications.envoy.kept.session.p1.s1"},
+		{"map-dollar-placeholder", containment, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
+		{"map-wildcard-function", containment, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.{{wildcard(1)}}.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
+		{"map-partial-overlap", containment, mapped("ordinary.*", natslayout.MapTo("notifications.envoy.kept.$1.p1")), verify.RuleProtectedStreamImport, "notifications.envoy.kept.*.p1"},
+		{"static-user-publishes-a-catchup-session", containment, func(_ *testing.T, _ *natslayout.Layout, a *core.Authorization) {
+			a.Users[0].Publish = &core.Rules{Allow: []string{bus.CatchupSessionSubjects}}
+		}, verify.RuleCatchupSessionPublish, natslayout.KindStatic + "/example-listener"},
 		{"map-context-head", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 			layoutStreamImport(t, l, store, clients, "ordinary.x", natslayout.MapTo("$KV.envoy_context_records.head.c1"))
 		}, verify.RuleProtectedStreamImport, "$KV.envoy_context_records.head.c1"},
@@ -457,7 +459,7 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 		{"context-source-reset-to-clients", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 			layoutServiceImport(t, l, clients, store, contextResetRow.Subject, "")
 		}, verify.RuleContextSourceCrossing, contextResetRow.Subject},
-		{"static-user-in-clickhouse", firstHold, func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
+		{"static-user-in-clickhouse", containment, func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
 			l.Placements = append(l.Placements, natslayout.Placement{Occupant: natslayout.Occupant{Kind: natslayout.KindStatic, User: a.Users[0].Name}, Account: natslayout.ClickHouseAccount})
 		}, verify.RuleStaticUserAccount, natslayout.KindStatic + "/example-listener"},
 		{"double-delivery-declared", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
@@ -509,10 +511,10 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Subject = wide
 			layoutServiceExportOf(t, l, store, contextInfoRow.Subject).Subject = wide
 		}, verify.RuleJSAPIAlias, "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*"},
-		{"static-dispatch-direct-get", firstHold, dispatchAllows("$JS.API.DIRECT.GET.ENVOY_CONTROL.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"},
-		{"static-dispatch-direct-get-key", firstHold, dispatchAllows(controlKeyGet), verify.RuleControlDirectGet, controlKeyGet},
-		{"static-dispatch-direct-get-wildcard", firstHold, dispatchAllows("$JS.API.DIRECT.GET.*.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.*.>"},
-		{"static-dispatch-jsapi", firstHold, dispatchAllows("$JS.API.>"), verify.RuleControlDirectGet, "$JS.API.>"},
+		{"static-dispatch-direct-get", containment, dispatchAllows("$JS.API.DIRECT.GET.ENVOY_CONTROL.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"},
+		{"static-dispatch-direct-get-key", containment, dispatchAllows(controlKeyGet), verify.RuleControlDirectGet, controlKeyGet},
+		{"static-dispatch-direct-get-wildcard", containment, dispatchAllows("$JS.API.DIRECT.GET.*.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.*.>"},
+		{"static-dispatch-jsapi", containment, dispatchAllows("$JS.API.>"), verify.RuleControlDirectGet, "$JS.API.>"},
 	}
 }
 
@@ -520,14 +522,15 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 // refused layout reaches the text a hub applies: each of the verifier's stream-import mutations, a
 // mapping by a $N placeholder and by the wildcard function among them; each context-source row
 // crossed into CLIENTS rather than Notifications; a static user forced into CLICKHOUSE; a static
-// user built on natsgrant.Dispatch whose allow reaches the control store's direct get, by its
-// key-wide pattern, a literal key under it, a wildcard over every stream's direct get and the whole
-// JetStream API, each of whose refusals is among those returned whatever other rule also refuses
-// it; and one mutation for each of the verifier's double-delivery, disjoint-pair and jsapi-alias
-// rows. Each refusal is the verifier's, never the render's own check's, so each row shows the
-// verifier judges the layout the text is written from; the check's own refusals are
-// TestTheRenderCheckRefusesEachDeliveryFault's. Each row mutates the containment cut's or the first
-// hold's declaration with the fixture context-source rows, which passes unmutated.
+// user whose publish rules admit a session's catch-up subjects; a static user built on
+// natsgrant.Dispatch whose allow reaches the control store's direct get, by its key-wide pattern, a
+// literal key under it, a wildcard over every stream's direct get and the whole JetStream API, each
+// of whose refusals is among those returned whatever other rule also refuses it; and one mutation
+// for each of the verifier's double-delivery, disjoint-pair and jsapi-alias rows. Each refusal is
+// the verifier's, never the render's own check's, so each row shows the verifier judges the layout
+// the text is written from; the check's own refusals are
+// TestTheRenderCheckRefusesEachDeliveryFault's. Each row mutates the containment cut's declaration
+// with the fixture context-source rows, which passes unmutated.
 func TestTheRenderRefusesWhatTheVerifierRefuses(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -618,7 +621,7 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 // it refuses, by core's path for it: the clustered hub's schema path, but core's callout, which the
 // hubs name authCallout. So a caller finds that input with errors.As and never by reading the
 // message. The rows are the refusals of Render and the functions it calls that no other row
-// asserts at a layout step; each plants one fault in a base that renders at both steps and
+// asserts at a layout step; each plants one fault in a base that renders at the step and
 // requires the refusal's Input. Validate's refusals of the callout's fields and of
 // privateProjects, and the held render's refusal of a user whose kind it does not know, come
 // before the step is read, so a step refuses what the single-account render refuses.
@@ -632,9 +635,8 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 // input the layout refuses fails the containment cut's render naming accountLayout, on the
 // declaration's own refusal and not the verifier's, which refuses the same import there.
 // topology-rows: an error of the source of the declaration's inputs, which Render takes from
-// natslayout.TopologyInputs, so that only a fault of topology's own rows causes it, names no input
-// at either step: the refusal wraps core.ErrTopologyRows and the source's own error, and is no
-// core.InputError.
+// natslayout.TopologyInputs, so that only a fault of topology's own rows causes it, names no input:
+// the refusal wraps core.ErrTopologyRows and the source's own error, and is no core.InputError.
 func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 	t.Parallel()
 	private := func(_ *testing.T, step natslayout.Step) core.Authorization {
@@ -711,7 +713,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 
 	t.Run("unknown-step", func(t *testing.T) {
 		t.Parallel()
-		a := stepRenderInput(t, natslayout.StepFirstHold)
+		a := stepRenderInput(t, natslayout.StepContainment)
 		a.Layout = "serving"
 		text, err := a.Render(hubHeader)
 		refuses(t, text, err, "accountLayout")
@@ -751,6 +753,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 			in.CatchupStorageCalls = append(slices.Clone(in.CatchupStorageCalls), natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
 			text, err := core.RenderStep(a, in)
 			refuses(t, text, err, "accountLayout")
+			require.ErrorContains(t, err, directGet, "the refusal names the row")
 			var refusal verify.Refusal
 			require.False(t, errors.As(err, &refusal), "%v holds the verifier's refusal, not the declaration's", err)
 		})
@@ -759,9 +762,8 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 
 // The step's tag sits in CalloutLines, which the clustered hub's callout annotation hashes, so a
 // change of step changes the pod template and rolls the pods: the annotation differs between no
-// step, the first hold and the containment cut. The deny-render annotation, whose digest holds each
-// user's name and denies alone, is one across the three, since a step moves users and changes no
-// deny.
+// step and the containment cut. The deny-render annotation, whose digest holds each user's name and
+// denies alone, is one across both, since a step moves users and changes no deny.
 func TestAStepChangeRollsThePods(t *testing.T) {
 	t.Parallel()
 	steps := append([]natslayout.Step{natslayout.StepNone}, layoutSteps...)
@@ -842,10 +844,8 @@ func TestTheContainmentRenderPassesItsVerifierWithContextRows(t *testing.T) {
 // answer, for every other call; every other account imports the same as in the render with none.
 // refused-row: a row of the role service's dead letters, which the family table gives the role
 // account alone, is refused by the verifier's classification. control-leader-reads: rows of the
-// control store's leader info and stored-message get render at each step, and CATCHUP_STORE
-// imports each same-name from the account that holds the store. control-direct-get: at the first
-// hold, where no import rule refuses it, a row of the control store's direct get fails the render
-// on the declaration's refusal, which names the row, with no refusal of the verifier's.
+// control store's leader info and stored-message get render, and CATCHUP_STORE imports each same-name
+// from the account that holds the store.
 func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -891,7 +891,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 	t.Run("refused-row", func(t *testing.T) {
 		t.Parallel()
 		const roleDeadLetters = "notifications.envoy.deadletter.r.*.*"
-		a := stepRenderInput(t, natslayout.StepFirstHold)
+		a := stepRenderInput(t, natslayout.StepContainment)
 		in := catchupInputs(t, a.EdgeMachines)
 		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], roleDeadLetters)
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: topology.ResponseSingleton})
@@ -901,55 +901,33 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 
 	t.Run("control-leader-reads", func(t *testing.T) {
 		t.Parallel()
-		for step, holder := range map[natslayout.Step]string{natslayout.StepFirstHold: "JETSTREAM", natslayout.StepContainment: "STORE"} {
-			a := stepRenderInput(t, step)
-			in := catchupInputs(t, a.EdgeMachines)
-			for _, read := range controlReads {
-				in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
-			}
-			text, err := core.RenderStep(a, in)
-			require.NoError(t, err, "the %s render with the control store's leader reads", step)
-			imports := renderedAccounts(t, text)[natslayout.CatchupStoreAccount].imports
-			for _, read := range controlReads {
-				require.Contains(t, imports, renderedImport{service: true, from: holder, subject: read, local: read}, "%s: CATCHUP_STORE's imports", step)
-			}
-		}
-	})
-
-	t.Run("control-direct-get", func(t *testing.T) {
-		t.Parallel()
-		const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
-		a := stepRenderInput(t, natslayout.StepFirstHold)
+		a := stepRenderInput(t, natslayout.StepContainment)
 		in := catchupInputs(t, a.EdgeMachines)
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+		for _, read := range controlReads {
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+		}
 		text, err := core.RenderStep(a, in)
-		require.Empty(t, text, "a refused input rendered text")
-		var refused *core.InputError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, "accountLayout", refused.Input)
-		require.ErrorContains(t, err, directGet, "the refusal names the row")
-		var refusal verify.Refusal
-		require.False(t, errors.As(err, &refusal), "%v holds the verifier's refusal, not the declaration's", err)
+		require.NoError(t, err, "the render with the control store's leader reads")
+		imports := renderedAccounts(t, text)[natslayout.CatchupStoreAccount].imports
+		for _, read := range controlReads {
+			require.Contains(t, imports, renderedImport{service: true, from: "STORE", subject: read, local: read}, "CATCHUP_STORE's imports")
+		}
 	})
 }
 
-// A private hub's step render holds one server_tags line with both the private-projects tag and
-// the step's tag, since nats-server's parser keeps only the last of two server_tags keys
-// (conf/parse.go at v2.15.4), and the authorization request a server started from it sends the
-// auth service carries both.
+// A private hub's step render declares the step's accounts and holds one server_tags line with both
+// the private-projects tag and the step's tag, since nats-server's parser keeps only the last of two
+// server_tags keys (conf/parse.go at v2.15.4), and the authorization request a server started from
+// it sends the auth service carries both.
 func TestAPrivateHubsStepRenderKeepsBothTags(t *testing.T) {
 	t.Parallel()
 	a := privateOnly()
-	a.Layout = natslayout.StepFirstHold
+	a.Layout = natslayout.StepContainment
 	text, err := a.Render(header)
 	require.NoError(t, err)
-	path := filepath.Join("testdata", "authorization-first-hold-private.golden")
-	if *updateStepGoldens {
-		require.NoError(t, os.WriteFile(path, []byte(text), 0o644))
-	}
-	requireSameText(t, golden(t, "authorization-first-hold-private.golden"), text)
+	requireImportsAreDeclared(t, declaredStep(t, a.Layout, productionInputs(t, a.EdgeMachines)), text)
 	tagLines := regexp.MustCompile(`(?m)^server_tags:.*$`).FindAllString(text, -1)
-	require.Equal(t, []string{`server_tags: ["` + natsgrant.PrivateProjectsServerTag + `", "` + natslayout.StepTag(natslayout.StepFirstHold) + `"]`}, tagLines)
-	require.ElementsMatch(t, []string{natsgrant.PrivateProjectsServerTag, natslayout.StepTag(natslayout.StepFirstHold)},
-		[]string(authorizationRequestTags(t, true, natslayout.StepFirstHold)))
+	require.Equal(t, []string{`server_tags: ["` + natsgrant.PrivateProjectsServerTag + `", "` + natslayout.StepTag(natslayout.StepContainment) + `"]`}, tagLines)
+	require.ElementsMatch(t, []string{natsgrant.PrivateProjectsServerTag, natslayout.StepTag(natslayout.StepContainment)},
+		[]string(authorizationRequestTags(t, true, natslayout.StepContainment)))
 }

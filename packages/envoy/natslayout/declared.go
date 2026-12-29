@@ -50,7 +50,6 @@ var perStackRowKinds = [...]perStackRowKind{{
 	prefix:   natsgrant.EdgeInboxPrefix(""),
 	importer: ClientsAccount,
 	crossings: []perStackCrossing{
-		{StepFirstHold, JetStreamAccount, ".>"},
 		{StepContainment, JetStreamAccount, ".notifications.>"},
 		{StepContainment, LegacyAccount, ".legacy.>"},
 		{StepContainment, RoleClaimsAccount, ".roleclaims.>"},
@@ -132,21 +131,11 @@ func intakeStores() (deliveries, bodies string, routes []string) {
 	return deliveries, bodies, routes
 }
 
-func (st store) holderAt(step Step) string {
-	if step == StepFirstHold {
-		return JetStreamAccount
-	}
-	return st.containment
-}
-
-func storeAccountsOf(step Step) []string {
-	if step != StepFirstHold && step != StepContainment {
-		return nil
-	}
+func storeAccountNames() []string {
 	var accounts []string
 	for _, st := range stores() {
-		if account := st.holderAt(step); !slices.Contains(accounts, account) {
-			accounts = append(accounts, account)
+		if !slices.Contains(accounts, st.containment) {
+			accounts = append(accounts, st.containment)
 		}
 	}
 	return accounts
@@ -159,8 +148,8 @@ var whys = map[string]string{
 	FanoutAccount:     "Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.",
 	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the visibility record crosses from, " +
 		"since any requester beside it could aim an answer at that subject.",
-	ServingAccount: "Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage " +
-		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
+	ServingAccount: "Catch-up's answering identity, which writes no protected family: it stands apart from catch-up's storage " +
+		"and from CLIENTS, and serves catch-up's session and live subjects to CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
 	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
@@ -174,11 +163,8 @@ var whys = map[string]string{
 	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 }
 
-func why(step Step, account string) string {
+func why(account string) string {
 	switch {
-	case account == JetStreamAccount && step == StepFirstHold:
-		return "Every stream and bucket, out of the global account, and no client: a client here could have JetStream store an answer " +
-			"on a subject a stream captures, so only the held operator's user sits here."
 	case account == JetStreamAccount:
 		return "Notifications: the notification stream, whose consumer creators write every family it captures, and the hold's barrier stream, " +
 			"and no client, so only the held operator's user sits here."
@@ -196,7 +182,7 @@ func Declared(step Step, in Inputs) (Layout, error) {
 	switch step {
 	case StepNone:
 		return Layout{}, nil
-	case StepFirstHold, StepContainment:
+	case StepContainment:
 	default:
 		return Layout{}, fmt.Errorf("natslayout: %q is no layout step", step)
 	}
@@ -217,28 +203,26 @@ func declare(step Step, in Inputs) (Layout, error) {
 	table := stores()
 	holders := map[string]string{}
 	for _, st := range table {
-		holders[st.stream] = st.holderAt(step)
+		holders[st.stream] = st.containment
 	}
 	holder := func(stream string) string { return holders[stream] }
-	storeAccounts := storeAccountsOf(step)
+	storeAccounts := storeAccountNames()
 
 	var b builder
 	for _, account := range storeAccounts {
 		var streams []string
 		for _, st := range table {
-			if st.holderAt(step) == account {
+			if st.containment == account {
 				streams = append(streams, st.stream)
 			}
 		}
-		b.add(Account{Name: account, Why: why(step, account), JetStream: &JetStream{Streams: streams}})
+		b.add(Account{Name: account, Why: why(account), JetStream: &JetStream{Streams: streams}})
 	}
 	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
-		b.add(Account{Name: account, Why: why(step, account)})
+		b.add(Account{Name: account, Why: why(account)})
 	}
-	if step == StepContainment {
-		for _, account := range storeAccounts {
-			b.add(Account{Name: ReaderAccount(account), Why: why(step, ReaderAccount(account))})
-		}
+	for _, account := range storeAccounts {
+		b.add(Account{Name: ReaderAccount(account), Why: why(ReaderAccount(account))})
 	}
 
 	info := jsAPI + "INFO"
@@ -251,28 +235,22 @@ func declare(step Step, in Inputs) (Layout, error) {
 	contextStream := kvStream + native.ContextRecordsBucket
 	deliveries, bodies, routes := intakeStores()
 
-	if step == StepFirstHold {
-		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
-		b.service(JetStreamAccount, ClientsAccount, jsAck+">", Response{})
-		b.service(JetStreamAccount, ClientsAccount, jsFlow+">", Response{})
-	} else {
-		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
-			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
+	for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
+		b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
+	}
+	for _, st := range table {
+		if st.clients != noCalls {
+			b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 		}
-		for _, st := range table {
-			if st.clients != noCalls {
-				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
-			}
-			if st.clients == todaysCalls {
-				for _, call := range clientsStreamCalls(st) {
-					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
-				}
+		if st.clients == todaysCalls {
+			for _, call := range clientsStreamCalls(st) {
+				b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
 			}
 		}
-		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
-		for _, read := range natsgrant.DispatchControlReads() {
-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
-		}
+	}
+	b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+	for _, read := range natsgrant.DispatchControlReads() {
+		b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 	}
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
@@ -300,40 +278,30 @@ func declare(step Step, in Inputs) (Layout, error) {
 		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
 	}
 	for _, root := range roots {
-		if step == StepFirstHold {
-			b.stream(JetStreamAccount, ClientsAccount, root+".>")
-		} else {
-			b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
+		b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
+	}
+	for _, account := range storeAccounts {
+		b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
+	}
+	edgeStreams := []string{bus.Stream}
+	for _, bucket := range bus.ListenerBuckets() {
+		edgeStreams = append(edgeStreams, kvStream+bucket)
+	}
+	for _, account := range storeAccounts {
+		if account == JetStreamAccount || !slices.ContainsFunc(edgeStreams, func(s string) bool { return holder(s) == account }) {
+			continue
+		}
+		for _, machine := range in.EdgeMachines {
+			b.stream(account, ClientsAccount, natsgrant.EdgeInboxPrefix(machine)+"."+AccountWord(account)+".>")
 		}
 	}
-	if step == StepContainment {
-		for _, account := range storeAccounts {
-			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
-		}
+	var watched []string
+	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
+		watched = append(watched, kvStream+bucket)
 	}
-	if step == StepContainment {
-		edgeStreams := []string{bus.Stream}
-		for _, bucket := range bus.ListenerBuckets() {
-			edgeStreams = append(edgeStreams, kvStream+bucket)
-		}
-		for _, account := range storeAccounts {
-			if account == JetStreamAccount || !slices.ContainsFunc(edgeStreams, func(s string) bool { return holder(s) == account }) {
-				continue
-			}
-			for _, machine := range in.EdgeMachines {
-				b.stream(account, ClientsAccount, natsgrant.EdgeInboxPrefix(machine)+"."+AccountWord(account)+".>")
-			}
-		}
-	}
-	if step == StepContainment {
-		var watched []string
-		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
-			watched = append(watched, kvStream+bucket)
-		}
-		for _, account := range storeAccounts {
-			if account != JetStreamAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
-				b.stream(account, ClientsAccount, strings.TrimSuffix(nats.InboxPrefix, ".")+"."+AccountWord(account)+".>")
-			}
+	for _, account := range storeAccounts {
+		if account != JetStreamAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
+			b.stream(account, ClientsAccount, strings.TrimSuffix(nats.InboxPrefix, ".")+"."+AccountWord(account)+".>")
 		}
 	}
 
@@ -388,24 +356,20 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
 	}
 
-	var disjoint []DisjointPair
-	if step == StepContainment {
-		for _, account := range storeAccounts {
-			reads := natsgrant.JSRead().Publish
-			if account == JetStreamAccount {
-				reads = append(reads, natsgrant.StepDown().Publish...)
-			}
-			for _, read := range reads {
-				b.service(account, ReaderAccount(account), read, readResponse)
-			}
+	for _, account := range storeAccounts {
+		reads := natsgrant.JSRead().Publish
+		if account == JetStreamAccount {
+			reads = append(reads, natsgrant.StepDown().Publish...)
 		}
-		for _, service := range in.ContextSourceServices {
-			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
+		for _, read := range reads {
+			b.service(account, ReaderAccount(account), read, readResponse)
 		}
-		for _, source := range in.ContextSourceStreams {
-			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
-		}
-		disjoint = flowControlPair(in.ContextSourceServices)
+	}
+	for _, service := range in.ContextSourceServices {
+		b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
+	}
+	for _, source := range in.ContextSourceStreams {
+		b.stream(holder(contextStream), JetStreamAccount, source.Subject)
 	}
 	if b.err != nil {
 		return Layout{}, b.err
@@ -413,20 +377,15 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	var moves []Move
 	for _, st := range table {
-		switch {
-		case step == StepFirstHold:
-			moves = append(moves, Move{Store: st.stream, From: SourceGlobal, To: JetStreamAccount})
-		case st.containment != JetStreamAccount:
-			moves = append(moves, Move{Store: st.stream, From: JetStreamAccount, To: st.containment})
-		}
+		moves = append(moves, Move{Store: st.stream, From: SourceGlobal, To: st.containment})
 	}
 	return Layout{
 		Step:                  step,
 		CalloutAccount:        ClientsAccount,
 		Accounts:              b.accounts,
-		Placements:            placements(step, storeAccounts),
+		Placements:            placements(storeAccounts),
 		Moves:                 moves,
-		Disjoint:              disjoint,
+		Disjoint:              flowControlPair(in.ContextSourceServices),
 		ContextSourceServices: slices.Clone(in.ContextSourceServices),
 		ContextSourceStreams:  slices.Clone(in.ContextSourceStreams),
 		FanoutReaders:         slices.Clone(in.FanoutReaders),
@@ -534,14 +493,11 @@ func flowControlPair(services []ContextService) []DisjointPair {
 	}}
 }
 
-func placements(step Step, storeAccounts []string) []Placement {
+func placements(storeAccounts []string) []Placement {
 	place := func(kind, user, account string) Placement {
 		return Placement{Occupant: Occupant{Kind: kind, User: user}, Account: account}
 	}
-	readers := ClientsAccount
-	if step == StepContainment {
-		readers = ReaderAccount(JetStreamAccount)
-	}
+	readers := ReaderAccount(JetStreamAccount)
 	p := []Placement{
 		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClickHouseAccount),
 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
@@ -552,7 +508,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 	p = append(p,
 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
 		place(natsgrant.KindCatchupStore, natscred.ServiceUser, CatchupStoreAccount),
-		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),

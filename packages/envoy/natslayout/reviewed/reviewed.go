@@ -1,8 +1,8 @@
 // Package reviewed is the reviewed data the account layout declaration and its verifier are
 // judged by: the placements of each step, the protected family table with each family's class, the
-// first hold's closed crossing list and legion lanes, the route-exclusion subjects, the residual
-// exceptions, the supported operations of today's clients and the fixture grants of the writers
-// and cut writer sets. Each file is written apart from the code it judges, so a change to that
+// closed crossing list and legion lanes, the route-exclusion subjects, the residual exceptions, the
+// supported operations of today's clients and the fixture grants of the writers and cut writer
+// sets. Each file is written apart from the code it judges, so a change to that
 // code cannot move the expectation with it. Every family pattern the verifier and the tests name
 // comes from here.
 //
@@ -20,7 +20,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/natsgrant"
@@ -29,7 +28,7 @@ import (
 //go:embed placements.json families.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
 var files embed.FS
 
-var steps = []string{"first-hold", "containment"}
+var steps = []string{"containment"}
 
 // The identities the reviewed rows name: the writers of the family table, the holders of the
 // residual exceptions and of the fixture grants. The listener processes are the NATS listener, the
@@ -47,9 +46,6 @@ const (
 	IdentityRoleNonWriter       = "role-non-writer"
 	IdentityCatchupStore        = "catchup-store"
 	IdentityHeldOperator        = "held-operator"
-	IdentityJSAPIRequester      = "jsapi-requester"
-	IdentityStreamCreator       = "stream-creator"
-	IdentityConsumerCreator     = "consumer-creator"
 	IdentityReadinessReader     = "readiness-reader"
 	IdentityReadinessProbe      = "readiness-probe"
 	IdentityNonWriter           = "non-writer"
@@ -69,20 +65,6 @@ const (
 	// ClassNoCrossing: no crossing carries the family at all.
 	ClassNoCrossing Class = "no-crossing"
 )
-
-// The routes of a residual exception: every route an identity has (its grant, its crossings and
-// the answers it aims), an answer aimed at a reply subject, a stream's republish or source, and a
-// push consumer's deliver subject.
-const (
-	RouteAny       = "any"
-	RouteReply     = "reply"
-	RouteRepublish = "republish"
-	RouteDeliver   = "deliver"
-)
-
-// StreamConfigurationCut is the cut that takes stream create and update from the listener family,
-// after the first hold and before the containment cut.
-const StreamConfigurationCut = "stream-configuration-cut"
 
 // The operations a supported operation names: a publish a stream stores and acknowledges, a core
 // publish to another subscriber of the same account, a key write, a JetStream API request and an
@@ -119,24 +101,16 @@ type Family struct {
 }
 
 // ResidualException is a writer of a captured subject that no covered row names, which the
-// verifier allows: Identity in Phase ("" for every phase) on Route, until the cut EndsAt ("" for
-// never). The cuts come in this order: the first hold, StreamConfigurationCut, the containment
-// cut.
-type ResidualException struct{ Identity, Phase, Route, EndsAt string }
+// verifier allows: Identity in Phase ("" for every phase).
+type ResidualException struct{ Identity, Phase string }
 
 // SupportedOperation is one operation a client of Kind uses today, on Subject, a concrete subject
 // or the pattern it supports. Crosses is whether it reaches the store account from Kind's account;
 // a row that does not names a lane that stays in that account or a protected family that must not
-// cross from it. Steps are the steps the row holds at, nil for every step.
+// cross from it.
 type SupportedOperation struct {
 	Kind, Operation, Subject string
 	Crosses                  bool
-	Steps                    []string
-}
-
-// AppliesTo reports whether the operation is supported at step.
-func (o SupportedOperation) AppliesTo(step string) bool {
-	return o.Steps == nil || slices.Contains(o.Steps, step)
 }
 
 // Grant is a fixture grant, in the shape every grant of natsgrant takes.
@@ -160,12 +134,12 @@ func Families() []Family {
 	return families
 }
 
-// ClosedCrossings are the protected families that CLIENTS writers publish today, which the first
-// hold crosses one by one.
+// ClosedCrossings are the protected families that CLIENTS writers publish today, which cross one by
+// one.
 func ClosedCrossings() []string { return slices.Clone(loaded().closed) }
 
-// LegionLanes are the lanes under notifications.legion. that clients publish today, which the first
-// hold crosses one by one.
+// LegionLanes are the lanes under notifications.legion. that clients publish today, which cross one
+// by one.
 func LegionLanes() []string { return slices.Clone(loaded().legionLanes) }
 
 // RouteExclusions are the subjects no reply, alias or API-body destination may write from an
@@ -176,13 +150,7 @@ func RouteExclusions() []string { return slices.Clone(loaded().routeExclusions) 
 func ResidualExceptions() []ResidualException { return slices.Clone(loaded().residual) }
 
 // SupportedOperations are the operations today's clients use.
-func SupportedOperations() []SupportedOperation {
-	operations := slices.Clone(loaded().operations)
-	for index, operation := range operations {
-		operations[index].Steps = slices.Clone(operation.Steps)
-	}
-	return operations
-}
+func SupportedOperations() []SupportedOperation { return slices.Clone(loaded().operations) }
 
 // WriterGrants are the fixture grants of the family writers and readiness readers that no builder
 // of this module holds, by identity.
@@ -295,12 +263,10 @@ func decodePlacements(raw []byte, into *reviewedData) error {
 }
 
 type stepAccounts struct {
-	FirstHold   []string `json:"first-hold"`
 	Containment []string `json:"containment"`
 }
 
 type stepAccount struct {
-	FirstHold   string `json:"first-hold"`
 	Containment string `json:"containment"`
 }
 
@@ -316,8 +282,7 @@ type familyRow struct {
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
 	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
-	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
-	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
+	IdentityCatchupStore, IdentityHeldOperator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
 }
 
@@ -349,11 +314,9 @@ func decodeFamilies(raw []byte, into *reviewedData) error {
 			Except:  row.Except,
 			Class:   row.Class,
 			WriterAccounts: map[string][]string{
-				"first-hold":  row.WriterAccounts.FirstHold,
 				"containment": row.WriterAccounts.Containment,
 			},
 			CaptureAccount: map[string]string{
-				"first-hold":  row.CaptureAccount.FirstHold,
 				"containment": row.CaptureAccount.Containment,
 			},
 		})
@@ -400,8 +363,6 @@ func decodeRouteExclusion(raw []byte, into *reviewedData) error {
 type residualRow struct {
 	Identity string `json:"identity"`
 	Phase    string `json:"phase"`
-	Route    string `json:"route"`
-	EndsAt   string `json:"ends_at"`
 }
 
 func decodeResidualExceptions(raw []byte, into *reviewedData) error {
@@ -416,10 +377,6 @@ func decodeResidualExceptions(raw []byte, into *reviewedData) error {
 			return fmt.Errorf("the residual exception names the identity %q, which is no reviewed identity", row.Identity)
 		case !slices.Contains([]string{"", string(natsgrant.OperatorPhaseHeld)}, row.Phase):
 			return fmt.Errorf("the residual exception of %s names the phase %q", row.Identity, row.Phase)
-		case !slices.Contains([]string{RouteAny, RouteReply, RouteRepublish, RouteDeliver}, row.Route):
-			return fmt.Errorf("the residual exception of %s names the route %q", row.Identity, row.Route)
-		case row.EndsAt != "" && !slices.Contains([]string{"first-hold", StreamConfigurationCut, "containment"}, row.EndsAt):
-			return fmt.Errorf("the residual exception of %s ends at %q, which is no cut", row.Identity, row.EndsAt)
 		}
 		into.residual = append(into.residual, ResidualException(row))
 	}
@@ -427,11 +384,10 @@ func decodeResidualExceptions(raw []byte, into *reviewedData) error {
 }
 
 type operationRow struct {
-	Kind      string   `json:"kind"`
-	Operation string   `json:"operation"`
-	Subject   string   `json:"subject"`
-	Crosses   bool     `json:"crosses"`
-	Steps     []string `json:"steps,omitempty"`
+	Kind      string `json:"kind"`
+	Operation string `json:"operation"`
+	Subject   string `json:"subject"`
+	Crosses   bool   `json:"crosses"`
 }
 
 func decodeSupportedOperations(raw []byte, into *reviewedData) error {
@@ -452,13 +408,6 @@ func decodeSupportedOperations(raw []byte, into *reviewedData) error {
 			return o.Kind == operation.Kind && o.Operation == operation.Operation && o.Subject == operation.Subject
 		}):
 			return fmt.Errorf("the %s of %s on %s is listed twice", row.Operation, row.Kind, row.Subject)
-		case row.Steps != nil && len(row.Steps) == 0:
-			return fmt.Errorf("the %s of %s on %s names no step", row.Operation, row.Kind, row.Subject)
-		}
-		for index, step := range row.Steps {
-			if !slices.Contains(steps, step) || slices.Contains(row.Steps[:index], step) {
-				return fmt.Errorf("the %s of %s on %s names the step %q, which is no reviewed step or is named twice", row.Operation, row.Kind, row.Subject, step)
-			}
 		}
 		into.operations = append(into.operations, operation)
 	}
@@ -622,11 +571,8 @@ func requireStructFields(object map[string]json.RawMessage, t reflect.Type) erro
 			}
 			continue
 		}
-		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		name := field.Tag.Get("json")
 		value, ok := object[name]
-		if !ok && options == "omitempty" {
-			continue
-		}
 		if !ok {
 			return fmt.Errorf("the field %q is missing", name)
 		}

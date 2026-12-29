@@ -925,15 +925,14 @@ with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
 `CONSUMER.DELETE.*.*`, which reach that account's own store alone. Of the
 [protected consumers](#permission-sets), each keeps the delete of the ones the held `service` user
-does and is denied the rest. Each also holds its side of each
-of the step's moves, so a store's move rows sit only with the two accounts of its move: in the
-account a move takes a store out of, the store's snapshot `$JS.API.STREAM.SNAPSHOT.<store>`, the
-acknowledgements of its chunks `$JS.SNAPSHOT.ACK.<store>.>` and its delete
-(`natsgrant.MoveSourceRows`); in the account the move brings it into, its restore
-`$JS.API.STREAM.RESTORE.<store>`, the chunks `$JS.SNAPSHOT.RESTORE.<store>.*` and its delete
-(`natsgrant.MoveDestinationRows`). With no step tag, a row that reads `held` also gives `service`,
-which then sits in the global account, that account's side of every carried step's moves out of it,
-less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
+does and is denied the rest. Each also holds the destination
+rows of each of the step's moves into its account (`natsgrant.MoveDestinationRows`): the store's
+restore `$JS.API.STREAM.RESTORE.<store>`, the chunks `$JS.SNAPSHOT.RESTORE.<store>.*` and its delete,
+for a restore that must start again.
+Every move leaves the global account, so its source rows (`natsgrant.MoveSourceRows`), the store's
+snapshot `$JS.API.STREAM.SNAPSHOT.<store>` and the acknowledgements of its chunks
+`$JS.SNAPSHOT.ACK.<store>.>`, sit with `service` on a server with no step tag: a row that reads `held`
+gives it there those that `held` does not already name (`natsgrant.GlobalSourceMoveRows`).
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
 that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish

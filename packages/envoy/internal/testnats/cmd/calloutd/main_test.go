@@ -24,8 +24,8 @@ import (
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 const (
-	jsreadAccount   = "system:serviceaccount:envoy:jsread"
-	jsreadToken     = "token-of-the-jsread-account"
+	measureAccount  = "system:serviceaccount:envoy:measure"
+	measureToken    = "token-of-the-measure-account"
 	operatorAccount = "system:serviceaccount:envoy:operator"
 	operatorToken   = "token-of-the-operator-account"
 )
@@ -124,20 +124,20 @@ func TestHoldPhase(t *testing.T) {
 
 // calloutd reads each request's layout step from the server tags nats-server copies into it, as
 // Cipher does, and keeps -account for the account a request with no step tag is placed in: a
-// listed jsread service is placed in CLIENTS by a server whose render names the first hold, in the
-// configured account by an untagged one, and refused by a server whose tag names no step.
+// listed measure service is placed in CLIENTS by a server whose render names the containment cut,
+// in the configured account by an untagged one, and refused by a server whose tag names no step.
 func TestStepFromServerTags(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "calloutd")
-	services := "jsread/-/*=" + jsreadAccount
+	services := "measure/-/*=" + measureAccount
 	listed, err := config.ParseNATSServices(services, boot.Settings{})
 	require.NoError(t, err)
-	tokens := writeTokens(t, map[string]string{jsreadAccount: jsreadToken})
+	tokens := writeTokens(t, map[string]string{measureAccount: measureToken})
 	for _, row := range []struct {
 		name, tag string
 		want      string
 	}{
-		{"first-hold", natslayout.StepTag(natslayout.StepFirstHold), natslayout.ClientsAccount},
+		{"containment", natslayout.StepTag(natslayout.StepContainment), natslayout.ClientsAccount},
 		{"no-tag", "", "$G"},
 		{"unknown-step", natslayout.StepTagPrefix + "serving", ""},
 	} {
@@ -153,7 +153,7 @@ func TestStepFromServerTags(t *testing.T) {
 			_, url := testnats.StartConfig(t, text, []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
 			h := hub{url: url, keys: dir}
 			calloutd := h.startCalloutd(t, binary, "-services", services, "-service-tokens", tokens, "-account", "$G")
-			conn, err := connectService(h.url, listed[0], jsreadToken, natsgrant.JSReadInbox)
+			conn, err := connectService(h.url, listed[0], measureToken, natsgrant.MeasureInbox)
 			if row.want == "" {
 				if err == nil {
 					conn.Close()

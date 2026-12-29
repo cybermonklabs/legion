@@ -1,4 +1,4 @@
-# nats-catchup-store-stream-unchecked: a row targeting a store is declared whatever stream its JetStream call names, so the first hold imports another store's info.
+# nats-catchup-store-stream-unchecked: a row targeting a store is declared whatever stream its JetStream call names, so CATCHUP_STORE imports another store's info.
 # package: ./natslayout/
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/another-stores-info
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/wildcard-stream-token

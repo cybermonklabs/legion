@@ -401,26 +401,30 @@ const (
 )
 
 // Another bucket's watcher keeps its flow control: with js_ack_fc_v2 off, as production runs, since
-// the hub's render sets no feature flag, on the first hold's render a watcher of KV_envoy_interests
-// under the rendered listener grant, in CLIENTS, receives every value past the flow-control window,
-// its connection told of no permissions violation, and its reply to the flow control crosses into
-// the account that holds the bucket through CLIENTS' import; its grant holds neither context-bucket
-// deny. With the flag on, the watcher's reply takes the second form, which KVWrite's first-form
-// allow does not cover and nothing here widens: the server refuses the watcher's publish of it,
-// read from the watcher's connection, and no flow-control reply of the bucket reaches the account
-// that holds it. The flag-off row is the flag-on row's twin: there the same watcher's reply crosses.
+// the hub's render sets no feature flag, on the containment render a watcher of KV_envoy_interests
+// under the rendered listener grant and the subscription of the listener's own reply prefix
+// (todaySwitched), in CLIENTS, receives every value past the flow-control window. Its connection
+// names its inboxes under that prefix's word for the account that holds the bucket, the one route a
+// delivery takes from there. The connection is told of no permissions violation, and its reply to
+// the flow control crosses into that account through CLIENTS' import; its grant holds neither
+// context-bucket deny. With the flag on, the watcher's reply takes the second form, which KVWrite's
+// first-form allow does not cover and nothing here widens: the server refuses the watcher's publish
+// of it, read from the watcher's connection, and no flow-control reply of the bucket reaches the
+// account that holds it. The flag-off row is the flag-on row's twin: there the same watcher's reply
+// crosses.
 func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 	t.Parallel()
 	for _, row := range flagRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newRigHub(t, natslayout.StepFirstHold)
+			h := newRigHub(t, natslayout.StepContainment)
 			l := h.layout(t, nil)
 			holder := holderOf(t, l, kvStream(bus.InterestBucket))
 			store := &rigStatic{name: "layout-admin-" + strings.ToLower(holder), account: holder, grant: adminGrant}
 			observer := &rigStatic{name: "fixture-interests-flow-control-observer", account: holder,
 				grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"$JS.FC.>"}}}
-			s := startRigServer(t, "layout-first-hold-watcher-"+row.name, flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer))
+			switched := todaySwitched(t, rigListener, core.KindListener, false)
+			s := startRigServer(t, "layout-containment-watcher-"+row.name, flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer, switched))
 
 			i := slices.IndexFunc(h.auth.Users, func(u core.User) bool { return u.Name == rigListener })
 			require.GreaterOrEqual(t, i, 0)
@@ -446,7 +450,7 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, watching.Flush())
 
-			listener := static(t, s.url, rigListener, h.seeds[rigListener])
+			listener := static(t, s.url, switched.name, switched.seed, natsgo.CustomInboxPrefix(listenerPrefix(rigListener, holder)))
 			kv, err := rigJetStream(t, listener.Conn).KeyValue(rigContext(t), bus.InterestBucket)
 			require.NoError(t, err)
 			watcher, err := kv.WatchAll(rigContext(t))

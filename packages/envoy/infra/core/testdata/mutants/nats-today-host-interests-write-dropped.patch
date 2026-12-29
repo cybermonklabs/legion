@@ -1,7 +1,6 @@
-# nats-today-host-interests-write-dropped: at each step CLIENTS imports no key write of the interest bucket, which a host's listener writes today.
+# nats-today-host-interests-write-dropped: CLIENTS imports no key write of the interest bucket, which a host's listener writes today.
 # package: ./infra/core/
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-host
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-host
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -284,6 +284,9 @@

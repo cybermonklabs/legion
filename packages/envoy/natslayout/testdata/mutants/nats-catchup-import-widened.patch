@@ -5,7 +5,7 @@
 # must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -357,7 +357,11 @@
+@@ -353,7 +353,11 @@
  
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
@@ -17,4 +17,4 @@
 +		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, call, catchupResponse(c))
  	}
  
- 	var disjoint []DisjointPair
+ 	for _, account := range storeAccounts {

@@ -1,9 +1,9 @@
-# nats-catchup-control-direct-get-accepted: catch-up's storage check takes a direct get of the control store, so a row of one is declared and, at the first hold, renders.
+# nats-catchup-control-direct-get-accepted: catch-up's storage check takes a direct get of the control store, so the declaration takes a row of one and leaves its refusal to the verifier.
 # package: ./natslayout/
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/control-direct-get
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/control-stream-level-direct-get
 # package: ./infra/core/
-# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/control-direct-get
+# must fail: TestEachRenderRefusalNamesItsInput/declaration/containment
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
 @@ -119,9 +119,6 @@

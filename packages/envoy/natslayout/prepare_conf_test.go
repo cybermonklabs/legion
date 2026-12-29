@@ -31,8 +31,6 @@ var (
 		"authorization-callout-private.golden",
 		"authorization-callout.golden",
 		"authorization-containment.golden",
-		"authorization-first-hold-private.golden",
-		"authorization-first-hold.golden",
 		"authorization-no-callout-before-timeout.golden",
 	}
 )

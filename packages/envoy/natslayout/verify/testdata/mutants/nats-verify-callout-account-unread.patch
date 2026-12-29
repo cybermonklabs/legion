@@ -1,7 +1,6 @@
 # nats-verify-callout-account-unread: static-user-account reads only where the step places a static user, so a layout whose callout account is another account passes, and the hub writes the static users there.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/static-users-written-into-another-callout-account
-# must fail: TestTheVerifierRefuses/static-users-written-into-another-callout-account-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -123,7 +123,7 @@

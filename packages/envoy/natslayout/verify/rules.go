@@ -210,9 +210,6 @@ func operatorImport(j *judge) {
 }
 
 func closedCrossing(j *judge) {
-	if j.l.Step != natslayout.StepFirstHold {
-		return
-	}
 	notifications := j.holder(bus.Stream)
 	allowed := slices.Concat(j.rows.closed, j.rows.lanes)
 	for _, x := range j.arrivals {
@@ -422,9 +419,6 @@ func deleteImport(j *judge) {
 				}
 				continue
 			}
-			if j.firstHoldAPI(a.Name, i) {
-				continue
-			}
 			for _, d := range []string{mailboxMsgDelete, notificationMsgDelete} {
 				if natsgrant.SubjectsOverlap(i.Subject, d) {
 					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d, a.Name)
@@ -463,9 +457,6 @@ func controlDirectGet(j *judge) {
 				j.refuse(RuleControlDirectGet, o.account, allow, "%s publishes a direct get of %s", occupantName(o.Occupant), topology.ControlStream)
 			}
 		}
-	}
-	if j.l.Step == natslayout.StepFirstHold {
-		return
 	}
 	readers := func(o occupant) bool {
 		return j.dispatch(o.Occupant) || o.Kind == natsgrant.KindFanout || o.Kind == natsgrant.KindCatchupStore
@@ -535,19 +526,19 @@ func captureResidual(j *judge) {
 				}
 				for _, allow := range o.grant.Publish {
 					if meet, ok := natsgrant.SubjectsMeet(allow, part); ok && !slices.ContainsFunc(o.grant.PublishDeny, func(d string) bool { return subjectUnder(meet, d) }) {
-						j.residual(a.Name, part, meet, &o, "")
+						j.residual(a.Name, part, meet, &o)
 					}
 				}
 				if slices.ContainsFunc(o.grant.Publish, func(allow string) bool {
 					return natsgrant.SubjectsOverlap(allow, jsAPI+">") || natsgrant.SubjectsOverlap(allow, jsAck+">")
 				}) {
-					j.residual(a.Name, part, part, &o, reviewed.RouteReply)
+					j.residual(a.Name, part, part, &o)
 				}
 			}
 			for _, x := range j.arrivals {
 				if x.Account == a.Name {
 					if meet, ok := natsgrant.SubjectsMeet(x.Subject, part); ok {
-						j.residual(a.Name, part, meet, nil, "")
+						j.residual(a.Name, part, meet, nil)
 					}
 				}
 			}
@@ -555,11 +546,11 @@ func captureResidual(j *judge) {
 	}
 }
 
-func (j *judge) residual(account, capture, route string, o *occupant, kind string) {
+func (j *judge) residual(account, capture, route string, o *occupant) {
 	if _, ok := covered(j.rows.families, route); ok {
 		return
 	}
-	if o != nil && j.excepted(o.Occupant, kind) {
+	if o != nil && j.excepted(o.Occupant) {
 		return
 	}
 	writer := "a crossing"
@@ -569,30 +560,11 @@ func (j *judge) residual(account, capture, route string, o *occupant, kind strin
 	j.refuse(RuleCaptureResidual, account, route, "%s writes it under %s, where no family row covers it", writer, capture)
 }
 
-var cutOrder = map[string]int{
-	string(natslayout.StepFirstHold):   1,
-	reviewed.StreamConfigurationCut:    2,
-	string(natslayout.StepContainment): 3,
-}
-
-func (j *judge) excepted(o natslayout.Occupant, route string) bool {
-	routeIdentity := map[string]string{
-		reviewed.IdentityJSAPIRequester:  reviewed.RouteReply,
-		reviewed.IdentityStreamCreator:   reviewed.RouteRepublish,
-		reviewed.IdentityConsumerCreator: reviewed.RouteDeliver,
-	}
-	for _, e := range j.rows.residual {
-		identity := slices.Contains(identities(o), e.Identity)
-		if r, ok := routeIdentity[e.Identity]; ok {
-			identity = r == route
-		}
+func (j *judge) excepted(o natslayout.Occupant) bool {
+	return slices.ContainsFunc(j.rows.residual, func(e reviewed.ResidualException) bool {
 		phase := e.Phase == "" || (e.Phase == string(natsgrant.OperatorPhaseHeld) && heldOperator(o))
-		ended := e.EndsAt != "" && cutOrder[string(j.l.Step)] >= cutOrder[e.EndsAt]
-		if identity && phase && (e.Route == reviewed.RouteAny || e.Route == route) && !ended {
-			return true
-		}
-	}
-	return false
+		return phase && slices.Contains(identities(o), e.Identity)
+	})
 }
 
 func createsOn(grant natsgrant.Permissions, stream string) bool {
@@ -609,9 +581,6 @@ func publishesAll(grant natsgrant.Permissions, pattern string) bool {
 }
 
 func containmentAccount(j *judge) {
-	if j.l.Step != natslayout.StepContainment {
-		return
-	}
 	for _, a := range j.l.Accounts {
 		if a.JetStream == nil {
 			continue
@@ -690,9 +659,6 @@ func apiStream(subject string) string {
 }
 
 func fiveTokenCreate(j *judge) {
-	if j.l.Step != natslayout.StepContainment {
-		return
-	}
 	for _, o := range j.occupants() {
 		for _, allow := range o.grant.Publish {
 			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
@@ -745,9 +711,6 @@ func jetStreamAccountImport(j *judge) {
 }
 
 func streamConfigCut(j *judge) {
-	if j.l.Step != natslayout.StepContainment {
-		return
-	}
 	streams := []string{bus.Stream}
 	for _, a := range j.l.Accounts {
 		if a.JetStream != nil {
@@ -785,9 +748,6 @@ func streamConfigCut(j *judge) {
 }
 
 func freeNameDeny(j *judge) {
-	if j.l.Step != natslayout.StepContainment {
-		return
-	}
 	create := jsAPI + "CONSUMER.CREATE." + bus.Stream + "."
 	for _, name := range j.in.ConsumerNames {
 		for _, target := range []string{create + name, create + name + ".>"} {
@@ -811,7 +771,7 @@ func contextSourceCrossing(j *judge) {
 	notifications := j.holder(bus.Stream)
 	j.exports(func(account, subject string, to []string) {
 		for _, name := range to {
-			if name != notifications && CrossesContextSource(j.l.Step, rows, account, name, subject) {
+			if name != notifications && CrossesContextSource(rows, account, name, subject) {
 				j.refuse(RuleContextSourceCrossing, account, subject, "a row of the context-source crossing is exported to %s, not %s", name, notifications)
 			}
 		}
@@ -819,18 +779,16 @@ func contextSourceCrossing(j *judge) {
 }
 
 // CrossesContextSource reports whether from's export of subject to the account to carries a request
-// or a message of rows, the subjects of the context-source crossing, at step. Before the containment
-// cut the notification stream's account holds the context records and exports its whole JetStream
-// API, so only a row under its own name counts. At the cut an overlap counts too, except with a
-// flow-control row, which every stream's flow-control export overlaps and the rule
-// flow-control-export judges. A store account's export of any consumer's info to its own reader
-// account, which reads every consumer, never counts.
-func CrossesContextSource(step natslayout.Step, rows []string, from, to, subject string) bool {
+// or a message of rows, the subjects of the context-source crossing. An export under a row's own
+// name counts, and so does one that overlaps a row, except a flow-control row, which every stream's
+// flow-control export overlaps and the rule flow-control-export judges. A store account's export of
+// any consumer's info to its own reader account, which reads every consumer, never counts.
+func CrossesContextSource(rows []string, from, to, subject string) bool {
 	if to == natslayout.ReaderAccount(from) && subject == jsAPI+"CONSUMER.INFO.*.*" {
 		return false
 	}
 	return slices.ContainsFunc(rows, func(row string) bool {
-		return row == subject || (step == natslayout.StepContainment && !natsgrant.OverlapsFlowControlForm(row) && natsgrant.SubjectsOverlap(row, subject))
+		return row == subject || (!natsgrant.OverlapsFlowControlForm(row) && natsgrant.SubjectsOverlap(row, subject))
 	})
 }
 
@@ -980,9 +938,6 @@ func aliasNames(tokens []string) []string {
 }
 
 func flowControlExport(j *judge) {
-	if j.l.Step != natslayout.StepContainment {
-		return
-	}
 	notifications := j.holder(bus.Stream)
 	j.exports(func(account, subject string, to []string) {
 		if !natsgrant.OverlapsFlowControlForm(subject) {
@@ -996,14 +951,7 @@ func flowControlExport(j *judge) {
 	})
 }
 
-func beforeSession(step natslayout.Step) bool {
-	return step == natslayout.StepFirstHold || step == natslayout.StepContainment
-}
-
 func catchupSessionImport(j *judge) {
-	if !beforeSession(j.l.Step) {
-		return
-	}
 	reached := func(subjects ...string) bool {
 		return slices.ContainsFunc(subjects, func(subject string) bool { return natsgrant.SubjectsOverlap(subject, bus.CatchupSessionSubjects) })
 	}
@@ -1028,9 +976,6 @@ func catchupSessionImport(j *judge) {
 }
 
 func catchupSessionPublish(j *judge) {
-	if !beforeSession(j.l.Step) {
-		return
-	}
 	for _, o := range j.placed(natslayout.ClientsAccount) {
 		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
 			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "a static user of %s publishes %s", o.account, bus.CatchupSessionSubjects)
@@ -1122,10 +1067,9 @@ func fanoutCrossing(j *judge) {
 			sameName := i.Alias == ""
 			switch {
 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
-			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
+			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || a.Name == natslayout.ClientsAccount):
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
-			case j.firstHoldAPI(a.Name, i):
 			default:
 				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "an import from %s reaches %s", i.From, native.FanoutBucket)
 			}
@@ -1148,9 +1092,6 @@ func readerReset(j *judge) {
 		}
 		for _, a := range j.l.Accounts {
 			for _, i := range a.ServiceImports {
-				if j.firstHoldAPI(a.Name, i) {
-					continue
-				}
 				if a.Name != natslayout.FanoutAccount && natsgrant.SubjectsOverlap(i.Subject, reset) {
 					j.refuse(RuleReaderReset, a.Name, i.Subject, "the reset of fan-out's reader %s crosses into %s", r.Durable, a.Name)
 				}
@@ -1173,9 +1114,6 @@ func closedListCaptured(j *judge) {
 }
 
 func closedListCrossed(j *judge) {
-	if j.l.Step != natslayout.StepFirstHold {
-		return
-	}
 	notifications := j.holder(bus.Stream)
 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
 		if !slices.ContainsFunc(j.arrivals, func(x arrival) bool {

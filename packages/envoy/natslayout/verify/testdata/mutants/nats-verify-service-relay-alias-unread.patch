@@ -1,6 +1,5 @@
 # nats-verify-service-relay-alias-unread: service-relay skips an import that has an alias, so an account hands on a service that it imports under another name.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/relay-through-an-alias-at-the-first-hold
 # must fail: TestTheVerifierRefuses/relay-through-an-alias-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go

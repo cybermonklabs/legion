@@ -22,6 +22,8 @@ var clickHouseDurables = []struct{ stream, name string }{{bus.Stream, bus.ClickH
 
 const dispatchDeliver = "_INBOX.notifications.layout_dispatch"
 
+const clickHouseInbox = "_INBOX.layout_clickhouse"
+
 type clickHouseDrive struct {
 	r       *stepRig
 	reader  *rigClient
@@ -127,8 +129,8 @@ func described(msgs []*natsgo.Msg) []string {
 	return lines
 }
 
-// ClickHouse's reader receives only its own replies at the containment cut. declared: through the
-// drive of TestClickHouseReceivesOnlyItsOwnReplies on the containment render, where CLIENTS imports
+// ClickHouse's reader receives only its own replies at the containment cut. declared: through
+// driveClickHouseReader on the containment render, where CLIENTS imports
 // JETSTREAM's reply roots under the notification account's word alone, the reader's inbox
 // subscription receives no other client's message; then the reader is found placed in CLICKHOUSE.
 // The reply check comes first, so a reader placed in CLIENTS fails on what it received.

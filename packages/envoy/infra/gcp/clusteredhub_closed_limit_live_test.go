@@ -100,11 +100,7 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 			return args
 		}},
 		{"private projects", privateClusteredHub},
-		{"layout step", func() *gcp.ClusteredNatsHubArgs {
-			args := accountLayoutArgs()
-			args.AccountLayout = string(natslayout.StepFirstHold)
-			return args
-		}},
+		{"layout step", containmentArgs},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			r := renderClusteredHubArgs(t, keys, variant.args())

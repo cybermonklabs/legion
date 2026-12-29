@@ -3,9 +3,9 @@
 # must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -442,7 +442,7 @@
- 		readers = ReaderAccount(JetStreamAccount)
+@@ -499,7 +499,7 @@
  	}
+ 	readers := ReaderAccount(JetStreamAccount)
  	p := []Placement{
 -		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClickHouseAccount),
 +		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClientsAccount),

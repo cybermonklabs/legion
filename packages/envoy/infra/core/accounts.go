@@ -547,12 +547,12 @@ func (c *deliveryCheck) contextSource(a textAccount) {
 		c.fault(clauseContextSource, verify.RuleContextSourceCrossing, from, subject, "a row of the context-source crossing is imported into %s, not %s", a.name, c.notifications)
 	}
 	for _, i := range a.services {
-		if verify.CrossesContextSource(c.in.Step, c.in.Crossing, i.From, a.name, i.Subject) {
+		if verify.CrossesContextSource(c.in.Crossing, i.From, a.name, i.Subject) {
 			refuse(i.From, i.Subject)
 		}
 	}
 	for _, s := range a.streams {
-		if verify.CrossesContextSource(c.in.Step, c.in.Crossing, s.From, a.name, s.Subject) {
+		if verify.CrossesContextSource(c.in.Crossing, s.From, a.name, s.Subject) {
 			refuse(s.From, s.Subject)
 		}
 	}

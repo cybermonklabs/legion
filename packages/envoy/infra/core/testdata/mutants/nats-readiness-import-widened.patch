@@ -1,6 +1,5 @@
 # nats-readiness-import-widened: ROLE's readiness import is widened to every direct get of envoy_fanout's keys.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/role/other-key
 # must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role/other-key
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass

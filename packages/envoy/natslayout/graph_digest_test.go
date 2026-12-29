@@ -65,9 +65,7 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 		require.Equal(t, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19", graphDigest(t, `accounts { A {}, B {} }`))
 	})
 	t.Run("layout tag alone is not graph", func(t *testing.T) {
-		for _, tag := range []string{"first-hold", "containment"} {
-			require.Equal(t, baseline, graphDigest(t, digestGraph+"\nserver_tags: [\"envoy-layout-"+tag+"\"]\n"))
-		}
+		require.Equal(t, baseline, graphDigest(t, digestGraph+"\nserver_tags: [\"envoy-layout-containment\"]\n"))
 	})
 	t.Run("users credentials and permissions are not graph", func(t *testing.T) {
 		changed := strings.NewReplacer("user-one", "another-user", "pw-1", "pw-2", `["foo"]`, `["different"]`, `["bar"]`, `["other"]`).Replace(digestGraph)
@@ -131,10 +129,6 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 		name      string
 		unrelated []inboxRow
 	}{
-		{"authorization-first-hold.golden", []inboxRow{
-			{"SERVING", "_INBOX_envoy_edge_example-edge.>"},
-			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.other.>"},
-		}},
 		{"authorization-containment.golden", []inboxRow{
 			{"SERVING", "_INBOX_envoy_edge_example-edge.>"},
 			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.other.>"},

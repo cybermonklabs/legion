@@ -1,12 +1,11 @@
 # nats-verify-catchup-session-publish-wide-only: catchup-session-publish judges only a static user that publishes >, so one that publishes one session's subjects passes.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-static-user-of-one-session
-# must fail: TestTheVerifierRefuses/catchup-session-static-user-of-one-session-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1031,7 +1031,7 @@
- 		return
- 	}
+@@ -989,7 +989,7 @@
+ 
+ func catchupSessionPublish(j *judge) {
  	for _, o := range j.placed(natslayout.ClientsAccount) {
 -		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
 +		if o.Kind == natslayout.KindStatic && slices.Contains(o.grant.Publish, ">") && publishes(o.grant, bus.CatchupSessionSubjects) {

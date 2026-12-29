@@ -106,11 +106,11 @@ func (r Refusal) Error() string {
 type Grants map[natslayout.Occupant]natsgrant.Permissions
 
 // Input is what Check judges: the step's layout, the grants of its occupants, the writer sets each
-// planned cut leaves (judged at the containment step in place of Grants for each occupant they
-// name, but a static user that Grants holds, whose grant is the one the hub renders), the subjects
-// each stream captures by its name, the context source's consumer names, each account's consumers
-// by their names, and the kind, as natsgrant names it, of each static user whose grant a kind's
-// builder makes, by the user's name, where a rule reads that kind.
+// planned cut leaves (judged in place of Grants for each occupant they name, but a static user that
+// Grants holds, whose grant is the one the hub renders), the subjects each stream captures by its
+// name, the context source's consumer names, each account's consumers by their names, and the kind,
+// as natsgrant names it, of each static user whose grant a kind's builder makes, by the user's
+// name, where a rule reads that kind.
 type Input struct {
 	Layout           natslayout.Layout
 	Grants           Grants
@@ -450,11 +450,9 @@ func (j *judge) judged() Grants {
 	for o, p := range j.in.Grants {
 		g[o] = p
 	}
-	if j.l.Step == natslayout.StepContainment {
-		for o, p := range j.in.CutWriters {
-			if _, rendered := g[o]; !rendered || o.Kind != natslayout.KindStatic {
-				g[o] = p
-			}
+	for o, p := range j.in.CutWriters {
+		if _, rendered := g[o]; !rendered || o.Kind != natslayout.KindStatic {
+			g[o] = p
 		}
 	}
 	return g
@@ -572,11 +570,6 @@ func (j *judge) readerAccounts() map[string]string {
 		}
 	}
 	return readers
-}
-
-func (j *judge) firstHoldAPI(account string, i natslayout.ServiceImport) bool {
-	return j.l.Step == natslayout.StepFirstHold && account == natslayout.ClientsAccount &&
-		i.Subject == jsAPI+">" && i.Alias == "" && i.From == j.holder(bus.Stream)
 }
 
 func subjectUnder(pattern, filter string) bool { return server.SubjectMatchesFilter(pattern, filter) }

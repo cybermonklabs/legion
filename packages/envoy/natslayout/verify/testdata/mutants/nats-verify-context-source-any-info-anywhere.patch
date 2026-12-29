@@ -5,10 +5,10 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/any-info/into-clients
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -827,7 +827,7 @@
- // flow-control-export judges. A store account's export of any consumer's info to its own reader
- // account, which reads every consumer, never counts.
- func CrossesContextSource(step natslayout.Step, rows []string, from, to, subject string) bool {
+@@ -784,7 +784,7 @@
+ // flow-control export overlaps and the rule flow-control-export judges. A store account's export of
+ // any consumer's info to its own reader account, which reads every consumer, never counts.
+ func CrossesContextSource(rows []string, from, to, subject string) bool {
 -	if to == natslayout.ReaderAccount(from) && subject == jsAPI+"CONSUMER.INFO.*.*" {
 +	if subject == jsAPI+"CONSUMER.INFO.*.*" {
  		return false

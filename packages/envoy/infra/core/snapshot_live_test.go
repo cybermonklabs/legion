@@ -69,7 +69,7 @@ func reviewedRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	t.Helper()
 	var requests []apiRequest
 	for _, operation := range reviewed.SupportedOperations() {
-		if operation.Kind == kind && operation.Operation == reviewed.OperationRequest && operation.AppliesTo(string(natslayout.StepNone)) {
+		if operation.Kind == kind && operation.Operation == reviewed.OperationRequest {
 			requests = append(requests, parseAPIRequest(t, operation.Subject))
 		}
 	}

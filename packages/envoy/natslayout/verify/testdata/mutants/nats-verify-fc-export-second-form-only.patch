@@ -4,8 +4,8 @@
 # must fail: TestTheVerifierRefuses/fc-export-under-first-form-to-clients
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1033,7 +1033,7 @@
- 	}
+@@ -952,7 +952,7 @@
+ func flowControlExport(j *judge) {
  	notifications := j.holder(bus.Stream)
  	j.exports(func(account, subject string, to []string) {
 -		if !natsgrant.OverlapsFlowControlForm(subject) {

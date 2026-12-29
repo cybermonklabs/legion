@@ -57,15 +57,11 @@ func TestDeclaredGraphDigestUsesTheServedSchema(t *testing.T) {
 	require.ElementsMatch(t, []string{"digest"}, digest.Outputs.Required)
 
 	t.Run("digest computes the declared graph not credentials or stack rows", func(t *testing.T) {
-		firstHold := renderedDigestFixture(t, natslayout.StepFirstHold, []string{"one", "host.example"})
 		containment := renderedDigestFixture(t, natslayout.StepContainment, []string{"one", "host.example"})
 		graph := `accounts { A {jetstream: enabled, exports: [{service: "api.>", accounts: ["B"], response_type: "stream", response_threshold: "2m"}, {stream: "events.>", accounts: ["B"]}], mappings: {"input.*": [{destination: "output.$1", weight: 60, cluster: "east"}, {destination: "backup.$1", weight: 40, cluster: "west"}]}}, B {imports: [{service: {account: "A", subject: "api.>"}, to: "local.>"}, {stream: {account: "A", subject: "events.>"}, prefix: "local"}]}}`
 		for _, fixture := range []struct{ name, text, want string }{
 			{"one account", `accounts { A {} }`, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"},
 			{"two accounts", `accounts { A {}, B {} }`, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19"},
-			{"first-hold render", firstHold, "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
-			{"first-hold render of other edge machines", renderedDigestFixture(t, natslayout.StepFirstHold, []string{"different", "another.example", "third"}), "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
-			{"first-hold render without JetStream", strings.Replace(firstHold, "jetstream: enabled", "jetstream: false", 1), "24de37323e031ff778dfd0af3142f6cce1f48539bc966c78b9164dec124e69f9"},
 			{"containment render", containment, "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
 			{"containment render of other edge machines", renderedDigestFixture(t, natslayout.StepContainment, []string{"different", "another.example", "third"}), "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
 			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: false", 1), "658ff43857d4ee9812eac53a415930edee42efe57796ddb0f0b0e93ea1449885"},

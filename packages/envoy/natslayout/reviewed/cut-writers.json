@@ -1,6 +1,6 @@
 [
   {
-    "step": "first-hold",
+    "step": "containment",
     "kind": "static",
     "user": "non-writer",
     "publish": [

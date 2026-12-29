@@ -1,7 +1,6 @@
 # nats-verify-placeholder-first-digit-alone: a placeholder is $ before a digit from 1 to 9 alone, so $0, $01 and $+1, which nats-server fills in too, pass as written.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-stream-onto-a-name-filled-at-delivery
-# must fail: TestTheVerifierRefuses/catchup-session-stream-onto-a-name-filled-at-delivery-at-containment
 # must fail: TestPlaceholderFindsEachTokenTheServerDoesNotReadAsWritten
 # must fail: TestEffectiveImportSubjectMatchesTheServersTransform
 # must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused

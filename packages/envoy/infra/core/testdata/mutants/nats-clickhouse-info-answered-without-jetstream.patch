@@ -1,6 +1,5 @@
 # nats-clickhouse-info-answered-without-jetstream: CLICKHOUSE imports the info of its notification durable from SERVING, an account with no JetStream that takes no account-information import, so the request ends in SERVING, where JetStream answers its error 10039 and not the durable's info.
 # package: ./infra/core/
-# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go

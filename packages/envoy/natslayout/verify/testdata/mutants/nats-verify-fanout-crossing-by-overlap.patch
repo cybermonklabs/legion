@@ -1,6 +1,6 @@
 # nats-verify-fanout-crossing-by-overlap: fanout-crossing counts every import whose subject overlaps a KV_envoy_fanout API subject, from any account.
 # package: ./natslayout/verify/
-# must fail: TestTheDeclaredStepsPass/containment
+# must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -998,20 +998,7 @@

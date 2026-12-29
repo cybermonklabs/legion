@@ -2,8 +2,6 @@
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-import-under-an-alias
 # must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-prefix
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-an-alias-at-containment
-# must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-prefix-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -962,7 +962,7 @@

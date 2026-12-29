@@ -6,7 +6,7 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-direct-get
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -428,19 +428,6 @@
+@@ -445,19 +445,6 @@
  }
  
  func controlDirectGet(j *judge) {
@@ -23,6 +23,6 @@
 -			}
 -		}
 -	}
- 	if j.l.Step == natslayout.StepFirstHold {
- 		return
+ 	readers := func(o occupant) bool {
+ 		return j.dispatch(o.Occupant) || o.Kind == natsgrant.KindFanout || o.Kind == natsgrant.KindCatchupStore
  	}

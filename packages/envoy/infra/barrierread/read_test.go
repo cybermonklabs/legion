@@ -760,25 +760,27 @@ func TestTheStepReadRefusesAnUnusableRenderRelease(t *testing.T) {
 const calloutOnly = "authorization {\n  auth_callout {\n    issuer: AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\n    auth_users: [ example-auth ]\n  }\n}\n"
 
 // The step's read checks the render its apply writes, from the file --expected-render names, by
-// condition 1: an overlapping custom allow with all four denies passes; each deny left out alone
-// is refused naming the user and the subject, as is a CLIENTS user of the step's accounts block
-// that lacks one; and no file, one it cannot read, text that does not parse, and text that is no
-// step's render, with no auth_callout or no user, are refused, naming the cause.
+// condition 1: an overlapping custom allow with all four denies, and with the denies the step's
+// render asks for beside them, passes; each of the four left out alone is refused naming the user
+// and the subject, as is a CLIENTS user of the step's accounts block that lacks one; and no file,
+// one it cannot read, text that does not parse, and text that is no step's render, with no
+// auth_callout or no user, are refused, naming the cause.
 func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 	expected := func(t *testing.T, s *stack, text string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(text), 0o600))
 	}
+	stepDenies := []string{bus.CatchupSessionSubjects, "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>"}
 	t.Run("all-four-denies", func(t *testing.T) {
 		s := releaseStack(t)
-		expected(t, s, stepRender(t, operator(append(requiredSubjects(), bus.CatchupSessionSubjects)...)))
+		expected(t, s, stepRender(t, operator(append(requiredSubjects(), stepDenies...)...)))
 		result, err := s.stepRead()
 		requirePassed(t, result, err)
 	})
 	for _, name := range sortedRows(missingRows) {
 		t.Run(name, func(t *testing.T) {
 			s := releaseStack(t)
-			expected(t, s, stepRender(t, operator(append(without(missingRows[name]), bus.CatchupSessionSubjects)...)))
+			expected(t, s, stepRender(t, operator(append(without(missingRows[name]), stepDenies...)...)))
 			result, err := s.stepRead()
 			requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: s.in.ExpectedRender,
 				Users: []AdmittingUser{{Name: "example-operator", Account: "CLIENTS", Subjects: []string{missingRows[name]}}}})

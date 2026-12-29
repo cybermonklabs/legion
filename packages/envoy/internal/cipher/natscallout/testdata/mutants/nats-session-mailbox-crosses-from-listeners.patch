@@ -1,6 +1,5 @@
 # nats-session-mailbox-crosses-from-listeners: the declaration imports the session mailboxes into CLIENTS, the account of today's listeners.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
