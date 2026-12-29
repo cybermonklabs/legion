@@ -172,7 +172,7 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 		{"its own session", facts(works("CORE"), seen(minute)), session("s1", "ACME"), holder},
 		{"one that handed the role back", facts(heldBy(handedBack(minute)), seen(minute)), session("s2", "ACME"), &back},
 		{"a session of another project", facts(works("CORE"), seen(minute)), session("s2", "ACME"), nil},
-		{"a session whose projects nobody knows", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Sees = native.Visibility{} }), seen(minute)), session("s2", "ACME"), nil},
+		{"a session whose projects nobody knows", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} }), seen(minute)), session("s2", "ACME"), nil},
 		{"a suspended one whose state nobody knows", facts(heldBy(), suspended, noPresenceAnswer), session("s2", "ACME"), nil},
 	} {
 		d := claim(row.f, row.by, "p2", soft)

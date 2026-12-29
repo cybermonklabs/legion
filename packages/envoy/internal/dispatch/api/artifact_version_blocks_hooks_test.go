@@ -3,22 +3,29 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A version written by a build that creates merges lists the attribute when this build reads it.
@@ -492,4 +499,55 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 			t.Errorf("GET %s, at the build before the raise, lists the task's attributes %v, want %v", target, got, want)
 		}
 	}
+}
+
+var versionBlocksFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")
+
+const paragraphsOnlyManifest = 19
+
+func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, func()) {
+	t.Helper()
+	service := docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	deps, err := NewDeps(DepsInput{
+		Store:       database,
+		Identity:    headerIdentity(database),
+		AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Docs:        service,
+		ServerURL:   testServerURL,
+	})
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	lifetime, end := context.WithCancel(t.Context())
+	mux := http.NewServeMux()
+	background := Register(mux, lifetime, deps)
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			end()
+			background.Wait()
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+				t.Errorf("shut down the process's document service: %v", err)
+			}
+		})
+	}
+	testcleanup.Add(t, stop)
+	return mux, stop
+}
+
+func blocksBesideTheirTokens(blocks []model.ArtifactBlock) []model.ArtifactBlock {
+	stripped := make([]model.ArtifactBlock, len(blocks))
+	for index, block := range blocks {
+		block.Token = ""
+		stripped[index] = block
+	}
+	return stripped
+}
+
+func sameVersionRead(fixture, answer []byte) bool {
+	var held, served versionBlocksAnswer
+	if json.Unmarshal(fixture, &held) != nil || json.Unmarshal(answer, &served) != nil || held.Blocks == nil || served.Blocks == nil {
+		return false
+	}
+	return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
 }

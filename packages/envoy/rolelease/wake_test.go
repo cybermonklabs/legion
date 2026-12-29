@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -71,7 +70,7 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 }
 
 func TestWhichMessageWakes(t *testing.T) {
-	unknownSight := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = native.Visibility{} })
+	unknownSight := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} })
 	noContext := heldBy(func(l *rolelease.Lease) { l.Holder.Context = "" })
 	hidden, shown := unread("hidden", "ACME", "CORE"), unread("shown", "ACME")
 	at := func(f rolelease.Facts, id string) string {

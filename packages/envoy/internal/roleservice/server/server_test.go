@@ -131,13 +131,13 @@ func startCallout(t *testing.T, token string, entries ...string) *testnatscallou
 	})
 }
 
-// The auth service sets the end of a login by its own clock, and the hub counts what is left by its own.
+// The auth service gives the end of a login by the hub's time, so its own clock does not matter.
 func TestTwoClocksThatDifferALittleKeepTheServiceReady(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		ahead time.Duration
 		says  string
-	}{{10 * time.Second, ""}, {13 * time.Second, "needs an end within 10m10s"}} {
+	}{{10 * time.Second, ""}, {13 * time.Second, ""}} {
 		t.Run("the auth service is "+row.ahead.String()+" ahead", func(t *testing.T) {
 			t.Parallel()
 			issued := time.Now()

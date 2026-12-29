@@ -356,10 +356,12 @@ messages to any subject. The auth service and the GCP hubs deny it each of those
 apart, on a protected consumer unless the owner list keeps the call. That reach is why only
 a user no session shares holds them: `HostPermissions` and `DispatchPermissions` keep the
 per-durable scope of the base entries above. A listener connecting as one of those users keeps its
-own durable alone; the server refuses its consumer calls, so it refuses every registration that
-asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
-episode), writing nothing, and a session registering through it is not registered at all and
-receives nothing until that user's grant carries the session consumers.
+own durable alone, and answers every registration that asks for consumer delivery `503 no_grant`,
+writing nothing. A host's listener learns it from the server, which refuses its consumer calls (one
+probe and one refusal per ten-minute episode). A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`,
+as `gcp:Dispatch` runs it beside Dispatch, makes no call. A session registering through either is not
+registered at all and receives nothing until that user's grant carries the session consumers, and
+until that setting is unset where it was set.
 `PAUSE` and `RESET` are a relay's hand-over calls: a pause holds the consumer's deliveries while
 the old relay's pull request can still reach the server, and a reset gives back what the old
 relay took. nats-server answers `RESET` from v2.14.0 on. No listener of this release sends either;
@@ -855,6 +857,10 @@ the drill consumer push copies to a subject of its choosing. Any subscriber to t
 receive those copies, and a stream that captures the subject can store them while a client
 subscribes. Use a separate account only for the drill and remove its entry afterwards.
 
+`session-move/-/*=<account>` names the account of the tool that moves sessions between mail paths, as a
+caller of the broker's `/v1/nats/sessions` routes. The kind has no grant, so the auth service refuses its
+sign-in at the hub.
+
 A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
 prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
@@ -893,7 +899,8 @@ Before enabling it, [audit access to the operator identity](writer-hold.md#audit
 
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
-hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
+hold's row holds and the auth service reads at each decision. The row stands in the login's database,
+which `BROKER_NATS_LOGIN_DATABASE_URL` names, or in the secrets broker's own where that is unset. Each
 phase holds the one before it, and every phase subscribes `_INBOX_envoy._operator.>` alone, so an
 operator connects with that inbox prefix, which sits under the one reply root `_INBOX_envoy`
 (`natsgrant.ReplyRoot`), the token a render that gives JetStream its own account exports:

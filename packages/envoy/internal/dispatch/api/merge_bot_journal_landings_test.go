@@ -47,7 +47,7 @@ func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
 	if err := bot.RecordStackMerge(t.Context(), stack, "request-6"); err != nil {
 		t.Fatalf("record the stack's merge request: %v", err)
 	}
-	if err := bot.JournalDrained(t.Context(), journalRepo); err != nil {
+	if err := bot.JournalDrained(t.Context(), journalRepo, "earlier"); err != nil {
 		t.Fatalf("journal the drain: %v", err)
 	}
 	seedExec(t, db, "an earlier drain", `update merge_bot_merges set intended_at=intended_at - interval '2 days' where repo=$1 and action='drained'`, journalRepo)

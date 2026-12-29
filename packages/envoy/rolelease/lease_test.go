@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -21,8 +20,8 @@ const (
 
 func ago(d time.Duration) time.Time { return now.Add(-d) }
 
-func seeing(projects ...string) native.Visibility {
-	return native.Visibility{Known: true, Projects: append([]string{}, projects...)}
+func seeing(projects ...string) rolelease.Visibility {
+	return rolelease.Visibility{Known: true, Projects: append([]string{}, projects...)}
 }
 
 func heldBy(change ...func(*rolelease.Lease)) rolelease.Lease {

@@ -70,8 +70,10 @@ In the 91 seconds two things differ:
 
 The subscription with no queue needs its own line in the grant of `catchup-answer`.
 Where the auth service does not grant it yet, the server refuses the subscription. The replica then joins the queue at once and works on without this protection. It writes the error `the NATS server refuses catch-up a subscription of its own`: one error for each connection, sometimes two, when the server's refusal is handled before the client's own report that it is connected.
-Each new connection tries it again, so the protection begins at the first connection after the auth service has the line.
+A start and each return after a loss try it again.
+A renewal of the logins after the first 91 seconds does not: it goes on in the queue and writes no error.
 So the service may be deployed before the auth service.
+Once the auth service has the line, restart each replica that wrote this error.
 
 ## A heartbeat
 
@@ -155,7 +157,7 @@ Two [alert rules](../../alerts/README.md) read these series.
 
 All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.
-It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection on which the server refuses it a subscription of its own.
+It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
 
 ## Start and stop
 

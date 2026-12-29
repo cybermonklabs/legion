@@ -200,6 +200,8 @@ go_test_part(
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/marks:all_files",
+        "//packages/envoy/marks/markstore:all_files",
         "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
         "//packages/envoy/modelreplay/roleepoch:tree",
