@@ -39,7 +39,7 @@ func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdi
 	if relayNoticeClaimed(msg.Data) {
 		return socket.noticeVerdict(msg, subject)
 	}
-	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
+	return socket.judge(subject, origin, msg.Data), nil
 }
 
 func relayFrameCopy(shown string, header nats.Header) (subject, origin string, ok bool) {
@@ -67,6 +67,10 @@ func relayHeaderVariant(header nats.Header, names ...string) (string, string, bo
 	return "", "", false
 }
 
+func (socket *relaySocket) judge(subject, origin string, data []byte) frameVerdict {
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, data))
+}
+
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVerdict, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), relaySocketNoticeCheckWait)
 	defer cancel()
@@ -89,9 +93,9 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	}
 	if bytes.Equal(msg.Data, original.Data) {
 		socket.endNoticeHolds()
-		return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, msg.Data)), nil
+		return socket.judge(original.Subject, original.Keep.Origin, msg.Data), nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, original.Data))
+	verdict := socket.judge(original.Subject, original.Keep.Origin, original.Data)
 	if verdict.action != framePass {
 		return verdict, nil
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -30,6 +32,9 @@ const withheldAnotherSessionForm = "another_session_form"
 const withheldShownFormSubject = "shown_form_subject"
 
 func frameUnread(err error) frameVerdict {
+	if failure, failed := errors.AsType[*frameprojects.Failure](err); failed {
+		return frameVerdict{action: frameDrop, reason: withheldFrameUnread, failure: failure}
+	}
 	switch {
 	case errors.Is(err, roleframe.ErrPrototypeKey):
 		return frameDrops(withheldPrototypeKey)
@@ -60,6 +65,7 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	failure       *frameprojects.Failure
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -67,6 +73,25 @@ func (verdict frameVerdict) data(data []byte) []byte {
 		return *verdict.projected
 	}
 	return data
+}
+
+func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
+	if verdict.action == framePass && toSession {
+		passed := verdict.data(data)
+		shown, err := frameprojects.WithoutListenerFields(passed)
+		if err != nil {
+			verdict = frameUnread(err)
+		} else if !bytes.Equal(shown, passed) {
+			projected := json.RawMessage(shown)
+			verdict.projected = &projected
+		}
+	}
+	if failure := verdict.failure; failure != nil {
+		logger.Error("listener: the code that cuts a Dispatch event for its reader failed, so the session does not get the event",
+			slog.String("session_id", sessionID), slog.String("event_id", failure.EventID), slog.String("event_type", failure.Kind),
+			slog.Any("error", failure), slog.String("stack", string(failure.Stack)))
+	}
+	return verdict
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -223,20 +248,22 @@ func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bo
 	if text.Source != "dispatch" {
 		return frameDrops(withheldProjectNotHeld), false
 	}
+	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
 	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
-		return frameDrops(withheldProjectNotHeld), false
+		text.EventErr = nil
 	case text.EventErr != nil:
 		return frameUnread(text.EventErr), true
-	case !slices.Contains(projects, text.Owner) || (text.Child != "" && !slices.Contains(projects, text.Child)):
+	case !held(text.Owner) || (text.Second != "" && !held(text.Second)) ||
+		slices.ContainsFunc(text.Undelivered, func(project string) bool { return !held(project) }):
 		return frameDrops(withheldProjectNotHeld), true
 	}
-	cut := cutFrame(text, func(project string) bool { return slices.Contains(projects, project) }, nil)
+	cut := cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: held})
 	return cut, cut.action != framePass
 }
 
-func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
-	shown, err := text.Cut(sees, seesUnknownReplySource)
+func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	shown, err := text.Cut(reader)
 	if err != nil {
 		return frameUnread(err)
 	}

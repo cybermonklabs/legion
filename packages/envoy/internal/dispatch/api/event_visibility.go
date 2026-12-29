@@ -26,7 +26,7 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
-	projection := contracts.ProjectableDispatchEvent(event.Type)
+	projection := contracts.ProjectableDispatchRelationships(event.Type)
 	if !projection.Needed() {
 		return false, nil
 	}

@@ -572,6 +572,9 @@ A token sees no private project unless it names it, whatever its project scope.
   While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
 
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
+  A `result.recorded` and a `result.retracted` are of the check's project and of the project of the issue that recorded the result, and a session gets them only if it may see both.
+  While a project is private, a `role.undelivered` is withheld under `reason="dispatch_project_unread"` where its `event_projects` names a project that is neither the event's own nor named by the token, or where it has none.
+  From a frame that passes, the listener takes out the other sessions, the agents and the changed items that the session may not see; [ARCHITECTURE.md](ARCHITECTURE.md) has the rule.
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
   A frame on the session's own agent subject or on one of its per-session forms is judged by what its envelope carries too: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
@@ -582,7 +585,6 @@ A token sees no private project unless it names it, whatever its project scope.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
-  They keep a result event on a visible check but omit the recording issue if the session cannot read it.
   They apply the same check to older generated status comments, without changing a person's text or the stored event.
   New comment reply events name the projects required to read the embedded quote.
   A listener that cannot verify access to an older reply's source still delivers the reply body, but omits the embedded preview and quote.
