@@ -8,7 +8,10 @@ import (
 	"maps"
 	"os/exec"
 	"path"
+	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -296,33 +299,58 @@ const (
 	downFileParts  = 4
 )
 
-// downFilePart is part (1 to downFileParts) of the walk's ranges.
+// downFilePart is part (1 to downFileParts) of the walk's ranges: consecutive ranges, as many in
+// each part as the count allows, so no part is empty while there are at least as many ranges as
+// parts.
 func downFilePart(ranges []downRange, part int) []downRange {
-	per := (len(ranges) + downFileParts - 1) / downFileParts
-	return ranges[min(len(ranges), (part-1)*per):min(len(ranges), part*per)]
+	return ranges[(part-1)*len(ranges)/downFileParts : part*len(ranges)/downFileParts]
+}
+
+const downFilePartPrefix = "TestEveryDownFileRestoresTheSchemaBeforeItsUpPart"
+
+// downFilePartTests run the parts of the walk in order. Each runs the part its own name numbers
+// (downFilePartOf), and TestEveryDownFileIsInExactlyOnePartOfTheWalk holds this list to
+// downFileParts tests named in order, so no part runs another's ranges and none is left out.
+var downFilePartTests = []func(*testing.T){
+	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart1,
+	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart2,
+	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart3,
+	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart4,
 }
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart1(t *testing.T) {
 	t.Parallel()
-	everyDownFileOfPartRestores(t, 1)
+	everyDownFileOfPartRestores(t)
 }
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart2(t *testing.T) {
 	t.Parallel()
-	everyDownFileOfPartRestores(t, 2)
+	everyDownFileOfPartRestores(t)
 }
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart3(t *testing.T) {
 	t.Parallel()
-	everyDownFileOfPartRestores(t, 3)
+	everyDownFileOfPartRestores(t)
 }
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart4(t *testing.T) {
 	t.Parallel()
-	everyDownFileOfPartRestores(t, 4)
+	everyDownFileOfPartRestores(t)
 }
 
-func everyDownFileOfPartRestores(t *testing.T, part int) {
+// downFilePartOf answers the part of the walk that the test's name numbers.
+func downFilePartOf(t *testing.T) int {
+	t.Helper()
+	digits, ok := strings.CutPrefix(t.Name(), downFilePartPrefix)
+	part, err := strconv.Atoi(digits)
+	if !ok || err != nil || part < 1 || part > downFileParts {
+		t.Fatalf("%s names no part of the down-file walk: want %s1 to %s%d", t.Name(), downFilePartPrefix, downFilePartPrefix, downFileParts)
+	}
+	return part
+}
+
+func everyDownFileOfPartRestores(t *testing.T) {
+	part := downFilePartOf(t)
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
@@ -437,12 +465,24 @@ func TestEveryDownFileIsInExactlyOnePartOfTheWalk(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatal("the migrations directory holds no down file, so the check proves nothing")
 	}
+	if len(downFilePartTests) != downFileParts {
+		t.Errorf("%d tests run the parts of the walk, want one for each of its %d parts", len(downFilePartTests), downFileParts)
+	}
+	for i, test := range downFilePartTests {
+		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+		if want := fmt.Sprintf(".%s%d", downFilePartPrefix, i+1); !strings.HasSuffix(name, want) {
+			t.Errorf("part %d of the walk is run by %s, want the test %s%d", i+1, name, downFilePartPrefix, i+1)
+		}
+	}
 	for _, problem := range downFilePartsProblems(migrations, paths, downFilePart) {
 		t.Error(problem)
 	}
 	// The control: the same parts with the last part's last range ending at its last down file,
 	// which drops exactly that file from the walk, must give exactly that problem.
 	last := downFilePart(downRanges(migrations, downFileRanges), downFileParts)
+	if len(last) == 0 {
+		t.Fatalf("the last part of the walk holds no range, so the control has no down file to drop: %d down files make fewer ranges than the %d parts", len(paths), downFileParts)
+	}
 	dropped := migrations[last[len(last)-1].last].DownName
 	dropOne := func(ranges []downRange, part int) []downRange {
 		parts := slices.Clone(downFilePart(ranges, part))
