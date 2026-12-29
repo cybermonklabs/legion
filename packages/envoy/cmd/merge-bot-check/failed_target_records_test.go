@@ -15,6 +15,7 @@ import (
 const (
 	gazelleLabel   = "//:gazelle_test"
 	biomeLabel     = "//.github/scripts:check_biome_tree"
+	biomeLiveLabel = "//scripts/conflicts:lint"
 	textcheckLabel = "//packages/daemon/internal/textcheck:textcheck_test"
 )
 
@@ -152,6 +153,8 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 	t.Parallel()
 	gazelle := recordFixture(t, "gazelle")
 	biome := recordFixture(t, "biome")
+	biomeLive := recordFixture(t, "biome-live")
+	biomeSpaced := recordFixture(t, "biome-spaced")
 	textcheck := recordFixture(t, "textcheck")
 	for _, tc := range []struct {
 		name  string
@@ -215,13 +218,43 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			if !strings.HasPrefix(target.Records[0], first) || !strings.HasSuffix(target.Records[0], "    154 154 │     };") {
 				t.Fatalf("first diagnostic %q", target.Records[0])
 			}
+			const toolLine = "  tool error: runner waited 28s at /tmp/worker-7/result\n"
+			const firstNote = "  i The computed expression can be simplified without the use of a string literal.\n"
+			const checkNote = "  × Some errors were emitted while running checks.\n"
 			for name, log := range map[string]string{
-				"a diagnostic left out": strings.Replace(biome, "Found 207 infos.", "Found 208 infos.", 1),
-				"a tool error":          strings.Replace(biome, biomeLabel+":\n", biomeLabel+":\ninternal error\n", 1),
+				"a diagnostic left out":                  strings.Replace(biome, "Found 207 infos.", "Found 208 infos.", 1),
+				"a tool error":                           strings.Replace(biome, biomeLabel+":\n", biomeLabel+":\ninternal error\n", 1),
+				"an indented tool line in a diagnostic":  strings.Replace(biome, firstNote, firstNote+toolLine, 1),
+				"an indented tool line after the checks": strings.Replace(biome, checkNote, checkNote+toolLine, 1),
 			} {
+				if log == biome {
+					t.Fatalf("%s: the fixture has no line to change", name)
+				}
 				if got := writeRecordedLeg(t, recordedLegInput{label: biomeLabel, class: "sh_test", log: log, marked: true}).Targets[biomeLabel]; len(got.Records)+len(got.NamedPaths) != 0 {
 					t.Errorf("%s gave %d records and paths %q", name, len(got.Records), got.NamedPaths)
 				}
+			}
+			spaced := strings.Replace(biome, "\nknip.jsonc format ", "\ndocs/my notes.json format ", 1)
+			got := writeRecordedLeg(t, recordedLegInput{label: biomeLabel, class: "sh_test", log: spaced, marked: true}).Targets[biomeLabel]
+			if spaced == biome || len(got.Records) != 586 || len(got.NamedPaths) != 70 ||
+				!slices.Contains(got.NamedPaths, "docs/my notes.json") || slices.Contains(got.NamedPaths, "knip.jsonc") {
+				t.Fatalf("a path with a space: got %d records and %d paths %q, want 586 diagnostics of 70 files with docs/my notes.json", len(got.Records), len(got.NamedPaths), got.NamedPaths)
+			}
+		}},
+		{"biome_live_target_records", recordedLegInput{label: biomeLiveLabel, class: "sh_test", log: biomeLive}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
+			assertRecordHeaders(t, target.Records, []string{"scripts/conflicts/probe.ts:1:26 lint/suspicious/noExplicitAny\n", "scripts/conflicts/probe.ts format\n"})
+			if len(target.NamedPaths) != 0 || strings.Contains(strings.Join(target.Records, "\n"), "Executing tests from") {
+				t.Fatalf("a target that reads no whole tree: got paths %q and records %q, want no paths and no frame", target.NamedPaths, target.Records)
+			}
+			marked := writeRecordedLeg(t, recordedLegInput{label: biomeLiveLabel, class: "sh_test", log: biomeLive, marked: true}).Targets[biomeLiveLabel]
+			if !slices.Equal(marked.Records, target.Records) || !slices.Equal(marked.NamedPaths, []string{"scripts/conflicts/probe.ts"}) {
+				t.Fatalf("marked: got records %q and paths %q, want the same records and scripts/conflicts/probe.ts", marked.Records, marked.NamedPaths)
+			}
+		}},
+		{"biome_spaced_path_records", recordedLegInput{label: biomeLiveLabel, class: "sh_test", log: biomeSpaced, marked: true}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
+			assertRecordHeaders(t, target.Records, []string{"scripts/conflicts/probe.ts:1:26 lint/suspicious/noExplicitAny\n", "scripts/conflicts/probe file.ts format\n", "scripts/conflicts/probe.ts format\n"})
+			if want := []string{"scripts/conflicts/probe file.ts", "scripts/conflicts/probe.ts"}; !slices.Equal(target.NamedPaths, want) {
+				t.Fatalf("got paths %q, want %q", target.NamedPaths, want)
 			}
 		}},
 		{"go_test_records", recordedLegInput{label: textcheckLabel, class: "sh_test", log: textcheck}, func(t *testing.T, _ recordedLeg, target recordedTarget) {

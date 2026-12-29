@@ -112,16 +112,16 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 	}
 	text = runnerRoot.ReplaceAllLiteralString(text, "<runner>/")
 	lines := unframeBazelLog(label, strings.Split(strings.TrimSuffix(text, "\n"), "\n"))
+	marked := hasGoTestFrame(lines)
 	switch {
 	case label == "//:gazelle_test":
 		records, paths = gazelleFailureRecords(lines)
-	case label == "//.github/scripts:check_biome_tree":
+	case class == "go_test" || marked:
+		records = goFailureRecords(lines, marked)
+	case slices.ContainsFunc(lines, biomeChecked.MatchString):
 		records, paths = biomeFailureRecords(lines)
 	default:
-		marked := hasGoTestFrame(lines)
-		if class == "go_test" || marked {
-			records = goFailureRecords(lines, marked)
-		} else if body := strings.Join(lines, "\n"); strings.TrimSpace(body) != "" {
+		if body := strings.Join(lines, "\n"); strings.TrimSpace(body) != "" {
 			records = []string{body}
 		}
 	}
@@ -260,7 +260,8 @@ func gazelleHunkEnd(lines []string, start int) (int, bool) {
 }
 
 var (
-	biomeDiagnostic = regexp.MustCompile(`^(\S+) [[:alpha:]][-_/[:alnum:]]*(?:  [A-Z]+)*$`)
+	biomeDiagnostic = regexp.MustCompile(`^(.+?) [[:alpha:]][-_/[:alnum:]]*(?:  [A-Z]+)*$`)
+	biomeBody       = regexp.MustCompile(`^(?:|  |  [i×!] .*| +(?:> +)?[0-9]+(?: +[0-9]+)? +│(?: .*)?| +│(?: .*)?| +·+ │(?: .*)?)$`)
 	biomeLocation   = regexp.MustCompile(`:[0-9]+:[0-9]+$`)
 	biomeChecked    = regexp.MustCompile(`^Checked [0-9]+ files? in [0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s|m)\. (?:No fixes applied|Fixed [0-9]+ files?)\.$`)
 	biomeFound      = regexp.MustCompile(`^Found ([0-9]+) (?:errors?|warnings?|infos?)\.$`)
@@ -300,7 +301,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 			end()
 			record = []string{head}
 			paths = append(paths, file)
-		} else if record != nil && (line == "" || strings.HasPrefix(line, " ")) {
+		} else if record != nil && biomeBody.MatchString(line) {
 			record = append(record, line)
 		} else if line != "" {
 			return nil, nil
@@ -326,7 +327,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 			return nil, nil
 		}
 		for _, line := range lines[i+1:] {
-			if line != "" && !strings.HasPrefix(line, " ") {
+			if !biomeBody.MatchString(line) {
 				return nil, nil
 			}
 		}
