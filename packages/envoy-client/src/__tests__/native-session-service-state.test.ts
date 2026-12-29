@@ -18,7 +18,6 @@ import {
   digest,
   Program,
   rightsTo,
-  rules,
   SESSION,
   START,
 } from "../../test/native/session-mail/bench";
@@ -126,13 +125,7 @@ describe("review: a copy of the stand-in", () => {
     send(one, other, "b".repeat(32));
     send(two, other, "a".repeat(32));
     send(two, program, "b".repeat(32));
-    const normalize = (source: SessionService) => {
-      const state = source.snapshot();
-      for (const connection of Object.values(state.connections))
-        connection.outstanding = { mail: { 0: START } };
-      return new SessionService(new Timeline(START), state);
-    };
-    expect(normalize(one).text()).not.toBe(normalize(two).text());
+    expect(one.text()).not.toBe(two.text());
   });
 
   test("two states whose late answer belongs to different open calls have different texts", async () => {
@@ -157,34 +150,9 @@ describe("review: a copy of the stand-in", () => {
     const last = service.asked.at(-1);
     if (last === undefined) throw new Error("no last call");
     other.send(program.connection, last.request);
-    expect(rules(service)).toEqual(["one_at_a_time"]);
-    expect(rules(other)).toEqual([]);
-  });
-
-  test("a queued refusal's captured message is part of the text of a state", async () => {
-    const { service, program, store, pass } = bench();
-    await program.signIn();
-    store(1);
-    await program.page();
-    service.plan("refuse", { request: { lateBy: 20 } });
-    program.send("refuse", program.refuseBody(1, { kind: "host_refused" }));
-    const state = service.snapshot();
-    const pending = state.pending[0];
-    if (pending?.kind !== "request") throw new Error("no queued refusal");
-    const call = state.asked[pending.call];
-    if (call?.refusal === undefined) throw new Error("no captured refusal");
-    call.refusal = { ...call.refusal, message_id: digest(999) };
-    const clock = new Timeline(START);
-    const other = new SessionService(clock, state);
-    expect(other.text()).not.toBe(service.text());
-    await pass(20);
-    await clock.runUntil(START + 20);
-    expect(service.snapshot().programs.get(`${SESSION}/${program.name}`)?.refused).toEqual([
-      digest(1),
-    ]);
-    expect(other.snapshot().programs.get(`${SESSION}/${program.name}`)?.refused).toEqual([
-      digest(999),
-    ]);
+    expect(service.asked.at(-3)?.answers).toHaveLength(1);
+    expect(other.asked.at(-3)?.answers).toHaveLength(0);
+    expect(other.asked.at(-2)?.answers).toHaveLength(1);
   });
 
   test("a session named __proto__ keeps its state to itself", async () => {

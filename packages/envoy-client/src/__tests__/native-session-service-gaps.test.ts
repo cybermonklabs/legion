@@ -4,7 +4,6 @@ import {
   A,
   B,
   bench,
-  gapName,
   HOUR,
   lost,
   openLost,
@@ -81,7 +80,6 @@ describe("lost gap times and open_start", () => {
     await pass(5_000);
     service.storeGap(SESSION);
     const known = (await program.page()).gaps;
-    for (const gap of known) service.hostSaved(SESSION, gap);
     await program.receipt({ gaps: known });
     await pass(4_000);
     store(1);
@@ -117,7 +115,6 @@ describe("lost gap times and open_start", () => {
     await program.stored({ whole: true, add: [A, B] });
     const first = (await program.page()).gaps;
     expect(first).toEqual([openLost(5_000)]);
-    for (const gap of first) service.hostSaved(SESSION, gap);
     await program.receipt({ gaps: first });
     await pass(30_000);
     service.topic(B);
@@ -245,8 +242,7 @@ describe("lost gap times and open_start", () => {
         given_again: [],
       })
     ).toThrow("open_start");
-    service.hostSaved(SESSION, gapName(openGap));
-    await program.receipt({ gaps: [gapName(openGap)] });
+    await program.receipt({ gaps: [openGap] });
     expect((await program.page()).gaps).toEqual([]);
 
     for (let n = 1; n <= 31; n += 1) service.noteGap(SESSION, { last_lost: BigInt(n) });
