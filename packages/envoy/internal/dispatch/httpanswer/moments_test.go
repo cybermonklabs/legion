@@ -47,6 +47,8 @@ type momentConn struct {
 	calls            []momentCall
 	background       int
 	hijack           int
+	abort            int
+	stallErr         error
 	readAt           time.Time
 	writeAt          time.Time
 	closed           chan struct{}
@@ -122,10 +124,22 @@ func (c *momentConn) deadlines() (read, write time.Time) {
 	return c.readAt, c.writeAt
 }
 
-func (c *momentConn) snapshot() (calls []momentCall, background, hijack int, closedAt time.Time) {
+func (c *momentConn) markAborted() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]momentCall(nil), c.calls...), c.background, c.hijack, c.closedAt
+	c.abort = len(c.calls)
+}
+
+func (c *momentConn) stallError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stallErr
+}
+
+func (c *momentConn) snapshot() (calls []momentCall, background, hijack, abort int, closedAt time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]momentCall(nil), c.calls...), c.background, c.hijack, c.abort, c.closedAt
 }
 
 type momentListener struct {
@@ -143,7 +157,7 @@ func (l *momentListener) Accept() (net.Conn, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	wrapped := &momentConn{TCPConn: conn, stallsTerminator: l.stallsTerminator, background: -1, hijack: -1, closed: make(chan struct{})}
+	wrapped := &momentConn{TCPConn: conn, stallsTerminator: l.stallsTerminator, background: -1, hijack: -1, abort: -1, closed: make(chan struct{})}
 	l.accepted <- wrapped
 	return wrapped, nil
 }
@@ -157,8 +171,20 @@ func startMoments(t *testing.T, handler http.Handler, options Options, stallsTer
 		t.Fatal(err)
 	}
 	listener := &momentListener{TCPListener: raw, accepted: make(chan *momentConn, 4), stallsTerminator: stallsTerminator}
+	boundary := Wrap(handler, options)
 	server := &http.Server{
-		Handler: Wrap(handler, options),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				recovered := recover()
+				if recovered == http.ErrAbortHandler {
+					r.Context().Value(momentConnKey{}).(*momentConn).markAborted()
+				}
+				if recovered != nil {
+					panic(recovered)
+				}
+			}()
+			boundary.ServeHTTP(w, r)
+		}),
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
 			return context.WithValue(ctx, momentConnKey{}, conn)
 		},
@@ -178,6 +204,9 @@ func startMoments(t *testing.T, handler http.Handler, options Options, stallsTer
 func (c *momentConn) Write(p []byte) (int, error) {
 	if c.stallsTerminator && string(p) == "0\r\n\r\n" {
 		if err := c.fill(); err != nil {
+			c.mu.Lock()
+			c.stallErr = err
+			c.mu.Unlock()
 			return 0, err
 		}
 	}
@@ -732,17 +761,19 @@ func momentCells() []momentCell {
 // boundary set. Each cell's connection closes within the bound that its kind, its abort or its
 // inner layer gives it, plus a margin, and no earlier than a discard's due. Its access-log row,
 // where its mount writes one, holds its one outcome; net/http writes a chunk terminator after
-// that row, so a terminator cut at its deadline leaves the row answered. A discard that ends at
-// the due its write deadline shares is followed by net/http's header write, which the runtime
-// cuts only once the write deadline's own timer has fired, and that timer can fire a moment after
-// the read deadline's: that row is a cut, or answered where the client received the header. A
-// hijacked socket holds no deadline of the answer, the boundary sets none after the hijack
-// (net/http's hijack is its connection's only SetDeadline call), and the next request on a kept
-// connection starts with none. Once net/http's background read began (its one-byte read, which
-// starts at the body's end), every read deadline set is zero or an abort's: net/http's own abort
-// of its pending read (time.Unix(1, 0), lifted at once), or the boundary's, which sets the write
-// deadline and then the read deadline to the one moment it aborts at. Any other, passed or not,
-// fires in that read, and net/http then cancels the request.
+// that row, so a terminator cut at its deadline leaves the row answered. A terminator cell fills
+// the connection's send queue before that write, so the write waits for its deadline, and fails
+// where the fill fails. A discard that ends at the due its write deadline shares is followed by
+// net/http's header write, which the runtime cuts only once the write deadline's own timer has
+// fired, and that timer can fire a moment after the read deadline's: that row is a cut, or
+// answered where the client received the header. A hijacked socket holds no deadline of the
+// answer, the boundary sets none after the hijack (net/http's hijack is its connection's only
+// SetDeadline call), and the next request on a kept connection starts with none. Once net/http's
+// background read began (its one-byte read, which starts at the body's end), every read deadline
+// set is zero or an abort's: net/http's own abort of its pending read (time.Unix(1, 0), lifted at
+// once), or the boundary's, which sets the write deadline and then the read deadline to the one
+// moment it aborts at, as its last deadlines before it panics with http.ErrAbortHandler. Any
+// other, passed or not, fires in that read, and net/http then cancels the request.
 func TestNetHTTPsMomentsEndWithinTheirAnswersBound(t *testing.T) {
 	t.Parallel()
 	for _, cell := range momentCells() {
@@ -844,6 +875,9 @@ func runMomentCell(t *testing.T, cell momentCell) {
 			t.Fatalf("the connection is still open %s after the handler was released, want it closed within %s and a margin of %s", time.Since(released), cell.closes, momentMargin)
 		}
 	}
+	if err := served.stallError(); err != nil {
+		t.Errorf("the send queue's fill before net/http's chunk terminator failed, so that write never waited on its deadline: %v", err)
+	}
 	if cell.want == wantCutUnlessSent {
 		got, ok := testwait.Within(received, 3*time.Second)
 		if !ok {
@@ -866,7 +900,7 @@ func runMomentCell(t *testing.T, cell momentCell) {
 		t.Error(problem)
 	}
 	reported.Unlock()
-	calls, background, hijack, closedAt := served.snapshot()
+	calls, background, hijack, abort, closedAt := served.snapshot()
 	if cell.closes >= 0 && closedAt.Sub(released) < cell.least {
 		t.Errorf("the connection closed %s after the handler was released, before its due %s", closedAt.Sub(released), cell.least)
 	}
@@ -879,7 +913,7 @@ func runMomentCell(t *testing.T, cell momentCell) {
 			if !call.read || call.value.IsZero() || call.value.Equal(netHTTPsPendingReadAbort) {
 				continue
 			}
-			if i > 0 && !calls[i-1].read && calls[i-1].value.Equal(call.value) && !call.value.After(call.at) {
+			if i > 0 && i == abort-1 && !calls[i-1].read && calls[i-1].value.Equal(call.value) && !call.value.After(call.at) {
 				continue
 			}
 			t.Errorf("a read deadline %s was set at %s, after net/http's background read began, and not at an abort", call.value.Format(time.RFC3339Nano), call.at.Format(time.RFC3339Nano))
