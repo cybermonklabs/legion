@@ -39,7 +39,9 @@ pub trait Plugin {
     }
     /// What it read of the project before the engine asked it anything, and answers from, such as a file that the load read
     /// beside its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a
-    /// unit of the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]).
+    /// unit of the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]). An answer about
+    /// a directory above the outputs that changed after these reads and before the run, as where the load wrote into the
+    /// directory, is made anew only by a unit that gives it another answer.
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         None
     }
@@ -49,7 +51,10 @@ pub trait Plugin {
     /// ([`World::looks_number`]). While the number is the same, the engine takes no path to have changed, so what the plug-in
     /// read of the project since the first question with it serves the others too. `None`: nothing serves again. An answer that
     /// says what it rests on ([`Given`]) is kept for later runs, so what it comes from is read anew at each question.
-    fn look(&mut self, _number: Option<u64>) {}
+    ///
+    /// Where the number is another one only because the engine put outputs back since the last question, `put` has their
+    /// paths, and what was read elsewhere serves on. `None`: anything can have been written.
+    fn look(&mut self, _number: Option<u64>, _put: Option<Vec<PathBuf>>) {}
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;
