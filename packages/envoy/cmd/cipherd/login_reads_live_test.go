@@ -317,7 +317,11 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	}
 	dispatch.SetStall(time.Minute)
 	asked, counted := dispatch.Calls(), s.reads(t)
-	p.refused(t, token, "while Dispatch does not say whether its person is held")
+	in := testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token))
+	if in.err != nil {
+		t.Fatalf("the sign-in of %s while Dispatch does not say whether its person is held ended with %v, want the hub to admit it: the broker keeps no answer for the person, so it serves them unchecked", p.name, in.err)
+	}
+	in.conn.Close()
 	if dispatch.Calls() == asked {
 		t.Fatal("the sign-in asked Dispatch nothing, so it proves nothing")
 	}
