@@ -8,16 +8,23 @@ version="${VERSION:?set VERSION to the release version}"
 manifest="$pkg_dir/package.json"
 [ -f "$manifest" ] || { echo "no $manifest" >&2; exit 1; }
 
+stamp() {
+  local target=$1; shift
+  local tmp
+  tmp=$(mktemp "${target}.XXXXXX")
+  trap 'rm -f "$tmp"' RETURN
+  jq "$@" "$target" > "$tmp"
+  chmod --reference="$target" "$tmp"
+  mv "$tmp" "$target"
+}
+
 url=$(.github/scripts/repo-paths.sh repository_url)
-jq --arg v "$version" --arg u "$url" \
-  '.version = $v | .repository.url = $u' \
-  "$manifest" > "$manifest.tmp"
-mv "$manifest.tmp" "$manifest"
+stamp "$manifest" --arg v "$version" --arg u "$url" \
+  '.version = $v | .repository.url = $u'
 
 for host in "$pkg_dir/.codex-plugin/plugin.json" \
             "$pkg_dir/.claude-plugin/plugin.json" \
             "$pkg_dir/.omp-plugin/plugin.json"; do
   [ -f "$host" ] || continue
-  jq --arg v "$version" '.version = $v' "$host" > "$host.tmp"
-  mv "$host.tmp" "$host"
+  stamp "$host" --arg v "$version" '.version = $v'
 done

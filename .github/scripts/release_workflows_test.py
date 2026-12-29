@@ -2626,7 +2626,7 @@ class DispatchHostManifestTest(unittest.TestCase):
                 host_info.size = len(host_data)
                 tar.addfile(host_info, io.BytesIO(host_data))
 
-    def _run_check(self, job_id, pkg_dir, tgz_path, version):
+    def _run_check(self, job_id, version):
         """Run the production check step from release.yaml."""
         return subprocess.run(
             ["bash", "-eo", "pipefail", "-c", self._check_step(job_id)],
@@ -2643,9 +2643,7 @@ class DispatchHostManifestTest(unittest.TestCase):
         tgz = pkg_path / "test.tgz"
         host_path = f"package/{host_dir_name}/plugin.json"
         self._make_tarball(tgz, host_path, host_content)
-        return self._run_check(job_id, pkg_dir, tgz, version)
-
-    # -- stamping tests (the production script) --
+        return self._run_check(job_id, version)
 
     def test_stamps_host_descriptor(self):
         """The publisher stamps each host descriptor with the release version."""
@@ -2681,18 +2679,40 @@ class DispatchHostManifestTest(unittest.TestCase):
         result = self._run_stamp(pkg, "1.0.0")
         self.assertNotEqual(result.returncode, 0)
 
-    # -- archive check tests (the production workflow step) --
-
-    def test_check_step_exists_in_workflow(self):
-        """Each dispatch build job has a host-descriptor check step."""
-        for job_id in self.HOSTS:
-            with self.subTest(job=job_id):
-                step = self._check_step(job_id)
-                self.assertIn("release-check-packed-repository.sh", step)
+    def test_stamp_preserves_mode_and_caller_files(self):
+        """The publisher preserves file modes and does not remove caller .tmp files."""
+        pkg = self.work / "pkg-mode"
+        pkg.mkdir(parents=True)
+        manifest = pkg / "package.json"
+        manifest.write_text(json.dumps({"name": "test", "version": "0.0.0"}))
+        manifest.chmod(0o640)
+        caller_manifest_tmp = pkg / "package.json.tmp"
+        caller_manifest_tmp.write_text("caller data")
+        host_dir = pkg / ".claude-plugin"
+        host_dir.mkdir()
+        host_manifest = host_dir / "plugin.json"
+        host_manifest.write_text(json.dumps({"name": "test", "version": "0.0.0"}))
+        host_manifest.chmod(0o640)
+        caller_host_tmp = host_dir / "plugin.json.tmp"
+        caller_host_tmp.write_text("caller host data")
+        result = self._run_stamp(pkg, "2.0.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(manifest.read_text())["version"], "2.0.0")
+        self.assertEqual(json.loads(host_manifest.read_text())["version"], "2.0.0")
+        self.assertEqual(manifest.stat().st_mode & 0o777, 0o640,
+                         "package.json mode changed")
+        self.assertEqual(host_manifest.stat().st_mode & 0o777, 0o640,
+                         "host descriptor mode changed")
+        self.assertTrue(caller_manifest_tmp.exists(),
+                        "caller package.json.tmp removed")
+        self.assertEqual(caller_manifest_tmp.read_text(), "caller data")
+        self.assertTrue(caller_host_tmp.exists(),
+                        "caller plugin.json.tmp removed")
+        self.assertEqual(caller_host_tmp.read_text(), "caller host data")
 
     def test_valid_descriptor_accepted(self):
         """The production check accepts a tarball with the right version."""
-        for job_id, (_, host_dir_name) in self.HOSTS.items():
+        for job_id in self.HOSTS:
             with self.subTest(job=job_id):
                 result = self._layout(job_id, {"name": "test", "version": "5.6.7"})
                 self.assertEqual(result.returncode, 0,
@@ -2700,7 +2720,7 @@ class DispatchHostManifestTest(unittest.TestCase):
 
     def test_non_version_change_accepted(self):
         """The check accepts a descriptor whose non-version fields differ."""
-        for job_id, (_, host_dir_name) in self.HOSTS.items():
+        for job_id in self.HOSTS:
             with self.subTest(job=job_id):
                 result = self._layout(job_id, {"name": "changed", "version": "5.6.7",
                                                "description": "new"})

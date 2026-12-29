@@ -47,6 +47,16 @@ trap 'rm -rf -- "$work"' EXIT
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 
+stamp() {
+  local target=$1; shift
+  local tmp
+  tmp=$(mktemp "${target}.XXXXXX")
+  trap 'rm -f "$tmp"' RETURN
+  jq "$@" "$target" > "$tmp"
+  chmod --reference="$target" "$tmp"
+  mv "$tmp" "$target"
+}
+
 hash_tarball() {
   local tgz=$1 extract files_file
   extract="$work/extract-$$-$RANDOM"
@@ -125,20 +135,16 @@ iso_manifest="$iso_pkg/package.json"
 if [ -f "$iso_manifest" ]; then
   if [[ "$package_dir" != /* ]]; then
     url=$("$root/.github/scripts/repo-paths.sh" repository_url)
-    jq --arg v "$previous" --arg u "$url" \
-      '.version = $v | .repository.url = $u' \
-      "$iso_manifest" > "$iso_manifest.tmp"
+    stamp "$iso_manifest" --arg v "$previous" --arg u "$url" \
+      '.version = $v | .repository.url = $u'
   else
-    jq --arg v "$previous" '.version = $v' \
-      "$iso_manifest" > "$iso_manifest.tmp"
+    stamp "$iso_manifest" --arg v "$previous" '.version = $v'
   fi
-  mv "$iso_manifest.tmp" "$iso_manifest"
   for host in "$iso_pkg/.codex-plugin/plugin.json" \
               "$iso_pkg/.claude-plugin/plugin.json" \
               "$iso_pkg/.omp-plugin/plugin.json"; do
     [ -f "$host" ] || continue
-    jq --arg v "$previous" '.version = $v' "$host" > "$host.tmp"
-    mv "$host.tmp" "$host"
+    stamp "$host" --arg v "$previous" '.version = $v'
   done
 fi
 

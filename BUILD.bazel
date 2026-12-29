@@ -833,7 +833,9 @@ _RELEASE_WORKFLOW_DATA = [
         ],
         data = _RELEASE_WORKFLOW_DATA +
                ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
-               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
+               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []) +
+               ([".github/scripts/release-check-packed-repository.sh",
+                 ".github/scripts/release-dispatch-host-manifest.sh"] if case == "DispatchHostManifestTest" else []),
         tags = ["block-network"],
         tools = [
             "git",
@@ -851,6 +853,7 @@ _RELEASE_WORKFLOW_DATA = [
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
+        ("release_dispatch_host_manifest_test", "release_workflows_test", "DispatchHostManifestTest"),
     ]
 ]
 
