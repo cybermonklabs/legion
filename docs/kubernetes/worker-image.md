@@ -28,6 +28,10 @@ It carries:
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
 
+- `@sjawhar/pi-dispatch`, packed from that commit's `plugins/pi-dispatch` with the `bun pm pack` step `release.yaml`'s `pi_dispatch_build` job runs, at the version the commit holds, unpacked at `/opt/legion/pi-dispatch`:
+  the `dispatch` command (`bin/dispatch`), which the image build runs ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), and the Dispatch skills.
+  No pod names it as an extension;
+
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
   The image carries no Claude Code: its licence reserves every right and grants no redistribution, and `ghcr.io/cybermonklabs/legion-worker` is public.
@@ -64,7 +68,7 @@ It carries:
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report));
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
-  from 18.11.0 OMP writes only the variant the CPU selects (AVX2 or not), so this is the build runner's variant, and a pod whose node selects the same one extracts nothing, while a node that selects the other has each role write that one (125 MiB) into its own home overlay, on the pod's `role-homes` volume, at its first OMP run;
+  from 18.11.0 OMP writes only the variant the CPU selects (AVX2 or not), so this is the build runner's variant, and a pod whose node selects the same one extracts nothing, while a node that selects the other has each role write that one (125 MiB) into its own home overlay, on the issue volume outside a microVM, at its first OMP run;
 
 - watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod));
 

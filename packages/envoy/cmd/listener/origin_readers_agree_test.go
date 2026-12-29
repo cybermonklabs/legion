@@ -97,8 +97,9 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 // The size rule of the bus decides that a copy may lose its origin, and the private-project rule and the
 // edge rule judge the copy without it, each by code of its own: a copy that one of them withholds for its
 // origin must be one whose origin the size rule keeps. The three rules read an origin through
-// subjectReading alone, so the test judges each origin with the first copy of every topic, role project
-// and payload, and each copy with the first origin of every reading, and leaves out the other pairs.
+// subjectReading, and the edge rule reads the repository of a merge-state origin from the copy's payload.
+// So the test judges each origin with the first copy of every topic, role mark and payload, and each copy
+// with the first origin of every reading, and leaves out the other pairs.
 func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	t.Parallel()
 	const reader, previous = "ses_agreement_reader", "ses_agreement_previous"
@@ -130,8 +131,7 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 				if rule.withholds(copyScopeOf(reader, own, own, data)) {
 					continue
 				}
-				claim, _ := contracts.RoleClaimOf(item.Role)
-				newTopic, newRole, newPayload := shown.add("topic", item.Topic), shown.add("role", claim.Project), shown.add("payload", item.Payload)
+				newTopic, newRole, newPayload := shown.add("topic", item.Topic), shown.add("role", item.Role), shown.add("payload", item.Payload)
 				judged := readings
 				if newTopic || newRole || newPayload {
 					judged = origins

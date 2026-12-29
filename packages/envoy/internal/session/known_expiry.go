@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -444,4 +445,8 @@ func decodeExpiryWalk(entry kvwatch.Entry) (ExpiryWalk, bool, error) {
 		return ExpiryWalk{}, false, err
 	}
 	return walk, true, nil
+}
+
+func (s *KnownSessions) Observe(ctx context.Context, bound time.Duration) (kvwatch.Observation, error) {
+	return s.watch().Observe(ctx, bound)
 }
