@@ -25,6 +25,7 @@ import {
   sameBinding,
   type Unavailable,
 } from "@legion/envoy-client/host/records"
+import { provenFileRecords } from "./host-records-proof"
 
 export interface HostFileRecordsOptions {
   readonly file: string
@@ -557,7 +558,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     }
   }
 
-  return {
+  return provenFileRecords(binding, {
     capability: "confirmed",
     async read(address) {
       if (!sameBinding(binding, address))
@@ -622,5 +623,5 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         ? unavailable(new Error("Row confirmation names no row"))
         : { kind: "found", value: effect }
     },
-  }
+  })
 }
