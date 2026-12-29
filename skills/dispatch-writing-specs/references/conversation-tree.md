@@ -30,7 +30,7 @@ Dispatch refuses a move under the node itself, or under any node below it, with 
 2. **Answer it in its place.** Put each reply, question or proposal under the node it responds to.
 
 3. **Ask a few questions at a time.** Keep at most three of your questions open.
-   Put no vague word or step in a requirement or check in place of an answer you have not asked for: ask that question before you propose it, or say in its text what is still missing.
+   Propose nothing that an unanswered question decides until the person answers it, and put no vague word or step in a requirement or check in place of that answer.
    Ask each question by itself, under the answer or post that raised it.
    A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words, defines each other term, and holds nothing the person does not need to answer it.
    When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open; never ask the person to answer the question too.
@@ -38,6 +38,8 @@ Dispatch refuses a move under the node itself, or under any node below it, with 
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
    Write one outcome in one plain sentence, with a second sentence only to make that outcome exact. Propose each other outcome, case or option as its own requirement: one command, one requirement.
+   A requirement is a sentence of the spec: it stands alone in the Spec view, with no word about questions, answers or this conversation, and no part still open.
+   When a post's outcome rests on questions you ask under it, propose no requirement that sums it up beside them.
 
 5. **Propose its checks once the person accepts it.** Propose one check at a time: in `--text` what it shows, in `--run` the command or the named tests that run it, in `--surface` where it looks (`browser`, `cli` or `api`), and in `--negative-control` the fault that must make it fail. Give `--when` only for a check that need not pass before merge.
    For each requirement, propose its next check once the person accepts or edits the one before; after a rejection, follow step 6.
