@@ -209,8 +209,16 @@ func TestALegacyResumeClearsOnlyTheIssuesOwnAuthorizedStop(t *testing.T) {
 		Tree: root, Parent: &parent, Project: "LEGION", Title: child, Phase: phase.Admitted, Generation: 1,
 		Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1, HandedOver: true}, phase.Admitted)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		_, err := record.NewStore().MarkStopped(t.Context(), tx, []string{root, child}, root)
-		return err
+		records := record.NewStore()
+		if _, err := records.MarkStopped(t.Context(), tx, []string{root, child}, root); err != nil {
+			return err
+		}
+		for _, key := range []string{root, child} {
+			if _, err := records.HoldStopSeq(t.Context(), tx, key, root, 1); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	apply := func(key string, patch func(*intake.DispatchIssue)) {
 		t.Helper()
@@ -220,6 +228,9 @@ func TestALegacyResumeClearsOnlyTheIssuesOwnAuthorizedStop(t *testing.T) {
 				Status: "todo", StatusMoveSeq: seq, StatusChanged: true,
 				Title: issue.Title, Parent: intake.ParentKey(issue.Parent), Rank: issue.Rank, HandedOver: true, ResolvedRepo: issue.Repo}
 			patch(&fact)
+			if _, err := (custodyResume{engine.store}).Apply(ctx, tx, fact); err != nil {
+				return err
+			}
 			_, err := engine.dispatchIssue(ctx, tx, fact)
 			return err
 		})
