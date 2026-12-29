@@ -2392,7 +2392,7 @@ case $verb in
   rollout)
     # FAKE_READYZ_MISSING: a Dispatch pod that is never ready, as a build with the migrate step is on
     # a database the step did not migrate.
-    if [ -n "${FAKE_READYZ_MISSING:-}" ] && [[ " $* " == *" rollout status deployment/dispatch"* ]]; then
+    if [ -n "${FAKE_READYZ_MISSING:-}" ] && [[ " $* " == *" rollout status deployment/dispatch"* && " $* " != *" deployment/dispatch-listener "* ]]; then
       echo 'error: timed out waiting for the condition' >&2
       exit 1
     fi
