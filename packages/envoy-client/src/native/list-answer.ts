@@ -91,7 +91,13 @@ function takeChanged(
 ): Follows {
   if (isListLost(before, call, list)) {
     const { base, firstList, list: old, ...rest } = state;
-    return { ...rest, due: "whole", whole: "wanted", recovery: { list } };
+    const due = state.due === "whole" ? "start" : state.due;
+    return {
+      ...rest,
+      due: "whole",
+      whole: "wanted",
+      recovery: { list, ...(due === undefined ? {} : { due }) },
+    };
   }
   const { due, ...adopted } = adopt(state, list, false);
   const news = {
@@ -100,16 +106,16 @@ function takeChanged(
   };
   if (due === undefined || !call.whole)
     return queueListNews(due === undefined ? adopted : { ...adopted, due }, news);
-  return signInAfter(adopted, list, news);
+  return afterList({ ...adopted, due: "start" }, list, news);
 }
 
 /** The sign-in on a list waits for its save exactly where that save tells of a topic that is added back. */
-function signInAfter(
+function afterList(
   state: Follows,
   { topics }: SessionList,
   news: Pick<SessionNews, "takenOff" | "takenOn" | "list">
 ): Follows {
-  const next: Follows = { ...state, due: "start", whole: "none" };
+  const next: Follows = { ...state, whole: "none" };
   const isAddedBack = news.takenOn.some(({ topic }) => !topics.includes(topic));
   return queueListNews(isAddedBack ? { ...next, recovery: "saving" } : next, news);
 }
@@ -128,8 +134,10 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
   };
   if (typeof recovery === "object") {
     const { list } = recovery;
+    const { due: _, ...asked } = next;
+    const owed = recovery.due === undefined ? asked : { ...asked, due: recovery.due };
     const news = { ...differences(next, list, { addsBack: true }), ...listNews(next, list) };
-    return signInAfter(adopt(next, list, false), list, news);
+    return afterList(adopt(owed, list, false), list, news);
   }
   if (isKnown) return { ...next, whole: "ready-list" };
   return queueNews({ ...next, whole: "saving-empty" }, { followsGone: true });

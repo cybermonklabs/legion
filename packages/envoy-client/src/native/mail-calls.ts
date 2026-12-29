@@ -3,16 +3,16 @@ import {
   decodeSessionMailAnswer,
   decodeSessionReceiptAnswer,
   decodeSessionRefuseAnswer,
+  type EnvoyPresence,
   encodeSessionListRequest,
   encodeSessionMailRequest,
   encodeSessionReceiptRequest,
   encodeSessionRefuseRequest,
-  type EnvoyPresence,
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
 import type { MsgHdrs, NatsConnection } from "@nats-io/nats-core";
 import { natsFailureReason } from "../errors";
-import { randomToken, type ReplyInbox } from "./reply-inbox";
+import { type ReplyInbox, randomToken } from "./reply-inbox";
 import type { SessionAnswer, SessionRequest } from "./session";
 
 /** The request-id transport shared by presence and session mail. */

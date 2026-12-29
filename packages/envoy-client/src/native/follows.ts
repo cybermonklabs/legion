@@ -66,7 +66,7 @@ export interface Follows extends NewsQueue {
     | "ready-empty"
     | "ready-list"
     | { readonly at: ListAt; readonly topics: readonly string[] };
-  readonly recovery?: { readonly list: SessionList } | "saving";
+  readonly recovery?: { readonly list: SessionList; readonly due?: "start" | "rights" } | "saving";
   readonly listWasAsked: boolean;
   readonly firstPageHadGap?: boolean;
   readonly split: readonly string[];

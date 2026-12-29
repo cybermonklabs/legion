@@ -176,7 +176,7 @@ test("S3 rights R13: new rights alone are no sign-in for a list that came from e
   expect(signIns(rig)).toBe(1);
 });
 
-test("S3 rights R11: the list of a recovery is compared before the sign-in on it", () => {
+test("S3 rights R11: the list of a recovery is compared before the next list on it", () => {
   const rig = new Rig().event({ kind: "up", under: own }).run().answer("list", stored(9n));
   saveAll(rig);
   hear(rig, 3n).answer("list", { ...changed, list: { ...list, list_seq: 3n } });
@@ -187,7 +187,7 @@ test("S3 rights R11: the list of a recovery is compared before the sign-in on it
   expect(rig.calls("list")).toHaveLength(before);
   rig.event({ kind: "signed-in-again" }).run();
   expect(rig.last("list").request).toMatchObject({
-    request: { start: true, base: { list_seq: 3n } },
+    request: { start: false, whole: false, base: { list_seq: 3n }, add: [], remove: [] },
   });
 });
 
