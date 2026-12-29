@@ -53,7 +53,7 @@ PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig"
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.«»-]+)(.*)")
 ERROR = re.compile(r"(?:\./)?((?:Garden|Losses)\S*\.lean:\d+:\d+: .*)")
 # a module that is not there, as the engine and Lake each say it
-NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean")
+NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean|a library has the module ([\w.«»-]+), and its file is not there")
 # an import that belongs to no library, or that has no file: the engine says one thing of both, Lake and Lean one of each
 NOBODYS = re.compile(r"failed\s+([\w.«»-]+): unknown module prefix or module: ((?:Garden|Losses)[\w.«»-]*)")
 FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed) ((?:Garden|Losses)[\w.«»-]*)")
@@ -241,7 +241,7 @@ def errors(done, tree):
         placed |= bool(ERROR.search(line))
         if module and not placed and (found := ENDED.search(line)):
             crashed.add(f"{module.replace('.', '/')}.lean:0:0: {found[0]}")
-    absent = {f"there is no {(found[1] or found[2]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
+    absent = {f"there is no {(found[1] or found[2] or found[3]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
     for module, wanted in NOBODYS.findall(said):
         there = (pathlib.Path(tree) / (wanted.replace(".", "/") + ".lean")).exists()
         absent.add(f"{module.replace('.', '/')}.lean:1:0: unknown module prefix '{wanted.split('.')[0]}'" if there else f"there is no {wanted}")
@@ -521,7 +521,8 @@ def about(edit, base, fresh, changed):
     mine = {module for module in base.parts.keys() | fresh.parts.keys() if edit.mine(module)}
     must = {module for module in mine if base.parts.get(module) != fresh.parts.get(module)}
     failed = {module for module in mine if "errors" in fresh.parts.get(module, {})}
-    row = {"edit": edit.name, "kind": edit.kind, "what": edit.what, "changed": edit.short(changed), "must": edit.short(must - changed), "fails": edit.short(failed), "unlike said": []}
+    unmade = {module for module in must - changed if module not in fresh.parts}
+    row = {"edit": edit.name, "kind": edit.kind, "what": edit.what, "changed": edit.short(changed), "must": edit.short(must - changed), "fails": edit.short(failed), "unmade": edit.short(unmade), "unlike said": []}
     row["why"] = {edit.short([module])[0]: why for module, why in (edit.why or {}).items()}
     if edit.why is not None:
         if must - changed != edit.why.keys():
@@ -697,7 +698,7 @@ def summary(rows, options):
             print(f"    compiled and kept by {lakes[0]}, and not known to be: {more}")
             good &= not more
     if controls:
-        finds = lambda one: one["wrong between"] or (one["differs"] and not one["not judged"])
+        finds = lambda one: not one.get("refused") and (one["wrong between"] or (one["differs"] and not one["not judged"]))
         found = {row["edit"]: [name for name in controls if finds(row["by"][name])] for row in judged}
         kinds = collections.defaultdict(list)
         for row in judged:
@@ -707,6 +708,7 @@ def summary(rows, options):
             good &= any(found[name] for name in names)
         print(f"no control finds: {[name for name, by in found.items() if not by]}")
         print(f"of these, nothing else has to compile after: {[row['edit'] for row in judged if not row['must'] and not found[row['edit']]]}")
+        print(f"of these, all that change can't be made, since what they import fails: {[row['edit'] for row in judged if row['must'] and set(row['must']) == set(row['unmade']) and not found[row['edit']]]}")
     return good
 
 
