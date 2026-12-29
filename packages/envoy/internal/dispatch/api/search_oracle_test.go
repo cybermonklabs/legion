@@ -3061,11 +3061,43 @@ func searchAnswersMains(t *testing.T) {
 				if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
 					t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
 				}
+				if offset == 0 && !statement.meaning && key.project == every && filter.narrow == nil {
+					read := bm25Reads[slices.Index(pages, lives[at].page)]
+					requireSearchMainsBM25Order(t, ctx, fixture.database, page, kind.kind, read, settingsOf(key.statement, key.project))
+				}
 			})
 		}
 	}
 	if next != len(lives) {
 		t.Fatalf("the subtests checked %d of the %d reads of this build's statements", next, len(lives))
+	}
+}
+
+func requireSearchMainsBM25Order(t *testing.T, ctx context.Context, database *store.Store, page searchParameters, kind string, read searchBM25Read, settings []string) {
+	t.Helper()
+	const depth = 2
+	ranked := searchBM25Read{engine: read.engine, matched: read.matched}
+	for at, id := range read.ids {
+		if read.kinds[at] != kind || read.lists[at] != searchListKeyword {
+			continue
+		}
+		ranked.ids = append(ranked.ids, id)
+		ranked.kinds = append(ranked.kinds, kind)
+		ranked.lists = append(ranked.lists, searchListKeyword)
+		ranked.written = append(ranked.written, read.written[at])
+		if len(ranked.ids) == depth+1 {
+			break
+		}
+	}
+	if len(ranked.ids) != depth+1 {
+		t.Fatalf("the %s keyword fixture supplies %d ranked candidates, want %d", kind, len(ranked.ids), depth+1)
+	}
+	args := searchQueryArguments(ctx, page)
+	args[6] = depth
+	got := readStatementAnswer(t, ctx, database, page.kinds.statements().keyword, searchBM25StatementArguments(args, ranked, false), settings)
+	want := []string{kind + "/" + ranked.ids[0], kind + "/" + ranked.ids[1]}
+	if !slices.Equal(got.items, want) {
+		t.Errorf("the depth-limited keyword page holds %v in order, want %v", got.items, want)
 	}
 }
 
