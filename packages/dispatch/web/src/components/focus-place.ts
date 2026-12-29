@@ -948,6 +948,7 @@ interface FocusGiven {
   readonly back: (toRegion: boolean) => void;
   readonly control: HTMLElement;
   readonly path: string;
+  readonly sight: Sight;
   readonly until: () => number;
   readonly watching: AbortController;
 }
@@ -969,10 +970,21 @@ function noteFocusGiven(control: HTMLElement, until: () => number): void {
   for (const move of ["pointerdown", "focusin"]) {
     document.addEventListener(move, moved, { capture: true, signal: watching.signal });
   }
+  const sight = sightOfFocused(control);
+  const scrolled = () => {
+    if (Date.now() > until()) dropFocusGiven();
+    else readSight(sight);
+  };
+  document.addEventListener("scroll", scrolled, {
+    capture: true,
+    passive: true,
+    signal: watching.signal,
+  });
   focusGiven = {
     back: returnFromPlaceOf(control),
     control,
     path: window.location.pathname,
+    sight,
     until,
     watching,
   };
@@ -1931,7 +1943,8 @@ export function giveFocusBack(control: HTMLElement, answered: () => boolean): vo
   dropFocusGiven();
   if (document.activeElement !== control) return;
   if (Date.now() > from.until() || !answered()) return;
-  const unseen = !inSightNow(control, new Map());
+  readSight(from.sight);
+  const unseen = from.sight.scrolls === null || !from.sight.seen;
   if (unseen) errorsGoneUnseen.add(control);
   queueMicrotask(() => {
     if (control.isConnected || !focusLost()) return;
