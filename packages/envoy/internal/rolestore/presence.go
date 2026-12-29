@@ -2,11 +2,9 @@ package rolestore
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -85,17 +83,9 @@ func (p presences) Known(ctx context.Context) (map[roleservice.Process]bool, err
 	}
 	known := make(map[roleservice.Process]bool, len(keys))
 	for _, key := range keys {
-		if process, ok := processOf(key); ok {
-			known[process] = true
+		if session, id, ok := presence.ProcessOf(key); ok {
+			known[roleservice.Process{Session: session, ID: id}] = true
 		}
 	}
 	return known, nil
-}
-
-func processOf(key string) (roleservice.Process, bool) {
-	session, token, _ := strings.Cut(key, ".")
-	id, _ := base64.RawURLEncoding.DecodeString(token)
-	process := roleservice.Process{Session: session, ID: string(id)}
-	written, err := native.PresenceKey(process.Session, process.ID)
-	return process, err == nil && written == key
 }

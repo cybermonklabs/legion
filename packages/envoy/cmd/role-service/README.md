@@ -163,7 +163,7 @@ While its group moves, has no record or still has `started_at`, no message ends:
 The end comes with the first pass after that.
 
 Two calls are about no single role.
-`successors` gets its answer whatever the records say.
+`successors` gets its answer whatever the records say, but for a silent session after a loss of the suspend marks ("A suspended agent"): without both records nobody knows whether the links were restored.
 `holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
 
 Each record lies in two buckets, `envoy_role_groups` and `envoy_role_groups_copy`, so that the loss of one stops no role.
@@ -321,6 +321,7 @@ While nobody can read it and its owner has the answer `none`, a claim of one mor
 A role that the agent has handed back is free again once the mark has ended and 5 minutes have passed since the hand-back.
 In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`.
 The whole answer is `unavailable` while nobody can read such a mark, and after a loss of the marks until the owner of the silent session has completed its marks again.
+For a session that was replaced before the last `restored_at` it waits for each owner, since the backup may lack the answer that names the right one.
 
 The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
 

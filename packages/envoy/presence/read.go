@@ -262,7 +262,11 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 }
 
 func processOf(subject string) (sid, clientInstanceID string, ok bool) {
-	key := strings.TrimPrefix(subject, keyPrefix)
+	return ProcessOf(strings.TrimPrefix(subject, keyPrefix))
+}
+
+// ProcessOf reads the key of a presence. An empty clientInstanceID is that of a session that names no process.
+func ProcessOf(key string) (sid, clientInstanceID string, ok bool) {
 	sid, token, _ := strings.Cut(key, ".")
 	if token != native.PresenceMissingInstance {
 		raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
