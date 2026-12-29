@@ -4,14 +4,52 @@
 
 | Component | What it deploys |
 | --- | --- |
+| <a name="hostlistener"></a>`host:Listener` | A listener on a Docker host. |
+| <a name="the-aws-components"></a>`aws:NatsService` | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
+| `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
+| <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. |
+| <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
+| `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
+| <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
 | <a name="gcpdispatch"></a>`gcp:Dispatch` | Dispatch on GKE with Cloud SQL. |
+| <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
+
+Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
+Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a static listener, daemon or seeded hub listener.
 
 ## Commands and runbooks
 
 - <a name="envoy-infra-buckets"></a>`envoy-infra buckets`: create copied key-value buckets, diagnose missing buckets, and prepare a restore.
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
+- `envoy-infra routes`: check a clustered hub's routes after an authorization change.
+- `envoy-infra barrier-read` and `step-read`: check a clustered hub stack, read-only, before a barrier capture or a layout step.
+- `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
+- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks`](docs/fanout-marks.md): end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
+- <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
-## The released command
+## Install
+
+### The AWS provider for `aws:NatsService`
+
+#### The consumer contract
+
+Set both the version and the download URL of the corrected provider on the consumer's existing explicit AWS provider registration.
+Pass that provider in the component's `providers` option.
+Installing an archive or changing the Envoy-infra SDK pin alone does not select an AWS provider for the component.
+
+To move an existing stack, make one update.
+In it, the same `aws` provider registration changes only its version and download URL, with no change to its name or configuration, and the component moves to the Envoy-infra release that requires the corrected provider.
+Run a preview of that update first, and apply it only when the preview shows no replacement of the Cloud Map service or the ECS service.
+The component refuses any other provider version, so an update that moves the component without the provider fails before it changes anything.
+
+Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
+Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
+A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## `envoy-infra roles generation`
+
+### The released command
 
 `scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
 

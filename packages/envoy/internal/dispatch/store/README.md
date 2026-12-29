@@ -1,5 +1,15 @@
 # Dispatch store
 
+**Name a new migration for the UTC instant it was created.**
+Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
+Two open pull requests that take the next number can collide without a Git conflict, whereas timestamps from different seconds sort separately.
+
+Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
+It ends the pod and not a statement that PostgreSQL already runs: a concurrent index build runs on and holds its lock, and the next Job waits for that lock.
+The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
+A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
+Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
+
 ## Migration guardrails
 
 **A rollback run by hand is one transaction.**
@@ -101,6 +111,29 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
 
+<a name="index-retirement-evidence-scope"></a>
+Use this scope for step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
+Count every container that runs a build before the applicable release, including containers a controller template or rollback target can start.
+Exclude a container only with positive evidence that it cannot read the index.
+Tie that evidence to its image digest and the command and arguments it runs.
+If the pod sets `command`, use that command with the pod's `args`, if any. Ignore the image's entrypoint and default arguments.
+If the pod sets only `args`, use the image's entrypoint with those arguments.
+If the pod sets neither, use the image's entrypoint and default arguments.
+
+The evidence must show one of these:
+
+- The command cannot run a Dispatch database reader.
+  For example, verify a probe-only script or confirm that the binary's source at that build has no Dispatch store or database dependency.
+  Include every program it starts, even from the same image.
+  Check any script or command text it gets from a mounted file, an environment variable, or a download.
+  For a past pod, check the contents it actually used. For a future pod, check what its template or rollback target would supply.
+  If any of this is unknown, the command does not justify an exclusion.
+- The pod cannot reach the Dispatch database.
+
+A database proxy container, a data source name (DSN) or database variable, or a mounted database secret or credential file is a reason to include a pod.
+Their absence does not prove that the pod lacks access. A process can obtain credentials at runtime, for example through workload identity and Secret Manager.
+Keep unresolved cases in scope. Unknown or contradictory state stops the release.
+
 ### Retire the narrow Inbox indexes
 
 **`user_threads_unread` and `user_threads_dismissed` are retired.**
@@ -118,7 +151,7 @@ Deploy the retiring release in this order:
    CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)
    ```
 
-   Use the shared scope and process-exit evidence to confirm that every process whose build lacks `c964b742` has stopped.
+   Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process whose build lacks `c964b742` has stopped.
    `legion-envoy` 40.53.0 is the first release that includes that commit.
    No controller template or rollback target may name one of those builds.
 
