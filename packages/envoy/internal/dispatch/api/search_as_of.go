@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -371,7 +370,7 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
-	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
+	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
@@ -557,29 +556,13 @@ func searchAsOfKeptIssues(arm, cut, columns, walk string) string {
           join public.issues present_issue on present_issue.key = keys.key
         offset 0
       ) present_issue` +
-		searchAsOfIssueThen(cut, "key", "title", "status", "updated_at") + `
+		asof.IssueThen("present_issue", cut, "i", "key", "title", "status", "updated_at") + `
   )
   select ` + columns + `, i.title as issue_title, i.status as issue_status,
          coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
     from ` + walked + ` w
     left join ` + issues + ` i on i.key = w.kept->>'issue_key'
 )`
-}
-
-func searchAsOfIssueThen(cut string, columns ...string) string {
-	now := make([]string, len(columns))
-	then := make([]string, len(columns))
-	for index, column := range columns {
-		now[index] = "present_issue." + column
-		then[index] = "x." + column
-	}
-	return `
-                cross join lateral (select ` + asof.IssueUnchangedAfter("present_issue", cut) + ` as unchanged offset 0) i_unchanged
-                cross join lateral (
-                  select ` + strings.Join(now, ", ") + ` where i_unchanged.unchanged
-                  union all
-                  select ` + strings.Join(then, ", ") + ` from issues x where x.key = present_issue.key and not i_unchanged.unchanged
-                ) i`
 }
 
 func searchAsOfVersionThen(kind, post, cut string) string {

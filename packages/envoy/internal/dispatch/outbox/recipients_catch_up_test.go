@@ -67,7 +67,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 	database := storetest.Open(t)
 	event := aMarkedComment(t, database)
 	deps := withHeldRoles(Deps{Store: database})
-	first, err := SelectWriteDestinations(ctx, deps, []int64{event.ID})
+	first, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{event.ID})
 	if err != nil {
 		t.Fatalf("the write's recipients answer: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 		t.Fatalf("after the catch-up pass the event holds the rows %+v; want a published row for session-other at place 1 beside the write's", rows)
 	}
 
-	replay, err := SelectWriteDestinations(ctx, deps, []int64{event.ID})
+	replay, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{event.ID})
 	if err != nil {
 		t.Fatalf("the replay of the write's recipients answer: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 		}
 	}
 
-	pending, _, _, err := readBatch(ctx, deps)
+	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}

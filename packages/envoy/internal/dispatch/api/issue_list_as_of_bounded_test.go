@@ -43,15 +43,27 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`
 	}
-	reads := listingReadsAtCut(seed)
-	reads.walk = refs.IssueChainTerm("subjects_chain", seed) + `, `
-	priorities := strings.Replace(issuePriorityFilterTermsAtCut("issues", projectFilter), issueListOpenFilterAtCut, issueListOpenFilter, 1)
+	reads := listingReadsAtCut
+	chain := refs.IssueComponentChainOn(listingChainAtCut)
+	values := strings.Replace(reads.valueTerms, refs.IssueComponentOwnerTermsByKey(chain), refs.IssueComponentOwnerTerms(chain), 1)
+	priorities := `priority_candidates as (
+		select i.key from issues i
+		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
+		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
+	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited") + `, priority_none as (
+		select s.key from priority_candidates s
+		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
+	)`
 	return `with recursive ` + reads.filterTerms + `, ` + priorities + `, filtered as (
 		select ` + rowColumns + `
 		from issues i
 		` + filters + `
-	)` + pageTerms + `, ` + issueSummaryRead(rows, from, total+issueSummaryColumns(issueAdvancesColumns, reads.values), reads,
-		issueSummaryJoins(reads.values, progress, issueMovedJoin)) + `
+	)` + pageTerms + `, subjects as (
+		select key from ` + rows + `
+	), ` + refs.IssueChainTerm(listingChainAtCut, seed) + `, ` + reads.advancesTerms + `, ` + values + `
+	select ` + total + issueSummaryColumns(issueAdvancesColumns, reads.values) + `
+	from ` + from + `
+	` + issueSummaryJoins(reads.values, progress, issueMovedJoin) + `
 	order by ` + order
 }
 
@@ -105,7 +117,8 @@ func vacuumCutTables(t *testing.T, database *store.Store) {
 // list at a cut to the statement that built every issue from its events, at a cut that some issues
 // changed after and at one that none did. Two issues' rows hold another closing time than their
 // events, as rows in production do, one an earlier and one a later, and each filter of the closing
-// time falls between the two times of one of them.
+// time falls between the two times of one of them. Of a page past the last issue only the total is
+// held: its one row holds whichever issue comes first, which the API does not show.
 func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
@@ -138,6 +151,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	patch(keys[2], map[string]any{"parent": newParent})
 	patch(keys[2], map[string]any{"status": "done"})
 	patch(keys[4], map[string]any{"priority": 1, "labels": []string{}})
+	patch(parent, map[string]any{"priority": 3})
 	createAtCutIssue(t, handler, project, "Created after the first cut", map[string]any{"parent": parent, "labels": []string{"bug"}})
 	second := cutAfterSettling(t, database, settle)
 	closedAs := func(key, moved string) time.Time {
@@ -191,8 +205,8 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 					}
 					head := atCutListingRows(t, database, boundAtCut(t, headText, cut), withListingCut(args, cut))
 					main := atCutListingRows(t, database, boundAtCut(t, mainListingAtCut(texts.projectFilter, texts.order, paged), cut), args)
-					if pastTheEnd := page[1] > len(keys); pastTheEnd {
-						head, main = listingTotals(head), listingTotals(main)
+					if paged {
+						head, main = listingPage(head), listingPage(main)
 					}
 					requireSameAnswers(t, fmt.Sprintf("%s, %s, page %v, at cut %d", texts.name, filter.name, page, index+1), head, main)
 					reached[filter.name] = reached[filter.name] || len(main) > 0
@@ -207,14 +221,14 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	}
 }
 
-// listingTotals keeps of each row of a page the total and whether the row is of the page. The one row
-// of a page past the last issue holds an issue only to carry the total, whichever comes first.
-func listingTotals(rows []string) []string {
-	totals := make([]string, len(rows))
+func listingPage(rows []string) []string {
+	shown := slices.Clone(rows)
 	for index, row := range rows {
-		totals[index] = strings.Join(strings.Fields(row)[:2], " ")
+		if fields := strings.Fields(row); fields[1] == "false" {
+			shown[index] = fields[0] + " and no issue"
+		}
 	}
-	return totals
+	return shown
 }
 
 func listFieldsIn(alone bool, fields map[string]any) map[string]any {
@@ -225,8 +239,9 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 }
 
 // TestAListAtACutBuildsNoIssueThatNobodyTouched: a filtered list at a cut reads no more rows of
-// events once its project has thousands more issues that it does not list and that nobody touched
-// since the cut. The first count is of a project that already holds as many.
+// events once its project has thousands more issues that it does not list, with their parents, and
+// that nobody touched since the cut. The first count is of a project that already holds as many. It
+// counts events alone, since the list filters the rows of its whole project's issues.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -239,7 +254,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	}
 	const project = "AOLW"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
-	parent := createAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}})
+	parent := createAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}, "priority": 1})
 	for index := range 3 {
 		key := createAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
@@ -249,13 +264,13 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
 	requireNoMoreWork(t, []string{
-		lists + "&open=true&label=legion", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
+		lists + "&open=true&label=legion", lists + "&priority=1", lists + "&open=true&priority=1&limit=50", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
 		"/api/v1/issues?label=legion&limit=2&order=rank",
 	}, 0, func(target string) rowsRead {
 		return recorder.readAtTheCut(t, handler, database, target, cut, "events")
 	}, func() {
 		cutBulk{project: project, first: next, count: 2000, title: `'An unlisted issue ' || n`, states: []cutBulkState{
-			{at: cut.Literal() + ` - interval '3 hours'`, parent: `null::text`, blocked: `'{}'::text[]`},
+			{at: cut.Literal() + ` - interval '3 hours'`, parent: groupParent(project, next), blocked: `'{}'::text[]`},
 		}}.write(t, database, template)
 		next += 2000
 		vacuumCutTables(t, database)
