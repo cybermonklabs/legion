@@ -428,7 +428,7 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.databaseBytes); err != nil {
 		t.Fatalf("read the corpus's counts: %v", err)
 	}
-	members, err := graphcensus.CensusPriorityMembers(t.Context(), database)
+	members, err := graphcensus.CensusPriorityMembers(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("take the census of the corpus's priority_members: %v", err)
 	}

@@ -641,8 +641,10 @@ func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, credentia
 	}
 	var code string
 	passesTheRule := route.Caller.Kind == callerBrowser && strings.HasPrefix(credential.who, v1HeaderIdentity(""))
-	if want == http.StatusForbidden && route.Caller.Kind.facts().refuses != nil && (!cut || !passesTheRule) {
-		code, _ = renderCode(route.Version, route.Caller.refusalCode(), 0)
+	facts := callerKindFactsOf(route.Caller.Kind)
+	refusesEarly := facts.refuses != nil || facts.refusesUnlisted
+	if want == http.StatusForbidden && refusesEarly && (!cut || !passesTheRule) {
+		code, _ = renderCode(route.Version, callerRuleRefusalCode(route.Caller), 0)
 	} else if cut && !rowAnswersAsOf(route) {
 		want, code = http.StatusBadRequest, contracts.DispatchAsOfNotServed
 		if route.decoded() {

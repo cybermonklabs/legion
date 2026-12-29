@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  Migration `20261228110421_qualified_need_reader_floor` refuses to register a Dispatch process
+  below block schema 25 while any stored plan has a qualified need into another issue. A build
+  below block schema 25 does not read these needs, and its relationship writer does not check
+  cycles through them. The refusal applies to a new registration and to the return of a lapsed
+  registration. The database returns SQLSTATE `23514` with
+  `server_processes refuses a process at block schema <n>, below the qualified-need floor 25: a stored plan needs work of another issue, which a build below block schema 25 does not read; use a build at block schema 25 or later (the qualified-need floor in docs/site/src/content/docs/dispatch/server/processes.md)`.
+  Before the check, the trigger takes the deployment dependency lock, which the plan and
+  relationship writers hold until they commit. A registration that arrives during a plan write
+  waits up to 5 seconds and then sees the committed need. If the wait is longer, the
+  registration fails with SQLSTATE `55P03`. A process at block schema 25 or later does not run
+  the check. The migration takes `SHARE ROW EXCLUSIVE` on `server_processes` to create the
+  trigger. The floor does not stop a process that registered before the first such need was
+  stored. The same migration adds the fleet read `qualified_need_fleet_shares_graph(window_secs)`.
+  While a process below block schema 25 has heartbeated within 10 minutes
+  (`processes.PruneAge`), the plan writer refuses a new need into another issue with HTTP 400
+  `PLAN_INPUT`, and a take of a task that needs another issue gets HTTP 503
+  `TASK_TAKE_FLEET_BEHIND`. A process below block schema 25 whose heartbeat fails for longer
+  while it keeps serving is not counted. Stop every process below block schema 25 before a plan
+  names another issue.
+time: 2026-12-28T11:50:17Z
+custom:
+  Issue: INFRA-3570

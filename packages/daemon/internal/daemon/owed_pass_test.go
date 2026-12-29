@@ -603,7 +603,8 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
-	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: boot, log: jsonLogger(logged),
+	w := &workflowRuntime{pool: r.pool, records: r.records, admission: r.admission,
+		handlers: r.handlers, dispatchProject: "LEGION", bootID: boot, log: jsonLogger(logged),
 		owedPasses: newOwedPassTimer()}
 	r.admission.UseOwedPassTimer(w.owedPasses)
 	running, stop := context.WithCancel(context.Background())
@@ -708,7 +709,8 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	timer := newOwedPassTimer()
 	timer.clock = clock
-	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: "confirm-test", log: jsonLogger(logged), owedPasses: timer}
+	w := &workflowRuntime{pool: r.pool, records: r.records, admission: r.admission,
+		handlers: r.handlers, dispatchProject: "LEGION", bootID: "confirm-test", log: jsonLogger(logged), owedPasses: timer}
 	r.admission.UseOwedPassTimer(timer)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

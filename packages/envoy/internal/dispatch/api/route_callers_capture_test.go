@@ -273,7 +273,7 @@ var capturedCallers = []capturedCaller{
 		})},
 	{id: "person-elsewhere", what: "the broker token of " + callerElsewhere + ", acting for alice under the project scope person and listing " +
 		callerOtherProject + " alone: it holds person and names another project than the request's, sent on the Legion daemons' writes",
-		only: callerDaemonMounts,
+		only: slices.Concat(callerDaemonMounts, callerIssuePlanMounts),
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
 		})},
@@ -433,8 +433,10 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			built = build(t)
 		}
 		selected, bound := w.forCaller(t, mount, kind)
-		request := kind.present(t, selected, built.send, built.target)
-		built.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
+		call := built
+		call.send = callerReleaseProof(t, mount, kind, built.send)
+		request := kind.present(t, selected, call.send, call.target)
+		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
 		reply := selected.send(t, bound, request)
 		untouched = !mount.writes() || reply.leavesItsTarget()
 		answer := callerAnswer{
@@ -443,7 +445,7 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 		}
 		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
-			callerRuleChecks.judge(t, run, selected, bound, kind, built, want)
+			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
 	}
 }

@@ -255,26 +255,3 @@ func closing(text string, open int) (int, bool) {
 	}
 	return 0, false
 }
-
-type Grant struct {
-	Privileges  string
-	On          string
-	GrantOption bool
-}
-
-var SchemaGrants = []Grant{
-	{Privileges: "SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW", On: "events.*", GrantOption: true},
-	{Privileges: "CREATE ROLE, CLUSTER", On: "*.*"},
-	{Privileges: "ALTER ROLE", On: RoleReader},
-	{Privileges: "ALTER ROLE", On: RoleDispatchReader},
-}
-
-var BusWriterGrants = []Grant{
-	{Privileges: "INSERT, SELECT", On: "events.bus_in"},
-}
-
-const (
-	RoleReader         = "legion_reader"
-	RoleDispatchReader = "legion_dispatch_reader"
-	RoleBusWriter      = "legion_bus_writer"
-)
