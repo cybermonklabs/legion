@@ -79,6 +79,12 @@ func measureByID(t *testing.T, measures []measure, id string) measure {
 	return measure{}
 }
 
+const testMarkerNonce = "000000042"
+
+func driverLine(line string) string {
+	return line + ` user_agent="` + mixWindowAgent(testMarkerNonce) + `"`
+}
+
 func judgeInputFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -95,7 +101,7 @@ func judgeInputFixture(t *testing.T) string {
 	}
 
 	write("meta.json", metaFile{
-		Step: "tenfold", WindowStart: winStart, WindowEnd: windowEnd,
+		Step: "tenfold", WindowStart: winStart, WindowEnd: windowEnd, MarkerNonce: testMarkerNonce,
 		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
 	})
 
@@ -148,7 +154,7 @@ func judgeInputFixture(t *testing.T) string {
 	}
 	write(probeFile, probe.measures())
 
-	logLine := `time=2026-11-30T12:00:04.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=%d bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`
+	logLine := `time=2026-12-01T12:00:04.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=%d bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`
 	var log strings.Builder
 	for _, ms := range []int{10, 20, 22, 25, 30} {
 		fmt.Fprintf(&log, logLine+"\n", ms)

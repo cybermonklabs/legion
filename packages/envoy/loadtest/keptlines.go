@@ -359,8 +359,14 @@ func keepLines(step string, periods []keptPeriod, out string) (keptLinesRecord, 
 		}
 	}
 	for i, p := range periods {
+		served := p.GapAfterS == 0 || slices.ContainsFunc(uses[i], func(u *keptUse) bool { return u.requests > 0 })
 		for _, u := range uses[i] {
-			rec.Pods = append(rec.Pods, coverageOf(p, u))
+			c := coverageOf(p, u)
+			if !served && c.Covers {
+				c.Covers = false
+				c.Gaps = append(c.Gaps, keptGap{From: u.from, To: u.to, Why: "no pod's log holds a request line in the period: the lines of its requests were lost"})
+			}
+			rec.Pods = append(rec.Pods, c)
 		}
 	}
 	sort.SliceStable(rec.TakenAfterRestart, func(a, b int) bool { return rec.TakenAfterRestart[a].TakenAt.Before(rec.TakenAfterRestart[b].TakenAt) })
@@ -412,7 +418,8 @@ coverage by each pod (period, pod, log, first_line, last_line, request_lines (it
 the period), longest_silence (with gap_after_s: from, to and s; a pod with no request line, as a worker, is
 only silent), covers, gaps, each from, to and why: a start after the period's start or the pod's by more than
 `+keptEdgeSlack.String()+`, an end before the period's or the pod's planned kill by more, a silence past
-gap_after_s between a serving pod's lines, a container's restart; planned, the planned restart, stop and kill
+gap_after_s between a serving pod's lines, a container's restart, or, of a period with gap_after_s in which no
+pod's log holds a request line, the whole period; planned, the planned restart, stop and kill
 ("`+keptPlannedKill+`"), each at and what, which are no gap); and taken_after_restart, each write whose
 "`+keywordTookMessage+`" line came in a period that starts at a planned restart (pod, kind, id, committed_at
 and taken_at, the line's time).`)

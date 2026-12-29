@@ -269,7 +269,11 @@ func (s stubSample) textLine(i int, of string, read []string) ([]lineField, erro
 	if err := json.Unmarshal(s.Lines[i], &text); err != nil {
 		return nil, fmt.Errorf("line %d is no text line of %s: %w", i+1, of, err)
 	}
-	fields, err := parseLineFields(text)
+	return s.lineFields(i, text, read)
+}
+
+func (s stubSample) lineFields(i int, line string, read []string) ([]lineField, error) {
+	fields, err := parseLineFields(line)
 	if err != nil {
 		return nil, fmt.Errorf("line %d: %w", i+1, err)
 	}

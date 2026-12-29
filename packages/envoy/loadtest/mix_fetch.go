@@ -181,7 +181,7 @@ func (m *mixTallies) estimate(method, pattern string) float64 {
 }
 
 func mixLine(red *redactor, entry loggingEntry) (requestLine, error) {
-	fields, err := parseLineFields(entry.TextPayload)
+	fields, err := parseLineFields(entry.line())
 	if err != nil {
 		return requestLine{}, err
 	}
@@ -508,6 +508,9 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	}
 	for key, t := range exact.routes {
 		tallies.routes[key] = t
+	}
+	if len(tallies.routes) == 0 {
+		incomplete = append(incomplete, fmt.Sprintf("%s holds no request line from %s to %s", *view, from.Format(time.RFC3339), to.Format(time.RFC3339)))
 	}
 	logger.Printf("counted %d routes exactly; %d Logging requests, %d pages, %d lines, %d that are no request line",
 		len(counted), lr.requests, lr.pages, lr.lines, unparsed)

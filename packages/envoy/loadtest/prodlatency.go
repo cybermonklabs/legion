@@ -150,7 +150,7 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	var elapsed []int64
 	readErr := lr.read(ctx, prodLatencyRequestFilter(family, from, to), loggingPageSize, func(entries []loggingEntry) bool {
 		for _, e := range entries {
-			line, ok := parseRequestLine(e.Timestamp, e.TextPayload)
+			line, ok := parseRequestLine(e.Timestamp, e.line())
 			if !ok {
 				continue
 			}
@@ -166,9 +166,8 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	lineP95, ok := requestLineP95Seconds(elapsed, prodLatencyDefaultQuantile)
 	logger := newLogger("prod-latency")
 	if !ok {
-		logger.Printf("family %s over %s to %s: series p95 %.3f s from the histogram; the request-log view held no line of the family in the window",
-			family, from.Format(time.RFC3339), to.Format(time.RFC3339), seriesP95)
-		return nil
+		return fmt.Errorf("family %s over %s to %s: series p95 %.3f s from the histogram, and %s holds no request line of the family in the window to set beside it",
+			family, from.Format(time.RFC3339), to.Format(time.RFC3339), seriesP95, *view)
 	}
 	logger.Printf("family %s over %s to %s: series p95 %.3f s (histogram), request-line p95 %.3f s over %d lines; agreement %.1f%%",
 		family, from.Format(time.RFC3339), to.Format(time.RFC3339), seriesP95, lineP95, len(elapsed), 100*agreement(seriesP95, lineP95))

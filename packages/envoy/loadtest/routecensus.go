@@ -125,7 +125,7 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 		filter := requestFilter + " " + routeFilter(mount.Method, mount.Pattern) + " " + timeFilter(from, to)
 		err := lr.read(ctx, filter, 1, func(entries []loggingEntry) bool {
 			for _, entry := range entries {
-				line, ok := parseRequestLine(entry.Timestamp, entry.TextPayload)
+				line, ok := parseRequestLine(entry.Timestamp, entry.line())
 				if ok && mountMatches(mount.Method, mount.Pattern, line.Method, line.Route) {
 					route.Called = true
 				}
@@ -151,6 +151,9 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 	logger.Printf("wrote %s: %d workload routes, %d Logging requests", filepath.Join(*out, name), len(routes), lr.requests)
 	if len(unread) > 0 {
 		return fmt.Errorf("the census is not whole: %d reads failed: %s", len(unread), strings.Join(unread, "; "))
+	}
+	if len(held) == 0 {
+		return fmt.Errorf("%s hold no request line of the %d days from %s, so no route's calls were counted", strings.Join(views, ", "), *days, from.Format(time.DateOnly))
 	}
 	return nil
 }

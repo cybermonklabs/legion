@@ -19,7 +19,10 @@ const (
 	slowRequestMs     = 1000
 )
 
-const requestLineMarker = `msg="dispatch: request"`
+const (
+	requestLineMarker     = `msg="dispatch: request"`
+	jsonRequestLineMarker = `"message":"dispatch: request"`
+)
 
 type routeKey struct{ method, route string }
 
@@ -34,6 +37,9 @@ type latencyLine struct {
 }
 
 func isRequestLine(line string) bool {
+	if isJSONLine(line) {
+		return strings.Contains(line, jsonRequestLineMarker)
+	}
 	for rest := line; ; {
 		i := strings.Index(rest, requestLineMarker)
 		if i < 0 {
@@ -87,10 +93,28 @@ func clipField(s string) string {
 
 var latencyLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
+func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
+	if !isJSONLine(line) {
+		return eachField(line, fn)
+	}
+	fields, err := jsonFields(line)
+	if err != nil {
+		return err
+	}
+	for _, key := range latencyLineFields {
+		if value, ok := fields[key]; ok {
+			if err := fn(key, value, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func parseLatencyLine(line string) (latencyLine, error) {
 	var r latencyLine
 	var have uint8
-	err := eachField(line, func(key, value string, quoted bool) error {
+	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
 		field := slices.Index(latencyLineFields[:], key)
 		if field < 0 {
 			return nil
@@ -427,7 +451,8 @@ func runServerLatency(args []string) error {
 func serverLatency(args []string, stdout io.Writer) error {
 	fs := newCommandFlagSet("server-latency", "-log <step>/dispatch.log -from <RFC 3339> [-to <RFC 3339>] [-routes <file>] [-scheduled <step>/summary.json]",
 		fmt.Sprintf(`Judges the server's own time per route from Dispatch's request lines in a step's dispatch.log:
-the one line each served request writes (msg="dispatch: request", internal/dispatch/accesslog).
+the one line each served request writes, as text (msg="dispatch: request") or as JSON
+("message":"dispatch: request"; internal/dispatch/accesslog).
 It reduces the lines whose time is in [-from, -to] by method and route pattern to a table: the
 count, p50, p95 and p99 of elapsed_ms by nearest rank, the max, the count of %s ms or more, the
 5xx and 503 counts, and the mean of db_ms. Each judged route passes with p95 at most %d ms, p99
@@ -436,8 +461,9 @@ at most %s ms, and 1,000 x its 5xx at most its count.
 -routes lists the routes the run must cover, one "<METHOD> <route pattern>" a line, as the request
 line names them (blank lines and # lines skipped). A listed route with no line fails the run, and
 a route it does not list is reported as "not listed" and not judged. Without -routes every route
-is judged. A request line that does not parse is counted, named by its line number, and fails the
-run; a line that is no request line is skipped and counted.
+is judged. A log with no request line in the window fails the run. A request line that does not
+parse is counted, named by its line number, and fails the run; a line that is no request line is
+skipped and counted.
 
 -scheduled reads the step's summary.json and needs -routes. Each mix line of requests.routes,
 keyed "<caller> GET <template>", is credited to the one listed route whose pattern its template's
@@ -539,6 +565,9 @@ each polls step with it.`, num(slowRequestMs, 0), latencyP95LimitMs, num(latency
 		}
 	}
 	failures = append(failures, refused...)
+	if lg.inWindow == 0 {
+		failures = append(failures, *logPath+" holds no request line in the window")
+	}
 	if n := len(lg.malformed); n > 0 {
 		failures = append(failures, plural(n, "malformed request line"))
 	}

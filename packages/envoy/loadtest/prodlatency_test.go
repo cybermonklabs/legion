@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -111,7 +112,8 @@ func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 			gotEnd = r.URL.Query().Get("end")
 			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[[%d,"0.25"]]}]}}`, to.Unix())
 		case "/v2/entries:list":
-			_, _ = io.WriteString(w, `{"entries":[]}`)
+			_ = json.NewEncoder(w).Encode(entriesListPage{Entries: []loggingEntry{
+				{TextPayload: requestLineAt(from, "GET", "/api/v1/issues/{key}", 200, 250), Timestamp: from}}})
 		default:
 			http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
 		}

@@ -328,7 +328,7 @@ func stubIdentityArgs(args []string) (stubIdentityOptions, error) {
 	certOut := fs.String("cert-out", "", "where the certificate is written as PEM, the root Dispatch's SSL_CERT_DIR and the load generator's LOADTEST_SIGN_IN_ROOTS trust (default $LOADTEST_ROOT/stub-identity.pem)")
 	var hosts standInHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers beside the issuer's host, such as the stand-in's Service; repeatable")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of Dispatch's request line of a /auth/callback that answered 302, holding only "+strings.Join(stubRequestLineFields, ", "),
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload or jsonPayload of Dispatch's request line of a /auth/callback that answered 302, holding only "+strings.Join(stubRequestLineFields, ", "),
 		stubIdentityLatencyDefault, "the default is the stated one second")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
