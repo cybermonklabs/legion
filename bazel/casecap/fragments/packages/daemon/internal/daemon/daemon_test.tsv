@@ -340,7 +340,6 @@
 ["TestAMergeReportCannotAdvanceAnUnconfirmedMerge"]	120
 ["TestAMergeStateReadOfAnOlderHeadMovesNothing"]	120
 ["TestAMergeStepEndPublishesItsPullRequest"]	120
-["TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner"]	120
 ["TestAMergersReportRecoversADroppedMergeDelivery"]	120
 ["TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead"]	120
 ["TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead"]	120

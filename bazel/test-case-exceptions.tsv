@@ -3167,8 +3167,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestThePromptReferenceProbeOnTheRealOhMyPi"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheRealPluginsOnTheRealOhMyPi"]	120	-
-//packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestLateCompletionsThroughTheRealClaudeLegionToolLive"]	120	-
-//packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestStepModelsLive"]	120	-
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	go	["TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome"]	120	-
 //packages/daemon/internal/daemon:daemon_test	go	["TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_31","go",["TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_2","go",["TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne"]]
@@ -3512,7 +3510,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMergeReportCannotAdvanceAnUnconfirmedMerge"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_6","go",["TestAMergeReportCannotAdvanceAnUnconfirmedMerge"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMergeStateReadOfAnOlderHeadMovesNothing"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_110","go",["TestAMergeStateReadOfAnOlderHeadMovesNothing"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMergeStepEndPublishesItsPullRequest"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_72","go",["TestAMergeStepEndPublishesItsPullRequest"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_72","go",["TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMergersReportRecoversADroppedMergeDelivery"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_5","go",["TestAMergersReportRecoversADroppedMergeDelivery"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_24","go",["TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_22","go",["TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead"]]
