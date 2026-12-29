@@ -279,7 +279,7 @@ func (e *Engine) withdrawClosingPersonsRequests(ctx context.Context, tx pgx.Tx, 
 	}
 	at := e.now()
 	for _, request := range open {
-		if request.Kind != record.DefectKindRequest || request.Role != record.RequesterPerson || request.Person != person {
+		if request.Kind != record.DefectKindRequest || request.Role != record.RequesterPerson {
 			continue
 		}
 		if _, err := e.store.WithdrawDefect(ctx, tx, issue, request.ID, record.DefectClosedByPerson, at); err != nil {
