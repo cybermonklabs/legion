@@ -19,6 +19,8 @@ const serverSpeedSQL = `select count(*) from generate_series(1, 3000) a, generat
 // serverSpeedRows is the pairs whose product leaves 3 over 7.
 const serverSpeedRows = 1469898
 
+const serverSpeedFile = "server-speed.json"
+
 type serverSpeed struct {
 	At      []time.Time `json:"at"`
 	Seconds []float64   `json:"seconds"`

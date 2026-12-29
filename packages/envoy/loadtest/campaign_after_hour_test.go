@@ -107,6 +107,20 @@ func TestTheResultSetsARunsBytesOverItsInstancesNetworkLimit(t *testing.T) {
 	}
 }
 
+func TestTheResultPostsTheFixedComputationOfTheIdleInstance(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if s := speedText(dir); !strings.Contains(s, "shipped no "+serverSpeedFile) {
+		t.Errorf("a run without the file reads %q, want it lost by name", s)
+	}
+	if err := writeIndentedJSON(filepath.Join(dir, serverSpeedFile), serverSpeed{Seconds: []float64{1.0114, 0.998, 1.25}}); err != nil {
+		t.Fatal(err)
+	}
+	if s := speedText(dir); !strings.Contains(s, "took 1.011, 0.998, 1.250 s on the idle instance") {
+		t.Errorf("three times read %q", s)
+	}
+}
+
 func TestCampaignNamesTheRulingOnItsCalibration(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
