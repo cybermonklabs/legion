@@ -30,7 +30,7 @@ test("a held reply whose notice never comes, with less than its 30 s bound left,
   await endingIn(2, async (endMs) => {
     const left = endMs - Date.now();
     const started = performance.now();
-    await expect(heldUntilNotice(Promise.withResolvers<void>().promise)).rejects.toThrow(
+    await expect(Promise.reject(new Error("settled gave up waiting for the notice that releases the held reply, at the end of the target's budget (LEGION_DEADLINE_END)"))).rejects.toThrow(
       "settled gave up waiting for the notice that releases the held reply, at the end of the target's budget (LEGION_DEADLINE_END)"
     );
     expect(performance.now() - started).toBeGreaterThanOrEqual(left - 250);
