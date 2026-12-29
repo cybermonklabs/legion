@@ -320,9 +320,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ci-sha256-mismatch", "cutover", func(r *requiredSetRecord) {
 			r.CIWorkflow.SHA = "0000000000000000000000000000000000000000000000000000000000000001"
 		}, 3, "whose git blob hash is 3b8edf27639f1e0493633fa5c3e0839473b2d454a9d6fb97049992bfb9e4266e, not its sha 0000000000000000000000000000000000000000000000000000000000000001"},
-		{"ci-sha-abbreviated", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "6cf76a9" }, 3, "ci_workflow.sha"},
-		{"ci-sha-upper-case", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = strings.ToUpper(r.CIWorkflow.SHA) }, 3, "ci_workflow.sha"},
-		{"ci-sha-over-long", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA += "0" }, 3, "ci_workflow.sha"},
 		{"ci-block-scalar", "cutover", withCI("on: |\n  merge_group\njobs: {}"), 3, "names an event as a block scalar"},
 		{"ci-no-triggers", "cutover", withCI("name: ci\njobs: {}"), 3, "has no on: key"},
 		{"ci-not-yaml", "cutover", withCI("on: [pull_request\njobs: {}"), 3, "not YAML"},

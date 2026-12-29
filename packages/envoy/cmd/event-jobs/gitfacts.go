@@ -523,17 +523,37 @@ func (j *gitFactsJob) prepareClone(ctx context.Context, repo codeRepository, dir
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
-		out, err := j.gitOutput(ctx, dir, "rev-parse", "--show-object-format")
-		if err != nil {
+	replaced := dir + ".replaced"
+	if err := os.RemoveAll(replaced); err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); err == nil {
+		kept := ""
+		if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
+			out, err := commandOutput(j.gitCommand(ctx, dir, "--git-dir=.", "rev-parse", "--show-object-format"), "rev-parse")
+			if err != nil {
+				var exit *exec.ExitError
+				if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 128 ||
+					!strings.HasSuffix(err.Error(), "fatal: not a git repository: '.'") {
+					return err
+				}
+			} else {
+				kept = strings.TrimSpace(string(out))
+				if kept == format {
+					return nil
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		kept := strings.TrimSpace(string(out))
-		if kept == format {
-			return nil
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		slog.Warn("git facts: replacing a kept clone of another object format", "repository", repo.name, "kept", kept, "origin", format)
-		if err := os.RemoveAll(dir); err != nil {
+		slog.Warn("git facts: replacing an incomplete clone or one of another object format", "repository", repo.name, "kept", kept, "origin", format)
+		if err := os.Rename(dir, replaced); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(replaced); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -1039,7 +1059,8 @@ func (c *lineCounts) classify(path, text string) {
 }
 
 func remoteLacks(err error) bool {
-	return strings.Contains(err.Error(), "not our ref") || strings.Contains(err.Error(), "unadvertised object")
+	return strings.Contains(err.Error(), "not our ref") || strings.Contains(err.Error(), "unadvertised object") ||
+		strings.Contains(err.Error(), "couldn't find remote ref")
 }
 
 const (

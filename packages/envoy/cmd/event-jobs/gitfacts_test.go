@@ -963,13 +963,19 @@ func TestGitFactsRecordsAFailedRepositoryAndReadsTheNext(t *testing.T) {
 func TestGitFactsReadsARepositoryOfEitherObjectFormat(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, origin, kept string
-		digits             int
+		name, origin, kept, interrupted string
+		digits                          int
 	}{
-		{"a SHA-1 repository", "sha1", "", 40},
-		{"a SHA-256 repository", "sha256", "", 64},
-		{"a SHA-1 repository whose kept clone is of SHA-256", "sha1", "sha256", 40},
-		{"a SHA-256 repository whose kept clone is of SHA-1", "sha256", "sha1", 64},
+		{"a SHA-1 repository", "sha1", "", "", 40},
+		{"a SHA-256 repository", "sha256", "", "", 64},
+		{"a SHA-1 repository whose kept clone is of SHA-256", "sha1", "sha256", "", 40},
+		{"a SHA-256 repository whose kept clone is of SHA-1", "sha256", "sha1", "", 64},
+		{"a SHA-1 repository after the kept HEAD was removed", "sha1", "sha256", "HEAD", 40},
+		{"a SHA-256 repository after the kept HEAD was removed", "sha256", "sha1", "HEAD", 64},
+		{"a SHA-1 repository after the kept objects were removed", "sha1", "sha256", "objects", 40},
+		{"a SHA-256 repository after the kept objects were removed", "sha256", "sha1", "objects", 64},
+		{"a SHA-1 repository after the old clone was renamed", "sha1", "sha256", "renamed", 40},
+		{"a SHA-256 repository after the old clone was renamed", "sha256", "sha1", "renamed", 64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -981,6 +987,19 @@ func TestGitFactsReadsARepositoryOfEitherObjectFormat(t *testing.T) {
 			}
 			if tc.kept != "" {
 				h.remote.git(h.workDir, nil, "init", "-q", "--bare", "--object-format="+tc.kept, h.keptClone())
+				switch tc.interrupted {
+				case "HEAD", "objects":
+					if err := os.RemoveAll(filepath.Join(h.keptClone(), tc.interrupted)); err != nil {
+						t.Fatal(err)
+					}
+				case "renamed":
+					if err := os.Rename(h.keptClone(), h.keptClone()+".replaced"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(filepath.Join(h.keptClone()+".replaced", "HEAD")); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if err := h.job(factsAt(3)).run(context.Background()); err != nil {
 				t.Fatalf("run = %v, with git_runs %+v", err, h.store.runs)
@@ -1006,6 +1025,9 @@ func TestGitFactsReadsARepositoryOfEitherObjectFormat(t *testing.T) {
 			if got := h.store.conflictsAt(stamp); len(got) != 3 || got[1].Conflicted != 0 || got[2].Conflicted != 1 || got[3].Conflicted != 0 {
 				t.Errorf("git_conflicts = %+v, want #2 alone conflicting with the base", got)
 			}
+			if _, err := os.Stat(h.keptClone() + ".replaced"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the old clone remains after a successful replacement: %v", err)
+			}
 
 			mark := filepath.Join(h.keptClone(), "of-the-first-run")
 			if err := os.WriteFile(mark, nil, 0o600); err != nil {
@@ -1014,6 +1036,53 @@ func TestGitFactsReadsARepositoryOfEitherObjectFormat(t *testing.T) {
 			h.run(4)
 			if _, err := os.Stat(mark); err != nil {
 				t.Errorf("the next run did not keep the clone of the origin's format: %v", err)
+			}
+		})
+	}
+}
+
+func TestGitFactsKeepsItsCloneWhenTheFormatReadFails(t *testing.T) {
+	t.Parallel()
+	h := buildFactsHistory(t)
+	h.run(3)
+	mark := filepath.Join(h.keptClone(), "keep-this-clone")
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job := h.job(factsAt(4))
+	job.git = gitWrapper(t, `case "$*" in *--show-object-format*) printf '%s\n' 'fatal: could not read configuration file' >&2; exit 128;; esac`)
+	if err := job.run(context.Background()); err == nil {
+		t.Fatal("the failed format read was accepted")
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Errorf("the failed format read replaced the kept clone: %v", err)
+	}
+	if tip := h.remote.git(h.keptClone(), nil, "rev-parse", "refs/facts/base"); tip != h.b2 {
+		t.Errorf("the failed read changed the kept tip to %s, want %s", tip, h.b2)
+	}
+}
+
+func TestGitFactsSkipsAFixWhoseStoredCommitIsOfAnotherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			x.remote.empty(format)
+			h := x.history()
+			job := h.job(factsAt(3))
+			read, err := job.fetch(context.Background(), codeRepository{name: survivalRepo}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := newFactsFixture(t)
+			other.remote.empty(map[string]string{"sha1": "sha256", "sha256": "sha1"}[format])
+			old := other.remote.commit(factsAt(-1), "a stored review before the format changed", map[string]string{"old.txt": "old\n"})
+			if got, ok, err := job.fixLines(context.Background(), read, old, h.b2); err != nil || ok || got != (fixCount{}) {
+				t.Fatalf("the unavailable stored fix was measured as %+v, %v, %v", got, ok, err)
+			}
+			if got, ok, err := job.fixLines(context.Background(), read, h.c0, h.b1); err != nil || !ok || got.kind != exactLines || got.production != 0 || got.documents != 1 || got.tests != 0 || got.comments != 0 {
+				t.Fatalf("the next available fix was measured as %+v, %v, %v, want exactly one added document line", got, ok, err)
 			}
 		})
 	}

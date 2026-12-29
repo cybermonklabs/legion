@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
   Three operator tools read a repository whose objects are named in SHA-256.
-  `event-jobs git-facts` makes its clone in the origin's object format, replaces a kept clone of another
-  format, and refuses an origin that names no ref.
+  `event-jobs git-facts` makes its clone in the origin's object format, replaces a kept clone that is
+  incomplete or of another object format, skips a review fix whose stored commit is of another format,
+  and refuses an origin that names no ref.
   `merge-bot-check cause` takes 64-digit heads in `--members`, `merge-bot-check goal` reads a SHA-256
   first-parent history of main, and `merge-bot-check required-set` checks the workflow text against its
   blob id in the format that the id has, and refuses an id of neither format.

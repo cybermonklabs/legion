@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +41,7 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		ignoresError  = "        continue-on-error: true\n"
 		skipLine      = "        if: false\n"
 	)
+	selectionCondition := []string{`step "Select affected targets with bazel-diff" must use the default success condition`}
 	for _, tc := range []struct {
 		name, old, replacement string
 		want                   []string
@@ -51,7 +54,14 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"inventory_continues_on_error", inventoryLine, inventoryLine + ignoresError, []string{`step "Check test inventory against the comparison base" continues on error`}},
 		{"inventory_skips_successful_runs", inventoryLine, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must use the default success condition`}},
 		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, []string{`step "Select affected targets with bazel-diff" continues on error`}},
-		{"selection_skips_successful_runs", selectionLine, selectionLine + skipLine, []string{`step "Select affected targets with bazel-diff" must use the default success condition`}},
+		{"selection_skips_successful_runs", "success() || (", "false && (", selectionCondition},
+		{"selection_runs_after_cancellation", "!cancelled() && github.event_name == 'push' &&\n", "github.event_name == 'push' &&\n", selectionCondition},
+		{"selection_runs_after_pull_request_failure", "!cancelled() && github.event_name == 'push' &&\n", "!cancelled() &&\n", selectionCondition},
+		{"selection_runs_after_failure_off_main", "github.ref == 'refs/heads/main' && ", "", selectionCondition},
+		{"selection_runs_after_any_failure", " && steps.inventory.outcome == 'failure'", "", selectionCondition},
+		{"selection_runs_after_manual_failure", "success() || (", "github.event_name == 'workflow_dispatch' || success() || (", selectionCondition},
+		{"selection_runs_after_other_branch_failure", "success() || (", "github.ref == 'refs/heads/other' || success() || (", selectionCondition},
+		{"selection_changes_a_compared_value", "steps.inventory.outcome == 'failure'", "steps.inventory.outcome == 'fail ure'", selectionCondition},
 		{"renamed_build_step", buildLine, "      - name: Replacement build\n", []string{`ci has no step "Build and test"`}},
 		{"added_executable_step", freeDiskLine, "      - name: Check something new\n        run: 'true'\n" + freeDiskLine, nil},
 	} {
@@ -122,7 +132,9 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 					out.fail("step %q continues on error", name)
 					return
 				}
-				if name != ciOOMStep && !usesDefaultSuccessCondition(step.Field("if")) {
+				condition := stepCondition(step.Field("if"))
+				if name != ciOOMStep && !usesDefaultSuccessCondition(condition) &&
+					(name != ciSelectionStep || !runsAfterSuccessOrMainInventoryFailure(condition)) {
 					out.fail("step %q must use the default success condition", name)
 					return
 				}
@@ -139,19 +151,29 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 	})
 }
 
-func usesDefaultSuccessCondition(condition evidence.Value) bool {
+func stepCondition(condition evidence.Value) string {
 	if condition.Missing() {
-		return true
+		return "success()"
 	}
 	if !condition.IsText() {
-		return condition.Boolean()
+		return strconv.FormatBool(condition.Boolean())
 	}
 	text := strings.TrimSpace(condition.Text())
 	const open, close = "${{", "}}"
 	if strings.HasPrefix(text, open) && strings.HasSuffix(text, close) {
 		text = strings.TrimSpace(text[len(open) : len(text)-len(close)])
 	}
-	return strings.EqualFold(text, "true") || strings.EqualFold(text, "success()")
+	return text
+}
+
+func usesDefaultSuccessCondition(condition string) bool {
+	return strings.EqualFold(condition, "true") || strings.EqualFold(condition, "success()")
+}
+
+var mainInventoryFailureCondition = regexp.MustCompile(`^\s*success\(\)\s*\|\|\s*\(\s*!cancelled\(\)\s*&&\s*github\.event_name\s*==\s*'push'\s*&&\s*github\.ref\s*==\s*'refs/heads/main'\s*&&\s*steps\.inventory\.outcome\s*==\s*'failure'\s*\)\s*$`)
+
+func runsAfterSuccessOrMainInventoryFailure(condition string) bool {
+	return mainInventoryFailureCondition.MatchString(condition)
 }
 
 func readRepositoryCIWorkflow(t *testing.T) string {
