@@ -1943,15 +1943,16 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 	}
 	planted := head
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		walk := cutWalkTest(kind)
+		window := "'" + searchMeaningArmKinds[kind] + "'"
+		walk := searchVectorsNearest + "(" + window
 		if count := strings.Count(planted.SQL, walk); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's comparison %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
 		probe := "(" + cutReadsPlantedScan + ") >= 0"
 		if n := scans(kind); n > 1 {
 			probe = "(select sum(extra.count) from (" + strings.Repeat(cutReadsPlantedScan+" union all ", n-1) + cutReadsPlantedScan + ") extra) >= 0"
 		}
-		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+probe, 1)
+		planted.SQL = strings.Replace(planted.SQL, walk, searchVectorsNearest+"(case when "+probe+" then "+window+" end", 1)
 	}
 	reads := sampler.armBlocks(t, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)

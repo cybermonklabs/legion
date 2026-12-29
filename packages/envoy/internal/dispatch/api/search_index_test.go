@@ -741,7 +741,7 @@ func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessag
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		var scans []int
 		for _, at := range arms[searchMeaningArmKinds[kind]] {
-			if tree.physicalScanOf(t, at, "embeddings", catalog) {
+			if tree.nodes[at].Loops > 0 && tree.physicalScanOf(t, at, "embeddings", catalog) {
 				scans = append(scans, at)
 			}
 		}
@@ -1026,6 +1026,9 @@ func newSearchPlanTree(t testing.TB, plan json.RawMessage) searchPlanTree {
 func (tree searchPlanTree) relationOf(t *testing.T, at int, catalog *planIndexCatalog) string {
 	t.Helper()
 	node := tree.nodes[at]
+	if node.FunctionName == searchVectorsNearest {
+		return "embeddings"
+	}
 	if node.Relation == "" && node.Index != "" {
 		table, _ := catalog.of(t, node.Index)
 		return table
@@ -1077,7 +1080,9 @@ func (tree searchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-var embeddingsKind = regexp.MustCompile(`kind = '([a-z_]+)'`)
+const searchVectorsNearest = "search_vectors_nearest"
+
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + searchVectorsNearest + `\(.*?)'([a-z_]+)'`)
 
 func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) (map[string][]int, bool) {
 	t.Helper()
@@ -1093,7 +1098,7 @@ func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) 
 				continue
 			}
 			node := tree.nodes[at]
-			tested := node.IndexCond + " " + node.RecheckCond + " " + node.Filter
+			tested := node.FunctionCall + node.IndexCond + " " + node.RecheckCond + " " + node.Filter
 			if node.Index != "" {
 				tested += " " + catalog.predicate(t, node.Index)
 			}

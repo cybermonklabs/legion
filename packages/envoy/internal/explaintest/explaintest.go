@@ -39,6 +39,7 @@ type planNode struct {
 	SharedReadBlocks          float64    `json:"Shared Read Blocks"`
 	CTEName                   string     `json:"CTE Name"`
 	FunctionName              string     `json:"Function Name"`
+	FunctionCall              string     `json:"Function Call"`
 	Alias                     string     `json:"Alias"`
 	Command                   string     `json:"Command"`
 	OrderBy                   string     `json:"Order By"`
@@ -52,7 +53,7 @@ type planNode struct {
 func (n planNode) asNode() Node {
 	found := Node{
 		Type: n.NodeType, Relation: n.RelationName, Index: n.IndexName,
-		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan, FunctionName: n.FunctionName,
+		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan, FunctionName: n.FunctionName, FunctionCall: n.FunctionCall,
 		Parent: n.parent, SubplanName: n.SubplanName, Output: n.Output,
 		Loops: n.ActualLoops, Rows: n.ActualRows,
 		Filter: n.Filter, RecheckCond: n.RecheckCond,
@@ -248,7 +249,7 @@ func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
 
 type Node struct {
 	Type, Relation, Index, CTE, Alias, OrderBy, Subplan string
-	FunctionName                                        string
+	FunctionName, FunctionCall                          string
 	Parent                                              int
 	SubplanName                                         string
 	Output                                              []string
