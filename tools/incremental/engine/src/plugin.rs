@@ -149,9 +149,8 @@ impl Names {
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
         let parts = ran.parts.into_iter();
-        let parts = parts.map(|part| {
-            Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start, by: part.by })
-        });
+        let parts = parts
+            .map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start, by: part.by }));
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,

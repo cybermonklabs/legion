@@ -162,7 +162,10 @@ impl Owned {
         }
         // Below a directory that belongs to no unit, another unit can have made something, or can make it at the next run.
         // So there only the very path tells.
-        if self.nearest(path).is_some_and(|(made, is_exact)| made.by.span == target || (is_exact && is_own(made.by.span))) {
+        if self
+            .nearest(path)
+            .is_some_and(|(made, is_exact)| made.by.span == target || (is_exact && is_own(made.by.span)))
+        {
             return true;
         }
         self.taken.get(path).is_some_and(|by| is_own(by.span)) && answer::stat(path, false).is_err()

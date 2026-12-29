@@ -948,7 +948,12 @@ fn a_file_is_of_its_programs_only_where_no_other_one_read_it_before_or_after() {
         ("both are listed", &["runs /bin/cat tool/x tool/y", "runs /usr/bin/head tool/x"], &[CAT, HEAD], &["tool"]),
         ("the unit itself", &["read tool/x", "runs /bin/cat tool/x tool/y"], &[CAT], &["tool/y"]),
         ("another one lists it", &["runs /bin/cat tool/x", "list tool"], &[CAT], &["tool/x"]),
-        ("used again after the start", &["runs /usr/bin/head tool/x", "ready one", "runs /bin/cat tool/x"], &[CAT], &[]),
+        (
+            "used again after the start",
+            &["runs /usr/bin/head tool/x", "ready one", "runs /bin/cat tool/x"],
+            &[CAT],
+            &[],
+        ),
     ]);
 }
 
