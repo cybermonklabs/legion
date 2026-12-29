@@ -1,0 +1,610 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
+import { act, screen, within } from "@testing-library/react";
+
+import { realClock, tick } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import {
+  ASKED,
+  type Bar,
+  box,
+  flush,
+  give,
+  openBar,
+  planFoot,
+  planRowElement,
+  planSeen,
+  runOf,
+  runView,
+  showPlan,
+  startRun,
+  threeRows,
+  ticks,
+  typeWords,
+  wordsOf,
+  writes,
+} from "./plan-bar-fixture";
+import { changePlan, changeRun, planRow } from "./plan-fixture";
+import type { ChangeRun, PlanRow } from "./run-api";
+import { resetKeptRun } from "./run-store";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  onlineManager.setOnline(true);
+  realClock();
+  resetKeptRun();
+});
+
+const REVIEW = "/api/v2/going-runs/run-1/plan-review";
+const LOST = "Lost the connection to Dispatch. Trying again…";
+const NEW_TITLE = "Title of the new issue in row 2";
+const QUESTION = "Which of the two footnote issues do you mean?";
+
+function started(bar: Bar): readonly unknown[] {
+  return bar.sent
+    .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
+    .map((one) => one.body);
+}
+
+function stateOf(run: string): string {
+  return `/api/v2/going-runs/${run}/state`;
+}
+
+function stopButton(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Stop" });
+}
+
+function keptLines(): HTMLElement[] {
+  return screen.queryAllByTestId("kept-run");
+}
+
+function stoppedOf(bar: Bar, run: string): ChangeRun {
+  const stopped = { ...runOf(bar, run), state: "stopped" as const };
+  bar.runs.set(run, stopped);
+  return stopped;
+}
+
+function landed(rows: readonly PlanRow[]): PlanRow[] {
+  return rows.map((row) => ({ ...row, state: "done" as const }));
+}
+
+async function approve(bar: Bar): Promise<void> {
+  bar.answers.set(`PUT ${REVIEW}`, () =>
+    changePlan(
+      threeRows.map((row) => ({ ...row, state: "approved" as const })),
+      { state: "approved" }
+    )
+  );
+  await planSeen(bar);
+  await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+  await flush();
+}
+
+async function madeThree(bar: Bar): Promise<void> {
+  await approve(bar);
+  bar.runs.set("run-1", {
+    ...runOf(bar, "run-1"),
+    plan: changePlan(landed(threeRows), { state: "done" }),
+    state: "done",
+    undoable: true,
+  });
+  await give(bar, "run-1", "end", { offers: [], state: "done" });
+}
+
+async function openKept(bar: Bar, at = 0): Promise<void> {
+  const line = keptLines()[at];
+  if (line === undefined) throw new Error(`no kept line ${at}`);
+  await bar.user.click(within(line).getByRole("button", { name: "Open" }));
+  await flush();
+}
+
+test("Making the changes holds until a read says the run ended, and the run is read again meanwhile", async () => {
+  const bar = openBar();
+  try {
+    await approve(bar);
+    expect(planFoot().textContent).toContain("Making the changes");
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(planFoot().textContent).toContain("Making the changes");
+    expect(runView().textContent).not.toContain("Made 0");
+    const before = bar.reads.length;
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(landed(threeRows), { state: "done" }),
+      state: "done",
+    });
+    await tick(1000, 100);
+    expect(bar.reads.length).toBeGreaterThan(before);
+    expect(planFoot().textContent).toContain("Made 3 changes");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("after an approval the plan cannot be approved again while the run is read", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    bar.readHold.current = new Promise(() => undefined);
+    bar.answers.set(`PUT ${REVIEW}`, () =>
+      changePlan(
+        threeRows.map((row) => ({ ...row, state: "approved" as const })),
+        { state: "approved" }
+      )
+    );
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    expect(screen.queryByRole("button", { name: "Approve 3 changes" })).toBeNull();
+    expect(planFoot().textContent).toContain("Making the changes");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a browser that goes offline says the connection was lost until it is back", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await act(async () => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    await flush();
+    expect(runView().textContent).toContain(LOST);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await flush();
+    expect(runView().textContent).not.toContain(LOST);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a waiting run whose plan Dispatch can no longer show says so, and Start over stops it and asks again", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "waiting" });
+    await give(bar, "run-1", "plan", { plan: 1, state: "waiting" });
+    expect(runView().textContent).toContain("Dispatch can no longer show this plan");
+    expect(runView().textContent).not.toContain("Working…");
+    await bar.user.click(screen.getByRole("button", { name: "Start over" }));
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    expect(started(bar).map(wordsOf)).toEqual([ASKED, ASKED]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Stop stands in the box while the run plans, stops it in place, and is sent again when Dispatch does not answer", async () => {
+  const bar = openBar();
+  let stops = 0;
+  bar.answers.set(`PUT ${stateOf("run-1")}`, () => {
+    stops += 1;
+    if (stops === 1) throw new TypeError("Failed to fetch");
+    return stoppedOf(bar, "run-1");
+  });
+  try {
+    await startRun(bar);
+    const stop = stopButton();
+    if (stop === null) throw new Error("no Stop while the run plans");
+    await bar.user.click(stop);
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([
+      { state: "stopped" },
+      { state: "stopped" },
+    ]);
+    expect(runView().textContent).toContain(ASKED);
+    expect(stopButton()).toBeNull();
+    expect(document.activeElement).toBe(box());
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Stop stands in the box while the changes are made, not while the plan waits, and keeps what was made", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    expect(stopButton()).toBeNull();
+    bar.answers.set(`PUT ${REVIEW}`, () =>
+      changePlan(
+        threeRows.map((row) => ({ ...row, state: "approved" as const })),
+        { state: "approved" }
+      )
+    );
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    const stop = stopButton();
+    if (stop === null) throw new Error("no Stop while the changes are made");
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        [
+          { ...planRow(0), state: "done" },
+          ...threeRows.slice(1).map((row) => ({ ...row, state: "approved" as const })),
+        ],
+        { state: "approved" }
+      ),
+    });
+    await bar.user.click(stop);
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    expect(planFoot().textContent).toContain("Made 1 of");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("on a plan the box is named for what Enter does there", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+    expect(screen.queryByRole("combobox", { name: "Search" })).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("every waiting run of the tab keeps a line, three at most and then a press for the rest", async () => {
+  const bar = openBar();
+  try {
+    for (const issue of [11, 12, 13, 14]) {
+      const run = `run-${issue - 10}`;
+      await startRun(bar, `set DEMO-${issue} to P1`);
+      await showPlan(bar, changePlan(threeRows), run);
+      bar.reopen();
+      await flush();
+    }
+    expect(keptLines().map((line) => line.textContent)).toEqual([
+      expect.stringContaining("Your plan waits: “set DEMO-14 to P1”"),
+      expect.stringContaining("Your plan waits: “set DEMO-13 to P1”"),
+      expect.stringContaining("Your plan waits: “set DEMO-12 to P1”"),
+    ]);
+    await bar.user.click(screen.getByRole("button", { name: "and 1 more" }));
+    await flush();
+    expect(keptLines()).toHaveLength(4);
+    await openKept(bar, 3);
+    expect(runView().textContent).toContain("set DEMO-11 to P1");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a follow-up after Made 3 changes keeps that result and its Undo above the new turn", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
+  try {
+    await madeThree(bar);
+    await typeWords(bar, "and set DEMO-16 to P2");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(started(bar)).toHaveLength(2);
+    expect(started(bar)[1]).toEqual(expect.objectContaining({ continues: "run-1" }));
+    const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+    if (earlier === null) throw new Error("the earlier result is not above the new turn");
+    expect(earlier.textContent).toContain("Made 3 changes");
+    bar.reopen();
+    await flush();
+    expect(keptLines().map((line) => line.textContent)).toEqual([
+      expect.stringContaining("Working on: “and set DEMO-16 to P2”"),
+      expect.stringContaining(`Made 3 changes: “${ASKED}”`),
+    ]);
+    await openKept(bar, 1);
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/reversal")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a correction carries unticked rows and an edited title to the same rows of the new plan", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    const [, , last] = ticks();
+    if (last === undefined) throw new Error("the plan has no third tick");
+    await bar.user.click(last);
+    const title = within(runView()).getByRole("textbox", { name: NEW_TITLE });
+    await bar.user.clear(title);
+    await bar.user.type(title, "Parse all footnotes");
+    await typeWords(bar, "and tell nobody");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    await showPlan(bar, changePlan(threeRows, { plan: 2 }), "run-2");
+    expect(ticks().map((one) => one.getAttribute("aria-checked"))).toEqual([
+      "true",
+      "true",
+      "false",
+    ]);
+    expect(
+      within(runView()).getByRole<HTMLInputElement>("textbox", { name: NEW_TITLE }).value
+    ).toBe("Parse all footnotes");
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a correction whose new plan has no row for an unticked one says so in one line", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    const [, , last] = ticks();
+    if (last === undefined) throw new Error("the plan has no third tick");
+    await bar.user.click(last);
+    await typeWords(bar, "and only DEMO-15 and DEMO-9");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await showPlan(
+      bar,
+      changePlan([planRow(0), planRow(1, { issue: "DEMO-9", item: "DEMO-9" })], { plan: 2 }),
+      "run-2"
+    );
+    expect(ticks().map((one) => one.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain(
+      "so your untick was not kept."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Approve on a plan whose only change is an issue's claim marks that row changed", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVIEW}`, () =>
+    changePlan(
+      [planRow(0, { claim: { id: "ben@example.com", kind: "user" } }), ...threeRows.slice(1)],
+      { version: "v2" }
+    )
+  );
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    expect(planRowElement(0).textContent).toContain("Changed since the plan");
+    expect(planRowElement(1).textContent).not.toContain("Changed since the plan");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a question from Dispatch survives a stream that drops before it arrives", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    const opened = () =>
+      bar.streams.filter((one) => one.path === "/api/v2/going-runs/run-1/events").length;
+    expect(opened()).toBe(1);
+    await act(async () => bar.streams.at(-1)?.drop());
+    await flush();
+    expect(opened()).toBe(2);
+    await give(bar, "run-1", "reply", { text: QUESTION });
+    expect(runView().textContent).toContain(QUESTION);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a question from Dispatch stays one press away after the bar closes", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", { text: QUESTION });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().textContent).toContain(QUESTION);
+    bar.reopen();
+    await flush();
+    expect(keptLines()[0]?.textContent).toContain(`A question for you: “${ASKED}”`);
+    await openKept(bar);
+    await give(bar, "run-1", "reply", { text: QUESTION });
+    expect(runView().textContent).toContain(QUESTION);
+    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words typed while the changes are made wait in the box after the bar closes and opens", async () => {
+  const bar = openBar();
+  try {
+    await approve(bar);
+    await typeWords(bar, "and P2 for DEMO-16");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(runView().textContent).toContain("Your words wait in the box");
+    bar.reopen();
+    await flush();
+    await openKept(bar);
+    expect(box().value).toBe("and P2 for DEMO-16");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words typed while a correction stops the run stay in the box", async () => {
+  const bar = openBar();
+  const stop = Promise.withResolvers<void>();
+  bar.answers.set(`PUT ${stateOf("run-1")}`, () =>
+    stop.promise.then(() => stoppedOf(bar, "run-1"))
+  );
+  try {
+    await planSeen(bar);
+    await typeWords(bar, "and tell nobody");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(box().value).toBe("");
+    await bar.user.paste("and DEMO-16 too");
+    await act(async () => stop.resolve());
+    await flush();
+    expect(started(bar).map(wordsOf)).toEqual([ASKED, "and tell nobody"]);
+    expect(box().value).toBe("and DEMO-16 too");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Escape with words in the box leaves the run working, and the words come back with it", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await bar.user.paste("also DEMO-16");
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([]);
+    bar.reopen();
+    await flush();
+    await openKept(bar);
+    expect(box().value).toBe("also DEMO-16");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Escape in the empty box stops a working run and gives back the words that started it", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(box().value).toBe(ASKED);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Escape does nothing to a kept plan that has not been read yet", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    bar.reopen();
+    await flush();
+    bar.readHold.current = new Promise(() => undefined);
+    await openKept(bar);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([]);
+    bar.readHold.current = undefined;
+    bar.reopen();
+    await flush();
+    expect(keptLines()[0]?.textContent).toContain(`Your plan waits: “${ASKED}”`);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the focus stays in the box after Undo and after Open", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
+  try {
+    await madeThree(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect(document.activeElement).toBe(box());
+  } finally {
+    bar.restore();
+  }
+  const again = openBar();
+  try {
+    await planSeen(again);
+    again.reopen();
+    await flush();
+    await openKept(again);
+    expect(document.activeElement).toBe(box());
+  } finally {
+    again.restore();
+  }
+});
+
+test("Try again after a start whose answer never came sends the same request key", async () => {
+  const bar = openBar();
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    starts += 1;
+    if (!bar.runs.has("run-1")) bar.runs.set("run-1", changeRun({ words: wordsOf(body) }));
+    if (starts === 1) throw new TypeError("Failed to fetch");
+    return runOf(bar, "run-1");
+  });
+  try {
+    await startRun(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const keys = bar.sent
+      .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
+      .map((one) => one.key);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeDefined();
+    expect(keys[1]).toBe(keys[0]);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Try again after a start Dispatch refused sends a new request key, and other words can be sent", async () => {
+  const bar = openBar();
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", () => {
+    starts += 1;
+    throw new ApiError(409, { code: "GOING_RUN_NOT_ENDED", error: "wait for the run to end" });
+  });
+  try {
+    await startRun(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    await typeWords(bar, "set DEMO-16 to P2");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const posts = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    expect(starts).toBe(3);
+    expect(new Set(posts.map((one) => one.key)).size).toBe(3);
+    expect(posts.map((one) => wordsOf(one.body))).toEqual([ASKED, ASKED, "set DEMO-16 to P2"]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run stopped at a limit after making a change offers Continue, and keeps its result above", async () => {
+  const bar = openBar();
+  try {
+    await approve(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        [
+          { ...planRow(0), state: "done" },
+          ...threeRows.slice(1).map((row) => ({ ...row, state: "approved" as const })),
+        ],
+        { state: "approved" }
+      ),
+      state: "stopped",
+      stop_reason: "CALL_BUDGET: the run used its model calls",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: ["continue"], state: "stopped" });
+    await bar.user.click(screen.getByRole("button", { name: "Continue" }));
+    await flush();
+    expect(started(bar)[1]).toEqual(expect.objectContaining({ continues: "run-1" }));
+    expect(runView().querySelector("[data-plan-earlier]")?.textContent).toContain("Made 1 of");
+  } finally {
+    bar.restore();
+  }
+});
