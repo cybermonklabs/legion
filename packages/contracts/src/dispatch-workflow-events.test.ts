@@ -7,6 +7,7 @@ import {
   PlanRecordedPayloadSchema,
   StepRecordedPayloadSchema,
 } from "./dispatch-api-events";
+import { PullRequestFinalizedPayloadSchema } from "./dispatch-verified-close";
 
 type Captured = readonly { readonly payload: Readonly<Record<string, unknown>> }[];
 const stepEvents: Captured = steps;
@@ -44,3 +45,37 @@ test("a step's result is one of its words", () => {
   const end = stepEvents[1]?.payload;
   expect(StepRecordedPayloadSchema.safeParse({ ...end, result: "done" }).success).toBe(false);
 });
+
+test("a finalized pull request reads whole or cut and rejects invalid retained fields", () => {
+  const whole = {
+    repository: "acme/widgets",
+    number: 42,
+    head: "a".repeat(40),
+    merge: "b".repeat(40),
+    state: "merged" as const,
+    base: "main",
+    protected: true,
+  };
+  expect(PullRequestFinalizedPayloadSchema.parse(whole)).toEqual(whole);
+  for (const payload of [{}, { state: "merged" as const, protected: true }]) {
+    expect(PullRequestFinalizedPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  for (const payload of [{ number: "42" }, { state: "open" }, { protected: "true" }]) {
+    expect(PullRequestFinalizedPayloadSchema.safeParse(payload).success).toBe(false);
+  }
+});
+
+test.each(["pull_request.finalized", "workflow.task.github_readiness.changed"])(
+  "%s accepts an empty payload and an unknown daemon member beside it",
+  (type) => {
+    const event = {
+      issue_key: "CORE-1",
+      type,
+      actor: { kind: "system", id: "pull-reader" },
+      payload: {},
+      withheld: ["repository", "number", "head", "merge", "base"],
+    };
+    expect(DispatchEventSchema.parse(event).payload).toEqual({});
+    expect(DispatchEventSchema.parse(event).type).toBe(type);
+  }
+);

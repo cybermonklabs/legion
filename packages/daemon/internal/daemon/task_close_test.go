@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,8 +90,18 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 		refused   int
 		rows      []int
 		status    string
+		hidden    bool
 	}{
 		{name: "a protected delivery whose checks passed, read twice", snapshots: []func(*dispatch.WorkflowSnapshot){nil, nil}, refused: -1, rows: []int{1, 1}},
+		{name: "an ordinary pull stays open until merged", snapshots: []func(*dispatch.WorkflowSnapshot){
+			func(s *dispatch.WorkflowSnapshot) { s.PullRequests[0].State = "open" }, nil, nil,
+		}, refused: -1, rows: []int{0, 1, 1}},
+		{name: "a pull hidden from the project stays open until merged", hidden: true, snapshots: []func(*dispatch.WorkflowSnapshot){
+			func(s *dispatch.WorkflowSnapshot) { s.PullRequests[0].State = "open" }, nil, nil,
+		}, refused: -1, rows: []int{0, 1, 1}},
+		{name: "a hidden pull closed without merging does not close the issue", hidden: true, snapshots: []func(*dispatch.WorkflowSnapshot){
+			func(s *dispatch.WorkflowSnapshot) { s.PullRequests[0].State = "closed" },
+		}, refused: -1, rows: []int{0}},
 		{name: "an unprotected delivery", snapshots: []func(*dispatch.WorkflowSnapshot){unprotected}, refused: -1, rows: []int{0}},
 		{name: "Backlog waits for the joined terminal's delivery", snapshots: []func(*dispatch.WorkflowSnapshot){joined(false), joined(true), joined(true)},
 			refused: -1, rows: []int{0, 1, 1}, status: "backlog"},
@@ -140,6 +151,9 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
 				projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
 			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+				if len(snapshot.PullRequests) != 1 || snapshot.PullRequests[0].HiddenFromProject != tc.hidden {
+					return fmt.Errorf("workflow pull after HTTP decode = %+v, want one pull with hidden_from_project=%t", snapshot.PullRequests, tc.hidden)
+				}
 				return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 			})
 			if err != nil {
@@ -149,6 +163,7 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			for at, edit := range tc.snapshots {
 				mu.Lock()
 				current = deliveredSnapshot(issue, edit)
+				current.PullRequests[0].HiddenFromProject = tc.hidden
 				mu.Unlock()
 				done := make(chan error, 1)
 				if !queue.offer(t.Context(), intake.IssueHint{Issue: issue, Revision: 9, Reload: true}, func(err error) { done <- err }) {

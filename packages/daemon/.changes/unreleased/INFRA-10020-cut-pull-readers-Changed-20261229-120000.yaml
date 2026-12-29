@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The daemon keeps workflow pull requests marked as hidden from the project, uses their heads
+  for reviews and waits for their merge before requesting issue close. Pull request completion
+  and GitHub readiness notifications still reload the workflow when their pull details are absent.
+time: 2026-12-29T12:00:00Z
+custom:
+    Issue: INFRA-10020

@@ -314,17 +314,18 @@ type WorkflowCheck struct {
 }
 
 type WorkflowPull struct {
-	Repository      string                  `json:"repository"`
-	Number          int                     `json:"number"`
-	RepositoryID    int64                   `json:"repository_id,omitempty"`
-	PullID          int64                   `json:"pull_id,omitempty"`
-	Head            string                  `json:"head"`
-	Merge           string                  `json:"merge,omitempty"`
-	State           string                  `json:"state"`
-	Base            string                  `json:"base"`
-	BaseCommit      string                  `json:"base_commit,omitempty"`
-	Protected       bool                    `json:"protected"`
-	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
+	Repository        string                  `json:"repository"`
+	Number            int                     `json:"number"`
+	RepositoryID      int64                   `json:"repository_id,omitempty"`
+	PullID            int64                   `json:"pull_id,omitempty"`
+	Head              string                  `json:"head"`
+	Merge             string                  `json:"merge,omitempty"`
+	State             string                  `json:"state"`
+	Base              string                  `json:"base"`
+	BaseCommit        string                  `json:"base_commit,omitempty"`
+	Protected         bool                    `json:"protected"`
+	HiddenFromProject bool                    `json:"hidden_from_project,omitempty"`
+	GitHubReadiness   *report.GitHubReadiness `json:"github_readiness,omitempty"`
 }
 
 type PreparedPullCheck struct {

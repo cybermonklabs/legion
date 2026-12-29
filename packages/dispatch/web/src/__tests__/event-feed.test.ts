@@ -2553,6 +2553,9 @@ test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_k
     if (whole !== undefined) {
       expect([...refreshed].sort()).toEqual([...whole].sort());
     }
+    if (type === "pull_request.finalized" || type === "workflow.task.github_readiness.changed") {
+      expect(refreshedReads(event(type, {}))).toEqual(refreshed);
+    }
   }
 );
 

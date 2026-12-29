@@ -213,6 +213,58 @@ test("both event views explain attribution moves and keep retained events readab
   }
 });
 
+test("both event views keep whole pull request events and read cut events without missing names", () => {
+  const finalized: Extract<DispatchEvent, { type: "pull_request.finalized" }> = {
+    ...closedPullRequest,
+    type: "pull_request.finalized",
+    payload: {
+      repository: "acme/widgets",
+      number: 42,
+      head: "a".repeat(40),
+      merge: "b".repeat(40),
+      state: "merged",
+      base: "main",
+      protected: true,
+    },
+  };
+  expect(eventDescription(finalized)).toEqual(["Pull request acme/widgets#42 merged into main"]);
+  expect(activityDescription(finalized)).toEqual([
+    "recorded that pull request acme/widgets#42 merged into main",
+  ]);
+  const closed = { ...finalized, payload: { ...finalized.payload, state: "closed" as const } };
+  expect(eventDescription(closed)).toEqual(["Pull request acme/widgets#42 closed without merging"]);
+  expect(activityDescription(closed)).toEqual([
+    "recorded that pull request acme/widgets#42 closed without merging",
+  ]);
+  for (const payload of [
+    {},
+    { state: "merged", protected: true },
+    { repository: "acme/widgets" },
+    { number: 42 },
+    { repository: "acme/widgets", number: 42, state: "merged" },
+    { repository: "acme/widgets", number: 42, base: "main" },
+  ] as const) {
+    const cut = { ...finalized, payload };
+    expect(eventDescription(cut)).toEqual(["A pull request was finished"]);
+    expect(activityDescription(cut)).toEqual(["recorded that a pull request was finished"]);
+  }
+
+  const readiness: Extract<DispatchEvent, { type: "workflow.task.github_readiness.changed" }> = {
+    ...closedPullRequest,
+    type: "workflow.task.github_readiness.changed",
+    payload: { repository: "acme/widgets", number: 42, head: "a".repeat(40) },
+  };
+  expect(eventDescription(readiness)).toEqual(["GitHub readiness changed for acme/widgets#42."]);
+  expect(activityDescription(readiness)).toEqual([
+    "recorded a GitHub readiness change for acme/widgets#42",
+  ]);
+  for (const payload of [{}, { repository: "acme/widgets" }, { number: 42 }]) {
+    const cut = { ...readiness, payload };
+    expect(eventDescription(cut)).toEqual(["GitHub readiness changed."]);
+    expect(activityDescription(cut)).toEqual(["recorded a GitHub readiness change"]);
+  }
+});
+
 test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
   const closed = {
     ...closedPullRequest,
