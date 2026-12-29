@@ -107,6 +107,8 @@ const (
 	StateWaiting = "waiting"
 	StateStopped = "stopped"
 	StateFailed  = "failed"
+	// StateUnfinished gives a run back to the queue with its work not done, as a crash does.
+	StateUnfinished = "unfinished"
 )
 
 const (
@@ -269,7 +271,36 @@ type ClaimedRun struct {
 	History      []SavedStep     `json:"history"`
 	Rows         []PlanRun       `json:"rows,omitempty"`
 	Turns        []Turn          `json:"turns"`
+	Person       string          `json:"person"`
+	Restricted   bool            `json:"restricted,omitempty"`
+	Replied      bool            `json:"replied,omitempty"`
+	Plan         string          `json:"plan,omitempty"`
+	Page         *RunPage        `json:"page,omitempty"`
+	Earlier      []EarlierTurn   `json:"earlier,omitempty"`
 }
+
+// RunPage is the page the person had open when they asked, resolved to an issue and a project.
+// It carries no raw path and no block: the agent never reads the person's unresolved marks.
+type RunPage struct {
+	Issue   string `json:"issue,omitempty"`
+	Project string `json:"project,omitempty"`
+}
+
+// EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
+// person approved its plan and did not undo it all, and whether the person dropped it.
+type EarlierTurn struct {
+	Words   string `json:"words"`
+	Reply   string `json:"reply,omitempty"`
+	Done    bool   `json:"done,omitempty"`
+	Dropped bool   `json:"dropped,omitempty"`
+}
+
+// PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:
+// one that waits for its person, and one that no longer does.
+const (
+	PlanWaiting = "waiting"
+	PlanMade    = "made"
+)
 
 const EarlierTurns = 8
 
@@ -382,6 +413,8 @@ type CallRequest struct {
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
+	Read       string           `json:"read,omitempty"`
+	Last       bool             `json:"last,omitempty"`
 }
 
 type DecisionRequest struct {
