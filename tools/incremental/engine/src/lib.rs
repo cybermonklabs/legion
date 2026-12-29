@@ -12,6 +12,7 @@ pub mod file;
 pub mod host;
 pub mod kit;
 pub mod load;
+pub mod makers;
 pub mod message;
 pub mod place;
 pub mod plan;

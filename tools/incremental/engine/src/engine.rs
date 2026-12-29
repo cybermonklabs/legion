@@ -4,6 +4,7 @@ use crate::clock::Clock;
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::load;
+use crate::makers::Makers;
 use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
     Unit, Verdict, Why,
@@ -56,7 +57,7 @@ pub struct Engine<'a> {
     held: HashMap<String, Held>,
     settled: HashMap<String, Settled>,
     /// The unit that each output in the project is of.
-    made: BTreeMap<PathBuf, String>,
+    made: Makers,
     /// How many decisions there were.
     turn: u64,
     /// The units that run whatever holds.
@@ -295,7 +296,7 @@ impl<'a> Engine<'a> {
             given: Vec::new(),
             held: HashMap::new(),
             settled: HashMap::new(),
-            made: BTreeMap::new(),
+            made: Makers::default(),
             turn: 0,
             forced: BTreeSet::new(),
             forces_all: false,
@@ -511,7 +512,7 @@ impl<'a> Engine<'a> {
     /// Forgets which outputs are of units that are not among these.
     pub fn only<'u>(&mut self, units: impl Iterator<Item = &'u str>) {
         let units: BTreeSet<&str> = units.collect();
-        self.made.retain(|_, unit| units.contains(unit.as_str()));
+        self.made.retain(|unit| units.contains(unit));
     }
 
     /// Makes these units run, also where a record holds.
@@ -581,12 +582,8 @@ impl<'a> Engine<'a> {
         }
         let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
         let Some(record) = record else { return true };
-        let is_theirs = |path: &str| {
-            let place = self.world.place(path);
-            let above = place.ancestors().filter_map(|place| self.made.get(place));
-            let below = self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place));
-            above.chain(below.map(|(_, unit)| unit)).any(|unit| others.contains(unit.as_str()))
-        };
+        let is_theirs =
+            |path: &str| self.made.around(&self.world.place(path)).into_iter().any(|unit| others.contains(unit));
         let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
         notes.into_iter().any(|note| match self.store.facts.questions.get(note.question) {
             question @ (Question::File(path)
@@ -615,8 +612,8 @@ impl<'a> Engine<'a> {
     }
 
     /// The paths of all outputs of units that are settled.
-    pub fn made(&self) -> impl Iterator<Item = &PathBuf> {
-        self.made.keys()
+    pub fn made(&self) -> impl Iterator<Item = PathBuf> {
+        self.made.paths()
     }
 
     /// The questions of the plug-in in the records that [`Engine::hold`] found to hold, each with who asks it there.
@@ -1243,11 +1240,7 @@ impl<'a> Engine<'a> {
             Kept::Text(_) => None,
         });
         paths.into_iter().find_map(|path| {
-            let place = self.world.places().at(path)?;
-            let above = place.ancestors().filter_map(|place| self.made.get(place));
-            let below =
-                self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place)).map(|(_, one)| one);
-            let other = above.chain(below).find(|other| *other != unit)?;
+            let other = self.made.other(&self.world.places().at(path)?, unit)?;
             Some(format!("{path} is, wholly or in part, an output of {other} too"))
         })
     }
@@ -1258,13 +1251,14 @@ impl<'a> Engine<'a> {
             if before.outputs != outputs {
                 self.lists.made_another();
             }
-            self.made.retain(|_, other| other != unit);
+            self.made.retain(|other| other != unit);
         }
+        let name: Rc<str> = unit.into();
         for kept in outputs.values() {
             if let Kept::Path(path, _) = kept
                 && let Some(at) = self.world.places().at(path)
             {
-                self.made.insert(at, unit.to_owned());
+                self.made.insert(&at, &name);
             }
         }
         // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
