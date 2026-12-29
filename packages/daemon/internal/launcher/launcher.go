@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -398,7 +399,12 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
-	go commands.read(reader, m.frameDecoded, m.agentAnswerFrame)
+	go func() {
+		commands.read(reader, m.frameDecoded, m.agentAnswerFrame)
+		// The calls of the runner end with the connection that carries them, and not with the command
+		// loop, which a start or a stop can hold.
+		m.agentCallsEnded()
+	}()
 	defer func() {
 		_ = conn.Close()
 		<-commands.ended
@@ -764,6 +770,7 @@ type manager struct {
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
 	signal             func(pid int, sig syscall.Signal) error
+	runAgent           func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error
 	frameDecoded       func(frame shimwire.Frame)
 	stopAsked          func()
 	clock              redialClock

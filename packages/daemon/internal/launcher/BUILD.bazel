@@ -136,6 +136,7 @@ go_test(
         "agentlive_test.go",
         "agentprocess_test.go",
         "agentrun_test.go",
+        "agentstart_test.go",
         "agentturnend_test.go",
         "claude_opening_test.go",
         "claude_test.go",

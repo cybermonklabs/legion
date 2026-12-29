@@ -588,6 +588,7 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
+	cmd.Stdin = os.Stdin
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)

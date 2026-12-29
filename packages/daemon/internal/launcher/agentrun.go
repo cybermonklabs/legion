@@ -26,8 +26,14 @@ import (
 // daemon reads them in the hello and orders only one of them.
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode}
 
-// runAgent is the runner of one agent. The tests put a stand-in in its place.
-var runAgent = agentrun.Run
+// agentRunner is the runner of one run: agentrun.Run, or what the manager's own field names, which
+// is how a test puts a stand-in in its place without touching the runs of every other test.
+func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
+	if m.runAgent != nil {
+		return m.runAgent
+	}
+	return agentrun.Run
+}
 
 const (
 	agentSocketFile = "agent.sock"
@@ -425,8 +431,17 @@ func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame
 		delete(m.agentAnswers, id)
 		m.mu.Unlock()
 	}()
-	if err := writer.WriteFrame(frame); err != nil {
-		return nil, fmt.Errorf("%T: %w", frame, err)
+	// The write goes in a goroutine of its own: a connection that takes nothing holds the shared
+	// writer, and a caller of the runner may not wait longer than it said.
+	wrote := make(chan error, 1)
+	go func() { wrote <- writer.WriteFrameContext(ctx, frame) }()
+	select {
+	case err := <-wrote:
+		if err != nil {
+			return nil, fmt.Errorf("%T: %w", frame, err)
+		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	select {
 	case answer, open := <-answers:
@@ -625,7 +640,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	go func() {
-		err := runAgent(life, settings, program, host, daemon)
+		err := m.agentRunner()(life, settings, program, host, daemon)
 		m.mu.Lock()
 		if errors.Is(err, agentrun.ErrConversationGone) {
 			code := shimwire.LauncherExitConversationUnknown

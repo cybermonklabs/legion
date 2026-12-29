@@ -41,6 +41,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
+	// A helper of a child comes first: role-init is this binary too, and it starts the role's own
+	// program, which is this binary with the variable of a main helper in its environment.
+	for _, name := range helperChildVariables {
+		if os.Getenv(name) != "" {
+			os.Exit(testwait.Run(m))
+		}
+	}
 	for name, helper := range mainHelpers {
 		if os.Getenv(name) != "" {
 			helper()
@@ -49,11 +56,6 @@ func TestMain(m *testing.M) {
 	}
 	if startedAsThePeerShim() {
 		os.Exit(sessionPeerShim())
-	}
-	for _, name := range helperChildVariables {
-		if os.Getenv(name) != "" {
-			os.Exit(testwait.Run(m))
-		}
 	}
 	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" && !listsOnly() {
 		if err := runWithSandboxScratch(); err != nil {

@@ -199,6 +199,12 @@ func TestRoleInitHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "role-init:", err)
 		os.Exit(2)
 	}
+	// The role's own program is this binary too in the tests of an agent run, and role-init gives it
+	// its own environment: without this it would start as another role-init.
+	if err := os.Unsetenv(roleInitEnv); err != nil {
+		fmt.Fprintln(os.Stderr, "role-init:", err)
+		os.Exit(2)
+	}
 	cfg.Stdout, cfg.Stderr = os.Stdout, os.Stderr
 	if spelled := os.Getenv(roleDrainBoundEnv); spelled != "" {
 		bound, err := time.ParseDuration(spelled)
