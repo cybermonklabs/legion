@@ -557,6 +557,11 @@ impl Lake {
             }
             Question::MayKeep(name) => {
                 let is_refused = |work: &Work| matches!(work, Work::Module(node) if shared.refused(*node).is_some());
+    /// See [`Project::wait_for_lakeside`].
+    pub fn wait_for_lakeside(&self) {
+        self.shared.project.wait_for_lakeside();
+    }
+
                 answer(shared.work(name).filter(|work| !is_refused(work)).map(|_| "yes".to_owned()))
             }
             Question::Own(kind, name) if kind == "native" => {

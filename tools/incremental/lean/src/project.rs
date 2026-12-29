@@ -198,7 +198,7 @@ pub struct Project {
     side: Mutex<Option<Side>>,
 }
 
-/// The program `lakeside`, until [`Project::end_lakeside`].
+/// The program `lakeside`, until [`Project::wait_for_lakeside`].
 struct Side {
     child: Child,
     to: Option<ChildStdin>,
@@ -321,8 +321,15 @@ impl Project {
         })
     }
 
-    /// Ends `lakeside` and waits for it, so that what it cost counts as this program's. Nothing can be asked of it after that.
+    /// Tells `lakeside` to end, which it does beside what comes next. Nothing can be asked of it after that.
     pub fn end_lakeside(&self) {
+        if let Some(side) = &mut *self.side.lock().unwrap_or_else(PoisonError::into_inner) {
+            side.to = None;
+        }
+    }
+
+    /// Ends `lakeside` and waits for it, so that what it cost counts as this program's.
+    pub fn wait_for_lakeside(&self) {
         drop(self.side.lock().unwrap_or_else(PoisonError::into_inner).take());
     }
 
