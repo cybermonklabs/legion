@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 const scopedProbeIdle = 200 * time.Millisecond
@@ -78,7 +77,6 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	for {
 		var err error
 		probe, err = js.CreateConsumer(ctx, info.Stream, cfg)
-		eventline.APIError("scopedReads.firstStoredAfter", "CONSUMER.CREATE", err)
 		if err == nil {
 			break
 		}
@@ -223,7 +221,6 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 			return nil, err
 		}
 		if answer.Error != nil {
-			eventline.APIErrorCode("leaderProbe", "CONSUMER.CREATE", int(answer.Error.ErrorCode))
 			if answer.Error.ErrorCode != jetstream.JSErrCodeConsumerExists {
 				return nil, answer.Error
 			}
