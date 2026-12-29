@@ -11,7 +11,8 @@ type StandardButtonVariant =
   | "ghost"
   | "success-outline"
   | "danger-outline";
-type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
+type LinkVariant = "link" | "link-danger";
+type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 
@@ -30,15 +31,22 @@ const COMPACT_SECONDARY =
 const SMALL_SECONDARY =
   "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50";
 
-const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
+const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
+
+const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
+
+const LINK_WRAPS = "inline-flex min-w-0 text-left wrap-anywhere";
+
+const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
+  link: "text-primary dark:text-accent",
+  "link-danger": "text-danger",
+};
 
 const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
 
-const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
+const OWN_LOOK: Readonly<Record<Exclude<OwnLookVariant, LinkVariant> | TextVariant, string>> = {
   "secondary-compact": COMPACT_SECONDARY,
   "secondary-small": SMALL_SECONDARY,
-  link: `${TEXT_LINK} text-primary dark:text-accent`,
-  "link-danger": `${TEXT_LINK} text-danger`,
   text: `${TEXT_NAME} text-sm font-medium text-text`,
   "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
   "text-inherit": TEXT_NAME,
@@ -46,6 +54,16 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
 
 function isStandard(variant: ButtonVariant | TextVariant): variant is StandardButtonVariant {
   return variant in VARIANT;
+}
+
+function isLink(variant: ButtonVariant | TextVariant): variant is LinkVariant {
+  return variant === "link" || variant === "link-danger";
+}
+
+function pressLook(variant: ButtonVariant | TextVariant, square: boolean, wrap: boolean): string {
+  if (isStandard(variant)) return buttonLook(variant, square);
+  if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
+  return OWN_LOOK[variant];
 }
 
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
@@ -72,6 +90,7 @@ export function PressButton({
   refused,
   pending = false,
   square,
+  wrap = false,
   type = "button",
   onClick,
   onKeyDown,
@@ -81,8 +100,12 @@ export function PressButton({
   ...props
 }: Omit<PressProps, "variant"> &
   (
-    | { readonly square: true; readonly variant?: StandardButtonVariant }
-    | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
+    | { readonly square: true; readonly variant?: StandardButtonVariant; readonly wrap?: never }
+    | {
+        readonly square: false;
+        readonly variant?: ButtonVariant | TextVariant;
+        readonly wrap?: boolean;
+      }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
@@ -98,7 +121,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}
+        className={pressLook(variant, square, wrap)}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
@@ -135,6 +158,17 @@ export type ButtonCount =
   | (CountFace & { readonly place?: "after"; readonly unit: string })
   | (CountFace & { readonly place: "before" });
 
+function countParts(count: ButtonCount, label: string): readonly [string, string, string] {
+  const number = `${count.value.toLocaleString()}${count.atLeast === true ? "+" : ""}`;
+  return count.place === "before"
+    ? ["", number, ` ${label}`]
+    : [`${label} · `, number, ` ${count.unit}`];
+}
+
+export function countWords(count: ButtonCount, label: string): string {
+  return countParts(count, label).join("");
+}
+
 export function CountWords({
   count,
   label,
@@ -142,24 +176,12 @@ export function CountWords({
   readonly count: ButtonCount;
   readonly label: string;
 }) {
-  const number = (
-    <span
-      {...count.marks}
-    >{`${count.value.toLocaleString()}${count.atLeast === true ? "+" : ""}`}</span>
-  );
-  if (count.place === "before") {
-    return (
-      <span>
-        {number} {label}
-      </span>
-    );
-  }
+  const [before, number, after] = countParts(count, label);
   return (
     <span>
-      {label}
-      {" · "}
-      {number}
-      {` ${count.unit}`}
+      {before}
+      <span {...count.marks}>{number}</span>
+      {after}
     </span>
   );
 }
@@ -169,7 +191,8 @@ export type ButtonProps = Omit<PressProps, "variant"> & {
   readonly count?: ButtonCount;
 } & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
-    | { readonly variant: OwnLookVariant; readonly icon?: never }
+    | { readonly variant: Exclude<OwnLookVariant, LinkVariant>; readonly icon?: never }
+    | { readonly variant: LinkVariant; readonly icon?: never; readonly wrap?: boolean }
   );
 
 export function Button({ children, count, icon, ...props }: ButtonProps) {
