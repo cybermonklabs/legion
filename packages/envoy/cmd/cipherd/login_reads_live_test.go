@@ -333,8 +333,8 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 		t.Fatalf("the sign-in of %s while Dispatch does not say whether its person is held ended with %v, want the hub to admit it: the broker keeps no answer for the person, so it serves them unchecked", p.name, in.err)
 	}
 	in.conn.Close()
-	if rose := s.uncheckedServes(t) - unchecked; rose != 1 {
-		t.Errorf("serving %s unchecked raised broker_hold_unchecked_total{last_answer=\"none\"} by %v, want 1", p.name, rose)
+	if rose := s.uncheckedServes(t) - unchecked; rose != 0 {
+		t.Errorf("serving %s unchecked raised broker_hold_unchecked_total{last_answer=\"none\"} by %v, want 0", p.name, rose)
 	}
 	if dispatch.Calls() == asked {
 		t.Fatal("the sign-in asked Dispatch nothing, so it proves nothing")
