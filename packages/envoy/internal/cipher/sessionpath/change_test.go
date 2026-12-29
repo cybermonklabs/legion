@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -663,7 +664,7 @@ func TestAnUnknownWordOfAChangeReadsAsUnknown(t *testing.T) {
 			if in, refused, err := s.Admit(t.Context(), offered, Login{Session: session, Holder: owner, Told: Told{Path: Legacy}, Programs: both}); !errors.Is(err, ErrUnknownPath) {
 				t.Errorf("Admit = %+v, %+v, %v; want %v", in, refused, err, ErrUnknownPath)
 			}
-			for _, request := range []ChangeRequest{asRead(t, s, back), forANewLink(session, Legacy, newLink())} {
+			for _, request := range []ChangeRequest{asRead(t, s, back), forANewLink(session, Legacy, logindb.NewID())} {
 				if changed, refused, err := s.Change(t.Context(), offered, request); !errors.Is(err, ErrUnknownPath) {
 					t.Errorf("Change(%+v) = %+v, %+v, %v; want %v", request, changed, refused, err, ErrUnknownPath)
 				}

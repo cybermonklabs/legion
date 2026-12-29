@@ -2,14 +2,14 @@ package sessionpath
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 )
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes.
@@ -175,12 +175,6 @@ func word(path Path) string {
 	return string(path)
 }
 
-func newLink() string {
-	link := make([]byte, 32)
-	_, _ = rand.Read(link)
-	return hex.EncodeToString(link)
-}
-
 func knownOf(programs []Path) []Path {
 	if programs == nil {
 		return nil
@@ -228,7 +222,7 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
 		case path == "":
 			path = Legacy
-			kept, err = s.storeFirst(ctx, l, path, newLink(), l.programs())
+			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
 		case path == Legacy:
 			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
 		}
@@ -401,7 +395,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
 		} else {
 			if path == "" {
-				path, link = l.firstPath(), newLink()
+				path, link = l.firstPath(), logindb.NewID()
 			}
 			kept, err = s.storeFirst(ctx, l, path, link, programs)
 		}
@@ -427,20 +421,13 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 	return tag.RowsAffected() == 1, nil
 }
 
-const sweepBatch = 1000
-
 // Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for
 // their age once more at the delete: a connection can renew its path while the delete waits for the row.
 func (s Store) Sweep(ctx context.Context) error {
-	for range 10 {
-		tag, err := s.Pool.Exec(ctx, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
-			where not `+counts+` order by p.used_at limit $1) and not `+counts, sweepBatch)
-		if err != nil {
-			return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
-		}
-		if tag.RowsAffected() < sweepBatch {
-			return nil
-		}
+	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
+		where not `+counts+` order by p.used_at limit $1) and not `+counts)
+	if err != nil {
+		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
 	}
 	return nil
 }
