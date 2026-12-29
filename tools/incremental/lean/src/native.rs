@@ -655,11 +655,18 @@ fn without_places(project: &Project, text: &str) -> String {
     below(&below(text, &first.0, first.1), &second.0, second.1)
 }
 
-/// Whether a text asks for debug sections that are compressed. The place of the project in an output is then no text
-/// of it, and the look for that place ([`incremental::place`]) does not find it, so a step with one keeps its own
-/// place: what it made in one checkout is no file of another.
+/// Whether a text asks for an output in which the place of the project is no text of it, so that the look for that
+/// place ([`incremental::place`]) does not find it and a step with one keeps its own place: what it made in one
+/// checkout is no file of another. Two such arguments are known:
+///
+/// - debug sections that are compressed (`-gz`, `--compress-debug-sections`);
+/// - the code of a link in parts (`-flto`, `-flto=…`): the directory of the compile is in the sections of the parts,
+///   whether `-g` is given or not. Measured with gcc 14.2.0 on one file in two directories, with one
+///   `-frandom-seed`: with `-g` alone the two objects are the same after the place in their plain bytes is put
+///   right, and with `-flto` they are not, with `-g` and without it.
 fn hides(text: &str) -> bool {
-    text.split([',', '=', ' ']).any(|part| part == "-gz" || part == "--compress-debug-sections")
+    let hiding = ["-gz", "--compress-debug-sections", "-flto"];
+    text.split([',', '=', ' ']).any(|part| hiding.contains(&part))
 }
 
 /// The identity of a step, for the question `{"own": ["native", name]}`: its command and the arguments of its link, the
@@ -1020,10 +1027,18 @@ mod tests {
     /// Debug sections that are compressed hide the place of the project in an output from the look for it.
     #[test]
     fn an_argument_that_hides_the_place_is_seen() {
-        for text in ["-gz", "-gz=zlib", "-Wl,--compress-debug-sections=zlib", "-Wa,--compress-debug-sections"] {
+        for text in [
+            "-gz",
+            "-gz=zlib",
+            "-Wl,--compress-debug-sections=zlib",
+            "-Wa,--compress-debug-sections",
+            "-flto",
+            "-flto=auto",
+            "-flto=thin",
+        ] {
             assert!(hides(text), "{text}");
         }
-        for text in ["-g", "-g3", "-gdwarf-4", "-DGZ=1", "-lz"] {
+        for text in ["-g", "-g3", "-gdwarf-4", "-DGZ=1", "-lz", "-fno-lto", "-DFLTO"] {
             assert!(!hides(text), "{text}");
         }
     }
