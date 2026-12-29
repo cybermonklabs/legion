@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,6 +206,7 @@ var sessionSettings = map[string]string{
 	"intervalstyle":                 "postgres",
 	"bytea_output":                  "hex",
 	"extra_float_digits":            "3",
+	idleTransactionSetting:          strconv.FormatInt(IdleTransactionTimeout.Milliseconds(), 10),
 	"standard_conforming_strings":   "on",
 	"client_encoding":               "UTF8",
 }

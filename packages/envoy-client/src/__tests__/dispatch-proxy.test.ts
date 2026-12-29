@@ -15,6 +15,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
@@ -2029,6 +2030,26 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", asy
       code: "PROXY_DISPATCH_UNREACHABLE",
     });
   }
+  expect((await finish(run)).code).toBe(0);
+}, 15_000);
+
+test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kept connection to Dispatch breaks", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = await spendsEachProof(2, ISSUES);
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  expect((await viaSocket(run.socket, "/api/v1/issues")).status).toBe(200);
+  const broken = await viaSocket(run.socket, "/api/v1/issues?page=2");
+
+  expect({ status: broken.status, code: refusalOf(broken).code }).toEqual({
+    status: 502,
+    code: "PROXY_DISPATCH_UNREACHABLE",
+  });
+  expect(dispatch.taken).toMatchObject([
+    { request: "GET /api/v1/issues", outcome: "answered" },
+    { request: "GET /api/v1/issues?page=2", outcome: "cut" },
+  ]);
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
