@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	eventSettle = 30 * time.Second
+	eventSettle = 10 * time.Second
 	eventPoll   = 200 * time.Millisecond
 	auditRole   = "reviewer"
 )
