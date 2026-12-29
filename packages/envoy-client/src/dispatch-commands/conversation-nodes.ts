@@ -46,7 +46,7 @@ const NEXT_STEP: Readonly<Record<string, string>> = {
     "the node changed: read it again with `dispatch read --issue KEY --view conversation` and name its revision",
   NODE_GONE: "the node is deleted: write a new one",
   DELETE_NOT_PERMITTED:
-    "a session deletes only a proposal it wrote that a person never accepted: ask a person to reject this one in the issue's Tree tab",
+    "a session deletes only a proposal it wrote that a person never accepted: ask a person to reject this one in the issue's Conversation tab",
   REQUIREMENT_HAS_CHECKS:
     "delete the checks it names first, or give each another requirement with dispatch check --node <check> --serves <other requirement>, adding --under <other requirement> when the check stands under this one",
   ISSUE_CLOSED:
@@ -187,7 +187,7 @@ export function conversationOperations(args: ToolArguments, kind: Kind): NodeOpe
 
 function stateLine(state: string, issue: string): string {
   return state === "proposed"
-    ? `State: proposed. It waits for a person to accept it in the Tree tab of ${issue}.`
+    ? `State: proposed. It waits for a person to accept it in the Conversation tab of ${issue}.`
     : `State: ${state}.`;
 }
 
