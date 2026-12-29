@@ -68,7 +68,7 @@ func TestAReadKeepsNoAnswerThatItWouldWaitFor(t *testing.T) {
 		defer holdHeadWrite(t, ctx, pool, repo, number, commit)()
 		waiting, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		err := execDiscoveryWriteAsOwner(waiting, pool, store.OwnerStoresPullRequestHeads, recordBranchCommit, repo, "other", commit, false, now)
+		err := execDiscoveryWrite(waiting, pool, recordBranchCommit, repo, "other", commit, false, now)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("beside the open write of the head it answers %v, want the end of its context", err)
 		}

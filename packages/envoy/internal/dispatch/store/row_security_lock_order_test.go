@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -169,8 +170,14 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 		if !classes[name].installed() {
 			return nil
 		}
-		for _, found := range stampedSourceLock.FindAllStringSubmatch(body, -1) {
-			locks[name] = append(locks[name], found[1])
+		ways := map[string]string{name: body}
+		if short, full, found := strings.Cut(body, "\nend plain;\n"); found {
+			ways = map[string]string{name: full, name + " in its short way": short}
+		}
+		for way, text := range ways {
+			for _, found := range stampedSourceLock.FindAllStringSubmatch(text, -1) {
+				locks[way] = append(locks[way], found[1])
+			}
 		}
 		return nil
 	}); err != nil {

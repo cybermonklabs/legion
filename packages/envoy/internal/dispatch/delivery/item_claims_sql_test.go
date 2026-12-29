@@ -1,53 +1,38 @@
 package delivery
 
 import (
+	"flag"
 	"io/fs"
-	"regexp"
-	"slices"
-	"strings"
+	"os"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var claimTrigger = regexp.MustCompile(`(?m)^create trigger [^;]*;\n`)
+var updateItemClaims = flag.Bool("update-item-claims", false, "write the migrations of the item claims from its renderers")
 
-func TestTheItemClaimMigrationsHoldTheirRenderers(t *testing.T) {
-	t.Parallel()
-	up, down := ItemClaimSQL(), ItemClaimDownSQL()
-	dropped := regexp.MustCompile(`(?m)^drop trigger [^;]*;\n`)
-	for name, rendered := range map[string]string{
-		"20261226234600_pull_request_item_claims.up.sql":           claimTrigger.ReplaceAllString(up, ""),
-		"20261226234601_pull_request_item_claim_triggers.up.sql":   strings.Join(claimTrigger.FindAllString(up, -1), ""),
-		"20261226234600_pull_request_item_claims.down.sql":         dropped.ReplaceAllString(down, ""),
-		"20261226234601_pull_request_item_claim_triggers.down.sql": strings.Join(dropped.FindAllString(down, -1), ""),
-	} {
-		held, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rendered == "" || !strings.Contains(string(held), rendered) {
-			t.Errorf("%s does not hold what its renderers give", name)
-		}
-	}
-}
-
-func TestTheItemClaimTriggersLockTheirTablesAndNoOther(t *testing.T) {
-	t.Parallel()
-	held, err := fs.ReadFile(store.Migrations(), "migrations/20261226234601_pull_request_item_claim_triggers.up.sql")
+func TestTheItemClaimMigrationsAreTheirRenderers(t *testing.T) {
+	columns, dropped := ItemClaimColumns()
+	migrations, err := store.RowSecurityRepositoryItemMigrations(columns, dropped, ItemClaimSQL(), ItemClaimDownSQL())
 	if err != nil {
 		t.Fatal(err)
 	}
-	tables := func(named *regexp.Regexp) []string {
-		var names []string
-		for _, found := range named.FindAllStringSubmatch(string(held), -1) {
-			names = append(names, found[1])
+	for _, migration := range migrations {
+		for direction, rendered := range map[string]string{"up": migration.Up, "down": migration.Down} {
+			path := "migrations/" + migration.Name + "." + direction + ".sql"
+			if *updateItemClaims {
+				if err := os.WriteFile("../store/"+path, []byte(rendered), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			held, err := fs.ReadFile(store.Migrations(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(held) != rendered {
+				t.Errorf("%s differs from its renderers; regenerate with -run '^%s$' -update-item-claims", path, t.Name())
+			}
 		}
-		slices.Sort(names)
-		return slices.Compact(names)
-	}
-	locked, triggered := tables(regexp.MustCompile(`"public"\."(\w+)"`)), tables(regexp.MustCompile(`(?m)^create trigger [^;]*? on public\.(\w+)`))
-	if len(locked) == 0 || !slices.Equal(locked, triggered) {
-		t.Errorf("the migration locks %v and puts triggers on %v, want the same tables", locked, triggered)
 	}
 }

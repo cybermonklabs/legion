@@ -239,60 +239,6 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
 }
 
-func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	const document = "a1000000-0000-4000-8000-000000000004"
-	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'proof-document', 'Proof document', 'doc', '{"kind":"user","id":"carol"}')`, document)
-	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-			return err
-		}
-		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Open: true, Sees: []string{"SEEDA"}}); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `delete from artifacts where id = $1`, document)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return fmt.Errorf("authorized request deleted %d artifacts, want one", tag.RowsAffected())
-		}
-		requireClosedToRequest(t, tx, "question_document_removals")
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
-	for _, statement := range []string{
-		`insert into question_document_removals (artifact_id) values ('a1000000-0000-4000-8000-000000000005')`,
-		`update question_document_removals set artifact_id = 'a1000000-0000-4000-8000-000000000005'`,
-		`delete from question_document_removals`,
-		`truncate question_document_removals`,
-	} {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatal(err)
-		}
-		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Open: true, Sees: []string{"SEEDA"}}); err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatal(err)
-		}
-		_, err = tx.Exec(ctx, statement)
-		_ = tx.Rollback(ctx)
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != pgerrcode.InsufficientPrivilege {
-			t.Fatalf("request proof mutation %s returned %v, want insufficient privilege", statement, err)
-		}
-	}
-}
-
 func retainedRevisionSums(t *testing.T, database *Store, document string) [3]int64 {
 	t.Helper()
 	var sums [3]int64

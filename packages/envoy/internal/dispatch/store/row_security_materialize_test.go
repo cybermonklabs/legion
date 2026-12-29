@@ -11,10 +11,98 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
+var updateJoinedRowSecurity = flag.Bool("update-joined-row-security", false, "Write the joined row-security migrations, and no migration below them")
+var updateRepositoryRowSecurity = flag.Bool("update-repository-row-security", false, "Write the row-security migrations of repositories' rows, and no migration below them")
+var updateRepositoryEventSecurity = flag.Bool("update-repository-event-security", false, "Write the row-security migrations of the events that copy repositories' rows, and no migration below them")
+
+func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	migrations, err := RowSecurityJoinedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRenderedMigrations(t, append(migrations, ItemValueLockMigration()), *updateJoinedRowSecurity, "-update-joined-row-security")
+}
+
+func TestRepositoryRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	requireRenderedMigrations(t, RowSecurityRepositoryRowMigrations(), *updateRepositoryRowSecurity, "-update-repository-row-security")
+}
+
+func TestRepositoryEventSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	requireRenderedMigrations(t, RowSecurityRepositoryEventMigrations(), *updateRepositoryEventSecurity, "-update-repository-event-security")
+}
+
+func requireRenderedMigrations(t *testing.T, migrations []RowSecurityMigration, update bool, argument string) {
+	t.Helper()
+	for _, migration := range migrations {
+		for direction, rendered := range map[string]string{"up": migration.Up, "down": migration.Down} {
+			path := "migrations/" + migration.Name + "." + direction + ".sql"
+			if update {
+				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			held, err := migrationFiles.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(held) != rendered {
+				t.Errorf("%s differs from its renderer; write it with -run '^%s$' %s", path, t.Name(), argument)
+			}
+		}
+	}
+}
+
+func TestTheMigrationsLeaveTheJoinedRegistrysObjects(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	defined := func() map[string]string {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `
+			select p.oid::regprocedure::text, concat_ws(' ', pg_get_functiondef(p.oid), p.proacl::text)
+			from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind = 'f'
+			union all
+			select t.tgname || ' on ' || t.tgrelid::regclass::text, pg_get_triggerdef(t.oid) || ' ' || t.tgenabled::text
+			from pg_trigger t where not t.tgisinternal`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string]string{}
+		var name, definition string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
+			held[name] = definition
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	installed, _, err := installedObjects(migrationFiles, "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, texts, err := registryObjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registry strings.Builder
+	for _, name := range names {
+		registry.WriteString(texts[name] + installed[name].altered)
+	}
+	migrated := defined()
+	changeRow(t, database, registry.String())
+	for name, definition := range defined() {
+		if migrated[name] != definition {
+			t.Errorf("the migrations leave another %s than the registry's", name)
+		}
+	}
+}
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
@@ -35,8 +123,11 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		down func() (string, error)
 	}{
 		{"20261226000502_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
-		{"20261226000504_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
-		{"20261227043000_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
+		{"20261227064932_graph_source_locks", func() (string, error) { return RowSecurityGraphLocksSQL(RowSecurityClasses) }, func() (string, error) {
+			return "drop function " + graphSourceLockIdentity + ";\n", nil
+		}},
+		{"20261226000504_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(contentFinalRegistry()) }, RowSecurityIssueSessionsDownSQL},
+		{"20261227043000_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(contentFinalRegistry()) }, func() (string, error) {
 			if *updateContentRowSecurity {
 				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
 			}
@@ -119,7 +210,7 @@ func matchCoverageStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no coverage stamper", path)
 	}
-	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
+	stamp, err := contentFinalRegistry().stampSQL("search_coverage_issues")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +237,42 @@ func matchIssueListStamps(t *testing.T) {
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
 // before the first stamp is.
+// TestEveryStagesColumnsPrecedeTheJoinedStamps: the joined stage alone installs the stamps of the repositories' rows, and
+// each reads the columns of every one of them.
+func TestEveryStagesColumnsPrecedeTheJoinedStamps(t *testing.T) {
+	t.Parallel()
+	const stamp = "_row_security_stamp() returns trigger"
+	repositories, err := RowSecurityRepositoryColumnMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stage, migrations := range map[string][]RowSecurityMigration{
+		"repository columns": repositories, "repository events": RowSecurityRepositoryEventMigrations(),
+	} {
+		columns := false
+		for _, migration := range migrations {
+			adds := strings.Contains(migration.Up, "add column ")
+			if adds && migration.Name >= joinedFunctions {
+				t.Errorf("%s adds a protection column after a stamper can read it", migration.Name)
+			}
+			if strings.Contains(migration.Up, stamp) {
+				t.Errorf("%s installs a stamper before the joined stage", migration.Name)
+			}
+			columns = columns || adds
+		}
+		if !columns {
+			t.Errorf("control: the %s stage adds no column", stage)
+		}
+	}
+	joined, err := RowSecurityJoinedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(joined) == 0 || joined[0].Name != joinedFunctions || !strings.Contains(joined[0].Up, stamp) {
+		t.Errorf("control: the joined stage installs no stamper")
+	}
+}
+
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {

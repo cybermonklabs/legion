@@ -89,6 +89,12 @@ var judgedEdges = []judgedEdge{
 		why:      "the server writes a document's node from the stored document, and a foreign key holds the project of a document",
 	},
 	{
+		children: []string{"graph_tuples"},
+		parents:  []string{"projects"},
+		on:       "t.who",
+		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
+	},
+	{
 		children: []string{"graph_tuples", "refs"},
 		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
 		on:       "t.from_id",
@@ -105,7 +111,7 @@ var judgedEdges = []judgedEdge{
 		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs"},
 		parents:  []string{"graph_nodes"},
 		on:       "case t.to_kind",
-		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk and a constraint " +
+		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk, a constraint, a requirement and a check " +
 			"get a new uuid with their node, a link to a person or a role follows the node that its own writer states, " +
 			"a session gives the same target without a node, a migration writes each supertag before its attributes, and nothing links to a page",
 	},
@@ -156,11 +162,12 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classes := graphPropagationClasses()
+	classes := cloneRowSecurityClasses(RowSecurityClasses)
 	for name, table := range classes {
 		table.FixedKeys = ""
 		classes[name] = table
 	}
+	judgedEdges := slices.Concat(judgedEdges, judgedRepositoryEdges)
 	needed := make([][]string, len(judgedEdges))
 	for _, child := range activePropagationTables(classes) {
 		for _, parent := range slices.Sorted(maps.Keys(classes)) {

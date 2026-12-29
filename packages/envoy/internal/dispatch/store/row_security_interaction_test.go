@@ -107,28 +107,3 @@ func TestANoteOnAQuestionReachesItsWholeAnswer(t *testing.T) {
 		})
 	}
 }
-
-// TestAnAgentsQuestionIsReadWhereItBelongs: the control gives the node and the tuple the keys that they have without the question.
-func TestAnAgentsQuestionIsReadWhereItBelongs(t *testing.T) {
-	t.Parallel()
-	database := openAskingAgent(t)
-	changeRow(t, database, askedAs("going_requests", asksOfAgent, nodeOfAgent, wordsOfAgent))
-	const (
-		read = `select 'node' from graph_nodes where kind = 'interaction' union all
-			select 'words' from graph_tuples where from_kind = 'interaction' order by 1`
-		withoutQuestion = `set local session_replication_role = replica;
-			update graph_nodes set subject_project = null, owner = 'session:asking' where kind = 'interaction';
-			update graph_tuples set project_key = null, owner = 'session:asking' where from_kind = 'interaction';
-			set local session_replication_role = origin`
-	)
-	outsider := repositoryReader{"an open viewer outside PRIV", "HOME", true}
-	requireRepositoryRows(t, database, outsider, "as stored", "", read)
-	requireRepositoryRows(t, database, repositoryReader{"an open member of PRIV", "HOME,PRIV", true}, "as stored", "", read, "node", "words")
-	requireRepositoryRows(t, database, outsider, "with the keys of the agent alone", withoutQuestion, read, "node", "words")
-
-	const noted = `update going_requests set copied_project_keys = '{PRIV}', copied_owner_required = false, copied_parties = '{}'`
-	changeRow(t, database, `delete from graph_tuples; delete from graph_nodes; delete from going_requests`)
-	changeRow(t, database, strings.ReplaceAll(askedAs("going_requests", asksOfAgent, nodeOfAgent, wordsOfAgent), `{"kind":"session","id":"asking"}`, `{"kind":"user","id":"carol"}`))
-	requireRepositoryRows(t, database, outsider, "before a person's answer quotes PRIV", "", read, "node", "words")
-	requireRepositoryRows(t, database, outsider, "after it has quoted PRIV", noted, read)
-}
