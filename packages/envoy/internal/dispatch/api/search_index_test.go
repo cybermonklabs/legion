@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -326,39 +327,17 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 	}
 }
 
-func withMeaningVectorsFilledAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
-	t.Helper()
-	setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert")
-	write()
-	setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert")
-	fillMeaningVectors(t, ctx, database)
-}
-
 func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
 	t.Helper()
-	actions := make([]string, len(triggers))
-	for at, trigger := range triggers {
-		actions[at] = action + " trigger " + trigger
-	}
-	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
-		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
+	if err := searchcorpus.SetEmbeddingsTriggers(ctx, database, action, triggers...); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
-		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
-	}
-	for {
-		batch, err := database.FillMeaningVectorsBatch(ctx)
-		if err != nil {
-			t.Fatalf("fill meaning_vectors: %v", err)
-		}
-		if batch.Done {
-			return
-		}
+	if err := searchcorpus.FillMeaningVectors(ctx, database); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -707,7 +686,7 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
-	buildAsOfSyntheticCorpus(t, database, asOfProductionCounts.scaled(0.01), "128MB", 0)
+	buildAsOfSyntheticCorpus(t, database, asOfProductionCounts.Scaled(0.01), "128MB", 0)
 	var newest time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select max(created_at) from public.events`).Scan(&newest); err != nil {
 		t.Fatal(err)

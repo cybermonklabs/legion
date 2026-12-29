@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,7 +33,7 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 	}
 }
 
-const asOfReachMargin = 50 * time.Millisecond
+const asOfReachMargin = searchcorpus.CutReadsReachMargin
 
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
@@ -41,11 +42,9 @@ func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 
 func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	fillTextVersionsPastWith(t, database, cut, func() {
-		if err := textversions.FillToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
-			t.Fatalf("fill the keyword table: %v", err)
-		}
-	})
+	if err := searchcorpus.FillOfflineTextVersionsPast(t.Context(), database, cut, searchcorpus.WaitClock{}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func fillTextVersionsPastWith(t *testing.T, database *store.Store, cut asof.Cut, fill func()) {

@@ -1216,7 +1216,6 @@
 ["TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows"]	300
 ["TestASearchAtACutReadsEachItemAsItStoodThen"]	300
 ["TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent"]	300
-["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	300
 ["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300
 ["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300
 ["TestASearchHitCarriesItsSnippetAsPlainText"]	300

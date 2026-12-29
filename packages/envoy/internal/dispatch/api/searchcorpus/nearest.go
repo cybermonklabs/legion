@@ -1,0 +1,187 @@
+package searchcorpus
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const nearestKey = "nearest items fail at a search cut"
+
+func NearestFilled(clock Clock) storetest.Filled {
+	return storetest.Filled{
+		Key: nearestKey, Snapshot: true,
+		Fill: func(ctx context.Context, database *store.Store) error {
+			if err := clock.Tick(ctx, database); err != nil {
+				return err
+			}
+			if err := BuildCutReadsCorpus(ctx, database, CutReadsCounts(), CutReadsOptions{}, clock); err != nil {
+				return err
+			}
+			project, issues, cut, err := CutReadsPoint(ctx, database)
+			if err != nil {
+				return err
+			}
+			relations, err := nearestRelations(ctx, database)
+			if err != nil {
+				return err
+			}
+			buffers, err := nearestBuffers(ctx, database)
+			if err != nil {
+				return err
+			}
+			return keepCensus(ctx, database, nearestKey, nearestCensus{
+				Project: project, Issues: issues, Cut: cut.String(), Relations: relations, Buffers: buffers,
+			})
+		},
+	}
+}
+
+type nearestCensus struct {
+	Project   string
+	Issues    int
+	Cut       string
+	Relations []nearestRelation
+	Buffers   []nearestBufferRead
+}
+
+type nearestRelation struct {
+	Name       string
+	Catalog    int64
+	Size       int64
+	AllVisible int64
+}
+
+type nearestBufferRead struct {
+	Table  string
+	Blocks int64
+}
+
+const nearestRelationsSQL = `
+	with own as (
+	  select c.oid, format('%I.%I', n.nspname, c.relname) as name, c.reltoastrelid
+	    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+	   where n.nspname in ('public', 'corpus') and c.relkind in ('r', 'p', 'm')
+	), relations(oid, name) as (
+	  select oid, name from own
+	  union all select i.indexrelid, own.name || ' index ' || c.relname from own
+	    join pg_index i on i.indrelid = own.oid join pg_class c on c.oid = i.indexrelid
+	  union all select reltoastrelid, name || ' TOAST' from own where reltoastrelid <> 0
+	  union all select i.indexrelid, own.name || ' TOAST index' from own
+	    join pg_index i on i.indrelid = own.reltoastrelid
+	)
+	select r.name, c.relpages, pg_relation_size(r.oid) / current_setting('block_size')::bigint, c.relallvisible
+	  from relations r join pg_class c on c.oid = r.oid
+	 order by r.name`
+
+func nearestRelations(ctx context.Context, database *store.Store) ([]nearestRelation, error) {
+	rows, err := database.Pool.Query(ctx, nearestRelationsSQL)
+	if err != nil {
+		return nil, fmt.Errorf("read the nearest corpus relations: %w", err)
+	}
+	relations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[nearestRelation])
+	if err != nil {
+		return nil, fmt.Errorf("read the nearest corpus relations: %w", err)
+	}
+	return relations, nil
+}
+
+var nearestReadHeaps = []string{
+	"artifacts", "artifact_versions", "asks", "embeddings", "events", "graph_nodes", "issues", "messages", "projects", "search_text_versions",
+}
+
+// Use the scan node's buffers so the check is independent of catalog cache warmth. Sequential
+// scans reach every heap page even if a restored index or different planner statistics change the
+// plan the oracle tests choose.
+func nearestBuffers(ctx context.Context, database *store.Store) ([]nearestBufferRead, error) {
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `set local enable_indexscan = off;
+		set local enable_indexonlyscan = off;
+		set local enable_bitmapscan = off;
+		set local max_parallel_workers_per_gather = 0`); err != nil {
+		return nil, err
+	}
+	type scanNode struct {
+		Type  string `json:"Node Type"`
+		Table string `json:"Relation Name"`
+		Hits  int64  `json:"Shared Hit Blocks"`
+		Reads int64  `json:"Shared Read Blocks"`
+	}
+	reads := make([]nearestBufferRead, 0, len(nearestReadHeaps))
+	for _, table := range nearestReadHeaps {
+		var explain []struct {
+			Plan struct{ Plans []scanNode }
+		}
+		sql := "explain (analyze, buffers, timing off, format json) select count(*) from only " + pgx.Identifier{"public", table}.Sanitize()
+		if err := tx.QueryRow(ctx, sql).Scan(&explain); err != nil {
+			return nil, fmt.Errorf("explain the restored corpus's %s scan: %w", table, err)
+		}
+		if len(explain) != 1 || len(explain[0].Plan.Plans) != 1 {
+			return nil, fmt.Errorf("counting %s did not use a single scan", table)
+		}
+		scan := explain[0].Plan.Plans[0]
+		if scan.Type != "Seq Scan" || scan.Table != table {
+			return nil, fmt.Errorf("counting %s used a %s of %s, want a sequential scan of %s", table, scan.Type, scan.Table, table)
+		}
+		reads = append(reads, nearestBufferRead{Table: table, Blocks: scan.Hits + scan.Reads})
+	}
+	return reads, nil
+}
+
+func CheckNearestRestored(ctx context.Context, database *store.Store) (string, int, asof.Cut, error) {
+	project, issues, cut, err := checkNearestRestored(ctx, database)
+	if err != nil {
+		return "", 0, asof.Cut{}, err
+	}
+	database.TextVersionsReachMargin = CutReadsReachMargin
+	return project, issues, cut, nil
+}
+
+func checkNearestRestored(ctx context.Context, database *store.Store) (string, int, asof.Cut, error) {
+	var census nearestCensus
+	if err := readCensus(ctx, database, nearestKey, &census); err != nil {
+		return "", 0, asof.Cut{}, err
+	}
+	cut, err := asof.ParseCut(census.Cut)
+	if err != nil {
+		return "", 0, asof.Cut{}, fmt.Errorf("parse the stored nearest corpus cut: %w", err)
+	}
+	project, issues, restoredCut, err := CutReadsPoint(ctx, database)
+	if err != nil {
+		return "", 0, asof.Cut{}, err
+	}
+	if project != census.Project || issues != census.Issues || !cut.Time().Equal(restoredCut.Time()) {
+		return "", 0, asof.Cut{}, fmt.Errorf("nearest corpus point differs from the census: restored %s, %d issues, %s; stored %s, %d issues, %s",
+			project, issues, restoredCut, census.Project, census.Issues, cut)
+	}
+	relations, err := nearestRelations(ctx, database)
+	if err != nil {
+		return "", 0, asof.Cut{}, err
+	}
+	if !slices.Equal(census.Relations, relations) {
+		for at := range min(len(census.Relations), len(relations)) {
+			if census.Relations[at] != relations[at] {
+				return "", 0, asof.Cut{}, fmt.Errorf("nearest corpus relation differs from the census: restored %+v; stored %+v", relations[at], census.Relations[at])
+			}
+		}
+		return "", 0, asof.Cut{}, fmt.Errorf("nearest corpus relation count differs from the census: restored %d; stored %d", len(relations), len(census.Relations))
+	}
+	buffers, err := nearestBuffers(ctx, database)
+	if err != nil {
+		return "", 0, asof.Cut{}, err
+	}
+	if !slices.Equal(census.Buffers, buffers) {
+		return "", 0, asof.Cut{}, fmt.Errorf("nearest corpus EXPLAIN buffers differ from the census: restored %v; stored %v", buffers, census.Buffers)
+	}
+	return census.Project, census.Issues, cut, nil
+}

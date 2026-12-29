@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -179,7 +181,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 }
 
 // TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each meaning arm of a search of
-// one project at a past time, on newCutReadsCorpus's fixture without its tie group, to main's,
+// one project at a past time, on the nearest snapshot corpus without a tie group, to main's,
 // the frozen oracle (cutMainMeaningQuery) of the same scope with the same arguments, at the same
 // cut: its walk by rules 1 to 4 of the walk's acceptance (cutWalksHold), and its reads by rule 6,
 // no more blocks under the head's statement than under main's (cutReadsHold). It reads both
@@ -194,9 +196,13 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	database, cut := built.database, built.cut
-	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+	filled := searchcorpus.NearestFilled(searchcorpus.WaitClock{})
+	database := storetest.OpenFilled(t, filled)
+	project, _, cut, err := searchcorpus.CheckNearestRestored(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
@@ -207,9 +213,10 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
+	checkNearestCutClock(t, live.SQL, main.SQL, cutWalkRawCountsSQL)
 	raw := cutWalkRawCounts(t, database, cut, live)
-	sampler := cutReadsSampler{database: database}
-	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
+	cutReadsEachCase(t, database, filled, func(t *testing.T, database *store.Store, c cutReadsCase) {
+		sampler := cutReadsSampler{database: database}
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
 		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
@@ -220,6 +227,22 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		}
 		cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
 	})
+}
+
+var nearestReadClock = regexp.MustCompile(`(?i)\b(?:(?:now|clock_timestamp|statement_timestamp|transaction_timestamp)\s*\(|current_(?:timestamp|date)|localtimestamp\b)`)
+
+func checkNearestCutClock(t *testing.T, statements ...string) {
+	t.Helper()
+	for _, clock := range []string{"now()", "CURRENT_TIMESTAMP", "clock_timestamp()"} {
+		if !nearestReadClock.MatchString("embedded_at <= " + clock) {
+			t.Fatalf("the clock check missed a wall-clock filter on a restored row: %s", clock)
+		}
+	}
+	for _, statement := range statements {
+		if match := nearestReadClock.FindString(statement); match != "" {
+			t.Errorf("a nearest-items read uses the current clock (%s): the restored corpus is dated by its stored cut", match)
+		}
+	}
 }
 
 // The TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold a search at a past time to main's, the frozen
@@ -346,9 +369,9 @@ func holdCrossingCut(t *testing.T, every int) {
 	t.Run(cutScenarioName(true), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 1)
 		database := storetest.Open(t)
-		counts := cutScenarioCounts().scaled(0.15)
-		counts.projects = cutReadsCounts.projects
-		buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: true, compact: true})
+		counts := cutScenarioCounts().Scaled(0.15)
+		counts.Projects = cutReadsCounts.Projects
+		buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{Ties: true, Compact: true})
 		written := fillCutScenario(t, database, true, every)
 		if every > 0 {
 			cutReadsChangeEvery(t, database, every, written.crossingMessage)
@@ -496,17 +519,17 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 
 func cutScenarioCounts() asOfSyntheticCounts {
 	counts := cutReadsCounts
-	counts.issues, counts.issueWindows = 700, 700
-	counts.documents, counts.issueComments = 400, 600
-	counts.documentWindows, counts.commentWindows = 320, 320
+	counts.Issues, counts.IssueWindows = 700, 700
+	counts.Documents, counts.IssueComments = 400, 600
+	counts.DocumentWindows, counts.CommentWindows = 320, 320
 	return counts
 }
 
 func cutScenarioFilled(t *testing.T) storetest.Filled {
 	whole := cutScenarioCounts()
-	counts := whole.scaled(0.25)
-	counts.projects, counts.messageWindows, counts.askWindows = whole.projects, whole.messageWindows, whole.askWindows
-	corpus := cutReadsCorpusFilled(t, counts, cutReadsCorpusOptions{ties: true, unindexed: true})
+	counts := whole.Scaled(0.25)
+	counts.Projects, counts.MessageWindows, counts.AskWindows = whole.Projects, whole.MessageWindows, whole.AskWindows
+	corpus := cutReadsCorpusFilled(t, counts, cutReadsCorpusOptions{Ties: true, Unindexed: true})
 	return storetest.Filled{Key: corpus.Key + ", original (cutScenarioFilled)",
 		Fill: func(ctx context.Context, database *store.Store) error {
 			if err := corpus.Fill(ctx, database); err != nil {
@@ -837,12 +860,55 @@ func (c cutReadsCase) label() string {
 	return fmt.Sprintf("changed=1/%d reader=%s", c.every, c.reader())
 }
 
-func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T, c cutReadsCase)) {
+const cutReadsCasesAtOnce = 4
+
+func cutReadsEachCase(t *testing.T, database *store.Store, filled storetest.Filled, run func(t *testing.T, database *store.Store, c cutReadsCase)) {
 	t.Helper()
-	cutReadsSchedule(t, database, "", func(c cutReadsCase) bool {
-		t.Run(c.name(), func(t *testing.T) { run(t, c) })
-		return true
-	})
+	slots := make(chan struct{}, cutReadsCasesAtOnce)
+	few := cutReadsFewFilled(filled)
+	for _, every := range cutReadsChangeEveries {
+		for _, c := range cutReadsCasesOf(every) {
+			t.Run(c.name(), func(t *testing.T) {
+				t.Parallel()
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				own := database
+				switch {
+				case c.few:
+					own = storetest.OpenFilled(t, few)
+				case c.every != 0:
+					own = storetest.OpenFilled(t, filled)
+				}
+				cutReadsCaseOwnChanges(t, own, c)
+				run(t, own, c)
+			})
+		}
+	}
+}
+
+// The reader's nodes and their triggers do not touch search_text_versions, so a case can clone
+// the nodes before applying the same changes that the serial schedule makes before writing them.
+func cutReadsCaseOwnChanges(t *testing.T, database *store.Store, c cutReadsCase) {
+	t.Helper()
+	for _, every := range cutReadsChangeEveries {
+		if every > 0 {
+			cutReadsChangeEvery(t, database, every, "")
+		}
+		if every == c.every {
+			return
+		}
+	}
+	t.Fatalf("cutReadsChangeEveries holds no %d, the change of case %s", c.every, c.name())
+}
+
+func cutReadsFewFilled(corpus storetest.Filled) storetest.Filled {
+	return storetest.Filled{
+		Key:  corpus.Key + ", with the nodes of a reader who may see few (cutReadsFewFilled)",
+		From: &corpus,
+		Fill: func(ctx context.Context, database *store.Store) error {
+			return setCutReadsFewItems(ctx, database, true)
+		},
+	}
 }
 
 func cutReadsSchedule(t *testing.T, database *store.Store, keepMessage string, visit func(c cutReadsCase) bool) {
@@ -892,9 +958,15 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
+	if err := setCutReadsFewItems(t.Context(), database, few); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setCutReadsFewItems(ctx context.Context, database *store.Store, few bool) error {
 	if !few {
-		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
-			t.Fatal(err)
+		if _, err := database.Pool.Exec(ctx, `delete from graph_nodes where source_event = -7`); err != nil {
+			return fmt.Errorf("clear the reader's graph nodes: %w", err)
 		}
 	} else {
 		for _, part := range []struct{ kind, from string }{
@@ -904,17 +976,15 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			{"ask", "select id::text from public.asks"},
 			{"message", "select id::text from public.messages"},
 		} {
-			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			if _, err := database.Pool.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
 				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
 				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
-				t.Fatal(err)
+				return fmt.Errorf("set the reader's %s visibility: %w", part.kind, err)
 			}
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
-		t.Fatal(err)
-	}
+	return testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.graph_nodes")
 }
 
 func cutWalkLimit(kind string) int {
@@ -1076,6 +1146,11 @@ func cutWalkByOwner(t *testing.T, kind string, rows []string) map[string]string 
 	return byOwner
 }
 
+const cutWalkRawCountsSQL = `select kind, (embedding <=> $1::vector)::text, count(*)
+		from public.embeddings
+		where kind = any($2) and embedding is not null and model = $3 and embedded_at <= $4 and ($5 = '' or project_key = $5)
+		group by 1, 2`
+
 func cutWalkRawCounts(t *testing.T, database *store.Store, cut asof.Cut, statement explaintest.Statement) map[string]map[string]int {
 	t.Helper()
 	kinds := searchKindsAsked(searchMeaningUnindexedKinds)
@@ -1086,10 +1161,7 @@ func cutWalkRawCounts(t *testing.T, database *store.Store, cut asof.Cut, stateme
 		arms[window] = arm
 		windowKinds = append(windowKinds, window)
 	}
-	rows, err := database.Pool.Query(t.Context(), `select kind, (embedding <=> $1::vector)::text, count(*)
-		from public.embeddings
-		where kind = any($2) and embedding is not null and model = $3 and embedded_at <= $4 and ($5 = '' or project_key = $5)
-		group by 1, 2`,
+	rows, err := database.Pool.Query(t.Context(), cutWalkRawCountsSQL,
 		statement.Args[cutArgVector], windowKinds, statement.Args[cutArgModel], cut.Time(), statement.Args[cutArgProject])
 	if err != nil {
 		t.Fatalf("count the windows of each distance: %v", err)
