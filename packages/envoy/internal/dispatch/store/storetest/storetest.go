@@ -795,11 +795,13 @@ var templates = struct {
 }{byKey: map[string]*templateDatabase{}}
 
 // templateDatabase is one template: once makes it, or finds it, name is its database, and err is
-// why it could not be made.
+// why it could not be made. kept marks a template the binary found and did not make, a Bazel
+// snapshot's (findSnapshotFilled), which Run leaves on the server as it leaves Open's.
 type templateDatabase struct {
 	once sync.Once
 	name string
 	err  error
+	kept bool
 }
 
 // templateEntry is the entry of key in templates, made where none is yet: the one place an entry
@@ -926,6 +928,13 @@ type Filled struct {
 	// From's template first where no caller has, and copies it once it is made. From names no
 	// Filled that copies this one. Nil copies Open's.
 	From *Filled
+	// Snapshot, where set, says a Bazel action makes this template once, before the tests, on a
+	// server whose data directory it then archives (BuildSnapshotFilled), and that a server restored
+	// from that archive holds it: where DISPATCH_TEST_BAZEL_FILLED is 1, makeFilled finds it there
+	// by its name and digest (findSnapshotFilled), runs no Fill, and Run leaves it on the server.
+	// Elsewhere it changes nothing: the first test that asks fills it, as it fills any Filled. A
+	// Snapshot Filled copies Open's template; it sets no From.
+	Snapshot bool
 }
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
@@ -1031,8 +1040,12 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // since each is made once. Once the Fill has returned, and before the template is closed to
 // connections, the template fails where the Fill still held a connection of its store's pools, or
 // those pools did not close (fillThroughStore), or where it left a session connected to the
-// template (noSessionLeftOpen).
+// template (noSessionLeftOpen). Where filled.Snapshot is set and DISPATCH_TEST_BAZEL_FILLED is 1,
+// it makes nothing: it answers the template a Bazel action made (findSnapshotFilled).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
+	if filled.Snapshot && os.Getenv(bazelFilledEnv) == "1" {
+		return findSnapshotFilled(filled, end, bounded)
+	}
 	// makeTemplate's timing includes this retry, so its resolve must not append another line for
 	// the same time. The resolve's human log and creation error are still returned unchanged.
 	fromKey, again := openKey, func() (string, error) { return resolveOpenTiming(end, bounded, false) }
@@ -1630,7 +1643,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 		templates.Lock()
 		names := make([]string, 0, len(templates.byKey))
 		for key, entry := range templates.byKey {
-			if entry.name != "" && key != openKey {
+			if entry.name != "" && key != openKey && !entry.kept {
 				names = append(names, entry.name)
 			}
 		}

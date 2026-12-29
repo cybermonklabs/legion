@@ -211,6 +211,7 @@ _TEST_MEMBERSHIP = {
         "references_access_hidden_nodes",
         "references_access_reserved",
         "snapshot_grants",
+        "speed_corpus",
         "source_guards",
         "term_list_walks",
         "unreadable_rows",
@@ -286,6 +287,7 @@ go_test(
             _TEST_MEMBERSHIP["references_access_backlinks"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"] +
+            _TEST_MEMBERSHIP["speed_corpus"] +
             _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
@@ -392,6 +394,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/speedcorpus",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/architecture",
@@ -671,6 +674,27 @@ go_test_part(
     deadline = 300,
     shared = True,
     tags = ["resources:memory:1400"],
+)
+
+# The cases of the list corpus (speedcorpus.ListFilled) clone it from the archive
+# //bazel/postgres:speed_corpus_snapshot holds, which its service restores, instead of each shard
+# that holds one of them writing it again; api_alone_test's cases clone it the same way.
+# keep
+go_test_part(
+    name = "api_speed_corpus_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["speed_corpus"][1:]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_speed_corpus_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres_speed_corpus"],
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
@@ -979,6 +1003,7 @@ go_test_part(
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 300,
     env = _API_ENV,
+    services = ["postgres_speed_corpus"],
     shared = True,
     tags = [
         "cpu:16",

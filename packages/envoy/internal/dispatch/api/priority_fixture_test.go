@@ -3,54 +3,36 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const seededWriter = `{"kind":"user","id":"alice"}`
+const seededWriter = speedcorpus.Writer
 
 var (
-	seededProjectColumns = []string{"key", "name", "default_assignee", "next_number", "created_at"}
+	seededProjectColumns = speedcorpus.ProjectColumns
 	seededIssueColumns   = []string{
 		"key", "project_key", "number", "title", "status", "parent_key", "created_by",
 		"created_at", "updated_at", "closed_at", "rank", "last_seq",
 	}
 	seededEventColumns = []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at", "created_at"}
-	seededNodeColumns  = []string{
-		"kind", "id", "supertag", "visibility", "state", "attributes", "made_at", "made_by", "source_event",
-	}
-	seededTupleColumns = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "asserted"}
+	seededNodeColumns  = speedcorpus.NodeColumns
+	seededTupleColumns = speedcorpus.TupleColumns
 )
 
 func copySeededRows(t testing.TB, database *store.Store, table string, columns []string, rows [][]any) {
 	t.Helper()
-	if len(rows) == 0 {
-		return
-	}
-	var landed int64
-	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
-		var err error
-		landed, err = tx.CopyFrom(context.Background(), pgx.Identifier{table}, columns, pgx.CopyFromRows(rows))
-		return err
-	}); err != nil {
-		t.Fatalf("copy %d rows into %s: %v", len(rows), table, err)
-	}
-	if landed != int64(len(rows)) {
-		t.Fatalf("%d of %d rows landed in %s", landed, len(rows), table)
+	if err := speedcorpus.CopyRows(context.Background(), database, table, columns, rows); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func seededProject(key string, issues int, at time.Time) []any {
-	return []any{key, key + " project", "alice", issues + 1, at}
+	return speedcorpus.Project(key, issues, at)
 }
 
 type seededIssueRow struct {
@@ -92,40 +74,27 @@ func seededIssuePayload(t testing.TB, status string, changed ...string) string {
 
 func seededPriorityNode(t testing.TB, id, title, description, owner, rank string, at time.Time) []any {
 	t.Helper()
-	attributes, err := json.Marshal(map[string]string{
-		prioritystore.AttributeTitle:       title,
-		prioritystore.AttributeDescription: description,
-		prioritystore.AttributeOwner:       owner,
-		prioritystore.AttributeRank:        rank,
-	})
+	node, err := speedcorpus.PriorityNode(id, title, description, owner, rank, at)
 	if err != nil {
-		t.Fatalf("encode the attributes of %s: %v", id, err)
+		t.Fatal(err)
 	}
-	return []any{
-		prioritystore.KindPriority, id, prioritystore.KindPriority, prioritystore.VisibilityProject,
-		prioritystore.StateLive, string(attributes), at, seededWriter, prioritystore.NoEvent,
-	}
+	return node
 }
 
 func seededAdvancesTuple(issueKey, priority string, at time.Time) []any {
-	return []any{
-		prioritystore.KindIssue, issueKey, prioritystore.RelationAdvances,
-		prioritystore.KindPriority, priority, at, seededWriter, prioritystore.NoEvent, true,
-	}
+	return speedcorpus.AdvancesTuple(issueKey, priority, at)
 }
 
 func retractedAdvancesTuple(issueKey, priority string, at time.Time) []any {
-	tuple := seededAdvancesTuple(issueKey, priority, at)
-	tuple[slices.Index(seededTupleColumns, "asserted")] = false
-	return tuple
+	return speedcorpus.RetractedAdvancesTuple(issueKey, priority, at)
 }
 
 func seededIssueKey(project string, number int) string {
-	return fmt.Sprintf("%s-%d", project, number)
+	return speedcorpus.IssueKey(project, number)
 }
 
 func seededRank(index int) string {
-	return fmt.Sprintf("%08d", index)
+	return speedcorpus.Rank(index)
 }
 
 const issuesLastEventAtFillMigration = "20261125144002_issues_last_event_at_backfill.up.sql"
