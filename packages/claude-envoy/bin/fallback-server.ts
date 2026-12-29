@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+import { realpathSync } from "node:fs"
 import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -40,11 +42,20 @@ if (socketPath === undefined || socketPath === "") {
 
 const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
 
-// Exclusive reader guard: bind an abstract Unix socket keyed by the launcher socket path.
-// Abstract sockets live in kernel memory (no filesystem path), so the kernel releases
-// them when the process dies (including SIGKILL). No stale cleanup is ever needed.
-// Two simultaneous contenders: one bind succeeds, the other gets EADDRINUSE — atomic.
-const guardName = `\0fallback-guard:${socketPath}`
+// Exclusive reader guard: bind an abstract Unix socket keyed by the canonical
+// launcher socket path. The path is resolved to its real path (following symlinks)
+// so aliases to the same socket produce the same guard. The resolved path is
+// hashed to stay within the 107-byte sun_path limit for abstract sockets.
+// Abstract sockets live in kernel memory (no filesystem path), so the kernel
+// releases them when the process dies (including SIGKILL). No stale cleanup needed.
+const resolvedSocketPath = (() => {
+  try {
+    return realpathSync(socketPath)
+  } catch {
+    return socketPath
+  }
+})()
+const guardName = `\0fg:${createHash("sha256").update(resolvedSocketPath).digest("hex").slice(0, 40)}`
 let guardServer: NetServer | undefined
 
 async function acquireGuard(): Promise<void> {
@@ -159,10 +170,13 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
 })
 
 const stop = (): void => {
-  releaseGuard()
+  // Shut down the server and relay BEFORE releasing the guard.
+  // If we release the guard first, another process can acquire it
+  // while this one is still serving requests.
   server.shutdown()
   relay?.close().catch(() => {})
   void mcpServer.close()
+  releaseGuard()
 }
 
 process.once("SIGTERM", stop)

@@ -216,9 +216,14 @@ export function createFallbackReader(
           const result = await client.deliver(liveConversation, messageId, blocks)
 
           if (result.outcome === "confirmed") {
-            if (!endedTurns.has(result.turn)) {
-              reader.currentTurn = result.turn
-            }
+            // Do NOT set currentTurn here. The conversation watcher owns
+            // currentTurn exclusively via handleState. Setting it from a
+            // deliver result causes a stall on cold start: the confirmed
+            // turn may already be finished, but no ended event will arrive
+            // (it was sent before this process existed). The busy-retry
+            // loop handles the case where the next deliver finds the turn
+            // still running.
+            endedTurns.add(result.turn)
             if (reader.heldMessages.length > 0) {
               reader.heldMessages = reader.heldMessages.filter((h) => h.messageId !== messageId)
             }
@@ -432,30 +437,44 @@ export async function executeFallbackTool(
     }
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
+      // Speculatively add topics to compute the full list for the subscribe call,
+      // but roll back if the call fails so a retry finds them still untracked.
       const added = topicTracker.add(args.topics)
-      const result = await client.subscribe({
-        sessionID: identity.id,
-        topics: topicTracker.topics() as string[],
-        directory: identity.directory,
-        port: 0,
-        title: "envoy-fallback",
-        driving: false,
-        delivery: { consumer: true, epoch: topicTracker.epoch },
-        plugin: { name: "envoy-fallback", version: "1.0.0" },
-      })
-      return { added, ...result }
+      const allTopics = topicTracker.topics() as string[]
+      try {
+        const result = await client.subscribe({
+          sessionID: identity.id,
+          topics: allTopics,
+          directory: identity.directory,
+          port: 0,
+          title: "envoy-fallback",
+          driving: false,
+          delivery: { consumer: true, epoch: topicTracker.epoch },
+          plugin: { name: "envoy-fallback", version: "1.0.0" },
+        })
+        return { added, ...result }
+      } catch (error) {
+        topicTracker.remove(added)
+        throw error
+      }
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      const removed = topicTracker.remove(args.topics)
-      const remaining = topicTracker.topics() as string[]
-      if (removed.length > 0) {
+      // Determine which topics would be removed, but keep them in the tracker
+      // until the network call succeeds so a retry finds them still present.
+      const toRemove = (args.topics as string[] | undefined)?.filter((t: string) =>
+        (topicTracker.topics() as string[]).includes(t),
+      ) ?? [...topicTracker.topics()]
+      if (toRemove.length > 0) {
         await client.unsubscribe({
           sessionID: identity.id,
-          topics: removed,
+          topics: toRemove,
           exactTopics: true,
         })
       }
+      // Success: now commit the removal
+      const removed = topicTracker.remove(toRemove)
+      const remaining = topicTracker.topics() as string[]
       return { removed, kept: remaining }
     }
     case EnvoyToolOperation.listInterests: {
@@ -578,8 +597,11 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
 
       const existing = inFlight.get(messageId)
       if (existing !== undefined) {
+        // ACK all previous replies as progress and replace with just the new one.
+        // This prevents unbounded O(N^2) growth: each duplicate retires all prior
+        // replies and only the latest stays for the final done/nak.
         for (const r of existing) ack(r, "progress")
-        existing.push(reply)
+        inFlight.set(messageId, [reply])
         ack(reply, "received")
         return
       }

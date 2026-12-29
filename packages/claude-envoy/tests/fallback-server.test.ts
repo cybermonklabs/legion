@@ -26,6 +26,8 @@ import {
 import {
   createFallbackReader,
   createFallbackServer,
+  createTopicTracker,
+  executeFallbackTool,
   type FallbackReader,
   LAUNCHER_SOCKET_VARIABLE,
   PRIMARY_PLUGIN_VARIABLE,
@@ -241,7 +243,8 @@ describe("FallbackReader", () => {
     const result = await delivering
     expect(result.outcome).toBe("confirmed")
     if (result.outcome === "confirmed") {
-      expect(reader.state().currentTurn).toBe("turn-1")
+      // currentTurn is owned by the conversation watcher, not set from deliver
+      expect(result.turn).toBe("turn-1")
     }
     reader.shutdown()
   })
@@ -310,6 +313,46 @@ describe("FallbackReader", () => {
 
     const secondTurn = await launcher.nextRequest("turn")
     launcher.answer(secondTurn.id, { state: "started", turn: "turn-b", proof: "turn" })
+    const result2 = await delivering2
+    expect(result2.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("cold replay: second deliver reaches launcher after confirmed replay of finished turn", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    // Open conversation idle (no active turn) — simulates cold process
+    await openConversation(launcher, reader)
+    expect(reader.state().currentTurn).toBeUndefined()
+
+    // First deliver: launcher replays a finished turn
+    const delivering1 = reader.deliver("msg-old", [{ type: "text", text: "old" }])
+    const turn1 = await launcher.nextRequest("turn")
+    expect(turn1.message).toBe("msg-old")
+    launcher.answer(turn1.id, {
+      state: "started",
+      turn: "turn-finished-before-restart",
+      proof: "turn",
+    })
+    const result1 = await delivering1
+    expect(result1.outcome).toBe("confirmed")
+
+    // No ended event arrives — the turn was finished before this process existed.
+    // The second deliver must NOT stall.
+    const delivering2 = reader.deliver("msg-next", [{ type: "text", text: "next" }])
+
+    // The second deliver should reach the launcher (possibly via busy-retry)
+    const turn2 = await launcher.nextRequest("turn")
+    expect(turn2.message).toBe("msg-next")
+    launcher.answer(turn2.id, {
+      state: "started",
+      turn: "turn-fresh",
+      proof: "turn",
+    })
     const result2 = await delivering2
     expect(result2.outcome).toBe("confirmed")
 
@@ -464,7 +507,7 @@ describe("FallbackReader", () => {
     const result = await delivering
     expect(result.outcome).toBe("confirmed")
     if (result.outcome === "confirmed") {
-      expect(reader.state().currentTurn).toBe("turn-after")
+      expect(result.turn).toBe("turn-after")
     }
 
     reader.shutdown()
@@ -966,7 +1009,8 @@ describe("FallbackReader", () => {
     launcher.answer(t3.id, { state: "started", turn: "turn-Y", proof: "turn" })
     const r3 = await d3
     expect(r3.outcome).toBe("confirmed")
-    expect(reader.state().currentTurn).toBe("turn-Y")
+    // currentTurn is owned by the conversation watcher, not set from deliver
+    expect(reader.state().currentTurn).toBeUndefined()
 
     reader.shutdown()
   })
@@ -1257,6 +1301,85 @@ describe("FallbackReader", () => {
     expect(reader.state().heldMessages).toHaveLength(0)
 
     reader.shutdown()
+  })
+})
+
+describe("executeFallbackTool state on failure", () => {
+  test("subscribe failure: tracker does not retain topics when client throws", async () => {
+    const tracker = createTopicTracker()
+    const identity = { id: "test-session", directory: "/work" }
+    let calls = 0
+    const failClient = {
+      subscribe: async () => {
+        calls++
+        throw new Error("network error")
+      },
+    } as never
+
+    // First call: throws, tracker must be empty
+    await expect(
+      executeFallbackTool(identity, failClient, tracker, "envoy_subscribe", {
+        topics: ["notifications.topic.alpha"],
+      }),
+    ).rejects.toThrow("network error")
+    expect(calls).toBe(1)
+    expect(tracker.topics()).toHaveLength(0)
+
+    // Retry: topics must be in the tracker only on success
+    let subscribeResult = {}
+    const succeedClient = {
+      subscribe: async () => {
+        calls++
+        subscribeResult = { session_id: "test" }
+        return subscribeResult
+      },
+    } as never
+
+    await executeFallbackTool(identity, succeedClient, tracker, "envoy_subscribe", {
+      topics: ["notifications.topic.alpha"],
+    })
+    expect(calls).toBe(2)
+    expect(tracker.topics()).toContain("notifications.topic.alpha")
+  })
+
+  test("unsubscribe failure: tracker retains topics when client throws", async () => {
+    const tracker = createTopicTracker()
+    tracker.add(["notifications.topic.alpha"])
+    const identity = { id: "test-session", directory: "/work" }
+    let calls = 0
+    const failClient = {
+      unsubscribe: async () => {
+        calls++
+        throw new Error("unsubscribe network error")
+      },
+    } as never
+
+    // First call: throws, tracker must still have alpha
+    await expect(
+      executeFallbackTool(identity, failClient, tracker, "envoy_unsubscribe", {
+        topics: ["notifications.topic.alpha"],
+      }),
+    ).rejects.toThrow("unsubscribe network error")
+    expect(calls).toBe(1)
+    expect(tracker.topics()).toContain("notifications.topic.alpha")
+
+    // Retry: topics must be removed from tracker only on success
+    const succeedClient = {
+      unsubscribe: async () => {
+        calls++
+      },
+    } as never
+
+    const result = (await executeFallbackTool(
+      identity,
+      succeedClient,
+      tracker,
+      "envoy_unsubscribe",
+      { topics: ["notifications.topic.alpha"] },
+    )) as { removed: string[]; kept: string[] }
+    expect(calls).toBe(2)
+    expect(result.removed).toContain("notifications.topic.alpha")
+    expect(tracker.topics()).toHaveLength(0)
   })
 })
 
@@ -2309,13 +2432,118 @@ describe("relay delivery", () => {
     expect(relay.published.filter((p) => p.body === "progress").length).toBe(1)
     expect(relay.published.filter((p) => p.body === "received").length).toBe(2)
 
-    // Now confirm the turn — both should get done
+    // Now confirm the turn — only the latest reply gets done (old one was retired to progress)
     const turnReq = await launcher.nextRequest("turn")
     expect(turnReq.message).toBe("recv-msg-1")
     launcher.answer(turnReq.id, { state: "started", turn: "turn-recv", proof: "turn" })
 
-    await waitUntil("done sent", () => relay.published.filter((p) => p.body === "done").length >= 2)
-    expect(relay.published.filter((p) => p.body === "done").length).toBe(2)
+    await waitUntil("done sent", () => relay.published.some((p) => p.body === "done"))
+    expect(relay.published.filter((p) => p.body === "done").length).toBe(1)
+
+    server.shutdown()
+  })
+
+  test("duplicate reply growth bounded: many duplicates do not accumulate O(N^2) progress ACKs", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const relay = mockRelay("test-dup-growth")
+    cleanups.push(() => relay.close())
+
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: "test-dup-growth" },
+    })
+    cleanups.push(() => server.shutdown())
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-dup-growth",
+      cwd: "/work",
+    })
+    await server.whenReady()
+
+    // Deliver initial message
+    relay.deliver("growth-msg-1", "agent", "original")
+    await waitUntil("first received", () => relay.published.some((p) => p.body === "received"))
+
+    // Deliver 10 duplicates while the first is still in-flight
+    for (let i = 0; i < 10; i++) {
+      relay.deliver("growth-msg-1", "agent", `dup-${i}`)
+    }
+
+    // Wait for all received/progress ACKs
+    await waitUntil("all dups received", () =>
+      relay.published.filter((p) => p.body === "received").length >= 11,
+    )
+
+    // Progress ACKs should be bounded: at most N (one per existing reply), not N*(N-1)/2
+    const progressCount = relay.published.filter((p) => p.body === "progress").length
+    // With N=10 duplicates plus 1 original = 11, unbounded would give 1+2+...+10=55 progress ACKs
+    // Bounded: at most 10 (one per duplicate that replaces the previous)
+    expect(progressCount).toBeLessThanOrEqual(11)
+
+    // Confirm the turn — should get exactly 1 done (only latest reply is kept)
+    const turnReq = await launcher.nextRequest("turn")
+    launcher.answer(turnReq.id, { state: "started", turn: "turn-dup-growth", proof: "turn" })
+
+    await waitUntil("done sent", () => relay.published.some((p) => p.body === "done"))
+    // At most 2 done ACKs (original + latest duplicate), not 11
+    const doneCount = relay.published.filter((p) => p.body === "done").length
+    expect(doneCount).toBeLessThanOrEqual(2)
+
+    server.shutdown()
+  })
+
+  test("progress during held: duplicate of busy-held message gets progress ACK", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const relay = mockRelay("test-held-dup")
+    cleanups.push(() => relay.close())
+
+    const warnings: string[] = []
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: (t) => warnings.push(t),
+      relay: { connection: relay.connection, sessionId: "test-held-dup" },
+    })
+    cleanups.push(() => server.shutdown())
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-held-dup",
+      cwd: "/work",
+      turn: "turn-busy",
+    })
+    await server.whenReady()
+
+    // Deliver a message while a turn is running — it will be held
+    relay.deliver("held-msg-1", "agent", "held message")
+    await waitUntil("first received", () => relay.published.some((p) => p.body === "received"))
+
+    // Deliver a duplicate while the first is held
+    relay.deliver("held-msg-1", "agent", "held message dup")
+    await waitUntil("duplicate progress", () => relay.published.some((p) => p.body === "progress"))
+
+    // End the busy turn so the held message can proceed
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-held-dup",
+      cwd: "/work",
+      ended: { turn: "turn-busy", reason: "completed" },
+    })
+
+    const turnReq = await launcher.nextRequest("turn")
+    expect(turnReq.message).toBe("held-msg-1")
+    launcher.answer(turnReq.id, { state: "started", turn: "turn-after-held", proof: "turn" })
+
+    await waitUntil("done sent", () => relay.published.some((p) => p.body === "done"))
 
     server.shutdown()
   })
