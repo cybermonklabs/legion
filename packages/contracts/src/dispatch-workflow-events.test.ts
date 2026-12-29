@@ -52,12 +52,12 @@ test("a finalized pull request reads whole or cut and rejects invalid retained f
     number: 42,
     head: "a".repeat(40),
     merge: "b".repeat(40),
-    state: "merged",
+    state: "merged" as const,
     base: "main",
     protected: true,
   };
   expect(PullRequestFinalizedPayloadSchema.parse(whole)).toEqual(whole);
-  for (const payload of [{}, { state: "merged", protected: true }]) {
+  for (const payload of [{}, { state: "merged" as const, protected: true }]) {
     expect(PullRequestFinalizedPayloadSchema.parse(payload)).toEqual(payload);
   }
   for (const payload of [{ number: "42" }, { state: "open" }, { protected: "true" }]) {
