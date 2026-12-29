@@ -383,28 +383,40 @@ func TestARecordsLastPassReadsAFormThatItsSweepsListLeavesOut(t *testing.T) {
 }
 
 // TestASweepsListHoldsTheMailOfEachForm holds the list over one message on each per-session form of a
-// session: it leaves out no subject that holds one.
+// session and on its agent subject under a project and under none: it names each of those subjects once,
+// and no subject that a client stored a message on by a literal wildcard.
 func TestASweepsListHoldsTheMailOfEachForm(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	captureLanes(t, client.JS())
 	session := "ses_form_mail_each_" + id.New()[:8]
-	forms := ownFormCopies(t, session)
-	for _, form := range forms {
-		if _, err := client.JS().Publish(form.subject, form.data); err != nil {
-			t.Fatalf("store a message on %s: %v", form.subject, err)
+	store := func(subject string, data []byte) {
+		t.Helper()
+		if _, err := client.JS().Publish(subject, data); err != nil {
+			t.Fatalf("store a message on %s: %v", subject, err)
 		}
+	}
+	want := []string{contracts.AgentSubject("INFRA", session), contracts.AgentSubject(contracts.NoProject, session)}
+	for _, subject := range append([]string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("*", session), contracts.AgentSubject("INFRA", "*")}, want...) {
+		store(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "form-mail-"+id.New())))
+	}
+	for _, form := range ownFormCopies(t, session) {
+		store(form.subject, form.data)
+		want = append(want, form.subject)
 	}
 	mail, err := listFormMail(testwait.Context(t), client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, form := range forms {
-		if !slices.Contains(mail.forms[session], form.subject) {
-			t.Errorf("the list %q leaves out the message on %s", mail.forms[session], form.subject)
-		}
+	listed := slices.Sorted(slices.Values(mail.forms[session]))
+	slices.Sort(want)
+	if !slices.Equal(listed, want) {
+		t.Errorf("the list names %q for the session, want each of %q once", listed, want)
 	}
-	for _, own := range takenSubjects(session) {
+	if wild := mail.forms["*"]; len(wild) != 0 {
+		t.Errorf("the list names %q for a session *, want no name that holds a wildcard", wild)
+	}
+	for _, own := range bus.SessionOwnSubjects(session) {
 		if !slices.ContainsFunc(mail.subjects(session), func(subject string) bool { return bus.SubjectsOverlap(own, subject) }) {
 			t.Errorf("the list %q holds no message of the session's own %s", mail.forms[session], own)
 		}
@@ -449,8 +461,9 @@ func TestASweepWhoseFormListFailsListsEachFormerHoldersForms(t *testing.T) {
 }
 
 // TestATakeoverReadsAFormerHoldersFormsByFullName holds each read of a takeover to one subject's
-// name: on a stream of 65,536 subjects or more, nats-server answers a wildcard read from the middle
-// of the log by reading each block up to the next match, and stores nothing meanwhile.
+// name, on the former holder's forms and on its agent subject under a project and under none: on a
+// stream of 65,536 subjects or more, nats-server answers a wildcard read from the middle of the log by
+// reading each block up to the next match, and stores nothing meanwhile.
 func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 	t.Parallel()
 	reads, harness := unreadableHarness(t)
@@ -510,7 +523,8 @@ func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.forms = []string{formSubject(t, "INFRA", h.previous), mergeState}
+		h.forms = []string{formSubject(t, "INFRA", h.previous), mergeState,
+			contracts.AgentSubject("INFRA", h.previous), contracts.AgentSubject(contracts.NoProject, h.previous)}
 		for _, form := range h.forms {
 			if _, err := js.Publish(form, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+"another-role", "full-name."+id.New()))); err != nil {
 				t.Fatalf("store another role's message on %s: %v", form, err)
@@ -525,18 +539,19 @@ func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 	for _, row := range rows {
 		h := holders[row.name]
 		h.after = last + 1
-		for i, subject := range []string{h.forms[0], h.agent(), h.forms[1], h.forms[0]} {
+		for i, subject := range []string{h.forms[0], h.forms[2], h.agent(), h.forms[1], h.forms[3], h.forms[0], h.forms[2]} {
 			h.storeRoleMessage(t, subject, fmt.Sprintf("full-name-%d", i))
 			h.want = append(h.want, h.eventID)
 		}
 	}
+	ownLanes := append([]string{contracts.AgentTopicPrefix}, formLanes[:]...)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(reads.Reads())
 			row.run(t, holders[row.name])
 			for _, asked := range reads.Reads()[before:] {
-				underForm := slices.ContainsFunc(formLanes[:], func(lane string) bool { return strings.HasPrefix(asked.Subject, lane) })
-				if underForm && asked.Kind != bustest.LastRead && strings.ContainsAny(asked.Subject, "*>") {
+				ofMail := slices.ContainsFunc(ownLanes, func(lane string) bool { return strings.HasPrefix(asked.Subject, lane) })
+				if ofMail && asked.Kind != bustest.LastRead && strings.ContainsAny(asked.Subject, "*>") {
 					t.Errorf("a read from the middle of the log names no one subject: %+v", asked)
 				}
 			}

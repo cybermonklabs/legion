@@ -471,7 +471,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 			after: with(trailed, func(p *cutPull) { p.body, p.edited = "A clearer opening. "+p.body, 1 }),
 			event: &cutEvent{kind: "pr", action: "edited", at: 1, noInputs: true},
 			head:  cutHead{issue: "LINK-1", read: false, complete: false}, first: cutNotJudged, final: &cutFree,
-			writes: [2]int{1, 1}, reads: []string{pulls}},
+			writes: [2]int{0, 1}, reads: []string{pulls}},
 		{name: "a cut edit of a pull request whose fork was deleted", before: trailed,
 			after: with(trailed, func(p *cutPull) { p.body, p.edited, p.forkDeleted = "A clearer opening. "+p.body, 1, true }),
 			event: &cutEvent{kind: "pr", action: "edited", at: 1},
@@ -546,8 +546,8 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 				t.Errorf("#30 after the event's pass is %s, want %s", got, row.first)
 			}
 			posts, patches := w.peerWrites()
-			if got := posts + patches; posts != 1 || got != row.writes[0] {
-				t.Errorf("the event's pass wrote #30's check run %d times (%d creates, %d updates), want %d, a create", got, posts, patches, row.writes[0])
+			if patches != 0 || posts != row.writes[0] {
+				t.Errorf("the event's pass wrote #30's check run in %d creates and %d updates, want %d creates and no update", posts, patches, row.writes[0])
 			}
 
 			delivery.ReconcilePullRequestHeads(t, w.h.Store.Pool, w.h.GitHubClient(), w.h.Attributor)

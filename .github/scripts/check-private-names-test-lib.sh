@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sourced by the harnesses of the private-name check: check-private-names.test.sh (the rules the
 # script spells and its modes), check-private-names-pr-{text,history,lists,reads}.test.sh (pull request
-# text), check-private-names-terms.test.sh (the deployment's own term list) and
+# text), check-private-names-terms.test.sh and check-private-names-terms-pr-text.test.sh (the
+# deployment's own term list, over a tree and over a pull request's text) and
 # check-private-names-audited.test.sh (the audited upstream files):
 # what they read in common. It creates the run's temporary directory, tees the harness's own output
 # to a log that finish_self_log scans with the guard at the end, sources bazel/sh/test-lib.sh, and
@@ -552,6 +553,31 @@ receipt_is() {
 # receipts <output>: how many PR_TEXT_RECEIPT lines the run printed, so a run that must print none
 # is told from one that printed one.
 receipts() { grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true; }
+
+run_pr_parts() {
+  local -a parts
+  local part
+  read -ra parts <<< "$1"
+  shift
+  if (( $# == 0 )); then
+    for part in "${parts[@]}"; do "$part"; done
+    return
+  fi
+  if (( $# == 1 )); then
+    if [[ $1 == --parts ]]; then
+      printf '%s\n' "${parts[@]}"
+      exit 0
+    fi
+    for part in "${parts[@]}"; do
+      if [[ $1 == "$part" ]]; then
+        "$part"
+        return
+      fi
+    done
+  fi
+  echo 'Expected --parts or one listed part.' >&2
+  exit 2
+}
 
 finish_self_log() {
   local suite_status=0

@@ -1095,10 +1095,14 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
+	// _INBOX_envoy._broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
+	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
+	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under; proof-frontier reads only

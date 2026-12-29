@@ -207,11 +207,115 @@ function FocusMarkButton(): ReactNode {
   );
 }
 
+function FilterBlockButton(): ReactNode {
+  const { filterToBlock } = useMargin();
+
+  return (
+    <button onClick={() => filterToBlock("block-1")} type="button">
+      Filter to block
+    </button>
+  );
+}
+
 function LocationLabel(): ReactNode {
   const { pathname } = useLocation();
 
   return <output aria-label="Current path">{pathname}</output>;
 }
+
+test("the margin's tabs are one Tab stop: an arrow key moves between them, and Enter opens the one it reached", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const card = await screen.findByTestId(`margin-comment-${comment.id}`);
+    const comments = screen.getByRole("tab", { name: "Comments" });
+    const pinned = screen.getByRole("tab", { name: "Pinned" });
+    act(() => comments.focus());
+
+    await user.keyboard("{ArrowRight}");
+    expect(pinned).toHaveFocus();
+    expect(comments).toHaveAttribute("aria-selected", "true");
+    expect(card).toBeInTheDocument();
+
+    await user.keyboard("{Enter}");
+    expect(pinned).toHaveAttribute("aria-selected", "true");
+    expect(card).not.toBeInTheDocument();
+    expect(screen.getByText("No pinned items.")).toBeVisible();
+
+    await user.keyboard("{Home}");
+    expect(comments).toHaveFocus();
+    await user.keyboard(" ");
+    expect(comments).toHaveAttribute("aria-selected", "true");
+    await user.tab();
+    expect([comments, pinned]).not.toContain(document.activeElement);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test("Clear filter takes the block filter off and hands the focus on", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <FilterBlockButton />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await screen.findByRole("tab", { name: "Comments" });
+    await user.click(screen.getByRole("button", { name: "Filter to block" }));
+    const clear = await screen.findByRole("button", { name: "Clear filter" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    expect(clear).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("margin-sheet")).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    restoreMatchMedia();
+  }
+});
 
 test("clicking a document mark opens its thread in the margin and stays on the document", async () => {
   const user = userEvent.setup();
@@ -3457,7 +3561,9 @@ for (const name of ["Send", "Ask"] as const) {
       });
       expect(send).not.toBeInTheDocument();
       await afterFrameAndTasks();
-      expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Pinned" }));
+      const comments = screen.getByRole("tab", { name: "Comments" });
+      expect(document.activeElement).toBe(comments);
+      expect(comments).toHaveAttribute("aria-selected", "true");
     } finally {
       sent.resolve(comment);
       asked.resolve(anchoredAsk);

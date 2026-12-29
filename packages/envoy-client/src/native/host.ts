@@ -21,7 +21,7 @@ interface GapItem {
 export type RoleItem = CopyItem | GapItem;
 
 type GapWord = "handled" | "handled-before" | "not-now";
-export type RoleWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
+export type HostWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
 
 export type HoldNotice =
   | { readonly kind: "held" }
@@ -42,7 +42,7 @@ export interface RoleName {
 }
 
 export type RoleGiven = { readonly role: RoleName } & (
-  | (CopyItem & { readonly answer: (word: RoleWord) => void })
+  | (CopyItem & { readonly answer: (word: HostWord) => void })
   | (GapItem & { readonly answer: (word: GapWord) => void })
 );
 

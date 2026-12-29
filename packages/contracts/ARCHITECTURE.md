@@ -67,6 +67,13 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A subagent is `incomplete` when it was stopped or when no end was recorded for it.
   A subagent's `transcriptCursor` goes out as a history request's `before`, and the answer is a history page that names the parent session, so the relay and the server pass it as they pass any page.
 
+- A session's registration (`transcript_sources`), and each state frame, replay and history answer of its agent stream (`transcriptSources`), say from which other sessions its transcript comes, nearest first (`src/transcript-sources.ts`).
+  A fork shows what another session wrote, so whoever decides who may read it has to decide by those sessions too, and the names travel with the content so that they cannot be lost apart from it.
+  A reader keeps four cases apart: `none`, `sessions` (all of them), `incomplete` (others may be missing; with no ids, the plugin cannot tell), and no statement at all, which is a build that makes none.
+  Only `none` and `sessions` prove that nothing is missing.
+  A plugin that reads a chain late states a longer list under the same session, or `none` where it said `incomplete` before, so a reader applies the newest statement to everything it holds of that session.
+  A state frame that only restates the sources keeps its `seq`, so a viewer that draws drops it as applied, and a reader of the sources must not.
+
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.

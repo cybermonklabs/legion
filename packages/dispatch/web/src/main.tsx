@@ -7,8 +7,9 @@ import { oneTaskNotifications } from "./api/notify-scheduler";
 import { exposeQueryActivity, TEST_HOOKS } from "./api/query-activity";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
-import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { KeepIssueParameter, KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+import { THREADS_TAB } from "./features/refs/page-routes";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
@@ -56,7 +57,9 @@ createRoot(root).render(
         <DeploymentResilience />
         <ErrorBoundary region="Dispatch">
           <KeepNewIssuePage>
-            <App />
+            <KeepIssueParameter {...THREADS_TAB}>
+              <App />
+            </KeepIssueParameter>
           </KeepNewIssuePage>
         </ErrorBoundary>
       </BrowserRouter>

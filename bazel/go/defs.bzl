@@ -75,10 +75,9 @@ of its own (each wrapper names the inner in its args).
   testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
   ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
   and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
-- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag] (and
-  the package's envoy_test_tags, _module_gotags), and the
-  public test runs only the tag's tests: //tools/tagged-tests names them from the
-  package's test files when the test runs, so nothing writes them into a BUILD file.
+- tagged (go_test) or go_tagged_test's tag: the inner compiles with the given build tag and the
+  package's envoy_test_tags. The public test runs only the tag's tests: //tools/tagged-tests
+  names them from the package's test files when the test runs.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
 """
@@ -267,8 +266,6 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
         env, env_inherit = given.env, given.env_inherit
     elif not services and external:
         env_inherit = external_job_env_inherit(env_inherit, env)
-    if external and "PATH" not in env and "PATH" not in env_inherit:
-        env_inherit = list(env_inherit) + ["PATH"]
     return env, env_inherit
 
 CONFIGURED_TAGS = ["basebuild", "e2e", "memory", "multiprocess", "natslive", "serverchange", "smoke", "twobuild"]
@@ -445,8 +442,10 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     _inherit(kwargs, public, build, cacheable)
     if of_services and "importpath" not in kwargs and build.get("importpath"):
         kwargs["importpath"] = build["importpath"]
-    if build["name"] != public["name"] and "gotags" not in kwargs and build.get("gotags"):
-        kwargs["gotags"] = build["gotags"]
+    if build["name"] != public["name"] and "gotags" not in kwargs:
+        for attr in ["gotags", "local_test_tags"]:
+            if attr not in kwargs and build.get(attr):
+                kwargs[attr] = build[attr]
     no_deadline = deadline == 0
     if deadline == None:
         deadline = deadline_of(public)
@@ -566,14 +565,12 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         case_caps = case_caps,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, case_caps = None, shared_inner = False, **attrs):
-    """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
-    this package: a wrapper whose inner is `of` compiled with gotags = [tag] (and the package's
-    envoy_test_tags, _module_gotags), and whose public test runs only the tests in the package's
-    files constrained by the tag, which //tools/tagged-tests names when the test runs (it refuses a
-    constraint that names the tag in a shape it does not take, and a package with no such test). For
-    a package each of whose test files carries the tag, give go_test `tagged` instead, which keeps
-    the plain label.
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, case_caps = None, shared_inner = False, local_tag = False, **attrs):
+    """Compile `of` with the build tag `tag` and run the tests in files constrained by that tag.
+
+    //tools/tagged-tests names the cases at runtime and refuses unsupported constraints or a
+    package with no such test. For a package whose test files all carry the tag, give go_test
+    `tagged` to keep the plain label.
 
     It takes, unless it gives its own, `of`'s sources, dependencies, embedded library, data and
     the attributes a go_test_part inherits (env, env_inherit, x_defs, gc_goopts, size, timeout,
@@ -589,6 +586,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       shards: the count of its shards, as go_test's shards.
       shared_inner: Keep the arguments on the public test so shared parts can run the tagged
         binary with their own selectors.
+      local_tag: Limit the wrapper's tag to this test package and its external tests. A tag
+        supplied in gotags or in the incoming configuration stays global.
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
@@ -600,6 +599,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     for attr in ["srcs", "deps", "embed", "embedsrcs"]:
         if attr not in attrs and build.get(attr):
             attrs[attr] = build[attr]
+    if local_tag and tag not in attrs.get("gotags", []):
+        attrs["local_test_tags"] = [tag]
     data = attrs.pop("data", build["data"])
     tags = attrs.pop("tags", [])
     attrs["args"] = _PANIC_ON_EXIT0 + attrs.get("args", [])

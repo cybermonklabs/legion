@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,17 +19,36 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 	const context = "main CI run 88: //tools/tagged-tests:ci_acceptance_failure FAILED"
 	for _, tc := range []struct {
 		name, mainRun, jobs string
+		skippedPackages     bool
 		read                bool
 		unread              string
 	}{
 		{name: "a failed part", mainRun: mainCacheRun, jobs: mainCacheJobs, read: true},
+		{name: "a failed ci between skipped package jobs", mainRun: mainCacheRun, jobs: mainCacheJobs, skippedPackages: true, read: true},
 		{name: "a failed part beside one with no artifact", mainRun: mainCacheRun, jobs: strings.Replace(mainCacheJobs, `"name":"select","status":"completed","conclusion":"success"`, `"name":"main-cache (envoy)","status":"completed","conclusion":"failure"`, 1), read: true, unread: "main CI context unreadable: no bazel-bep-envoy artifact"},
 		{name: "a run of another workflow", mainRun: strings.Replace(mainCacheRun, "main-cache.yaml", "ci.yaml", 1), jobs: mainCacheJobs},
 		{name: "a run whose selection failed", mainRun: mainCacheRun, jobs: `{"total_count":2,"jobs":[{"id":881,"name":"select","status":"completed","conclusion":"failure"},{"id":882,"name":"main-cache","status":"completed","conclusion":"skipped"}]}`},
 		{name: "a run whose failed job is no part", mainRun: mainCacheRun, jobs: strings.Replace(mainCacheJobs, "main-cache (rest)", "ci", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", oneJobFixtureJobs, oneJobFixtureArtifacts, [2]string{"bep.json", oneJobFailedTestBEP})
+			stagingJobs := oneJobFixtureJobs
+			if tc.skippedPackages {
+				var page struct {
+					Total int   `json:"total_count"`
+					Jobs  []job `json:"jobs"`
+				}
+				if err := json.Unmarshal([]byte(stagingJobs), &page); err != nil {
+					t.Fatal(err)
+				}
+				page.Jobs = goalStagingJobs(page.Jobs[0])
+				page.Total = len(page.Jobs)
+				data, err := json.Marshal(page)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stagingJobs = string(data)
+			}
+			fixture := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", stagingJobs, oneJobFixtureArtifacts, [2]string{"bep.json", oneJobFailedTestBEP})
 			defer fixture.Close()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -68,12 +88,18 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(e.FailedTargets) != 1 || e.FailedTargets["157268913349"] == nil {
+				t.Fatalf("failed targets = %+v, want only the ci job", e.FailedTargets)
+			}
 			var out result
 			goalCheckEvidence(&goalRecord{Repo: repo}, landedRecord{Commit: e.Run.HeadSHA, Evidence: e}, "the landing", nil, &out)
 			if len(out.failures) == 0 {
 				t.Fatalf("a red staging must fail whatever main's runs say: %+v", out)
 			}
 			summary := strings.Join(out.summary, "\n")
+			if !strings.Contains(summary, "staging CI run 50944622511: //tools/tagged-tests:ci_acceptance_failure FAILED") {
+				t.Fatalf("missing staging ci failure in %q", summary)
+			}
 			if got := strings.Contains(summary, context); got != tc.read {
 				t.Fatalf("reported main's context %v, want %v: %+v", got, tc.read, out)
 			}

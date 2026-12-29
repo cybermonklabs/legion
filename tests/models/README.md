@@ -165,6 +165,7 @@ Name one or more models, or use `--all`.
 Use `--depth ci` or `--depth deep` to choose a manifest profile.
 Both profiles use `ci` inputs. The `deep` profile also uses `deep` inputs.
 Use `--depth sim --seed S --samples N` to run only `simulate` on Quint models.
+Keep the seeds of separate runs `2^40` apart: the generator counts on from the seed with each draw, so runs whose seeds lie side by side soon go through the same orders.
 With `--all --depth sim`, the runner selects only Quint models.
 Set `--steps K` to override the model's `ci` step count. Without that count, the default is 20.
 The CI leg passes `--enforce-limit` to apply each model's limit separately.

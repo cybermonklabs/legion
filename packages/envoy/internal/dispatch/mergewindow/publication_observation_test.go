@@ -25,11 +25,13 @@ import (
 
 // Refusing a publication read says nothing against a failure justified by current facts.
 // It must not preserve the accepted, unrecorded success over either a known hold or an
-// explicit Not judged failure. Queue stays have a separate, stronger preservation rule.
+// explicit Not judged failure, once its facts have been missing for their bound (FactWait is
+// negative here, which is no wait). Queue stays have a separate, stronger preservation rule.
 func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 	for _, factsUnread := range []bool{false, true} {
 		t.Run(fmt.Sprintf("current facts unread %t", factsUnread), func(t *testing.T) {
 			x := newPair(t)
+			x.h.Evaluator.FactWait = -1
 			h := x.h
 			h.Approve(2, x.q)
 			h.Pass()
