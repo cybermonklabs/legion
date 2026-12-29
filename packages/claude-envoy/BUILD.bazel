@@ -473,6 +473,18 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_claude_code_dispatch",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/claude-code-dispatch:__pkg__"],
+)
+
+filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],

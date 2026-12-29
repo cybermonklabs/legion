@@ -16,13 +16,18 @@ _WORKSPACE_DEPS = [
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//packages/test-fixtures:srcs",
+    "//plugins/host-abi:srcs",
+]
+
+_TEST_DEPS = [
+    "//packages/claude-envoy:reads_claude_code_dispatch",
 ]
 
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(["**/*.test.ts"]),
-    data = _PACKAGE + _WORKSPACE_DEPS,
+    data = _PACKAGE + _WORKSPACE_DEPS + _TEST_DEPS,
     script = "test",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -32,7 +37,7 @@ bun_script_test(
     name = "typecheck",
     size = "small",
     timeout = "moderate",
-    data = _PACKAGE + glob(["**/*.test.ts"]) + _WORKSPACE_DEPS,
+    data = _PACKAGE + glob(["**/*.test.ts"]) + _WORKSPACE_DEPS + _TEST_DEPS,
     tools = ["node"],
 )
 
