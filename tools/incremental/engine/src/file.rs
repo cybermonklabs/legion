@@ -91,6 +91,7 @@ impl Writer {
             Question::Asks(unit) => (8, [unit, ""]),
             Question::MayKeep(unit) => (9, [unit, ""]),
             Question::Own(kind, of) => (10, [kind, of]),
+            Question::May(path, what) => (22, [path, what]),
             Question::Made(()) => (13, ["", ""]),
             Question::Host(name) => (14, [name, ""]),
             Question::Accepted(what) => (15, [what, ""]),
@@ -273,7 +274,7 @@ impl<'a> Reader<'a> {
             });
         }
         let second = self.string()?;
-        let two = matches!(kind, 5 | 10);
+        let two = matches!(kind, 5 | 10 | 22);
         if !two && !second.is_empty() {
             return None;
         }
@@ -289,6 +290,7 @@ impl<'a> Reader<'a> {
             8 => Question::Asks(first),
             9 => Question::MayKeep(first),
             10 => Question::Own(first, second),
+            22 => Question::May(first, second),
             11 => Question::Link(first),
             13 if first.is_empty() => Question::Made(()),
             14 => Question::Host(first),

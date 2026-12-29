@@ -1,6 +1,7 @@
 //! A plug-in, and the program that is one.
 
 use crate::clock::Clock;
+use crate::drive::End;
 use crate::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Full, Given, Handed, Load, Named, Observer, Output, Part, Question, Ran,
     Reply, Request, SPEAKS, Use,
@@ -70,11 +71,29 @@ pub trait Plugin {
     fn let_go(&mut self, _units: &[&str]) -> Result<()> {
         Ok(())
     }
+    /// These units have their end in this pass, and nobody had to run them. It comes as soon as that is so, for whoever shows
+    /// how far the run is. A later pass can decide each of them again, and run it ([`crate::drive::drive`]).
+    fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
+        Ok(())
+    }
     /// Ends all that runs. The plug-in is then as new.
     fn restart(&mut self) -> Result<()>;
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}
+}
+
+/// How a unit ended that nobody had to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithoutRun {
+    /// Its name.
+    pub unit: String,
+    /// Its end: [`End::Kept`], [`End::Restored`] or [`End::Unplaced`].
+    pub end: End,
+    /// The outputs that were put back.
+    pub restored: Vec<String>,
+    /// How long that took, with the look at those that were in their place.
+    pub took: Duration,
 }
 
 /// What a plug-in says of the units that run.

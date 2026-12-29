@@ -180,6 +180,32 @@ fn where_a_program_is_counts_without_its_content() {
     }
 }
 
+/// Of the permission bits of a file only its owner's execute bit counts, whatever the group and the others may do.
+#[test]
+fn only_the_owners_execute_bit_of_a_file_counts() {
+    use std::os::unix::fs::PermissionsExt;
+    for (before, after, runs) in [
+        (0o644, 0o655, false),
+        (0o600, 0o644, false),
+        (0o755, 0o700, false),
+        (0o644, 0o744, true),
+        (0o755, 0o644, true),
+        (0o755, 0o655, true),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("a.txt", "text");
+        let set = |mode| fs::set_permissions(scratch.path("a.txt"), fs::Permissions::from_mode(mode)).unwrap();
+        set(before);
+        let question = Question::File("a.txt".to_owned());
+        let run = |name: &str| done(name, vec![Asked::Alone(question.clone())]);
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let mut ran = || matches!(scratch.drive(&mut plugin)["u"], End::Ran(..));
+        assert_eq!([ran(), ran()], [true, false], "{before:o}: nothing changed");
+        set(after);
+        assert_eq!(ran(), runs, "{before:o} to {after:o}");
+    }
+}
+
 #[test]
 fn an_output_that_was_edited_while_a_unit_read_it() {
     let scratch = Scratch::new();

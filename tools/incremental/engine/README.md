@@ -69,10 +69,13 @@ Four questions exist for every language:
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
   Name them by what they ask, not by who asks or how you came to them.
 
-The engine itself answers `file`, `link`, `dir`, `dir_without`, `others_in`, `tree`, `variable`, `variables`, `arguments`, `program`, `host` and `output`.
-Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if the file may be executed.
+The engine itself answers `file`, `link`, `dir`, `dir_without`, `others_in`, `tree`, `may`, `variable`, `variables`, `arguments`, `program`, `host` and `output`.
+Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if its owner may execute it.
 It says nothing of the other rights, the owner or the times of the file.
-If a unit depends on one of those, ask a question of your own.
+If a unit writes to a file that is no output of it, or makes or removes something in a directory, ask `{"may": ["data.txt", "write"]}` too: may this user do that?
+The other two words are `read` and `run`; for a directory they mean to list it and to go through it.
+The kernel answers `may`, so root gets `yes` whatever the mode is.
+If a unit depends on the owner or the times, ask a question of your own.
 `dir_without` and `others_in` both give the names in a directory without some that you name.
 They differ where the directory is not there: `dir_without` says so, and `others_in` says that there are no other names.
 So ask `others_in` where the unit makes the directory itself.

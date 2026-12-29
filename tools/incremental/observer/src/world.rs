@@ -16,15 +16,16 @@ use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::mem::Whose;
 use crate::own::{Owned, Owner, below, join, split, ups};
-use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, SHARED, Spans};
+use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, WRITE, right};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Mutex, MutexGuard};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
@@ -41,10 +42,13 @@ pub struct Call {
     pub args: [u64; 6],
 }
 
-/// What was asked about one version of a path.
+/// What was asked about one version of a path. A right has versions of its own: a write leaves it as it is.
 #[derive(Default)]
 struct Answers {
     path: Vec<u8>,
+    /// Which right it is about, or 0, and whether the work has it.
+    right: u8,
+    may: Option<Got>,
     /// Its content, or what is at the end of it where that is no file. `None` while nobody asked, or while the content is
     /// not read yet and only `stamp` stands for it.
     file: Option<Got>,
@@ -77,7 +81,7 @@ enum Peer {
 struct State {
     spans: Spans,
     answers: Vec<Answers>,
-    /// The open version of each path.
+    /// The open version of each path, and of each right that was asked for there ([`key`]).
     places: HashMap<Vec<u8>, usize>,
     /// The places whose content is not read yet, by the device and the inode of the file.
     by_file: HashMap<(u64, u64), Vec<usize>>,
@@ -110,6 +114,8 @@ pub struct World {
     pub first: AtomicU64,
     /// How many programs set a handler after which a signal ends a call for good.
     changes: AtomicU64,
+    /// Whether some process of the work took rights from itself that the client has.
+    gave_away: AtomicBool,
 }
 
 impl World {
@@ -144,6 +150,7 @@ impl World {
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
             changes: AtomicU64::new(0),
+            gave_away: AtomicBool::new(false),
         }
     }
 
@@ -221,13 +228,15 @@ impl State {
         self.owned.owner(path, kind, target, &|by| self.spans.is_own(by, target))
     }
 
-    /// The open version of a path.
-    fn place(&mut self, path: &[u8]) -> usize {
-        if let Some(place) = self.places.get(path) {
+    /// The open version of a path, or of the right that a question of this kind is about.
+    fn place(&mut self, path: &[u8], kind: u8) -> usize {
+        let key = key(path, kind);
+        if let Some(place) = self.places.get(&*key) {
             return *place;
         }
-        self.answers.push(Answers { path: path.to_vec(), ..Answers::default() });
-        self.places.insert(path.to_vec(), self.answers.len() - 1);
+        let right = if right(kind).is_some() { kind } else { 0 };
+        self.answers.push(Answers { path: path.to_vec(), right, ..Answers::default() });
+        self.places.insert(key.into_owned(), self.answers.len() - 1);
         self.answers.len() - 1
     }
 
@@ -260,7 +269,11 @@ impl World {
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
         let mut state = self.state();
         let target = state.spans.target(tid);
-        let known = state.places.get(path).copied();
+        if self.gave_away.load(Relaxed) && mem::may_less(tid) {
+            let what = "a process that took rights from itself asked for a path, and the client has these rights";
+            state.spans.gap(target, "identity", b"", what.to_owned());
+        }
+        let known = state.places.get(&*key(path, kind)).copied();
         if let Some(place) = known
             && state.spans.targets[target].has(&Item::Path(place, kind))
             // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
@@ -288,7 +301,7 @@ impl World {
             self.is_another_now(&mut state, place);
         }
         self.first.fetch_add(1, Relaxed);
-        let place = state.place(path);
+        let place = state.place(path, kind);
         state.answers[place].by = target;
         let gap = look(self, &mut state.answers[place]);
         if let Some((stamp, _)) = state.answers[place].stamp {
@@ -314,11 +327,13 @@ impl World {
 
     /// The same, where somebody has just looked at the path and found no link.
     fn look_with(&self, tid: i32, path: &[u8], there: Option<stat64>) {
+        let is_shut = Cell::new(false);
         self.ask(tid, path, FILE, &|world, had| {
             if had.file.is_some() || had.stamp.is_some() {
                 return None;
             }
             let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
+            is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
             match &there {
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_on_made_up(&had.path, found) => {
@@ -338,6 +353,50 @@ impl World {
             }
             None
         });
+        // A file that may not be read has the same answer as one that nobody gets to.
+        if is_shut.get() {
+            self.right(tid, split(path).0, RUN);
+        }
+    }
+
+    /// The call needs this right for what is at a path, so it is asked whether the work has it. The content of a file says
+    /// that it may be read, and neither who may write to it nor who may run it.
+    fn right(&self, tid: i32, path: &[u8], kind: u8) {
+        self.ask(tid, path, kind, &|_, had| {
+            if had.may.is_none() {
+                had.may = Some(answer::may(&had.path, right(kind).unwrap_or_default()));
+            }
+            None
+        });
+    }
+
+    /// The same for what was looked at. Where nothing is there, or for the read of a file, that look has the answer.
+    fn right_at(&self, tid: i32, path: &[u8], kind: u8) {
+        if answer::stat(path, true).is_ok_and(|there| kind != READ || there.st_mode & S_IFMT != S_IFREG) {
+            self.right(tid, path, kind);
+        }
+    }
+
+    /// A name comes to the directory of a path or goes from it. Also where that directory is missing, which the look at
+    /// the path does not tell.
+    fn right_beside(&self, tid: i32, path: &[u8]) {
+        self.right(tid, split(path).0, WRITE);
+    }
+
+    /// The call says itself who may do what at a path from now on, so what was asked until now is asked no more, and what
+    /// is asked after it is no input. The kernel lets only the owner and root do that.
+    fn sets_rights(&self, tid: i32, path: &[u8]) {
+        let Ok(there) = answer::stat(path, true) else { return };
+        let end = mem::realpath(path).unwrap_or_else(|| path.to_vec());
+        let me = unsafe { geteuid() };
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for name in [path, &end] {
+            self.close_rights(&mut state, name);
+            if me == 0 || there.st_uid == me {
+                state.owned.sets_rights(name, target, answer::stamp(&there));
+            }
+        }
     }
 
     /// Asks what is at a path itself, not following a link at its end.
@@ -401,6 +460,14 @@ impl World {
     /// Whether an answer about a path is another one now, though the work did not change it. Then these answers are closed.
     fn is_another_now(&self, state: &mut State, place: usize) -> bool {
         let had = &mut state.answers[place];
+        if let (Some(right), Some(may)) = (right(had.right), &had.may) {
+            had.moved |= *may != answer::may(&had.path, right);
+            let is_another = had.moved;
+            if is_another {
+                self.close_one(state, place);
+            }
+            return is_another;
+        }
         let there = answer::stat(&had.path, true);
         let is_same = match (&had.file, had.stamp) {
             (Some(got), _) => is_same_file(had, got, &there),
@@ -510,22 +577,32 @@ impl World {
             if let Some(place) = state.places.get(name).copied() {
                 self.close_one(state, place);
             }
+            self.close_rights(state, name);
+        }
+    }
+
+    fn close_rights(&self, state: &mut State, path: &[u8]) {
+        for kind in [READ, WRITE, RUN] {
+            if let Some(place) = state.places.get(&*key(path, kind)).copied() {
+                self.close_one(state, place);
+            }
         }
     }
 
     fn close_one(&self, state: &mut State, place: usize) {
         self.settle(&mut state.answers[place]);
-        state.answers[place].closed = true;
-        let path = state.answers[place].path.clone();
-        if state.places.get(&path) == Some(&place) {
-            state.places.remove(&path);
+        let had = &mut state.answers[place];
+        had.closed = true;
+        let key = key(&had.path, had.right);
+        if state.places.get(&*key) == Some(&place) {
+            state.places.remove(&*key);
         }
     }
 
     /// Something else is at a path from now on, with all that is below it.
     fn close_below(&self, state: &mut State, path: &[u8]) {
-        let places: Vec<usize> =
-            state.places.iter().filter(|(other, _)| below(other, path)).map(|(_, place)| *place).collect();
+        let is_below = |place: &&usize| below(&state.answers[**place].path, path);
+        let places: Vec<usize> = state.places.values().filter(is_below).copied().collect();
         for place in places {
             self.close_one(state, place);
         }
@@ -536,6 +613,7 @@ impl World {
         self.look_at(tid, path);
         // Any other error ends the call too, and then it makes nothing.
         if answer::stat(path, false).is_err_and(|error| error == ENOENT) {
+            self.right_beside(tid, path);
             self.make_new(tid, path, is_link);
         }
     }
@@ -581,6 +659,14 @@ impl World {
         }
     }
 
+    /// The call changes the times of what is at a path. Its owner may always do that, and others where they may write to it.
+    fn sets_times(&self, tid: i32, path: &[u8]) {
+        if answer::stat(path, true).is_ok_and(|there| there.st_uid != unsafe { geteuid() }) {
+            self.right_at(tid, path, WRITE);
+        }
+        self.write(tid, path);
+    }
+
     /// The call changes something of what is at `path` itself.
     fn write_at(&self, tid: i32, path: &[u8]) {
         self.look_at(tid, path);
@@ -595,6 +681,7 @@ impl World {
         self.look_at(tid, path);
         let Ok(there) = answer::stat(path, false) else { return };
         let leads = [S_IFDIR, S_IFLNK].contains(&(there.st_mode & S_IFMT));
+        self.right_beside(tid, path);
         if there.st_mode & S_IFMT == S_IFDIR {
             self.names(tid, path); // only an empty directory goes
         }
@@ -619,6 +706,7 @@ impl World {
         }
         if flags & O_TMPFILE == O_TMPFILE {
             self.look(tid, path);
+            self.right_at(tid, path, WRITE);
             return;
         }
         let reads = flags & O_ACCMODE != O_WRONLY;
@@ -631,6 +719,7 @@ impl World {
                 self.look(tid, path);
                 // Through a link that leads nowhere, the file is made where the link leads.
                 let at = if answer::stat(path, false).is_ok() { mem::link_end(path) } else { path.to_vec() };
+                self.right_beside(tid, &at);
                 self.make_new(tid, &at, false);
                 return;
             }
@@ -643,7 +732,11 @@ impl World {
         if reads || flags & O_TRUNC == 0 {
             self.content(tid, path);
         }
+        if reads {
+            self.right_at(tid, path, READ);
+        }
         if writes {
+            self.right_at(tid, path, WRITE);
             self.write(tid, path);
         }
     }
@@ -655,6 +748,12 @@ impl World {
             return;
         }; // it moves nothing
         let (is_dir, is_link) = (there.st_mode & S_IFMT == S_IFDIR, there.st_mode & S_IFMT == S_IFLNK);
+        self.right_beside(tid, from);
+        self.right_beside(tid, to);
+        // The name `..` in it changes with the directory that it is in.
+        if is_dir && split(from).0 != split(to).0 {
+            self.right(tid, from, WRITE);
+        }
         let is_new = answer::stat(to, false).is_err();
         if is_dir && answer::stat(to, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR) {
             self.names(tid, to); // it goes only over an empty one
@@ -712,6 +811,7 @@ impl World {
 
     fn program(&self, tid: i32, path: &[u8], depth: u32) {
         self.content(tid, path);
+        self.right_at(tid, path, RUN);
         let Some(head) = mem::head(path) else { return }; // not there, or refused: the look says so
         let has_rights = |there: stat64| there.st_mode & (S_ISUID | S_ISGID) != 0 || answer::has_capabilities(path);
         if answer::stat(path, true).is_ok_and(has_rights) {
@@ -730,7 +830,10 @@ impl World {
             }
         } else if head.starts_with(b"\x7fELF") {
             match mem::elf_loader(path, &head) {
-                Ok(Some(loader)) => self.content(tid, &loader),
+                Ok(Some(loader)) => {
+                    self.content(tid, &loader);
+                    self.right_at(tid, &loader, RUN);
+                }
                 Ok(None) => {}
                 Err(()) => {
                     self.gap_at(tid, "program", path, "its loader could not be read");
@@ -993,6 +1096,14 @@ impl World {
                 self.look_at(tid, path);
             }
         };
+        // What `access` asks for.
+        let may = |path: &[u8], how: u64| {
+            for (kind, bit) in [(READ, R_OK), (WRITE, W_OK), (RUN, X_OK)] {
+                if how & bit as u64 != 0 {
+                    self.right_at(tid, path, kind);
+                }
+            }
+        };
         match call.nr as c_long {
             SYS_open => with(cwd, args[0], &|path| self.open(tid, path, args[1] as i32)),
             SYS_creat => with(cwd, args[0], &|path| self.open(tid, path, O_CREAT | O_WRONLY | O_TRUNC)),
@@ -1011,14 +1122,40 @@ impl World {
                 }),
                 Err(error) => self.unread(call, error),
             },
-            SYS_stat | SYS_access | SYS_chdir => with(cwd, args[0], &|path| self.look(tid, path)),
+            SYS_stat => with(cwd, args[0], &|path| self.look(tid, path)),
+            SYS_access => with(cwd, args[0], &|path| {
+                self.look(tid, path);
+                may(path, args[1]);
+            }),
+            SYS_chdir => with(cwd, args[0], &|path| {
+                self.look(tid, path);
+                self.right_at(tid, path, RUN);
+            }),
+            SYS_fchdir => match mem::fd_path(tid, args[0] as i32) {
+                Ok(path) => {
+                    if let Some(path) = self.own_view(tid, &path) {
+                        self.right_at(tid, &path, RUN);
+                    }
+                }
+                Err(EBADF | ENOENT) => {}
+                Err(error) => self.unread(call, error),
+            },
             SYS_lstat | SYS_readlink => with(cwd, args[0], &|path| look_as(path, false)),
             SYS_newfstatat => with(args[0], args[1], &|path| look_as(path, follows(args[3]))),
             SYS_statx => with(args[0], args[1], &|path| look_as(path, follows(args[2]))),
-            SYS_faccessat2 => with(args[0], args[1], &|path| look_as(path, follows(args[3]))),
-            SYS_faccessat => with(args[0], args[1], &|path| self.look(tid, path)),
+            SYS_faccessat2 => with(args[0], args[1], &|path| {
+                look_as(path, follows(args[3]));
+                may(path, args[2]);
+            }),
+            SYS_faccessat => with(args[0], args[1], &|path| {
+                self.look(tid, path);
+                may(path, args[2]);
+            }),
             SYS_readlinkat => with(args[0], args[1], &|path| look_as(path, false)),
-            SYS_inotify_add_watch => with(cwd, args[1], &|path| self.look(tid, path)),
+            SYS_inotify_add_watch => with(cwd, args[1], &|path| {
+                self.look(tid, path);
+                self.right_at(tid, path, READ);
+            }),
             SYS_getdents | SYS_getdents64 => match mem::fd_path(tid, args[0] as i32) {
                 Ok(path) => {
                     if let Some(path) = self.own_view(tid, &path) {
@@ -1051,7 +1188,12 @@ impl World {
                     self.gap_at(tid, "attribute", &path, "an extended attribute of it");
                 }
             }
-            SYS_prctl => self.state().spans.reaps(tid),
+            SYS_prctl if args[0] == PR_SET_CHILD_SUBREAPER as u64 => self.state().spans.reaps(tid),
+            // What a process is allowed goes by its user, its groups and its capabilities, and those a user namespace of its
+            // own has no more. Who has less than the client can be refused where the client is not.
+            SYS_prctl | SYS_capset | SYS_setuid | SYS_setgid | SYS_setreuid | SYS_setregid | SYS_setresuid
+            | SYS_setresgid | SYS_setgroups | SYS_setfsuid | SYS_setfsgid => self.gave_away.store(true, Relaxed),
+            SYS_unshare => self.gave_away.store(true, Relaxed),
             SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
                 Ok([handler, _]) if handler <= SIG_IGN as u64 => {}
                 Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => self.state().spans.restarts(tid),
@@ -1125,15 +1267,30 @@ impl World {
             }
             SYS_unlink | SYS_rmdir => with(cwd, args[0], &|path| self.take_away(tid, path)),
             SYS_unlinkat => with(args[0], args[1], &|path| self.take_away(tid, path)),
-            SYS_lchown | SYS_lsetxattr | SYS_lremovexattr => with(cwd, args[0], &|path| self.write_at(tid, path)),
-            SYS_chmod | SYS_chown | SYS_truncate | SYS_utime | SYS_utimes | SYS_setxattr | SYS_removexattr => {
-                with(cwd, args[0], &|path| self.write(tid, path));
-            }
+            SYS_lchown => with(cwd, args[0], &|path| {
+                self.write_at(tid, path);
+                self.sets_rights(tid, path);
+            }),
+            SYS_chmod | SYS_chown => with(cwd, args[0], &|path| {
+                self.write(tid, path);
+                self.sets_rights(tid, path);
+            }),
+            SYS_truncate | SYS_setxattr | SYS_removexattr => with(cwd, args[0], &|path| {
+                self.right_at(tid, path, WRITE);
+                self.write(tid, path);
+            }),
+            SYS_lsetxattr | SYS_lremovexattr => with(cwd, args[0], &|path| {
+                self.right_at(tid, path, WRITE);
+                self.write_at(tid, path);
+            }),
+            SYS_utime | SYS_utimes => with(cwd, args[0], &|path| self.sets_times(tid, path)),
             // A null path changes the descriptor's own file, whose opening was seen.
             SYS_utimensat | SYS_futimesat if args[1] == 0 => {}
-            SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat | SYS_utimensat | SYS_futimesat => {
-                with(args[0], args[1], &|path| self.write(tid, path));
-            }
+            SYS_utimensat | SYS_futimesat => with(args[0], args[1], &|path| self.sets_times(tid, path)),
+            SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat => with(args[0], args[1], &|path| {
+                self.write(tid, path);
+                self.sets_rights(tid, path);
+            }),
             SYS_connect => self.peer(call, args[1], args[2]),
             SYS_sendto => {
                 if mem::sockaddr(tid, args[4], 2).is_ok_and(|family| family == (AF_NETLINK as u16).to_ne_bytes()) {
@@ -1338,6 +1495,9 @@ impl World {
         if flags & CLONE_UNTRACED as u64 != 0 && !crate::notify::works() | (self.settings.way == Way::Trace) {
             self.gap(tid, "process", "it made a process that no tracer may watch".to_owned());
         }
+        if flags & CLONE_NEWUSER as u64 != 0 {
+            self.gave_away.store(true, Relaxed);
+        }
         self.state().spans.fork(tid);
     }
 
@@ -1498,14 +1658,14 @@ impl World {
         let results = self.results(results);
         let (mut facts, mut moved) = (Vec::with_capacity(items.len()), Vec::new());
         let now = look_again(&state.answers, items);
-        let listed: HashSet<&[u8]> = items
+        let listed: HashSet<Vec<u8>> = items
             .iter()
             .filter_map(|item| match item {
-                Item::Path(place, NAMES) => Some(&state.answers[*place].path[..]),
+                Item::Path(place, NAMES) => Some(state.answers[*place].path.clone()),
                 _ => None,
             })
             .collect();
-        let own_names = state.own_names(&listed, target);
+        let own_names = state.own_names(&listed.iter().map(Vec::as_slice).collect(), target);
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -1527,6 +1687,10 @@ impl World {
             let is_own = state.owned.doer(&path).is_some_and(|by| state.spans.is_own(by, target));
             let is_new = state.owned.made_at(&path).is_some_and(|made| made.new);
             if is_own && results.iter().any(|at| below(&path, at) || is_new && below(at, &path)) {
+                continue;
+            }
+            // Whoever runs it makes room for its results, and can lock them once they are made.
+            if kind == WRITE && results.iter().any(|at| below(&path, at)) {
                 continue;
             }
             // What is read only now is the same now.
@@ -1569,6 +1733,20 @@ impl World {
                     let has_moved = had.moved || now.is_some_and(|(_, at)| got != answer::link(&path, at));
                     if is_question("link", has_moved, "what is at the path changed while the work ran") {
                         facts.push((Ask::Link(self.named(&path)), got));
+                    }
+                }
+                _ if had.right != 0 => {
+                    let (Some(got), Some(right)) = (had.may.clone(), right(had.right)) else {
+                        continue;
+                    };
+                    // Its list says that a directory may be read.
+                    if kind == READ && listed.contains(&path) && got == Got::Found("yes".to_owned()) {
+                        continue;
+                    }
+                    let has_moved =
+                        got == Got::Unknown || had.moved || (!had.closed && got != answer::may(&path, right));
+                    if is_question("may", has_moved, "whether it may be used so changed while the work ran") {
+                        facts.push((Ask::May(self.named(&path), right.to_owned()), got));
                     }
                 }
                 _ => {
@@ -1760,6 +1938,15 @@ fn is_by_way_of_proc(path: &[u8], there: &There) -> bool {
     answer::is_on_made_up(path, found) && mem::realpath(path).and_then(about_me).unwrap_or(false)
 }
 
+/// Under what the open version of a path is kept, or of a right that a question of this kind is about. No path has a zero
+/// byte.
+fn key(path: &[u8], kind: u8) -> Cow<'_, [u8]> {
+    match right(kind) {
+        Some(_) => Cow::Owned([path, &[0, kind]].concat()),
+        None => Cow::Borrowed(path),
+    }
+}
+
 /// What a look found, or its error.
 type There = Result<stat64, i32>;
 
@@ -1767,7 +1954,7 @@ type There = Result<stat64, i32>;
 /// waits for the disk or the kernel and not for this process, so many go side by side.
 fn look_again(answers: &[Answers], items: &[Item]) -> HashMap<usize, (There, There)> {
     let place = |item: &Item| match item {
-        Item::Path(place, _) if !answers[*place].closed => Some(*place),
+        Item::Path(place, _) if !answers[*place].closed && answers[*place].right == 0 => Some(*place),
         _ => None,
     };
     let mut places: Vec<usize> = items.iter().filter_map(place).collect();
