@@ -1,0 +1,20 @@
+# nats-floor-skips-main-compare: the floor rule skips its comparison of the floor with main.
+# package: ./infra/barrierread/
+# must fail: TestTheFloorRule/floor-off-main
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -64,14 +64,6 @@
+ 		return time.Time{}, &Refusal{Rule: RuleFloorNotFullCommit, Commits: []string{floor},
+ 			message: fmt.Sprintf("the auth floor %q is no full commit: it names 40 lower-case hex digits, never a branch or a tag", floor)}
+ 	}
+-	switch status, err := rel.Compare(ctx, floor, "main"); {
+-	case err != nil:
+-		return time.Time{}, &Refusal{Rule: RuleUnreadable, Commits: []string{floor}, Err: err,
+-			message: fmt.Sprintf("cannot compare the auth floor %s with main: %v", floor, err)}
+-	case status != Ahead && status != Identical:
+-		return time.Time{}, &Refusal{Rule: RuleFloorOffMain, Commits: []string{floor}, Compared: status,
+-			message: fmt.Sprintf("the auth floor %s is no commit of main: main is %s it", floor, describe(status))}
+-	}
+ 	ended, err := rolloutEnd(auth)
+ 	if err != nil {
+ 		return time.Time{}, err

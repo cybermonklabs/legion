@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "done": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "done",
+    "total"
+  ],
+  "type": "object"
+}

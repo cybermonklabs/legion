@@ -1,0 +1,21 @@
+# nats-github-rate-family-dropped: the family table loses notifications.envoy.github_rate.>, so the lane that CLIENTS crosses into JETSTREAM at both steps has no family row and the verifier refuses its coverage.
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/first-hold
+# must fail: TestTheDeclaredStepsPass/containment
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -144,14 +144,6 @@
+     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+   },
+   {
+-    "pattern": "notifications.envoy.github_rate.>",
+-    "writers": ["daemon", "dispatch-outbox"],
+-    "except": [],
+-    "class": "may-join",
+-    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+-    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+-  },
+-  {
+     "pattern": "notifications.envoy.deliver.>",
+     "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener"],
+     "except": [],

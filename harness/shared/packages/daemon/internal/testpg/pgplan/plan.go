@@ -1,0 +1,246 @@
+package pgplan
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+type planNode struct {
+	NodeType                  string            `json:"Node Type"`
+	RelationName              string            `json:"Relation Name"`
+	IndexName                 string            `json:"Index Name"`
+	IndexCond                 *string           `json:"Index Cond"`
+	Filter                    string            `json:"Filter"`
+	RecheckCond               string            `json:"Recheck Cond"`
+	ParentRelationship        string            `json:"Parent Relationship"`
+	SubplanName               string            `json:"Subplan Name"`
+	Operation                 string            `json:"Operation"`
+	ActualLoops               float64           `json:"Actual Loops"`
+	ActualRows                float64           `json:"Actual Rows"`
+	RowsRemovedByFilter       float64           `json:"Rows Removed by Filter"`
+	RowsRemovedByIndexRecheck float64           `json:"Rows Removed by Index Recheck"`
+	ExactHeapBlocks           float64           `json:"Exact Heap Blocks"`
+	LossyHeapBlocks           float64           `json:"Lossy Heap Blocks"`
+	IndexSearches             float64           `json:"Index Searches"`
+	WorkersPlanned            float64           `json:"Workers Planned"`
+	WorkersLaunched           float64           `json:"Workers Launched"`
+	SingleCopy                bool              `json:"Single Copy"`
+	ConflictArbiterIndexes    []string          `json:"Conflict Arbiter Indexes"`
+	ConflictingTuples         float64           `json:"Conflicting Tuples"`
+	TuplesInserted            float64           `json:"Tuples Inserted"`
+	SharedHitBlocks           float64           `json:"Shared Hit Blocks"`
+	SharedReadBlocks          float64           `json:"Shared Read Blocks"`
+	Plans                     []json.RawMessage `json:"Plans"`
+}
+
+type Node struct {
+	Type, Relation, Index        string
+	IndexCond, Filter, Recheck   string
+	SubplanName                  string
+	HasIndexCond                 bool
+	Parent                       int
+	Operation                    string
+	Loops, Rows                  float64
+	RowsRemovedByFilter          float64
+	RowsRemovedByIndexRecheck    float64
+	ExactHeapBlocks, LossyBlocks float64
+	IndexSearches                float64
+	WorkersPlanned               float64
+	WorkersLaunched              float64
+	SingleCopy                   bool
+	ConflictArbiters             []string
+	ConflictingTuples            float64
+	TuplesInserted               float64
+	SharedHitBlocks              float64
+	SharedReadBlocks             float64
+}
+
+func (n Node) String() string {
+	parts := []string{n.Type}
+	if n.Relation != "" {
+		parts = append(parts, "on "+n.Relation)
+	}
+	if n.Index != "" {
+		parts = append(parts, "using "+n.Index)
+	}
+	if n.IndexCond != "" {
+		parts = append(parts, "("+n.IndexCond+")")
+	}
+	return strings.Join(parts, " ")
+}
+
+func OnePlan(t testing.TB, raw []byte) json.RawMessage {
+	t.Helper()
+	plan, err := onePlan(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func onePlan(raw []byte) (json.RawMessage, error) {
+	var plans []struct {
+		Plan json.RawMessage `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		return nil, fmt.Errorf("decode the explain answer: %w", err)
+	}
+	if len(plans) != 1 {
+		return nil, fmt.Errorf("explain answered %d plans; want one:\n%s", len(plans), raw)
+	}
+	return plans[0].Plan, nil
+}
+
+func Nodes(t testing.TB, plan json.RawMessage) []Node {
+	t.Helper()
+	nodes, err := nodesOf(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return nodes
+}
+
+func nodesOf(plan json.RawMessage) ([]Node, error) {
+	nodes, err := nodesUnder(plan, -1, nil)
+	if err != nil {
+		return nil, err
+	}
+	for i := range nodes {
+		if nodes[i].Type != "Bitmap Index Scan" {
+			continue
+		}
+		for up := nodes[i].Parent; up >= 0; up = nodes[up].Parent {
+			if nodes[up].Type == "Bitmap Heap Scan" {
+				nodes[i].Relation = nodes[up].Relation
+				break
+			}
+		}
+	}
+	return nodes, nil
+}
+
+func nodesUnder(raw json.RawMessage, parent int, nodes []Node) ([]Node, error) {
+	var node planNode
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return nil, fmt.Errorf("decode plan node: %w", err)
+	}
+	found := Node{
+		Type: node.NodeType, Relation: node.RelationName, Index: node.IndexName,
+		Filter: node.Filter, Recheck: node.RecheckCond, Parent: parent, Operation: node.Operation, SubplanName: node.SubplanName,
+		Loops: node.ActualLoops, Rows: node.ActualRows,
+		RowsRemovedByFilter: node.RowsRemovedByFilter, RowsRemovedByIndexRecheck: node.RowsRemovedByIndexRecheck,
+		ExactHeapBlocks: node.ExactHeapBlocks, LossyBlocks: node.LossyHeapBlocks,
+		IndexSearches: node.IndexSearches, WorkersPlanned: node.WorkersPlanned, WorkersLaunched: node.WorkersLaunched,
+		SingleCopy: node.SingleCopy, ConflictArbiters: node.ConflictArbiterIndexes,
+		ConflictingTuples: node.ConflictingTuples, TuplesInserted: node.TuplesInserted,
+		SharedHitBlocks: node.SharedHitBlocks, SharedReadBlocks: node.SharedReadBlocks,
+	}
+	if node.IndexCond != nil {
+		found.IndexCond, found.HasIndexCond = *node.IndexCond, true
+	}
+	position := len(nodes)
+	nodes = append(nodes, found)
+	for _, child := range node.Plans {
+		var err error
+		if nodes, err = nodesUnder(child, position, nodes); err != nil {
+			return nil, err
+		}
+	}
+	return nodes, nil
+}
+
+func SeqScans(t testing.TB, plan json.RawMessage, relation string) []Node {
+	t.Helper()
+	var scans []Node
+	for _, node := range Nodes(t, plan) {
+		if (node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan") && node.Relation == relation {
+			scans = append(scans, node)
+		}
+	}
+	return scans
+}
+
+func isIndexScan(nodeType string) bool {
+	switch nodeType {
+	case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
+		return true
+	}
+	return false
+}
+
+func IndexScans(t testing.TB, plan json.RawMessage, relation string) []Node {
+	t.Helper()
+	var scans []Node
+	for _, node := range Nodes(t, plan) {
+		if isIndexScan(node.Type) && node.Relation == relation {
+			scans = append(scans, node)
+		}
+	}
+	return scans
+}
+
+func Scans(t testing.TB, plan json.RawMessage, relation string) []Node {
+	t.Helper()
+	return append(SeqScans(t, plan, relation), IndexScans(t, plan, relation)...)
+}
+
+func LossyScans(t testing.TB, plan json.RawMessage, relation string) []Node {
+	t.Helper()
+	var lossy []Node
+	for _, node := range Nodes(t, plan) {
+		if node.Type == "Bitmap Heap Scan" && node.Relation == relation && (node.LossyBlocks > 0 || node.RowsRemovedByIndexRecheck > 0) {
+			lossy = append(lossy, node)
+		}
+	}
+	return lossy
+}
+
+func ConflictArbiters(t testing.TB, plan json.RawMessage) []string {
+	t.Helper()
+	var arbiters []string
+	for _, node := range Nodes(t, plan) {
+		if node.Type == "ModifyTable" {
+			arbiters = append(arbiters, node.ConflictArbiters...)
+		}
+	}
+	return arbiters
+}
+
+func ConflictingTuples(t testing.TB, plan json.RawMessage) int64 {
+	t.Helper()
+	var conflicting float64
+	for _, node := range Nodes(t, plan) {
+		if node.Type == "ModifyTable" {
+			conflicting += node.ConflictingTuples
+		}
+	}
+	return int64(conflicting)
+}
+
+type Blocks struct {
+	Hit, Read int64
+}
+
+func SharedBlocks(t testing.TB, plan json.RawMessage) Blocks {
+	t.Helper()
+	nodes := Nodes(t, plan)
+	if len(nodes) == 0 {
+		return Blocks{}
+	}
+	return Blocks{Hit: int64(nodes[0].SharedHitBlocks), Read: int64(nodes[0].SharedReadBlocks)}
+}
+
+func indexSearchesOf(nodes []Node, relation string, indexes map[string]bool) int64 {
+	var searches float64
+	for _, node := range nodes {
+		if isIndexScan(node.Type) && indexes[node.Index] {
+			searches += node.IndexSearches
+		}
+		if node.Type == "ModifyTable" && node.Operation == "Insert" && node.Relation == relation && len(node.ConflictArbiters) > 0 {
+			searches += float64(len(node.ConflictArbiters)) * (node.TuplesInserted + node.ConflictingTuples)
+		}
+	}
+	return int64(searches)
+}

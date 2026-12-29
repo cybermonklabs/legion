@@ -1,0 +1,5 @@
+["TestServeEndsAtItsBound"]	300
+["TestServeEndsWhenTheReaderGoes"]	300
+["TestServeEndsWithOneEndFrame"]	300
+["TestServeSendsNoDraftOnceTheRunIsDone"]	300
+["TestServeSendsTheWholeDraftEachTimeItChanges"]	300

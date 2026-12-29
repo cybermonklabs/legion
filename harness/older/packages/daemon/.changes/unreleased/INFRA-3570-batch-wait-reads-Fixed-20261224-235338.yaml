@@ -1,0 +1,5 @@
+kind: Fixed
+body: Settling declared waits reads issues, tree roots, phases, steps, claims, and retros in batches in the same transaction. The number of database round trips for these reads stays bounded as more runs declare a wait. The rules for ending a wait and the recorded reasons stay the same.
+time: 2026-12-24T23:53:38Z
+custom:
+  Issue: INFRA-3570

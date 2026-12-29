@@ -1,0 +1,33 @@
+{
+  "schema": "github-native-cost-membership/v1",
+  "evidence": "Invented independent census including an eligible process joining mid-interval",
+  "population": "fixture-eligible-api-senders",
+  "start": "2030-01-01T00:58:00Z",
+  "end": "2030-01-01T02:02:00Z",
+  "participants": [
+    {
+      "program": "dispatch",
+      "process": "dispatch-0",
+      "instance": "dispatch-a",
+      "revision": "fixture-revision",
+      "joined": "2030-01-01T00:58:00Z",
+      "left": null
+    },
+    {
+      "program": "daemon",
+      "process": "daemon-0",
+      "instance": "daemon-b",
+      "revision": "fixture-revision",
+      "joined": "2030-01-01T00:58:00Z",
+      "left": null
+    },
+    {
+      "program": "dispatch",
+      "process": "dispatch-1",
+      "instance": "dispatch-c",
+      "revision": "fixture-revision",
+      "joined": "2030-01-01T01:30:00Z",
+      "left": null
+    }
+  ]
+}

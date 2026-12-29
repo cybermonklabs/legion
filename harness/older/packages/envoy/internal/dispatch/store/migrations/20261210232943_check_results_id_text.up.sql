@@ -1,0 +1,29 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261210232943_check_results_id_text.up.sql sha256:145162b1aeb0c87210782b2ce33ac68cb8f575c20e52416aec54dbd7bbcdd796
+-- 20261210232943_check_results_id_text.up.sql
+--
+-- The index behind every read of a recorded result by the text of its id, the address
+-- `dispatch://result/<uuid>` names it by: the result loader of the reference graph
+-- (loadResultNodes in internal/dispatch/refs/result_nodes.go, `r.id::text = any($1)`), and the
+-- result arm of the issue a node stands under (issueOfSQL in
+-- internal/dispatch/refs/reasoning_nodes.go, `owner_result.id::text = ...`), which runs once for
+-- each node of kind result a read takes. check_results.id is a uuid primary key, and a comparison
+-- of its text uses none of the table's indexes (check_results_pkey, check_results_check,
+-- check_results_issue, check_results_live), so each of those reads would scan the whole table.
+-- An index on the same expression, as 0032_refs_provenance.up.sql builds artifacts_id_text,
+-- asks_id_text, comments_id_text and messages_id_text for the same reads of the other kinds,
+-- turns each into one probe.
+--
+-- It is the one statement of this file because pgmigrate admits exactly one concurrent index
+-- build in a non-transactional migration (nontransactional.go's concurrentIndex). It is built
+-- `concurrently`, outside the runner's transaction, because a result is recorded while this build
+-- runs: a concurrent build takes SHARE UPDATE EXCLUSIVE on check_results and no ACCESS EXCLUSIVE
+-- lock, so no read and no write of the table waits for it. It is a performance index: no
+-- constraint depends on it, and the release before it reads and writes the table as it did. A
+-- failed concurrent build leaves an INVALID index of this name on check_results, which the runner
+-- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt
+-- (pgmigrate.ExecNonTransactional). The build itself still waits for the table's writers and for
+-- older snapshots, each lock wait bounded by pgmigrate.IndexBuildLockTimeout. It rewrites no row
+-- of check_results.
+create index concurrently if not exists check_results_id_text
+    on check_results ((id::text));

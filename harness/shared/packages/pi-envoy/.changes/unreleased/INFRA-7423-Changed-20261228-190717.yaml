@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The `dispatch` command keeps sending a write that Dispatch refuses with `429 EDIT_QUEUE_FULL`, the
+  answer for a document or issue that other writes keep busy. It sends the write again under the same
+  key after 1, 2 and 4 s and then every 8 s, or after the answer's `Retry-After` if that is longer,
+  and starts the last attempt within 48 s of the command's start. Before, it stopped after five
+  attempts, or 30 s after the first. A write that is refused every time still exits 1 with
+  `EDIT_QUEUE_FULL`, and nothing of it is stored. After any other refusal the command still makes at
+  most five attempts within 30 s.
+time: 2026-12-28T19:07:17Z
+custom:
+  Issue: INFRA-7423
