@@ -97,6 +97,9 @@ function storeAccess(
     if (cached === undefined) return undefined;
     return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
   });
+  if (answer === null) {
+    void client.invalidateQueries({ exact: true, queryKey, refetchType: "none" });
+  }
 }
 
 const accessLine = "access:";

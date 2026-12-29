@@ -812,6 +812,45 @@ test.each(keptChanges.filter(({ answered }) => answered === undefined))(
   }
 );
 
+test("a direct Remove answered with no record while Access is closed reads again when reopened", async () => {
+  const user = userEvent.setup();
+  const resent = Promise.withResolvers<void>();
+  let reads = 0;
+  let sends = 0;
+  let missing = false;
+  const gone = { code: "PROJECT_NOT_FOUND", error: "project not found" };
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => {
+      reads += 1;
+      return missing ? Response.json(gone, { status: 404 }) : Response.json(coreAccess);
+    }),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", async () => {
+      sends += 1;
+      if (sends === 1) return Response.error();
+      await resent.promise;
+      missing = true;
+      return Response.json(gone, { status: 404 });
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  page.queryClient.setQueryDefaults(projectAccessQuery("CORE").queryKey, { staleTime: 30_000 });
+  try {
+    await user.click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
+    await waitFor(() => expect(sends).toBe(2));
+    await user.click(screen.getByRole("tab", { name: "Issues" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+    await act(async () => resent.resolve());
+    await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
+    expect(reads).toBe(1);
+    await user.click(screen.getByRole("tab", { name: "Access" }));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+  } finally {
+    resent.resolve();
+    page.restore();
+  }
+});
+
 test("a tick that Dispatch refuses goes back and says why, while the tick after it lands", async () => {
   const user = userEvent.setup();
   const access = heldAccess();
