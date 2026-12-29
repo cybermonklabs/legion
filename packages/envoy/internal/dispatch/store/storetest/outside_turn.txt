@@ -10,7 +10,6 @@ internal/dispatch/api.(*MergeBotTeller).Tell
 internal/dispatch/api.(*checkStatesSettler).publish
 internal/dispatch/api.(*server).addLensFinding
 internal/dispatch/api.(*server).appendTestEvent
-internal/dispatch/api.(*server).applyEdits
 internal/dispatch/api.(*server).beginDeliverySettlement
 internal/dispatch/api.(*server).claimWrite
 internal/dispatch/api.(*server).commitRunReport
@@ -26,8 +25,6 @@ internal/dispatch/api.(*server).joinExistingOutage
 internal/dispatch/api.(*server).keepUnchangedGoingUndo
 internal/dispatch/api.(*server).markInboxReadThreads
 internal/dispatch/api.(*server).mutateTaskGraph
-internal/dispatch/api.(*server).nameVersion
-internal/dispatch/api.(*server).openArtifactWrite
 internal/dispatch/api.(*server).patchProjectV2
 internal/dispatch/api.(*server).planStatusChangeUnderLocks
 internal/dispatch/api.(*server).publishPendingRankOrder
@@ -41,7 +38,6 @@ internal/dispatch/api.(*server).putProjectGatedSteps
 internal/dispatch/api.(*server).putProjectPrivacyAck
 internal/dispatch/api.(*server).putSpecSource
 internal/dispatch/api.(*server).putThreadRead
-internal/dispatch/api.(*server).rebuildDocument
 internal/dispatch/api.(*server).recordHandoff
 internal/dispatch/api.(*server).recordIssueAttestation
 internal/dispatch/api.(*server).recordResultSupersession
@@ -52,7 +48,6 @@ internal/dispatch/api.(*server).reportUnsubscribeRequest
 internal/dispatch/api.(*server).respondWithExistingExternalIssue
 internal/dispatch/api.(*server).retractCheckResultAs
 internal/dispatch/api.(*server).settleRelayIntent
-internal/dispatch/api.(*server).storeArtifact
 internal/dispatch/api.(*server).storeProjectController
 internal/dispatch/api.(*server).storeProjectProvenSessions
 internal/dispatch/api.(*server).sweepClosedIssueAsksTx
