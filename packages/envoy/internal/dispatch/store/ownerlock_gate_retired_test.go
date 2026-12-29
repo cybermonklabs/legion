@@ -49,7 +49,7 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 					t.Errorf("%s still names %s", row.function, forbidden)
 				}
 			}
-			for _, required := range []string{"check_violation", "use a build that carries 91be99d7ce57 or later"} {
+			for _, required := range []string{"check_violation", "use legion-envoy-v51.5.9 or later"} {
 				if !strings.Contains(definition, required) {
 					t.Errorf("%s does not name %s", row.function, required)
 				}

@@ -39,6 +39,7 @@ func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, "WIN", mergewindowtest.Repo)
+	seedLinkWindowRepositoryIdentity(t, h)
 	issue := func(title string) string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -118,13 +119,16 @@ func headIssueOf(t *testing.T, h *mergewindowtest.Harness, n int) string {
 	return issued + ", " + read
 }
 
+// failingStatement fails each statement that holds marker, after the first passes of them.
 type failingStatement struct {
 	marker string
+	passes int32
+	seen   atomic.Int32
 	failed atomic.Int32
 }
 
 func (f *failingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, f.marker) {
+	if !strings.Contains(data.SQL, f.marker) || f.seen.Add(1) <= f.passes {
 		return ctx
 	}
 	f.failed.Add(1)

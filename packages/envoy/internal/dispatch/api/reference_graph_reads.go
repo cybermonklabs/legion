@@ -29,6 +29,9 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 		registerGraphText(reader, n.GraphNode, "", &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
 	}
 	registerGraphText(reader, n.GraphNode, "", &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+	if reader != nil {
+		n.GraphNode.Frames = framesWithAnswerTree(n.GraphNode.Frames)
+	}
 }
 
 func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {

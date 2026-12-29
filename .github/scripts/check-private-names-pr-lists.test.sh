@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for check-pr-text.sh, part two of three: the lists GitHub's GraphQL API serves over several
+# Tests for check-pr-text.sh, part two of four: the lists GitHub's GraphQL API serves over several
 # pages, a list it answers short of its total, a count that disagrees with the items it lists (read
 # again, then refused), and a read it does not answer. The fixtures, the name pieces and the
 # stand-in GitHub API are check-private-names-test-lib.sh's.
@@ -18,6 +18,10 @@ set +x
 # shellcheck source=.github/scripts/check-private-names-test-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-private-names-test-lib.sh"
 
+second_read_lists() {
+  sed -n '2s/^graphql PrText //p' "$work/calls" | jq -c '[to_entries[] | select(.value == true) | .key]'
+}
+
 echo "case: comment lists GitHub serves over several pages"
 clean_pr
 jq -nc --argjson author "$app" '[range(1; 101) | {id: (1000 + .), body: "fine"} + $author]' > "$work/comments.1"
@@ -29,7 +33,7 @@ check "reads the second page by its cursor" \
   "$(contains "$(< "$work/calls")" '^graphql PrText .*"comments":true.*"commentsAfter":"1"')"
 check "stops at the second page, which says none follow" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 2)"
 check "asks the second round for the comments alone" \
-  "$(contains "$(sed -n 2p "$work/calls")" '"commits":false,"comments":true,"reviews":false,"threads":false')"
+  "$(is "$(second_read_lists)" '["comments"]')"
 
 clean_pr
 jq -nc --argjson author "$app" '[range(1; 101) | {id: (2000 + .), body: "fine"} + $author]' > "$work/reviews.1"
@@ -127,9 +131,6 @@ for list in comments reviews threads; do
     reviews) pages=reviews name=reviews ;;
     threads) pages=review-comments name="review threads" ;;
   esac
-  alone=$(jq -nc --arg list "$list" \
-    '{full: false, commits: false, comments: false, reviews: false, threads: false}
-      | .[$list] = true')
   clean_pr
   items 9001 "fine" 9002 "fine" > "$work/$pages.1"
   echo 1 > "$work/miscount.$list"
@@ -139,7 +140,8 @@ for list in comments reviews threads; do
   check "$name: says they are read again, naming both counts" \
     "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 1 $name of #7 but listed 2, so they are read again in 0 s\$")"
   check "$name: two reads ask for them" "$(is "$(wc -l <<< "$asking")" 2)"
-  check "$name: the second asks for them alone" "$(contains "$(sed -n 2p <<< "$asking")" "${alone:1:-1}")"
+  check "$name: the second asks for them alone" \
+    "$(is "$(second_read_lists)" "$(jq -nc --arg list "$list" '[$list]')")"
   check "$name: the second asks for them from their first page, with no cursor" \
     "$(is "$(contains "$(sed -n 2p <<< "$asking")" "\"${list}After\"")" false)"
   echo 3 > "$work/miscount.$list"
@@ -236,12 +238,18 @@ echo 2 > "$work/graphql-fails"
 run_pr_text
 check "a review thread's later page that fails is refused" "$(is "$status" 1)"
 check "names the read" "$(contains "$out" "^::error::GitHub's GraphQL API did not answer the ThreadComments read of #7")"
-clean_pr
-touch "$work/base-gone"
-run_pr_text
-check "a pull request whose base branch GitHub answers none for is refused" "$(is "$status" 1)"
-check "names the commits it could not read" \
-  "$(contains "$out" "^::error::GitHub's GraphQL API answered no page 1 of the commits from main to event-head-sha")"
+
+echo "case: a list page whose total is no whole number is refused by name"
+for total in null '"300"' 300.5; do
+  clean_pr
+  items 101 "fine" > "$work/comments.1"
+  printf '%s\n' "$total" > "$work/total.comments"
+  run_pr_text
+  check "comments counted as $total fail" "$(is "$status" 1)"
+  check "names the list" \
+    "$(contains "$out" "^::error::GitHub's GraphQL API answered no page 1 of the issue comments of #7")"
+  check "and reads no REST route" "$(is "$(contains "$(< "$work/calls")" '^api ')" false)"
+done
 
 finish_self_log
 summary "check-pr-text.sh's lists"
