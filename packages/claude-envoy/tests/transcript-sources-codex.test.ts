@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
@@ -498,6 +498,40 @@ test("a Codex pod speaks for the rollout that its live view follows, also where 
   const env = { AGENT_SESSION_OMP_ID: pod }
   const id = `${first.session_id.slice(0, -4)}ffff`
   const next = { ...first, rollout: first.rollout.replace(first.session_id, id), session_id: id }
+  const observed = join(home, "next-thread-observed")
+  const preload = join(home, "observe-record.ts")
+  const wrapper = join(home, "observed-record.ts")
+  const recordModule = resolve(import.meta.dir, "../src/codex/codex-session-record.ts")
+  await writeFile(
+    wrapper,
+    `import { writeFileSync } from "node:fs"
+import { watchRecord as realWatchRecord } from ${JSON.stringify(recordModule)}
+export * from ${JSON.stringify(recordModule)}
+export function watchRecord(file, started, ended, changed, intervalMs) {
+  return realWatchRecord(file, started, ended, (record, finished) => {
+    changed(record, finished)
+    if (record.session_id === ${JSON.stringify(id)}) {
+      writeFileSync(${JSON.stringify(observed)}, record.session_id)
+    }
+  }, intervalMs)
+}
+`,
+  )
+  await writeFile(
+    preload,
+    `import { plugin } from "bun"
+plugin({
+  name: "observe-codex-record",
+  setup(build) {
+    build.onResolve({ filter: /codex-session-record/ }, ({ importer }) => {
+      if (!importer.endsWith("/codex-server.ts")) return
+      return { path: ${JSON.stringify(wrapper)} }
+    })
+  },
+})
+`,
+  )
+  if (/\s/.test(preload)) throw new Error("the record observer's preload path has whitespace")
   await writeRows(rolloutOf(first), [header, TURN])
   await writeRows(rolloutOf(next), [changed(header, { id }), TURN])
   const control = agentStreamControlSubject(pod)
@@ -510,25 +544,38 @@ test("a Codex pod speaks for the rollout that its live view follows, also where 
       ...env,
       CODEX_ENVOY_POD_REGISTRATION_PID: String(process.pid),
       CODEX_HOME: home,
+      BUN_OPTIONS: `--preload=${preload}`,
       PLUGIN_DATA: stateDirectory,
     }),
     onRequest: async (_method, path, broker) => {
       if (path !== "/v1/interests/subscribe" || asked) return
       asked = true
-      await begin(next, stateOf(), env)
-      const taken = () => broker.subscribed.includes(control)
       await waitFor(
-        async () => taken(),
+        async () => broker.subscribed.includes(control),
         "the live view's control subject",
         () => "",
       )
-      for (let ask = 0; ask < 15; ask += 1) {
-        const reply = `_INBOX.starting-${ask}`
+      for (const phase of ["before", "after"] as const) {
+        if (phase === "after") {
+          await begin(next, stateOf(), env)
+          await waitFor(
+            async () => Bun.file(observed).exists(),
+            "the record watcher to finish taking the next thread while registration is held",
+            () => "",
+          )
+          expect(await Bun.file(observed).text()).toBe(id)
+        }
+        const reply = `_INBOX.starting-${phase}`
         const request = JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })
         broker.deliver(control, request, reply)
-        await Bun.sleep(100)
-        const [answer] = broker.published.filter(({ subject }) => subject === reply)
-        if (answer !== undefined) answers.push(JSON.parse(answer.payload).transcriptSources)
+        await waitFor(
+          async () => broker.published.some(({ subject }) => subject === reply),
+          `the starting thread's replay on ${reply}`,
+          () => "",
+        )
+        const answer = broker.published.find(({ subject }) => subject === reply)
+        if (answer === undefined) throw new Error(`the replay on ${reply} disappeared`)
+        answers.push(JSON.parse(answer.payload).transcriptSources)
       }
     },
     prepare: async (stateDirectory) => {
@@ -539,10 +586,10 @@ test("a Codex pod speaks for the rollout that its live view follows, also where 
     sessionId: pod,
   })
   expect(readKeptSourcesSync(rolloutOf(next))?.complete).toBe(true)
-  expect(answers.length).toBeGreaterThan(10)
-  expect(new Set(answers.map((answer) => JSON.stringify(answer)))).toEqual(
-    new Set([JSON.stringify({ kind: "incomplete", sessions: [] })]),
-  )
+  expect(answers).toEqual([
+    { kind: "incomplete", sessions: [] },
+    { kind: "incomplete", sessions: [] },
+  ])
   await waitFor(
     async () => {
       const reply = "_INBOX.started"

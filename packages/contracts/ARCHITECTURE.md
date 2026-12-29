@@ -70,6 +70,11 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
+- `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
+  A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  No row authorizes the listener's kept lane or delivery-exception lanes.
+  Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
+
 ## Import rules
 
 - Import `@legion/contracts/launcher` for the launcher's contract; the barrel does not have it.
