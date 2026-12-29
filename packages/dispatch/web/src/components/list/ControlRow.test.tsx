@@ -16,6 +16,7 @@ import {
 } from "../../__tests__/scroll-box";
 import { tableFilterActive } from "../../theme/classes";
 import type { BarActionProps } from "../BarAction";
+import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
@@ -123,7 +124,7 @@ function Bar({
           remove: () => setOn((left) => left.filter((other) => other !== label)),
         }))}
         clear={on.length === 0 ? undefined : () => setOn([])}
-        columns={{ columns: table.getAllLeafColumns() }}
+        columns={{ columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
         display={{
           label: "View",
           onOpenChange: setDisplayOpen,

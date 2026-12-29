@@ -18,7 +18,7 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { Chip } from "../Chip";
-import { ColumnsMenu, type ColumnsMenuProps } from "../ColumnsMenu";
+import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
@@ -280,7 +280,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly chips?: readonly FilterChip[];
   readonly className?: string;
   readonly clear?: () => void;
-  readonly columns?: ColumnsMenuProps<TData>;
+  readonly columns?: ColumnsMenuProps<TData> & { readonly Menu: typeof ColumnsMenu };
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelOptions & { readonly label: string };
   readonly main?: BarActionProps;
@@ -615,9 +615,8 @@ export function ControlRow<TData = unknown>({
     );
   }
   if (columns !== undefined) {
-    end.push(
-      <ColumnsMenu {...columns} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />
-    );
+    const { Menu, ...menu } = columns;
+    end.push(<Menu {...menu} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />);
   }
   if (display !== undefined && !displayInMore) {
     end.push(

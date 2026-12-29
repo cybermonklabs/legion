@@ -911,6 +911,21 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
         firstInPanel,
         "the panel's chip now at its place"
       );
+      // Taking a chip off is the reader choosing a view, and the Inbox keeps the view each
+      // reader chooses for their browser (`web/src/features/inbox/remembered-view.ts`), so the
+      // plain address every width here opens would open narrowed by the width before it. Clear
+      // filters is the reader's own way back, and its press belongs in this sweep as much as
+      // the rest.
+      await page.keyboard.press("Escape");
+      await expect(
+        morePanel,
+        `${where}: Escape left the panel of +N more open after the chip went`
+      ).toHaveCount(0);
+      const clearChips = row.getByRole("button", { exact: true, name: "Clear filters" });
+      await clearChips.focus();
+      await page.keyboard.press("Enter");
+      await expect(more, `${where}: Clear filters left +N more up`).toHaveCount(0);
+      await focusOn(where, "Enter on Clear filters", control(row, CONTROL.panelTrigger), "Filter");
     }
 
     where = `project List at ${at}`;

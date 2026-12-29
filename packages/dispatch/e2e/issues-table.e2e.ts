@@ -807,6 +807,43 @@ test("with the update banner shown, every control of the selection bar takes a p
 });
 
 // If this test fails because it is brittle, delete it.
+test("a tap just under a button of the wrapped selection bar presses that button, not the one below it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({
+    project: "CORE",
+    title: "Move every page of the web app to one set of controls",
+  });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 800, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
+    const bar = page.getByRole("toolbar", { name: "Selected issues" });
+    await pickFromList(listTrigger(bar, "Move to epic"), epic.title);
+    const upper = await bar.getByRole("button", { name: "Select all 2 matching" }).boundingBox();
+    const lower = await bar.getByRole("button", { name: "New epic from these" }).boundingBox();
+    if (upper === null || lower === null) throw new Error("A button of the bar is not drawn");
+    const foot = upper.y + upper.height;
+    const left = Math.max(upper.x, lower.x);
+    expect(lower.y, "the bar wraps").toBeGreaterThan(foot);
+    expect(left, "the two buttons share a column").toBeLessThan(
+      Math.min(upper.x + upper.width, lower.x + lower.width)
+    );
+    await page.touchscreen.tap(left + 4, foot + 7);
+    await expect(bar).toContainText("2 selected");
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("with the bar, the banner and Pending changes shown, the table's last row scrolls clear of the floats @foot", async ({
   browser,
 }) => {
@@ -1078,10 +1115,9 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await page.reload();
     const box = page.getByTestId("issues-table-scroll");
     await page.getByRole("button", { name: "Columns", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "Columns" })
-      .getByRole("checkbox", { name: "Updated", exact: true })
-      .check();
+    const columns = page.getByRole("dialog", { name: "Columns" });
+    await columns.getByText("Updated", { exact: true }).click();
+    await expect(columns.getByRole("checkbox", { name: "Updated", exact: true })).toBeChecked();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("searchbox", { name: "Search issues" })).toBeVisible();
     const search = await page.getByRole("searchbox", { name: "Search issues" }).boundingBox();

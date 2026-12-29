@@ -3,6 +3,7 @@ import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
 import { createContext, type ReactNode, useContext, useId } from "react";
 import { CHOICE, CONTROL_ROW } from "./control-size";
 import { isInputMethodKey } from "./layers";
+import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
 
 type RadioLayout = "row" | "list";
@@ -36,10 +37,12 @@ export function RadioGroup<Value = string>({
 }: RadioGroupProps<Value>) {
   const labelId = useId();
   const list = layout === "list";
+  const palette = usePaletteMark();
   return (
     <div className={`flex flex-col gap-1 ${list ? "py-1" : ""}`}>
       {labelHidden ? null : (
         <span
+          {...palette}
           className={`text-xs font-semibold text-text-muted ${list ? "px-2" : ""}`}
           id={labelId}
         >
@@ -75,10 +78,16 @@ export function Radio<Value = string>({
 }: RadioProps<Value>) {
   const ownId = useId();
   const controlId = id ?? ownId;
+  const palette = usePaletteMark();
   return (
-    <label className={useContext(Layout) === "list" ? LIST_CHOICE : CHOICE} htmlFor={controlId}>
+    <label
+      {...palette}
+      className={useContext(Layout) === "list" ? LIST_CHOICE : CHOICE}
+      htmlFor={controlId}
+    >
       <BaseRadio.Root<Value>
         {...props}
+        {...palette}
         className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary data-[checked]:border-primary"
         data-design-focus=""
         id={controlId}
@@ -89,7 +98,10 @@ export function Radio<Value = string>({
         }}
         render={<button type="button" />}
       >
-        <BaseRadio.Indicator className="size-2 rounded-full bg-primary forced-colors:bg-[CanvasText]" />
+        <BaseRadio.Indicator
+          {...palette}
+          className="size-2 rounded-full bg-primary forced-colors:bg-[CanvasText]"
+        />
       </BaseRadio.Root>
       {label}
       {detail === undefined ? null : <> {detail}</>}
