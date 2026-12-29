@@ -47,6 +47,7 @@ go_test(
         "//packages/envoy/accesswire",
         "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/logindb",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/login/people",
         "//packages/envoy/internal/login/people/rights",

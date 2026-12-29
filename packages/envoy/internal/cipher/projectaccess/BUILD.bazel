@@ -4,6 +4,7 @@ go_library(
     name = "projectaccess",
     srcs = [
         "kept.go",
+        "list.go",
         "member.go",
         "person.go",
         "projectaccess.go",
@@ -11,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/accesswire",
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/record",
@@ -29,6 +31,7 @@ go_test(
         "export_test.go",
         "kept_project_test.go",
         "kept_test.go",
+        "list_test.go",
         "member_cache_test.go",
         "member_test.go",
         "person_test.go",
@@ -39,6 +42,7 @@ go_test(
     embed = [":projectaccess"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/accesswire",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/hold",
