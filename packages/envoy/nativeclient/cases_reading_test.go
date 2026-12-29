@@ -1981,7 +1981,94 @@ func TestCase_G1_TheHostPutsAGapOffWithoutAConnection(t *testing.T) {
 	})
 }
 
-func TestCase_G1_AGapGoesWithTheRole(t *testing.T) {
+func TestCase_G2_AGapOutlivesTheHold(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		full, open, never, newer bool
+		answer                   *nativeclient.Answer
+		more                     int
+	}{
+		"it was put off": {more: 1},
+		"it was put off, and a newer one has come since":                                  {newer: true, more: 2},
+		"it was refused for good, and a newer one has come since":                         {never: true, newer: true, more: 2},
+		"it waits behind sixteen messages, and a newer one has come since":                {full: true, open: true, newer: true, more: 2},
+		"the host has it, and saves it after the loss":                                    {open: true, answer: &nativeclient.Handled},
+		"the host has it, and puts it off after the loss, and a newer one has come since": {open: true, answer: &nativeclient.NotNow, newer: true, more: 2},
+	} {
+		for how, loses := range map[string]func(*rig){
+			"another session takes the role": func(r *rig) {
+				r.svc.take(reviewer)
+				pushRaw(r, reviewer.Name, r.svc.leaseOf(reviewer).epoch-1)
+			},
+			"the host gives the role up": func(r *rig) { r.Release(reviewer) },
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.start(t)
+					after(20 * time.Second)
+					gap := func() time.Time {
+						at := time.Now().Truncate(time.Millisecond)
+						r.svc.with(func() { r.svc.gaps[reviewer] = at })
+						return at
+					}
+					hostAnswers(r, func(*given) *nativeclient.Answer {
+						answer := nativeclient.NotNow
+						switch {
+						case run.open:
+							return nil
+						case run.never:
+							answer = nativeclient.Never("the host cannot save it")
+						}
+						return &answer
+					})
+					for i := range 16 {
+						if run.full {
+							r.svc.store(reviewer, fmt.Sprint(i))
+						}
+					}
+					after(time.Second)
+					want := []time.Time{gap()}
+					r.svc.push(reviewer)
+					after(2 * time.Second)
+					loses(r)
+					after(time.Minute)
+					before := len(r.host.of(reviewer))
+					for _, g := range r.host.open(reviewer) {
+						if g.Item.Copy != nil {
+							r.host.answer(g, nativeclient.Handled)
+						} else {
+							r.host.answer(g, *run.answer)
+						}
+					}
+					after(time.Minute)
+					if n := len(r.host.of(reviewer)); n != before {
+						t.Fatalf("the host gets %d items more of a role that it does not hold", n-before)
+					}
+					if run.newer {
+						want = append(want, gap())
+					}
+					hostAnswers(r, handles)
+					receiptFree(r, reviewer)
+					tenureClaim(t, r, reviewer, false)
+					after(5 * time.Minute)
+					var saved []time.Time
+					for _, g := range r.host.of(reviewer)[before:] {
+						if g.Item.Copy == nil {
+							saved = append(saved, g.Item.Gap)
+						}
+					}
+					if want = want[len(want)-run.more:]; !slices.EqualFunc(saved, want, time.Time.Equal) {
+						t.Errorf("under the next hold the host saves the gaps %v, want %v once each", saved, want)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_G2_AGapOutlivesAHoldThatNeverComesBack(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
@@ -1990,17 +2077,15 @@ func TestCase_G1_AGapGoesWithTheRole(t *testing.T) {
 		after(20 * time.Second)
 		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Truncate(time.Millisecond) })
 		r.svc.push(reviewer)
-		after(12 * time.Second)
+		after(2 * time.Second)
 		r.svc.take(reviewer)
-		after(2 * time.Minute)
-		r.svc.with(func() { delete(r.svc.gaps, reviewer) })
-		receiptFree(r, reviewer)
-		given := len(r.host.of(reviewer))
-		tenureClaim(t, r, reviewer, false)
-		after(time.Minute)
-		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
-		if n := len(r.host.of(reviewer)) - given; n != 0 {
-			t.Errorf("the gap comes %d times more, and the holder between has saved it", n)
+		after(5 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		if said := r.logs.String(); strings.Contains(said, "the role stands still") {
+			t.Errorf("a role that is lost stands still for its gap:\n%s", said)
 		}
+		begun := time.Now()
+		r.End(t.Context())
+		pushWithin(t, "the end takes", time.Since(begun), 0, time.Second)
 	})
 }

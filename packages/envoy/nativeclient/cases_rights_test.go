@@ -533,6 +533,22 @@ func TestCase_A5(t *testing.T) {
 		wantHeard(t, r, nativeclient.Role{}, nativeclient.WordNoRights)
 		rightsNone(t, r, reviewer)
 		rightsNone(t, r, tester)
+		dials := func() (n int) {
+			r.svc.with(func() { n = r.svc.conns })
+			return n
+		}
+		if n := dials(); n != 0 {
+			t.Errorf("the session dials %d times without rights", n)
+		}
+
+		r.SetRights(rights("full"))
+		after(time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		wantHeard(t, r, tester, nativeclient.WordHeld)
+		wantTexts(t, r, reviewer, "one")
+		if n := dials(); n != 1 {
+			t.Errorf("the session dials %d times once it has its rights, want once", n)
+		}
 	})
 }
 
