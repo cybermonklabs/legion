@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use incremental::Result;
-use incremental::clock::settle;
+use incremental::clock::{TICK, settle};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
@@ -2198,6 +2198,92 @@ fn a_run_that_says_what_it_got_is_kept_whatever_else_came_into_the_directory() {
         }
         let end = &scratch.drive(&mut plugin)["u"];
         assert!(if says { *end == KEPT } else { ran_without(end, "the answer that the run got") }, "{says}: {end:?}");
+    }
+}
+
+/// A run that names the moment at which it looked. It wrote in the directory before that, and what changed before counts for
+/// nothing. What changed after it does, and so does a moment that is not past.
+#[test]
+fn a_run_that_names_the_moment_of_its_look() {
+    let questions = [
+        Question::DirWithout("d".to_owned(), vec!["mine".to_owned()]),
+        Question::Dir("d".to_owned()),
+        file("d/none"),
+        file("d/other"),
+        Question::Link("d/none".to_owned()),
+    ];
+    let system = |at: SystemTime| u64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()).unwrap();
+    for question in questions {
+        for (after, named, holds) in
+            [(false, true, true), (true, true, false), (false, false, false), (true, false, false)]
+        {
+            let scratch = Scratch::new();
+            scratch.write("d/other", "1");
+            let run = |name: &str| {
+                let write = |text: &str| {
+                    scratch.write("d/other", text);
+                    scratch.write("d/for a moment", "");
+                    fs::remove_file(scratch.path("d/for a moment")).unwrap();
+                };
+                later();
+                write("2");
+                sleep(2 * TICK);
+                let as_of = if named { system(SystemTime::now()) } else { u64::MAX };
+                sleep(2 * TICK);
+                if after {
+                    write("3");
+                }
+                done(name, vec![Asked::AsOf { question: question.clone(), as_of, wrote_there: false }])
+            };
+            let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+            for turn in 0..2 {
+                let mut engine = scratch.engine(&mut plugin);
+                engine.force(["u".to_owned()]);
+                drive(&mut engine, &[], 1).unwrap();
+                drop(engine);
+                let complete = scratch.store().records("u")[0].complete.clone();
+                assert_eq!(complete == Complete::Yes, holds, "{question:?}, {after}, {named}, {turn}: {complete:?}");
+            }
+        }
+    }
+}
+
+/// A run that puts its file into a directory under another name first, on each run, and doesn't know what it saw there. Its
+/// own names come and go each time, so the times of the directory never settle, and the answer from before the run counts.
+#[test]
+fn a_run_that_wrote_where_it_looked() {
+    let kinds = [
+        Question::DirWithout("d".to_owned(), vec!["mine".to_owned()]),
+        file("d/none"),
+        Question::Link("d/none".to_owned()),
+    ];
+    for question in kinds {
+        for (wrote_there, another) in [(true, false), (true, true), (false, false)] {
+            let scratch = Scratch::new();
+            scratch.write("d/old", "");
+            let comes = Cell::new(false);
+            let run = |name: &str| {
+                let as_of = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+                sleep(2 * TICK);
+                scratch.write("d/for a moment", "");
+                fs::rename(scratch.path("d/for a moment"), scratch.path("d/mine")).unwrap();
+                if comes.get() {
+                    scratch.write("d/none", "");
+                }
+                let as_of = u64::try_from(as_of).unwrap();
+                done(name, vec![Asked::AsOf { question: question.clone(), as_of, wrote_there }])
+            };
+            let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+            for (turn, holds) in [(0, false), (1, wrote_there && !another)] {
+                comes.set(another && turn == 1);
+                scratch.drive(&mut plugin);
+                let complete = scratch.store().records("u")[0].complete.clone();
+                let what = format!("{question:?}, {wrote_there}, {another}, {turn}: {complete:?}");
+                assert_eq!(complete == Complete::Yes, holds, "{what}");
+            }
+            let end = &scratch.drive(&mut plugin)["u"];
+            assert_eq!(*end == KEPT, wrote_there && !another, "{question:?}, {wrote_there}, {another}: {end:?}");
+        }
     }
 }
 

@@ -106,6 +106,7 @@ impl Names {
                 Asked::Fact(place) => Asked::Fact(place),
                 Asked::Got(question, answer) => Asked::Got(self.question(question)?, answer),
                 Asked::Said(question, answer, text) => Asked::Said(self.question(question)?, answer, text),
+                Asked::AsOf { question, as_of, wrote_there } => Asked::AsOf { question, as_of, wrote_there },
                 Asked::Alone(question) => Asked::Alone(question),
             })
         };
