@@ -41,10 +41,7 @@ var expected = map[string][]string{
 		"Open calls store.OpenGated",
 		"OpenGated calls pg.Open",
 	},
-	historyDir: {
-		"openMergeHistoryStore calls store.OpenGated",
-		"runMergeHistoryReport calls store.TransactWith READ ONLY",
-	},
+	historyDir: nil,
 	"internal/agentsession/sessionlog": {
 		"Open calls pg.Open",
 	},
