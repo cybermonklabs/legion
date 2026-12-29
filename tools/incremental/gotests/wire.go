@@ -75,6 +75,8 @@ type full struct {
 type unit struct {
 	Unit  string `json:"unit"`
 	Asker string `json:"asker,omitempty"`
+	// Older is how many of its last runs the test rests on besides the newest.
+	Older int `json:"older,omitempty"`
 }
 
 type asks struct {

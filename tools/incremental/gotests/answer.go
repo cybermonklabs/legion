@@ -247,6 +247,10 @@ func knownBefore(of string) asks {
 	}
 }
 
+// earlierRuns is how many runs of a test count besides its newest. A test that goes by the clock, by chance or by which
+// goroutine is first does not use the same code in each run, and an edit of what only an earlier run used can break it.
+const earlierRuns = 10
+
 func (a *answering) units() (any, error) {
 	list := own(kindPackages, a.flags.options("").Name(strings.Join(a.patterns, " ")))
 	value, ok := a.values[list]
@@ -268,7 +272,7 @@ func (a *answering) units() (any, error) {
 			return first(rests...), nil
 		}
 		for _, test := range s.Tests {
-			units = append(units, unit{Unit: unitName(of, test), Asker: of})
+			units = append(units, unit{Unit: unitName(of, test), Asker: of, Older: earlierRuns})
 		}
 	}
 	return full{Value: units, RestsOn: rests, Complete: true}, nil

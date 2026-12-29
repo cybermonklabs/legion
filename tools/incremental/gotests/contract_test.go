@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -366,5 +367,65 @@ func TestAnEditThatIsTakenBackWhileTheTestIsBuilt(t *testing.T) {
 	}
 	if held, _ := h.keptBy(engine, store, "TestWord"); held {
 		t.Error("WRONG KEEP: the test passed with an edit that is not there any more, and is kept")
+	}
+}
+
+// ways are a test that takes one of two ways by chance.
+var ways = map[string]string{
+	"p.go": "package project\n\nfunc A() int { return 1 }\n\nfunc B() int { return 1 }\n\nfunc Unused() int { return 1 }\n\nfunc Each() int { return 0 }\n",
+	"p_test.go": "package project\n\nimport (\n\t\"math/rand/v2\"\n\t\"testing\"\n)\n\nfunc TestWay(t *testing.T) {\n\tway := Each()\n\t" +
+		"if rand.IntN(2) == 0 {\n\t\tway += A()\n\t} else {\n\t\tway += B()\n\t}\n\tif way < 1 {\n\t\tt.Fatal(way)\n\t}\n}\n",
+}
+
+// way tells which way the last run of the test took, from its record.
+func (h *host) way(program, store string) string {
+	h.t.Helper()
+	out, err := exec.Command(program, "show", "--store", store, "example.com/project TestWay").Output()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var newest struct{ Asked [][2]json.RawMessage }
+	if err := json.NewDecoder(strings.NewReader(string(out))).Decode(&newest); err != nil {
+		h.t.Fatalf("%v: %s", err, out)
+	}
+	var took []string
+	for _, one := range newest.Asked {
+		for _, way := range []string{"A", "B"} {
+			if string(one[0]) == fmt.Sprintf(`{"own":["%s","example.com/project.%s"]}`, kindCode, way) {
+				took = append(took, way)
+			}
+		}
+	}
+	if len(took) != 1 {
+		h.t.Fatalf("the record names the ways %v, want one: %s", took, out)
+	}
+	return took[0]
+}
+
+// A test that takes another way from run to run rests on what its earlier runs used too.
+func TestATestThatTookAnotherWayRunsForAnEditOfTheOther(t *testing.T) {
+	engine := program(t)
+	h := only(t, ways)
+	store := t.TempDir()
+	h.engine(engine, store)
+	before := h.way(engine, store)
+	last := before
+	for i := 1; last == before; i++ {
+		if i > 30 {
+			t.Fatalf("it took way %s in each of %d runs", before, i)
+		}
+		h.edit("p.go", fmt.Sprintf("Each() int { return %d }", i-1), fmt.Sprintf("Each() int { return %d }", i))
+		if ran, _ := h.engine(engine, store); len(ran) != 1 {
+			t.Fatalf("after an edit of what each run uses these ran: %v", ran)
+		}
+		before, last = last, h.way(engine, store)
+	}
+	h.edit("p.go", "Unused() int { return 1 }", "Unused() int { return 2 }")
+	if ran, _ := h.engine(engine, store); len(ran) != 0 {
+		t.Errorf("after an edit of what no run used these ran: %v", ran)
+	}
+	h.edit("p.go", before+"() int { return 1 }", before+"() int { return 2 }")
+	if ran, _ := h.engine(engine, store); len(ran) != 1 {
+		t.Errorf("its last run took way %s and the one before it way %s, and an edit of %s ran nothing", last, before, before)
 	}
 }

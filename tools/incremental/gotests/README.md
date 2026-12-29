@@ -44,6 +44,12 @@ That function is known by its symbol, so a binary without symbols that has a con
 
 A test whose package compiles C code of the repository itself is never kept, because the analysis follows Go code alone.
 
+## A test that takes another way each time
+
+A test that goes by the clock, by chance or by which goroutine is first does not use the same code in each run.
+It rests on what its last 10 runs used besides the newest one (`earlierRuns`), so an edit of what only an earlier run used makes it run.
+A way that none of these runs took is not known, and an edit there keeps the test.
+
 ## What a test can see and no record shows
 
 Two more things in Go's runtime depend on the number of the machine's processors, and a test that looks for them is kept on a machine of another size:
