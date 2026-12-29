@@ -338,8 +338,7 @@ type announced struct {
 	// decided on heartbeated after.
 	cutoff time.Time
 	// lapse is when, on the loop's clock, the earliest heartbeat of a live process lapses (lapseAt).
-	lapse time.Time
-	// undone is whether Deps.Agreed left a part of its work undone (ErrAgreedUndone).
+	lapse  time.Time
 	undone bool
 }
 

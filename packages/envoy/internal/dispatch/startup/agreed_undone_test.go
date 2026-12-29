@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// requeueingSlashNames is Agreed as cmd/dispatch's agreedOnBuild runs it, with no cutover: the requeue
-// of the search items named with a '/', whose failure wraps ErrAgreedUndone.
 func requeueingSlashNames(commit string) func(context.Context, pgx.Tx) (func(), error) {
 	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
 		if _, err := store.RequeueSlashNamedSearchItems(ctx, tx, commit); err != nil {

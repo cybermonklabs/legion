@@ -2,15 +2,15 @@ package store
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// seedSlashNamedSearchItems seeds an issue and a project document named with a '/', and an issue
-// named without one, drains their search items, and then writes the two names as a build before
-// this one did, with the '/' kept in a word. It answers the keys of the two.
 func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Store) []searchItemKey {
 	t.Helper()
 	seedSearchItemsProject(t, database)
@@ -55,9 +55,6 @@ func queuedSearchItemKeys(t *testing.T, ctx context.Context, database *Store) ma
 	return queued
 }
 
-// requeueSlashNamesIn runs RequeueSlashNamedSearchItems in a transaction whose statement_timeout is
-// 7 s, and fails the test unless the transaction still runs a statement after it, reads that
-// statement_timeout again, and commits.
 func requeueSlashNamesIn(t *testing.T, ctx context.Context, database *Store, build string) (int64, error) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -128,7 +125,7 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 	}
 }
 
-// A requeue that its statement bound ends rolls back alone, whether it waits to read its receipt or
+// A requeue that its bound ends rolls back alone, whether it waits to read its receipt or
 // to queue the items: it answers within the bound, far inside the transaction's own 7 s, the
 // transaction goes on and commits with no queue row and no receipt, and the next requeue queues the
 // items.
@@ -175,5 +172,54 @@ func TestASlashRequeueThatTheBoundEndsLeavesTheTransactionToGoOn(t *testing.T) {
 				t.Errorf("the requeue after the lock went queued %d rows (%v), want %d", queued, err, len(slashed))
 			}
 		})
+	}
+}
+
+// One bound covers every statement of the requeue together: a requeue that waits 600 ms to read its
+// receipt and would wait 800 ms more to queue the items, each under 1 s, ends at its bound with no
+// queue row and no receipt, and the transaction goes on and commits.
+func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	seedSlashNamedSearchItems(t, ctx, database)
+	hold := func(lock string) pgx.Tx {
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holder.Exec(ctx, lock); err != nil {
+			t.Fatalf("%s: %v", lock, err)
+		}
+		return holder
+	}
+	receipts := hold(`lock table release_pass_receipts in access exclusive mode`)
+	queue := hold(`lock table search_items_queue in share mode`)
+	started := time.Now()
+	var released sync.WaitGroup
+	for _, held := range []struct {
+		holder pgx.Tx
+		until  time.Duration
+	}{{receipts, 600 * time.Millisecond}, {queue, 1400 * time.Millisecond}} {
+		released.Add(1)
+		go func() {
+			defer released.Done()
+			time.Sleep(time.Until(started.Add(held.until)))
+			if err := held.holder.Rollback(context.WithoutCancel(ctx)); err != nil {
+				t.Errorf("release a lock: %v", err)
+			}
+		}()
+	}
+	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
+	released.Wait()
+	if err == nil || queued != 0 {
+		t.Fatalf("a requeue that waited %v in all queued %d rows (%v), want none and an error", time.Since(started), queued, err)
+	}
+	var left int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from release_pass_receipts where pass = $1`, SlashNamesRequeuePass).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the ended requeue left %d receipts (%v), want none", left, err)
+	}
+	if inQueue := queuedSearchItemKeys(t, ctx, database); len(inQueue) != 0 {
+		t.Errorf("the ended requeue left %v in the queue, want nothing", inQueue)
 	}
 }

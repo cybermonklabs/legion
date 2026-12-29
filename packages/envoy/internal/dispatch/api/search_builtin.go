@@ -41,15 +41,6 @@ const (
 	searchBuiltinReadOrder = "order by list, first, second, written_at desc, id, kind"
 )
 
-// searchBuiltinMatched is the rows the built-in read lists: each row whose vector holds a word of
-// the query ($1), with body true; and, where named lists a kind, each row of a named kind whose name
-// holds every word of the name query (everyWord) and whose vector holds none, with body false. A
-// name splits a word the parser keeps in one token, as legion in dispatch/legion/envoy
-// (store.SearchNameWords), so a title can hold every word and its item's vector none. The second
-// arm reads every row of the named kinds through search_items_kind_written_at, since no index holds
-// the names' words, and takes no row the first arm takes. Its case tests the name before the
-// vector, which PostgreSQL would test first by its costs: a document's vector is mostly stored out
-// of line, and reading it for each of 61,250 documents cost about 170,000 buffers a search.
 func searchBuiltinMatched(projects searchProjectScope, kinds searchKinds, p searchBM25Params, everyWord string, named []string) string {
 	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	titled := "false"

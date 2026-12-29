@@ -2,15 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// refusingTx refuses the requeue's savepoint, and counts the tries.
 type refusingTx struct {
 	pgx.Tx
 	savepoints int
@@ -58,5 +64,66 @@ func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *test
 	committed, err = agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, failed })(context.Background(), &refusingTx{})
 	if committed != nil || !errors.Is(err, failed) || errors.Is(err, startup.ErrAgreedUndone) {
 		t.Errorf("with the cutover failing agreedOnBuild answered a func: %v, error %v; want no func and the cutover's error alone", committed != nil, err)
+	}
+}
+
+// The fleet's agreement requeues the search items named with a '/' and logs one line for the whole
+// requeue, with its count, after the commit, and no line that names an item it queued.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestTheSlashRequeueLogsOneLineWithItsCount(t *testing.T) {
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	const titled = 3
+	seed := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed %s: %v", what, err)
+		}
+	}
+	seed("the project", `insert into projects (key, name, default_assignee) values ('SLSH', 'Slash', 'alice@d.example')`)
+	for n := 1; n <= titled; n++ {
+		seed(fmt.Sprintf("issue %d", n), `insert into issues (key, project_key, number, title, created_by, rank)
+			values ($1, 'SLSH', $2, $3, '{"kind":"user","id":"alice"}', $4)`,
+			fmt.Sprintf("SLSH-%d", n), n, fmt.Sprintf("Dispatch/Legion/Envoy %d", n), fmt.Sprintf("%08d", n))
+	}
+	before := len(logged.String())
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	committed, err := agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, nil })(ctx, tx)
+	if err != nil || committed == nil {
+		t.Fatalf("agreedOnBuild answered a func: %v, error %v; want a func and no error", committed != nil, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	committed()
+
+	var counts []float64
+	var naming []string
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()[before:]), "\n") {
+		var entry struct {
+			Msg  string   `json:"msg"`
+			Rows *float64 `json:"rows"`
+		}
+		if line == "" || json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		if entry.Msg == slashRequeueLine && entry.Rows != nil {
+			counts = append(counts, *entry.Rows)
+		}
+		if strings.Contains(line, "SLSH-") {
+			naming = append(naming, line)
+		}
+	}
+	if len(counts) != 1 || counts[0] != titled || len(naming) != 0 {
+		t.Errorf("the requeue logged its own line with counts %v and %d lines naming a queued item %v; want one line with %d rows and none naming an item",
+			counts, len(naming), naming, titled)
 	}
 }

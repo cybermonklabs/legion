@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -12,15 +13,8 @@ import (
 // items named with a '/' were queued again (RequeueSlashNamedSearchItems), and by which build.
 const SlashNamesRequeuePass = "search-names-split-at-slash"
 
-// slashNamesRequeueTimeout bounds each statement of the requeue, the read of its receipt included,
-// well inside the startup announcer's bound of its whole transaction (3 s).
-const slashNamesRequeueTimeout = "1s"
+const slashNamesRequeueBound = time.Second
 
-// slashNamedSearchItemsQuery queues every issue whose title holds a '/' and every document whose name
-// or slug holds one. It reads issues and artifacts alone: the worker's write leaves a search item whose
-// name it would not change as it is (upsertSearchItemsQuery), so a row queued for an item already named
-// as this build names it costs the worker its read and the lock its upsert takes on the row, and writes
-// no new version of the row.
 const slashNamedSearchItemsQuery = `
 	insert into search_items_queue (kind, item_id)
 	select 'issue', i.key from issues i where strpos(i.title, '/') > 0
@@ -45,8 +39,8 @@ const slashNamedSearchItemsQuery = `
 // the queue rows, makes each later call a read of that key: a build before this one that serves
 // again after a rollback writes its names again, and those wait until their item is written.
 //
-// Every statement of the requeue, the read of the receipt first, runs in a savepoint of tx, and
-// slashNamesRequeueTimeout bounds each one. A requeue that fails rolls the savepoint back, which
+// The requeue runs in a savepoint of tx, and slashNamesRequeueBound bounds all its statements
+// together, the read of the receipt first. A requeue that fails rolls the savepoint back, which
 // restores tx's statement_timeout, and answers its error, so tx goes on without it; the caller's
 // next call tries again.
 func RequeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) (queued int64, err error) {
@@ -67,15 +61,23 @@ func RequeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) 
 }
 
 func requeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) (int64, error) {
-	// Each statement is sent alone, not in one pgx batch: sent in a batch with the read of the receipt,
-	// set_config left that read under the transaction's statement_timeout, 7 s in
-	// TestASlashRequeueThatTheBoundEndsLeavesTheTransactionToGoOn, and not slashNamesRequeueTimeout.
+	deadline := time.Now().Add(slashNamesRequeueBound)
 	var previous string
 	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout')`).Scan(&previous); err != nil {
 		return 0, fmt.Errorf("read statement_timeout before the requeue of the search items named with a '/': %w", err)
 	}
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, slashNamesRequeueTimeout); err != nil {
-		return 0, fmt.Errorf("bound the requeue of the search items named with a '/': %w", err)
+	bound := func() error {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return fmt.Errorf("the requeue of the search items named with a '/' ran out of its %s", slashNamesRequeueBound)
+		}
+		if _, err := tx.Exec(ctx, StatementTimeoutConfig(left)); err != nil {
+			return fmt.Errorf("bound the requeue of the search items named with a '/': %w", err)
+		}
+		return nil
+	}
+	if err := bound(); err != nil {
+		return 0, err
 	}
 	var done bool
 	if err := tx.QueryRow(ctx, `select exists (select from release_pass_receipts where pass = $1)`, SlashNamesRequeuePass).Scan(&done); err != nil {
@@ -83,9 +85,15 @@ func requeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) 
 	}
 	var queued int64
 	if !done {
+		if err := bound(); err != nil {
+			return 0, err
+		}
 		written, err := tx.Exec(ctx, slashNamedSearchItemsQuery)
 		if err != nil {
 			return 0, fmt.Errorf("queue the search items named with a '/': %w", err)
+		}
+		if err := bound(); err != nil {
+			return 0, err
 		}
 		if _, err := tx.Exec(ctx, `insert into release_pass_receipts (pass, build) values ($1, $2) on conflict do nothing`, SlashNamesRequeuePass, build); err != nil {
 			return 0, fmt.Errorf("record the requeue of the search items named with a '/': %w", err)

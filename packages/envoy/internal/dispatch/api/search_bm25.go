@@ -150,10 +150,6 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 			}
 			scans = append(scans, body)
 		}
-		// A title scan asks for no query word in s.search: a name splits a word the parser keeps in
-		// one token, as legion in dispatch/legion/envoy (store.SearchNameWords), so a title can hold
-		// every word of the name query and its item's vector none. Its own test of s.name, every word,
-		// is the match.
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
 			scans = append(scans, searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked))

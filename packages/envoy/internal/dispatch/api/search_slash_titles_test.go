@@ -71,8 +71,6 @@ func TestASearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 	}
 }
 
-// slashTitleLists runs the keyword read of q, the BM25 read or the built-in one, and answers the
-// title list and the keyword list it reads, each as kind/id.
 func slashTitleLists(t *testing.T, database *store.Store, q string, builtin bool) (titled, keyword []string) {
 	t.Helper()
 	ctx := t.Context()
