@@ -164,6 +164,9 @@ func holdElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *
 	t.Helper()
 	hold := &lockstep.Hold{Name: fmt.Sprintf("the locks of %v in another process", owners), Step: lockstep.StepOwner}
 	lockstep.Begin(t, database, hold)
+	if err := storetest.LetSitIdle(context.Background(), hold.Tx); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.LockOwners(context.Background(), hold.Tx, owners...); err != nil {
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
