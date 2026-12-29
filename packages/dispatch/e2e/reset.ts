@@ -217,7 +217,6 @@ const tablesIfPresent = [
   "refs_one_source_seed_owed",
   "merge_bot_groups",
   "merge_bot_judgements",
-  "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
@@ -337,8 +336,6 @@ const kept: Readonly<Record<string, string>> = {
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
-  agent_sessions:
-    "the record of each session's first use (migration 20261229080001), which no process writes yet",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   session_projects_filled: "marks a fill done",
