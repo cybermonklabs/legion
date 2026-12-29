@@ -279,7 +279,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
 		answer.primary = kind == githubrate.PrimaryLimit
 		if answer.limited != nil {
-			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
+			answer.limited.Incomplete = json.Valid(nil)
 		}
 	}
 	if err != nil && answer.limited == nil {
