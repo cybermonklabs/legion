@@ -123,7 +123,11 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	}
 	pulls := r.repo.PullRequests()
 
-	refused := updateTypedPlan(r, artifact, 3, a+c, http.StatusConflict)
+	retainingB := r.upload("plan.md", a+waitingB, r.live(artifact).Token)
+	if retainingB.id != artifact || retainingB.version != 3 {
+		t.Fatalf("upload the edit that keeps B and removes C: got %+v, want version 3 of %s", retainingB, artifact)
+	}
+	refused := updateTypedPlan(r, artifact, 4, a+c, http.StatusConflict)
 	var refusal api.PlanRefusal
 	if err := json.Unmarshal([]byte(refused), &refusal); err != nil || refusal.Code != "PLAN_REFUSED" ||
 		len(refusal.Reasons) != 1 || !strings.Contains(refusal.Reasons[0].Reason, "task b still holds unmerged work at "+head) ||
@@ -138,11 +142,13 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 		t.Fatalf("refusing the omission changed selected work, custody, or pull requests: before %+v, after %+v", before, afterRefusal)
 	}
 
-	updateTypedPlan(r, artifact, 4, a+waitingB, http.StatusOK)
+	if status, body := r.registerPlan(artifact, retainingB.version); status != http.StatusOK {
+		t.Fatalf("register version %d to remove C: %d %s", retainingB.version, status, body)
+	}
 	afterRemoval := readTypedPlan(t, client, r.key)
-	assertHeldWork(afterRemoval, 4)
+	assertHeldWork(afterRemoval, retainingB.version)
 	if len(afterRemoval.Plan.Tasks) != 2 || slices.ContainsFunc(afterRemoval.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "c" }) ||
 		slices.ContainsFunc(afterRemoval.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.TaskKey == neverStarted.Key }) {
-		t.Fatalf("version 4 did not remove C without taking it: plan %+v, attempts %+v", afterRemoval.Plan, afterRemoval.Attempts)
+		t.Fatalf("version 3 did not remove C without taking it: plan %+v, attempts %+v", afterRemoval.Plan, afterRemoval.Attempts)
 	}
 }
