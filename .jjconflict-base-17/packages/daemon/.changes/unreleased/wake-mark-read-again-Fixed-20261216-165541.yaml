@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A retired claim no longer takes a message mark in the daemon's memory. Two paths gave it one. The
+  store's mark, when its update waited on the claim's retirement, read the claim as it stood before
+  the retirement and answered the mark the retirement had cleared. And a mark that committed before
+  the retirement could reach the machine after it, while the claim was retired or once a start had
+  brought it back. Either way the machine kept a mark the store no longer held, and the token's next
+  run waited in the message queue and was called late for a message Envoy had dropped. The store's
+  message mark and sign-off mark now read the claim again in a statement after their update, so
+  each answers the mark the claim holds once a write it waited on has committed. Every transaction
+  those marks run in now names read committed, whatever the database's default: the outbox's own,
+  and intake's fact transaction, where a listener's report marks its claim. The machine now takes
+  the mark the store holds when the event reaches it, the event's mark where that read fails, and
+  none while the claim is retired.
+time: 2026-12-16T16:55:41Z
+custom:
+    Issue: wake-mark-read-again
