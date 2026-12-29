@@ -72,8 +72,8 @@ func countedBlockIDs() func() string {
 var countedBlockID = regexp.MustCompile(`00000000-0000-4000-8000-[0-9]{12}`)
 
 // renamedBlockIDs answers history with each counted block ID replaced by the counted block ID
-// whose count is the order of its first use. Each new name has the counted form, so a malformed
-// block ID, which the pattern leaves as it is, cannot read as a renamed one.
+// whose count is the order of its first use. Each new name has the counted form, so bytes the
+// pattern does not match, such as a block ID written as its 36-digit rank, cannot read as one.
 func renamedBlockIDs(history []byte) []byte {
 	order := make(map[string]int)
 	return countedBlockID.ReplaceAllFunc(history, func(id []byte) []byte {
