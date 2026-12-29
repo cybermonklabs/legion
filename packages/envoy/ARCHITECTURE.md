@@ -264,7 +264,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
-  No route lists one.
+  Complete pull-request attribution reads use `OwnerAttributesPullRequests`; storing a head and its dependent events requires the separate `OwnerStoresPullRequestHeads`.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
@@ -369,7 +369,10 @@ The three share one module, which pins their dependency versions, and one image;
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
-- Every write of a pull request's head, delivery row or item first takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
+- Head writes, stored-attribution passes, observed-word stores, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, pull-request or issue-owner locks.
+  A transaction holding the graph lock exclusively already excludes checked admission.
+  Head writers take the shared repository lock before pull-request and owner locks, so a default-branch correction can take it exclusively before acquiring event owners.
+  Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
@@ -383,6 +386,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every writer takes the locks on issue keys before those on addresses, each in the order of the lock's key, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
+  An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.
   If the final event set needs another owner, a head write or stored-credit pass rolls back and tries again with the larger set, for at most three attempts; a task-plan save returns a stale conflict instead.
   None of those paths acquires another event owner while holding its rows.
 
