@@ -194,13 +194,14 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return denied("a required earlier row has not run")
 		}
 	}
-	if !goingplan.SameValue(row.Arguments, withoutWords(row.Arguments)) {
+	worded := !goingplan.SameValue(row.Arguments, withoutWords(row.Arguments))
+	if worded {
 		lost, err := a.s.hidesRunWords(ctx, goingVisibilityActor(caller.actor), request.Run)
 		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		if lost {
-			return skip("This change was not made: its words came from something you could no longer see.")
+			return skip(goingRowWordsLost)
 		}
 	}
 	resolved, err := goingplan.ResolveCreates(row, created)
@@ -252,6 +253,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
+	lostInWrite := false
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
@@ -273,6 +275,14 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
 			return err
 		}
+		if worded {
+			if lostInWrite, err = reader.hidesWordsOf(ctx, request.Run); err != nil {
+				return err
+			}
+			if lostInWrite {
+				return goingAgentRefusal(agentwire.CodeRowSkipped, goingRowWordsLost)
+			}
+		}
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -284,6 +294,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	if lostInWrite {
+		return skip(goingRowWordsLost)
+	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)

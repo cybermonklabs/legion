@@ -65,7 +65,7 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 		for id, question := range asked.Questions {
 			answer := agentloop.Decision{Type: question.Type, Confidence: 1}
 			if question.Type == "noul" {
-				if slices.Contains(script.yes, id) {
+				if slices.Contains(script.yes, id) || strings.HasPrefix(id, "claim:") {
 					answer.Noul = 1
 				}
 				answers[id] = answer

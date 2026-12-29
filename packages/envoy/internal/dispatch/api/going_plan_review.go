@@ -124,7 +124,8 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if slices.Contains(hides, true) || lost && !slices.EqualFunc(plan.Rows, planWithoutWords(&plan).Rows, sameRowWords) {
+	without := planWithoutWords(&plan)
+	if slices.Contains(hides, true) || lost && (plan.Summary != without.Summary || !slices.EqualFunc(plan.Rows, without.Rows, sameRowWords)) {
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}

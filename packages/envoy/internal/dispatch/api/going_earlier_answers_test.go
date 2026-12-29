@@ -252,8 +252,9 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "a thread", pattern: "/api/v2/issues/{key}/messages", path: "/api/v2/issues/FERRY-1/messages",
 			body: `{"items":[{"id":"` + one + `","replies":[{"id":"` + two + `"}]}],"total":1}`, want: `{"message":["` + one + `","` + two + `"],"project":["FERRY"]}`},
 		{name: "events, one of a comment deleted before the read", pattern: "/api/v2/issues/{key}/events", path: "/api/v2/issues/FERRY-1/events",
-			body: `{"items":[{"type":"comment.created","payload":{"id":"` + one + `"}},{"type":"comment.created","payload":{"id":"` + two + `"}},{"type":"comment.deleted","payload":{"id":"` + two + `"}}]}`,
+			body: `{"items":[{"type":"comment.created","payload":{"id":"` + one + `","body":"Tides"}},{"type":"comment.created","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}},{"type":"comment.deleted","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}}]}`,
 			want: `{"comment":["` + one + `"],"project":["FERRY"]}`},
+		{name: "the list of people", pattern: "/api/v1/people", path: "/api/v1/people", body: `[{"name":"Ana","email":"ana@example.com"}]`, want: `{"people":["all"]}`},
 		{name: "counts by project", pattern: "/api/v2/priorities", path: "/api/v2/priorities",
 			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"project":["VAULT"]}`},
 		{name: "the text of a file", pattern: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/" + one + "/versions/1",
@@ -261,7 +262,7 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "a route that the list does not name", pattern: "/api/v2/nowhere", path: "/api/v2/nowhere", body: `{}`, want: `{"unknown":["/api/v2/nowhere"]}`},
 	} {
 		sources := make(goingSources)
-		everyProject, _ := sources.readFrom(tc.pattern, tc.path, []byte(tc.body))
+		everyProject := sources.readFrom(tc.pattern, tc.path, []byte(tc.body))
 		if got, err := json.Marshal(sources); err != nil || string(got) != tc.want || everyProject != tc.everyProject {
 			t.Errorf("%s: made from %s, every project %t (%v), want %s, %t", tc.name, got, everyProject, err, tc.want, tc.everyProject)
 		}

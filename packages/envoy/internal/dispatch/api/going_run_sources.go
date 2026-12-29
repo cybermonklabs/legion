@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -32,6 +33,7 @@ const (
 	sourceAsk      = "ask"
 	sourceMessage  = "message"
 	sourceSession  = "session"
+	sourcePeople   = "people"
 	sourceUnknown  = "unknown"
 )
 
@@ -73,7 +75,7 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v1/whoami":                           {nothing: true},
 	"/api/v2/me":                               {nothing: true},
 	"/api/v1/limits":                           {nothing: true},
-	"/api/v1/people":                           {nothing: true},
+	"/api/v1/people":                           {kind: sourcePeople},
 	"/api/v1/agents":                           {kind: sourceSession, id: "session_id", unheld: true},
 	"/api/v2/projects":                         {nothing: true},
 	"/api/v2/projects/{key}/labels":            {},
@@ -104,15 +106,19 @@ func (g goingSources) add(kind, id string) {
 	}
 }
 
-func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject bool, dropped goingSources) {
+func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject bool) {
 	rows, listed := goingReadSources[pattern]
 	asked, err := url.Parse(path)
 	if !listed || err != nil {
 		g.add(sourceUnknown, pattern)
-		return false, nil
+		return false
 	}
 	if rows.nothing {
-		return false, nil
+		return false
+	}
+	if rows.kind == sourcePeople {
+		g.add(sourcePeople, "all")
+		return false
 	}
 	named := strings.Split(asked.Path, "/")
 	addressed := false
@@ -132,7 +138,7 @@ func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject 
 		if !addressed {
 			g.add(sourceUnknown, pattern)
 		}
-		return false, nil
+		return false
 	}
 	g.addNamed(answer)
 	items := []any{answer}
@@ -143,13 +149,13 @@ func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject 
 		items, _ = page["items"].([]any)
 	}
 	if rows.events {
-		dropped = g.addEvents(items)
+		g.addEvents(items)
 	} else {
 		g.addRows(rows, items)
 	}
 	total, _ := page["total"].(float64)
 	if addressed || int(total) <= len(items) {
-		return false, dropped
+		return false
 	}
 	projects := asked.Query()["project"]
 	for _, each := range projects {
@@ -157,7 +163,7 @@ func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject 
 			g.add(sourceProject, project)
 		}
 	}
-	return len(projects) == 0, dropped
+	return len(projects) == 0
 }
 
 func (g goingSources) addRows(rows goingReadRows, items []any) {
@@ -190,27 +196,18 @@ func rowDeleted(row map[string]any) bool {
 	return isText && at != ""
 }
 
-func (g goingSources) addEvents(items []any) goingSources {
-	written, deleted := make(goingSources), make(goingSources)
+// addEvents adds each post whose words the events hold. An event of a post that was deleted
+// before the read is marked so and holds none of them.
+func (g goingSources) addEvents(items []any) {
 	for _, item := range items {
 		event, _ := item.(map[string]any)
 		payload, _ := event["payload"].(map[string]any)
 		name, _ := event["type"].(string)
 		id, _ := payload["id"].(string)
-		switch kind, what, _ := strings.Cut(name, "."); {
-		case kind != sourceComment && kind != sourceMessage:
-		case what == "deleted":
-			deleted.add(kind, id)
-		default:
-			written.add(kind, id)
+		if kind, holdsWords := refs.EventPostKinds[name]; holdsWords && !rowDeleted(payload) {
+			g.add(string(kind), id)
 		}
 	}
-	for source := range written {
-		if !deleted[source] {
-			g[source] = true
-		}
-	}
-	return deleted
 }
 
 func (g goingSources) addNamed(value any) {
@@ -247,37 +244,27 @@ func (g goingSources) addNamed(value any) {
 
 type goingMadeFrom struct {
 	MadeFrom goingSources `json:"made_from"`
-	Dropped  goingSources `json:"dropped,omitempty"`
 }
 
 type goingSourceList struct {
-	mu                      sync.Mutex
-	saved, unsaved          goingSources
-	dropped, unsavedDropped goingSources
+	mu             sync.Mutex
+	saved, unsaved goingSources
 }
 
-func (l *goingSourceList) record(read, dropped goingSources) {
+func (l *goingSourceList) record(read goingSources) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.unsaved == nil {
 		l.unsaved = make(goingSources)
 	}
-	if l.dropped == nil {
-		l.dropped, l.unsavedDropped = make(goingSources), make(goingSources)
-	}
-	for source := range dropped {
-		if !l.dropped[source] {
-			l.dropped[source], l.unsavedDropped[source] = true, true
-		}
-	}
 	maps.Copy(l.unsaved, read)
-	maps.DeleteFunc(l.unsaved, func(source goingSource, _ bool) bool { return l.saved[source] || l.dropped[source] })
+	maps.DeleteFunc(l.unsaved, func(source goingSource, _ bool) bool { return l.saved[source] })
 }
 
 func (l *goingSourceList) wantsSaving() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.saved == nil || len(l.unsaved) != 0 || len(l.unsavedDropped) != 0
+	return l.saved == nil || len(l.unsaved) != 0
 }
 
 func (l *goingSourceList) all() goingSources {
@@ -286,7 +273,6 @@ func (l *goingSourceList) all() goingSources {
 	all := make(goingSources, len(l.saved)+len(l.unsaved))
 	maps.Copy(all, l.saved)
 	maps.Copy(all, l.unsaved)
-	maps.DeleteFunc(all, func(source goingSource, _ bool) bool { return l.dropped[source] })
 	return all
 }
 
@@ -296,12 +282,12 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 	if l.unsaved == nil {
 		l.unsaved = make(goingSources)
 	}
-	body, err := json.Marshal(goingMadeFrom{MadeFrom: l.unsaved, Dropped: l.unsavedDropped})
+	body, err := json.Marshal(goingMadeFrom{MadeFrom: l.unsaved})
 	if l.saved == nil {
 		l.saved = make(goingSources)
 	}
 	maps.Copy(l.saved, l.unsaved)
-	l.unsaved, l.unsavedDropped = nil, make(goingSources)
+	l.unsaved = nil
 	return body, err
 }
 
@@ -310,8 +296,7 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path st
 		return nil
 	}
 	read, pattern := make(goingSources), w.a.readPattern(ctx, path)
-	everyProject, dropped := read.readFrom(pattern, path, answer.Body)
-	if everyProject {
+	if read.readFrom(pattern, path, answer.Body) {
 		viewer, err := w.a.s.viewerOf(ctx, reader)
 		if err != nil {
 			return err
@@ -334,7 +319,7 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path st
 		}
 		maps.DeleteFunc(read, func(source goingSource, _ bool) bool { return hidden[source] })
 	}
-	w.sources.record(read, dropped)
+	w.sources.record(read)
 	return nil
 }
 
@@ -412,7 +397,7 @@ func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTur
 		switch {
 		case turn.Reply == "":
 		case sight.listed && !sight.hidden:
-			w.sources.record(sight.madeFrom, nil)
+			w.sources.record(sight.madeFrom)
 		default:
 			turn.Reply = ""
 			turns[i].Withheld = true
@@ -423,8 +408,8 @@ func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTur
 }
 
 type goingRunSight struct {
-	madeFrom, dropped goingSources
-	listed, hidden    bool
+	madeFrom       goingSources
+	listed, hidden bool
 }
 
 func (s *server) hidesRunWords(ctx context.Context, reader model.Actor, run string) (bool, error) {
@@ -441,7 +426,7 @@ func (s *server) goingRunSights(ctx context.Context, reader model.Actor, runs []
 	if len(unlisted) == 0 {
 		return sights, nil
 	}
-	named, err := s.runsNamingHidden(ctx, reader, unlisted)
+	named, err := s.runsNamingHidden(ctx, s.deps.Store.Pool, reader, unlisted)
 	if err != nil {
 		return nil, err
 	}
@@ -452,30 +437,13 @@ func (s *server) goingRunSights(ctx context.Context, reader model.Actor, runs []
 }
 
 func (s *server) listedRunSights(ctx context.Context, reader model.Actor, runs []string) (map[string]goingRunSight, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `select run_id::text, body from going_run_steps
-		where run_id = any($1::uuid[]) and kind = $2 and (body ? 'made_from' or body ? 'dropped')`, runs, agentwire.StepModel)
+	sights, err := runsMadeFrom(ctx, s.deps.Store.Pool, runs)
 	if err != nil {
-		return nil, fmt.Errorf("read what the runs were made from: %w", err)
+		return nil, err
 	}
-	sights, wanted := make(map[string]goingRunSight), make(goingSources)
-	var run string
-	var body goingMadeFrom
-	if _, err := pgx.ForEachRow(rows, []any{&run, &body}, func() error {
-		sight := sights[run]
-		if !sight.listed {
-			sight = goingRunSight{madeFrom: make(goingSources), dropped: make(goingSources), listed: true}
-		}
-		maps.Copy(sight.madeFrom, body.MadeFrom)
-		maps.Copy(sight.dropped, body.Dropped)
-		sights[run] = sight
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read what the runs were made from: %w", err)
-	}
-	for run, sight := range sights {
-		maps.DeleteFunc(sight.madeFrom, func(source goingSource, _ bool) bool { return sight.dropped[source] })
+	wanted := make(goingSources)
+	for _, sight := range sights {
 		maps.Copy(wanted, sight.madeFrom)
-		sights[run] = sight
 	}
 	hidden, err := s.hiddenSources(ctx, reader, wanted)
 	if err != nil {
@@ -490,8 +458,48 @@ func (s *server) listedRunSights(ctx context.Context, reader model.Actor, runs [
 	return sights, nil
 }
 
-func (s *server) runsNamingHidden(ctx context.Context, reader model.Actor, runs []string) (map[string]bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `select r.id::text, coalesce(r.words, ''), e.data
+// hidesWordsOf reads through the backend's own transaction, so a write asks it about what its
+// person sees at that moment. It leaves out the sessions themselves: a run that read them has
+// the projects they work in as sources too.
+func (b *planBackend) hidesWordsOf(ctx context.Context, run string) (bool, error) {
+	reader := goingVisibilityActor(b.writer.actor)
+	sights, err := runsMadeFrom(ctx, b.q, []string{run})
+	if err != nil {
+		return false, err
+	}
+	if sight, listed := sights[run]; listed {
+		hidden, err := hiddenRows(ctx, b.q, reader, b.viewer, sight.madeFrom)
+		return len(hidden) != 0, err
+	}
+	named, err := b.server.runsNamingHidden(ctx, b.q, reader, []string{run})
+	return named[run], err
+}
+
+func runsMadeFrom(ctx context.Context, q queryer, runs []string) (map[string]goingRunSight, error) {
+	rows, err := q.Query(ctx, `select run_id::text, body from going_run_steps
+		where run_id = any($1::uuid[]) and kind = $2 and body ? 'made_from'`, runs, agentwire.StepModel)
+	if err != nil {
+		return nil, fmt.Errorf("read what the runs were made from: %w", err)
+	}
+	sights := make(map[string]goingRunSight)
+	var run string
+	var body goingMadeFrom
+	if _, err := pgx.ForEachRow(rows, []any{&run, &body}, func() error {
+		sight := sights[run]
+		if !sight.listed {
+			sight = goingRunSight{madeFrom: make(goingSources), listed: true}
+		}
+		maps.Copy(sight.madeFrom, body.MadeFrom)
+		sights[run] = sight
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read what the runs were made from: %w", err)
+	}
+	return sights, nil
+}
+
+func (s *server) runsNamingHidden(ctx context.Context, q queryer, reader model.Actor, runs []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `select r.id::text, coalesce(r.words, ''), e.data
 		from going_runs r join going_run_events e on e.run_id = r.id where r.id = any($1::uuid[])`, runs)
 	if err != nil {
 		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)
@@ -509,11 +517,11 @@ func (s *server) runsNamingHidden(ctx context.Context, reader model.Actor, runs 
 	if len(said) == 0 {
 		return nil, nil
 	}
-	viewer, err := s.viewerOf(ctx, reader)
+	viewer, err := access.Resolve(asof.WithoutCut(ctx), q, reader)
 	if err != nil {
 		return nil, err
 	}
-	names := &planBackend{server: s, q: s.deps.Store.Pool, viewer: viewer, visibility: access.VisibilityArgument(viewer)}
+	names := &planBackend{server: s, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer)}
 	hidden := make(map[string]bool)
 	for run, frames := range said {
 		hides, err := names.namesHidden(ctx, typed[run], frames)
@@ -526,6 +534,43 @@ func (s *server) runsNamingHidden(ctx context.Context, reader model.Actor, runs 
 }
 
 func (s *server) hiddenSources(ctx context.Context, reader model.Actor, wanted goingSources) (goingSources, error) {
+	if len(wanted) == 0 {
+		return make(goingSources), nil
+	}
+	viewer, err := s.viewerOf(ctx, reader)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := hiddenRows(ctx, s.deps.Store.Pool, reader, viewer, wanted)
+	if err != nil {
+		return nil, err
+	}
+	var sessions []string
+	for source := range wanted {
+		if source.kind == sourceSession {
+			sessions = append(sessions, source.id)
+		}
+	}
+	if len(sessions) == 0 {
+		return hidden, nil
+	}
+	roster, err := s.agentRosterVisibility(withHeldViewer(ctx, viewer), sessions, false)
+	if err != nil {
+		return nil, err
+	}
+	known, err := s.sessionsStillKnown(ctx, sessions)
+	if err != nil {
+		return nil, err
+	}
+	for _, session := range sessions {
+		if !roster.seen[session] && known[session] {
+			hidden.add(sourceSession, session)
+		}
+	}
+	return hidden, nil
+}
+
+func hiddenRows(ctx context.Context, q queryer, reader model.Actor, viewer model.Viewer, wanted goingSources) (goingSources, error) {
 	hidden := make(goingSources)
 	asked := make(map[string][]string)
 	for source := range wanted {
@@ -534,15 +579,12 @@ func (s *server) hiddenSources(ctx context.Context, reader model.Actor, wanted g
 			hidden[source] = true
 		}
 	}
-	if len(wanted) == 0 {
-		return hidden, nil
+	for _, id := range asked[sourcePeople] {
+		if viewer.Restricted {
+			hidden.add(sourcePeople, id)
+		}
 	}
-	viewer, err := s.viewerOf(ctx, reader)
-	if err != nil {
-		return nil, err
-	}
-	ctx = withHeldViewer(ctx, viewer)
-	rows, err := s.deps.Store.Pool.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader),
+	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader),
 		access.SeesEveryRow(viewer), asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage])
 	if err != nil {
 		return nil, fmt.Errorf("read which sources a reader may not see: %w", err)
@@ -553,21 +595,6 @@ func (s *server) hiddenSources(ctx context.Context, reader model.Actor, wanted g
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read which sources a reader may not see: %w", err)
-	}
-	if sessions := asked[sourceSession]; len(sessions) != 0 {
-		roster, err := s.agentRosterVisibility(ctx, sessions, false)
-		if err != nil {
-			return nil, err
-		}
-		known, err := s.sessionsStillKnown(ctx, sessions)
-		if err != nil {
-			return nil, err
-		}
-		for _, session := range sessions {
-			if !roster.seen[session] && known[session] {
-				hidden.add(sourceSession, session)
-			}
-		}
 	}
 	return hidden, nil
 }
