@@ -78,14 +78,20 @@ test("a bare session id is named by its live title over the stored one", async (
   }
 });
 
-function spokenText(node: Node): string {
+/** What a reader hears, part by part. The spaces between the parts are kept as they stand: a
+    part that holds its own leading space keeps it, wherever the part sits in the name. */
+function spokenParts(node: Node): string {
   if (node.nodeType === node.TEXT_NODE) return node.textContent ?? "";
   if (node.nodeType !== node.ELEMENT_NODE) return "";
   const element = node as Element;
   if (element.getAttribute("aria-hidden") === "true") return "";
   const label = element.getAttribute("aria-label");
   if (label !== null) return ` ${label} `;
-  return Array.from(element.childNodes, spokenText).join("").replace(/\s+/g, " ").trim();
+  return Array.from(element.childNodes, spokenParts).join("");
+}
+
+function spokenText(node: Node): string {
+  return spokenParts(node).replace(/\s+/g, " ").trim();
 }
 
 test("the owner and service attribution follow the name, outside its link, read once", async () => {
