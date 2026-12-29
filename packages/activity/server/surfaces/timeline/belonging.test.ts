@@ -508,7 +508,7 @@ async function published() {
           key,
           receipt,
           roles: await Promise.all(
-            roles.map(async (role) => ({
+            roles.rows.map(async (role) => ({
               role,
               sessions: sessionsSchema.parse(
                 await get("timeline/sessions", `${detail}&role=${encodeURIComponent(role.role)}`)
@@ -1507,7 +1507,7 @@ test("T15 project warning sums its fallen days without adding another project's 
   const model = openModel(":memory:", migrations);
   try {
     const before = [
-      { ...priorWork, links: ["DEMO-1", "OTHER-1"], work: [[W, W + 5 * H, "model"]] },
+      { ...priorWork, links: ["DEMO-1", "OTHER-1"], work: [[W, W + 4 * H, "model"]] },
       { ...priorWork, id: "another", work: [[t0, t0 + 5 * H, "model"]] },
     ] satisfies [WorkSession, WorkSession];
     await refreshWork(model, workSource(before, cut.to), cut);
@@ -1526,7 +1526,7 @@ test("T15 project warning sums its fallen days without adding another project's 
       );
       expect(warnings).toHaveLength(1);
       expect(warnings[0]?.detail).toContain(
-        "Working hours in DEMO fell by 8 hours across 2 closed UTC days since the last update."
+        "Working hours in DEMO fell by 7 hours across 2 closed UTC days since the last update."
       );
     }
   } finally {

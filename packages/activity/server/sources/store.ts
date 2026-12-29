@@ -1,15 +1,19 @@
 import { HttpError, remainingRequestSeconds } from "../http";
+import { checkReplicaResponse, proveReplica, ReplicaCutError } from "./replica";
 
 export type Param = string | number | readonly Param[];
 export type Params = Readonly<Record<string, Param>>;
-export type StoreReader = <T>(
-  sql: string,
-  params: Params,
-  decode: (raw: unknown) => T,
-  signal: AbortSignal,
-  executionSeconds?: number,
-  queryId?: string
-) => AsyncIterable<T>;
+export type StoreReader = {
+  <T>(
+    sql: string,
+    params: Params,
+    decode: (raw: unknown) => T,
+    signal: AbortSignal,
+    executionSeconds?: number,
+    queryId?: string
+  ): AsyncIterable<T>;
+  proveReplica?(signal: AbortSignal): Promise<void>;
+};
 
 /** A read the store answered with an error. `storeText` keeps the start of the store's own text. */
 export class StoreResponseError extends Error {
@@ -66,6 +70,69 @@ export class UnreadIssuesError extends StoreResponseError {
     super(cause.status, cause.clickHouseCode, cause.storeText);
     this.name = "UnreadIssuesError";
     this.message = `The activity store did not answer the read of ${issueKeys.length} issue${issueKeys.length === 1 ? "" : "s"} (ClickHouse ${cause.clickHouseCode}).`;
+  }
+}
+
+/**
+ * Why the store does not prove a host for a read at its cut: it has no load of the host committed
+ * before the cut (`no_baseline`), its loads committed before the cut differ between the check before
+ * the read and the check after it (`generation_changed`), or a load of the host has started and not
+ * committed at either check (`open_load`).
+ */
+export type HostCoverageStatus = "no_baseline" | "generation_changed" | "open_load";
+
+/** The saved coverage reason for a host load that is still open. */
+export const openLoadReason = "a load has not committed";
+
+export interface HostCoverageRange {
+  from: number;
+  to: number;
+  observedAt: number;
+}
+
+/**
+ * A read at a cut that a required host makes unproven as a whole (`server/sources/cut-guard.ts`).
+ * Its caller keeps nothing of the read: no partial total, no cursor advance. `waitedMs` is how long
+ * the read waited for open loads to commit before it was refused.
+ */
+export class HostCoverageError extends Error {
+  constructor(
+    readonly hosts: readonly { host: string; status: HostCoverageStatus }[],
+    readonly waitedMs = 0,
+    readonly range?: HostCoverageRange
+  ) {
+    super(
+      `The transcript store did not prove ${hosts.length} host${hosts.length === 1 ? "" : "s"} at the cut: ${hosts
+        .map(({ host, status }) => `${host} (${status})`)
+        .join(", ")}.`
+    );
+    this.name = "HostCoverageError";
+  }
+}
+
+/**
+ * Why a session's part of a read at a cut is unproven, each from a batch the cut did not commit: a
+ * non-usage reset of its files (`reset`), a row of one of its calls that started before the cut
+ * (`unproven_call`), or a newer row of the session itself (`newer_session_row`).
+ */
+export type SessionCoverageReason = "reset" | "unproven_call" | "newer_session_row";
+
+/**
+ * A read at a cut whose rows for these sessions a batch the cut did not commit can have changed.
+ * The read gave every row it read before it threw this; its caller discards the named sessions'
+ * rows or fails.
+ */
+export class SessionCoverageError extends Error {
+  readonly keys: readonly { host: string; sessionId: string }[];
+  constructor(
+    readonly sessions: readonly { host: string; sessionId: string; reason: SessionCoverageReason }[]
+  ) {
+    const keys = new Map<string, { host: string; sessionId: string }>();
+    for (const { host, sessionId } of sessions)
+      keys.set(`${host}\u0000${sessionId}`, { host, sessionId });
+    super(`The transcript store changed ${keys.size} sessions of the read after its cut.`);
+    this.name = "SessionCoverageError";
+    this.keys = [...keys.values()];
   }
 }
 
@@ -191,9 +258,16 @@ export function isRecoveryReadFailure(error: unknown) {
  * HTTP or SQLite code. Never the query text, an answer, or a connection's address.
  */
 export function operatorCause(error: unknown): string {
+  if (error instanceof ReplicaCutError) return `ReplicaCutError (${error.reason})`;
   if (error instanceof UnreadSessionsError) {
     const sessions = error.sessions.length;
     return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"})`;
+  }
+  if (error instanceof HostCoverageError)
+    return `HostCoverageError (${error.hosts.map(({ host, status }) => `${host} ${status}`).join(", ")})`;
+  if (error instanceof SessionCoverageError) {
+    const sessions = error.keys.length;
+    return `SessionCoverageError (${sessions} session${sessions === 1 ? "" : "s"})`;
   }
   if (error instanceof StoreIncompleteError)
     return error.expected === null
@@ -265,6 +339,56 @@ function format(value: Param, nested = false): string {
   if (typeof value === "number") return String(value);
   if (typeof value === "string") return nested ? `'${escapeParam(value)}'` : escapeParam(value);
   return `[${value.map((item) => format(item, true)).join(",")}]`;
+}
+
+/** The largest form field the store takes; a request with a longer one is refused whole. */
+export const formFieldLimitBytes = 128 * 1024;
+
+/**
+ * How far back each incremental read starts before its previous cut. A row's stamp
+ * (`transcripts.loads.loaded_at`, `events.issue_sessions.version`, a Dispatch event's
+ * `written_at`) is set at or before its insert, on whichever replica took it, and the replica this
+ * login reads may show it later; the store gives no upper bound on that delay. A read that starts
+ * this far back reads such a row once it is visible within the margin; the rows it reads again
+ * replace the same keys.
+ */
+export const storeVisibilityMarginMs = 15 * 60_000;
+
+/**
+ * Where an incremental read whose lower bound is a store stamp starts: `storeVisibilityMarginMs`
+ * before the previous cut `previous`, so a row the replica showed only after that cut is read now,
+ * and never before 0, where a read takes everything.
+ */
+export function visibleSince(previous: number) {
+  return Math.max(0, previous - storeVisibilityMarginMs);
+}
+
+/**
+ * Splits `items` into consecutive parts whose array parameter, each item sent as `param(item)`,
+ * stays within the store's form-field limit as the reader encodes it. A read of a list of keys
+ * runs once per part; its caller keeps nothing until every part has succeeded.
+ */
+export function* partsWithinFieldLimit<T>(
+  items: readonly T[],
+  param: (item: T) => Param,
+  limitBytes = formFieldLimitBytes
+): Generator<T[]> {
+  let part: T[] = [];
+  let bytes = 2;
+  for (const item of items) {
+    const size = Buffer.byteLength(format(param(item), true));
+    if (size + 2 > limitBytes)
+      throw new RangeError("One key alone passes the store's form-field limit.");
+    const added = (part.length > 0 ? 1 : 0) + size;
+    if (bytes + added > limitBytes) {
+      yield part;
+      part = [];
+      bytes = 2;
+    }
+    bytes += (part.length > 0 ? 1 : 0) + size;
+    part.push(item);
+  }
+  if (part.length > 0) yield part;
 }
 
 /** `result_rows` of an `X-ClickHouse-Summary` header, or undefined when it is absent or unreadable. */
@@ -409,13 +533,26 @@ export function createReader(
   env: NodeJS.ProcessEnv,
   options: { retry?: StoreRetry } = {}
 ): StoreReader {
-  const url = new URL(env.TRANSCRIPT_STORE_URL ?? env.ACTIVITY_TRANSCRIPT_STORE_URL ?? "");
-  const tokenFile = env.TRANSCRIPT_STORE_TOKEN_FILE;
-  const identityUrl = env.ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL;
+  const prefix = env.ACTIVITY_TRANSCRIPT_STORE_URL === undefined ? "" : "ACTIVITY_";
+  const otherPrefix = prefix === "" ? "ACTIVITY_" : "";
+  const urlSetting = `${prefix}TRANSCRIPT_STORE_URL`;
+  const tokenSetting = `${prefix}TRANSCRIPT_STORE_TOKEN_FILE`;
+  const identitySetting = `${prefix}TRANSCRIPT_STORE_IDENTITY_URL`;
+  const url = new URL(env[urlSetting] ?? "");
+  const tokenFile = env[tokenSetting];
+  const identityUrl = env[identitySetting];
   if (url.username || url.password || !["https:", "http:"].includes(url.protocol)) {
     throw new Error("Use an HTTP or HTTPS activity store URL without embedded credentials.");
   }
   if (tokenFile && identityUrl) throw new Error("Configure one activity store identity.");
+  if (
+    !tokenFile &&
+    !identityUrl &&
+    (env[`${otherPrefix}TRANSCRIPT_STORE_TOKEN_FILE`] ||
+      env[`${otherPrefix}TRANSCRIPT_STORE_IDENTITY_URL`])
+  ) {
+    throw new Error(`Set ${tokenSetting} or ${identitySetting} for ${urlSetting}.`);
+  }
   url.searchParams.set("database", "transcripts");
   url.searchParams.set("default_format", "JSONEachRow");
   url.searchParams.set("readonly", "1");
@@ -424,8 +561,24 @@ export function createReader(
   url.searchParams.set("max_execution_time", String(defaultExecutionSeconds));
 
   const { retry } = options;
-  // A failure after the first row would repeat rows the caller has already taken.
-  return async function* read<T>(
+  const read: StoreReader = async function* <T>(
+    sql: string,
+    params: Params,
+    decode: (raw: unknown) => T,
+    signal: AbortSignal,
+    executionSeconds?: number,
+    queryId?: string
+  ): AsyncIterable<T> {
+    if (gradedRuns.test(statementText(sql)) || Object.values(params).some(namesGradedRuns))
+      throw new Error(gradeReadRefusal);
+    yield* readWithRetries(sql, params, decode, signal, executionSeconds, queryId);
+  };
+  read.proveReplica = (signal) => proveReplica(readWithRetries, signal);
+  return read;
+
+  // The replica proof supplies its own fixed system.replicas statements to this transport.
+  // A failed attempt can be retried only before it returned a row to its caller.
+  async function* readWithRetries<T>(
     sql: string,
     params: Params,
     decode: (raw: unknown) => T,
@@ -434,8 +587,6 @@ export function createReader(
     queryId?: string
   ): AsyncIterable<T> {
     const attempts = (retry?.delaysMs.length ?? 0) + 1;
-    if (gradedRuns.test(statementText(sql)) || Object.values(params).some(namesGradedRuns))
-      throw new Error(gradeReadRefusal);
     for (let attempt = 1; ; attempt++) {
       let returnedRows = false;
       try {
@@ -454,7 +605,7 @@ export function createReader(
         await wait(delayMs, signal);
       }
     }
-  };
+  }
 
   async function* readOnce<T>(
     sql: string,
@@ -510,6 +661,12 @@ export function createReader(
         );
       }
       if (!response.body) throw new StoreAnswerError("The activity store returned no answer body.");
+      try {
+        checkReplicaResponse(response);
+      } catch (cause) {
+        await response.body.cancel().catch(() => undefined);
+        throw cause;
+      }
       // The server's count of the answer's rows; an answer without one cannot show it is whole.
       const expected = resultRows(response.headers.get("X-ClickHouse-Summary"));
       if (expected === undefined) {

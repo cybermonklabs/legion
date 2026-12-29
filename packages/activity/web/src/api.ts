@@ -49,8 +49,8 @@ export function isStaleGeneration(error: Error | null) {
 // published; 503 "unavailable" when the read worker for a request stopped, the transcript store
 // refused a read, or no read worker could load the data; and 503 "busy" when a read passed its
 // deadline. The read stays pending, so the page keeps its loading state, and tries again after the
-// time the server names: while warming or building, until it ends; when unavailable or busy, at
-// most `unavailableTries` times.
+// time the server names: while warming or building, until it ends; when unavailable or busy and
+// the reply includes a positive delay, at most `unavailableTries` times.
 const unavailableTries = 3;
 const warmingCodes = new Set(["warming", "model_building"]);
 const limitedTries = new Set(["unavailable", "busy"]);
@@ -145,10 +145,17 @@ export async function untilWarm(
       const error = errorSchema.safeParse(body);
       const code = error.success ? error.data.error.code : undefined;
       const warming = warmingCodes.has(code ?? "");
-      if (!warming && (!limitedTries.has(code ?? "") || ++unavailable > unavailableTries))
+      const delay = Number(response.headers.get("Retry-After"));
+      if (
+        !warming &&
+        (!limitedTries.has(code ?? "") ||
+          !Number.isFinite(delay) ||
+          delay <= 0 ||
+          ++unavailable > unavailableTries)
+      )
         return response;
       setWaiting(read, warming && error.success ? error.data.error.message : null);
-      const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
+      const seconds = Math.min(30, Math.max(1, delay || 5));
       await wait(seconds * 1000, signal);
     }
   } finally {

@@ -46,14 +46,19 @@ export function publishSessionSpans(db: Database, full: boolean, from: number, t
     db.run("DELETE FROM session_spans WHERE to_at <= ?", [from]);
     db.run("UPDATE session_spans SET from_at = ?1 WHERE from_at < ?1", [from]);
   }
+  const activityBounds = full
+    ? "SELECT host, session_id, min(at), max(at) + 1 FROM activity GROUP BY host, session_id"
+    : `SELECT c.host, c.session_id,
+        (SELECT min(a.at) FROM activity a WHERE a.host = c.host AND a.session_id = c.session_id),
+        (SELECT max(a.at) + 1 FROM activity a WHERE a.host = c.host AND a.session_id = c.session_id)
+      FROM (${changed}) c
+      WHERE EXISTS (SELECT 1 FROM activity a WHERE a.host = c.host AND a.session_id = c.session_id)`;
   db.run(
     `INSERT INTO session_spans
     SELECT host, session_id, max(min(from_at), ?1), min(max(to_at), ?2) FROM (
       SELECT host, session_id, from_at, to_at FROM stage_session_spans
       UNION ALL
-      SELECT host, session_id, min(at), max(at) + 1 FROM activity
-      ${full ? "" : `WHERE (host, session_id) IN (${changed})`}
-      GROUP BY host, session_id
+      ${activityBounds}
     ) GROUP BY host, session_id
     HAVING min(max(to_at), ?2) > max(min(from_at), ?1)
     ON CONFLICT (host, session_id) DO UPDATE SET

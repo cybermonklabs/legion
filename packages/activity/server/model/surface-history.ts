@@ -1,12 +1,16 @@
 import type { Database } from "bun:sqlite";
+import { replicaStatusUnavailable } from "../../shared/contract";
+import { HostCoverageError } from "../sources/store";
 import type { ReadCut } from "../sources/types";
+import { recordExperimentRefusal } from "./experiment-refusals";
 import { type Generation, openReadModel, type ReadModel } from "./index";
 import {
   announcePublished,
-  type PartialWrite,
+  type HistoryPart,
   type RefreshStep,
   readFailureCause,
   type SurfacePreparation,
+  surfaceGenerationRead,
   surfacePreparation,
   type WriteGeneration,
 } from "./surface-steps";
@@ -18,17 +22,25 @@ type Writer = Pick<ReadModel, "current" | "db">;
 const timeoutReason = "the history read reached the next refresh";
 const noProgress = "no earlier part was ready";
 
+function keepUnknownReplicaCoverage(db: Database, sources: readonly string[]) {
+  if (sources.length === 0) return;
+  const insert = db.query(`INSERT INTO coverage (source, state, detail)
+    SELECT ?1, 'unknown', ?2 WHERE NOT EXISTS (
+      SELECT 1 FROM coverage WHERE source = ?1 AND detail = ?2
+    )`);
+  for (const source of sources) insert.run(source, replicaStatusUnavailable);
+  db.run("UPDATE generation SET replica_proof_generation_id = NULL");
+}
+
 function publishHistory(
   model: Writer,
   generation: Generation,
   surface: string,
   before: SurfacePreparation,
-  result: WriteGeneration | PartialWrite,
+  { write, completeFrom, keepsFrontier, unavailableReplicaSources = [] }: HistoryPart,
   signal: AbortSignal,
   budgetEndsAt: number
 ) {
-  const write = typeof result === "function" ? result : result.write;
-  const completeFrom = typeof result === "function" ? null : result.completeFrom;
   return model.db
     .transaction(() => {
       const current = surfacePreparation(model.db, surface);
@@ -43,13 +55,15 @@ function publishHistory(
         completeFrom !== null &&
         (!Number.isSafeInteger(completeFrom) ||
           before.completeFrom === null ||
-          completeFrom >= before.completeFrom)
+          completeFrom > before.completeFrom ||
+          (completeFrom === before.completeFrom && !keepsFrontier))
       )
         throw new Error("A history checkpoint must move earlier or complete.");
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) return false;
       if (write(model.db, generation.id) !== undefined)
         throw new Error("A history step must write synchronously.");
+      keepUnknownReplicaCoverage(model.db, unavailableReplicaSources);
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) throw new Error("The history write passed its budget.");
       model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
@@ -65,14 +79,20 @@ function publishHistory(
     .immediate();
 }
 
-function saveTurn(db: Database, surface: string, startedAt: number, reason: string | null) {
+function saveTurn(
+  db: Database,
+  surface: string,
+  startedAt: number | null,
+  reason: string | null,
+  failedWait = reason !== null
+) {
   db.run(
     `INSERT INTO surface_history_status VALUES (?1, ?2, ?3, ?4, ?5)
     ON CONFLICT (surface) DO UPDATE SET
-      last_attempt_at = excluded.last_attempt_at,
-      failed_waits = CASE WHEN excluded.failed_waits = 0 THEN 0 ELSE failed_waits + 1 END,
+      last_attempt_at = coalesce(excluded.last_attempt_at, last_attempt_at),
+      failed_waits = CASE WHEN excluded.reason IS NULL THEN 0 ELSE failed_waits + excluded.failed_waits END,
       last_failed_at = excluded.last_failed_at, reason = excluded.reason`,
-    [surface, startedAt, reason === null ? 0 : 1, reason === null ? null : Date.now(), reason]
+    [surface, startedAt, Number(failedWait), reason === null ? null : Date.now(), reason]
   );
 }
 
@@ -112,6 +132,7 @@ export async function fillSurfaceHistory(
   if (!eligible.length) return;
   eligible.sort((a, b) => (a.previousAttempt ?? -1) - (b.previousAttempt ?? -1));
   const reader = openReadModel(path, { preload: false });
+  const generationRead = surfaceGenerationRead(reader.db, "experiment_memberships");
   const deadline = AbortSignal.timeout(Math.max(1, budgetEndsAt - Date.now()));
   const stop = AbortSignal.any([signal, deadline]);
   const { promise: stopped, reject } = Promise.withResolvers<never>();
@@ -131,17 +152,25 @@ export async function fillSurfaceHistory(
       let progressed = false;
       let completed = false;
       let reason = noProgress;
+      let held: { error: HostCoverageError; preparation: SurfacePreparation } | undefined;
       while (!stop.aborted && Date.now() < budgetEndsAt) {
         const last = currentPartial(step.surface);
         if (!last) break;
-        let ready: WriteGeneration | PartialWrite | null;
+        let ready: WriteGeneration | HistoryPart | null;
         try {
           ready = await Promise.race([
-            prepare(cut, stop, { db: reader.db, last, budgetEndsAt }),
+            prepare(cut, stop, { db: reader.db, generation: generationRead, last, budgetEndsAt }),
             stopped,
           ]);
         } catch (error) {
           reason = deadline.aborted ? timeoutReason : readFailureCause(error);
+          if (
+            !stop.aborted &&
+            step.surface === "experiment" &&
+            error instanceof HostCoverageError &&
+            error.range
+          )
+            held = { error, preparation: last };
           if (!stop.aborted)
             console.error(`Activity could not prepare ${step.surface} history.`, error);
           break;
@@ -151,8 +180,9 @@ export async function fillSurfaceHistory(
           break;
         }
         if (ready === null) break;
+        const part = typeof ready === "function" ? { write: ready, completeFrom: null } : ready;
         try {
-          if (!publishHistory(model, generation, step.surface, last, ready, stop, budgetEndsAt)) {
+          if (!publishHistory(model, generation, step.surface, last, part, stop, budgetEndsAt)) {
             reason =
               Date.now() >= budgetEndsAt
                 ? timeoutReason
@@ -166,13 +196,40 @@ export async function fillSurfaceHistory(
         }
         progressed = true;
         announcePublished([step], generation.id);
-        if (typeof ready === "function") {
+        if (part.completeFrom === null) {
           completed = true;
           break;
         }
       }
-      if (index === 0 && !signal.aborted && model.current()?.id === generation.id)
-        saveTurn(model.db, step.surface, startedAt, progressed ? null : reason);
+      const refused = reason !== noProgress && reason !== timeoutReason;
+      const fullTurn = index === 0;
+      if (!signal.aborted && model.current()?.id === generation.id) {
+        model.db
+          .transaction(() => {
+            if (
+              held?.error.range &&
+              currentPartial(step.surface)?.completeFrom === held.preparation.completeFrom
+            ) {
+              recordExperimentRefusal(
+                model.db,
+                "history",
+                held.preparation,
+                held.error,
+                held.error.range
+              );
+              saveTurn(model.db, step.surface, startedAt, reason);
+            } else if (fullTurn || refused) {
+              saveTurn(
+                model.db,
+                step.surface,
+                fullTurn ? startedAt : null,
+                progressed && !refused ? null : reason,
+                fullTurn && !progressed
+              );
+            }
+          })
+          .immediate();
+      }
       if (!completed) break;
     }
   } finally {

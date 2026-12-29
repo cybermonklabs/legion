@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { openModel, surfaceStepBudgetMs } from "../../model";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Experiment } from "./contract";
 import { migrations } from "./index";
@@ -20,7 +20,7 @@ export const longCut = {
   to: at("2026-12-27T06:40:00Z"),
   previous: null,
 };
-export const project = "FIREFLY";
+export const project = "FIXTURE";
 export const experiment = "exp-one";
 export const runKey = "one-launch-1";
 export const repo = "acme/linux-exp-one";
@@ -115,8 +115,9 @@ export async function refreshed(
 ) {
   const prepared = await prepareSurfaces(
     db,
+    surfaceGenerationRead(db, "experiment_memberships"),
     [mergeFactsRefresh(store, requestedProject)],
-    over,
+    { ...over, observedAt: over.to },
     new AbortController().signal,
     surfaceStepBudgetMs
   );

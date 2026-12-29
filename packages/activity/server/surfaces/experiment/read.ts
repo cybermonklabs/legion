@@ -1,9 +1,20 @@
 import type { Database } from "bun:sqlite";
 import { canonicalCost, microDollars } from "../../../shared/canonical-cost";
-import { type Coverage, sessionsBeingAddedSource } from "../../../shared/contract";
+import {
+  type Coverage,
+  replicaStatusUnavailable,
+  sessionsBeingAddedSource,
+} from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { type SurfacePreparation, surfacePreparation } from "../../model";
+import {
+  readSessionCutCoverage,
+  type SurfacePreparation,
+  sessionRowsDetail,
+  surfacePreparation,
+  unknownSessionsSource,
+} from "../../model";
+import { experimentRefusals } from "../../model/experiment-refusals";
 import { sessionSpans } from "../../model/session-spans";
 import {
   readWork,
@@ -21,14 +32,20 @@ import {
   iso,
   keptRead,
   readHostCoverage,
-  type SelectionRead,
   surfaceSource,
   windowedExperimentMembers,
   workNotMeasuredKnownSql,
   workNotMeasuredSql,
 } from "../../selection";
+import { openLoadReason } from "../../sources/store";
 import { costRowsSql, toolRowsSql } from "./call-window";
-import type { Experiment, ExperimentList } from "./contract";
+import {
+  type Experiment,
+  type ExperimentList,
+  toolCostCoverageSource,
+  toolDayCutLimit,
+  toolDaySource,
+} from "./contract";
 import { readGraded } from "./graded";
 import { readMerges, time } from "./merges";
 import { idleModelCostSql, messagesInWindowSql } from "./message-presence";
@@ -291,7 +308,7 @@ function callsReadReason(
   if (heldHosts.length > 0) {
     const other = costed.hosts.filter((host) => !held?.has(host));
     const missed = other.length > 0 ? ` The read also misses ${missingHosts(other)}.` : "";
-    return `Tool time and model cost are not shown because a transcript load was open or started during the read on ${hostList.format(heldHosts)}.${missed}`;
+    return `Tool time and model cost are unknown because ${openLoadReason} or a load started during the read on ${hostList.format(heldHosts)}.${missed}`;
   }
   return costed.hosts.length > 0
     ? `Tool time and model cost are not shown: they miss ${missingHosts(costed.hosts)}.`
@@ -441,7 +458,7 @@ export function readExperimentWithCost(
       FROM sessions
     )`,
     bindings,
-    read.trims
+    { ...trims, oneSpan: true }
   );
   type Row = {
     role: string;
@@ -497,6 +514,33 @@ export function readExperimentWithCost(
     : "work sums are unavailable for this read model generation";
 
   const preparation = surfacePreparation(db, experimentSurface);
+  const keptWindow = db
+    .query<{ from: number; to: number }, []>(
+      `SELECT read_from AS "from", read_to AS "to" FROM experiment_read_window WHERE id = 1`
+    )
+    .get();
+  const coveredPreparation =
+    preparation !== null && preparation.observedAt !== null && keptWindow != null
+      ? {
+          ...preparation,
+          observedAt: Math.min(preparation.observedAt, keptWindow.to),
+          completeFrom: Math.max(keptWindow.from, preparation.completeFrom ?? read.from),
+        }
+      : preparation;
+  const cutFrom = Math.max(read.from, coveredPreparation?.completeFrom ?? read.from);
+  const observed = keptRead(coveredPreparation);
+  const timedThrough = timedCallsThrough(db, preparation?.generation);
+  const through = Math.min(
+    read.to,
+    keptWindow?.to ?? Infinity,
+    timedThrough ?? observed ?? -Infinity
+  );
+  const refusals = experimentRefusals(db, preparation);
+  const openLoads = [...refusals.values()].flat().filter(({ status }) => status === "open_load");
+  const legacyOpenLoad =
+    (!refusals.has("core") && read.receipt.refreshError?.includes(openLoadReason)) ||
+    (!refusals.has("foreground") && preparation?.reason?.includes(openLoadReason)) ||
+    (!refusals.has("history") && preparation?.historyError?.includes(openLoadReason));
   const unreadByRole = new Map<string, string[]>();
   const unread = new Set<string>();
   const held = new Set(
@@ -505,33 +549,61 @@ export function readExperimentWithCost(
       .all()
       .map(({ host }) => host)
   );
-  for (const { role, host } of db
-    .query<{ role: string; host: string }, Bindings>(
-      `${ids} SELECT DISTINCT role, host FROM ids
-       WHERE host NOT IN (SELECT host FROM experiment_read_hosts) ORDER BY role, host`
+  const selectedHosts = new Set<string>();
+  for (const { role, host, kept } of db
+    .query<{ role: string; host: string; kept: number }, Bindings>(
+      `${ids} SELECT DISTINCT role, host,
+       host IN (SELECT host FROM experiment_read_hosts) AS kept FROM ids ORDER BY role, host`
     )
     .all(bindings)) {
+    selectedHosts.add(host);
+    if (
+      legacyOpenLoad ||
+      (cutFrom < through &&
+        openLoads.some(
+          (refusal) => refusal.host === host && refusal.from < through && cutFrom < refusal.to
+        ))
+    )
+      held.add(host);
+    if (kept && !held.has(host)) continue;
     const hosts = unreadByRole.get(role) ?? [];
     hosts.push(host);
     unreadByRole.set(role, hosts);
     unread.add(host);
   }
   const unreadHosts = [...unread].sort();
-  const timedThrough = timedCallsThrough(db, preparation?.generation);
+  const historyHeld = (refusals.get("history") ?? []).some(
+    ({ host, status, from, to }) =>
+      selectedHosts.has(host) &&
+      status === "open_load" &&
+      from < Math.min(cutFrom, read.to) &&
+      read.from < to
+  );
+  const unknownCount =
+    totalSessions === 0 &&
+    read.receipt.coverage.some(
+      ({ source, state }) => source === unknownSessionsSource && state === "unknown"
+    );
   const needsTimes =
     read.from % hourMs !== 0 ||
     read.to % hourMs !== 0 ||
     trims.fromTrimNs > 0 ||
     trims.toTrimNs > 0;
-  const costed = costedHours(
-    read.from,
-    read.to,
-    preparation,
-    unreadHosts,
-    timedThrough,
-    needsTimes
-  );
-  const callsRead = costedHours(read.from, read.to, preparation, [], timedThrough, needsTimes);
+  const callThrough =
+    timedThrough === null ? null : Math.min(timedThrough, keptWindow?.to ?? Infinity);
+  const callsRead: CostedHours = unknownCount
+    ? { state: "notRead", hosts: [] }
+    : costedHours(read.from, read.to, coveredPreparation, [], callThrough, needsTimes);
+  const costed: CostedHours =
+    unreadHosts.length > 0 && observed !== null
+      ? { state: "notRead", hosts: unreadHosts }
+      : callsRead;
+  const openToolLoad = unreadHosts.some((host) => held.has(host));
+  const toolHoldDetail = openToolLoad
+    ? callsReadReason({ state: "notRead", hosts: unreadHosts }, read, held)
+    : historyHeld
+      ? `Earlier tool time and model cost are waiting because ${openLoadReason}.`
+      : null;
   const classRows =
     costed.state === "costed"
       ? db
@@ -620,10 +692,18 @@ export function readExperimentWithCost(
     const role = roles.get(row.role) ?? { rows: [], top: [] };
     role.rows.push(...rows);
     const parts = workTimeParts(rows);
+    const cutCoverage = readSessionCutCoverage(
+      db,
+      read.receipt.generation,
+      row.host,
+      row.sessionId
+    );
     const cost = sessionCost(row.host, row.sessionId);
     const sessionGaps = workGapsBySession.get(`${row.host}\u0000${row.sessionId}`);
     const workReason =
-      sessionGaps === undefined ? null : hostList.format([...sessionGaps].map(workSessionGapText));
+      sessionGaps === undefined
+        ? (cutCoverage?.detail ?? null)
+        : hostList.format([...sessionGaps].map(workSessionGapText));
     const through = cutoffByHost.get(row.host);
     role.top.push({
       measured: parts?.work ?? 0,
@@ -730,6 +810,8 @@ export function readExperimentWithCost(
     costed.state === "costed"
       ? {
           state: "costed",
+          from: read.receipt.window.from,
+          through: read.receipt.window.to,
           classes: [...classes]
             .map(([name, entry]) => ({ class: name, ...entry }))
             .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
@@ -743,7 +825,9 @@ export function readExperimentWithCost(
         : {
             state: "notRead",
             hosts: [...costed.hosts],
-            reason: callsReadReason(costed, read, held),
+            reason: unknownCount
+              ? "Tool time and model cost are unknown because Experiment membership is unknown."
+              : (toolHoldDetail ?? callsReadReason(costed, read, held)),
           };
   const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
   const roundedCost =
@@ -755,7 +839,13 @@ export function readExperimentWithCost(
     db,
     scope.ids,
     { from: read.from, to: read.to, firstPoint: read.from + Number(trims.fromTrimNs > 0) },
-    configuration.project
+    configuration.project,
+    read.receipt.coverage.some(
+      ({ source, state, detail }) =>
+        source === "events.graded_runs" &&
+        state === "unknown" &&
+        detail === replicaStatusUnavailable
+    )
   );
 
   // Sessions on the same hosts that belong to no experiment, over the same window.
@@ -824,8 +914,9 @@ export function readExperimentWithCost(
   const totalParts = workTimeParts(work);
   if ((totalParts?.outsideClassifier ?? 0) > 0)
     notes.push(
-      "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
+      "“Outside its records” is time within the session's recorded span before its first classified entry or after its last. The span ends at the latest source entry, which can come after the last message. This time counts separately from work."
     );
+  if (toolHoldDetail !== null && toolHoldDetail !== costReason) notes.push(toolHoldDetail);
   if (tools.state === "costed") {
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
@@ -863,8 +954,42 @@ export function readExperimentWithCost(
       : totalParts === null
         ? { value: null, reason: staleWork ?? "no work of the window's sessions is recorded" }
         : { value: Math.round(totalParts.work), reason: null };
+  const showsCallValues =
+    tools.state === "costed" || (callsRead.state === "costed" && unread.size < selectedHosts.size);
   const item: Experiment = {
-    receipt: read.receipt,
+    receipt: {
+      ...read.receipt,
+      coverage: [
+        ...read.receipt.coverage,
+        ...(showsCallValues
+          ? [
+              {
+                source: toolDaySource,
+                host: null,
+                through: read.receipt.window.to,
+                state: "partial" as const,
+                detail: `${toolDayCutLimit} This affects totals by class and role, session tool times, model cost coverage, and cost per delivered proof.`,
+              },
+            ]
+          : []),
+        ...(toolHoldDetail === null
+          ? []
+          : [
+              {
+                source: toolCostCoverageSource,
+                host: null,
+                through:
+                  through === read.to
+                    ? read.receipt.window.to
+                    : Number.isFinite(through)
+                      ? iso(through)
+                      : null,
+                state: openToolLoad ? ("unknown" as const) : ("partial" as const),
+                detail: toolHoldDetail,
+              },
+            ]),
+      ],
+    },
     graded,
     delivered: merges.delivered,
     roles: roleList,
@@ -921,7 +1046,7 @@ export function readExperiment(
  */
 export function readExperimentList(
   db: Database,
-  read: SelectionRead,
+  read: ExperimentRead,
   page: { limit: number; offset: number }
 ): ExperimentList {
   const coverage = (source: string) =>
@@ -930,39 +1055,148 @@ export function readExperimentList(
         "SELECT detail FROM coverage WHERE source = ?1 ORDER BY host LIMIT 1"
       )
       .get(source);
-  if (coverage("experiment membership") === null)
+  const refused = read.receipt.coverage.find(
+    ({ source, state, detail }) =>
+      state === "unknown" &&
+      detail === replicaStatusUnavailable &&
+      [
+        "transcripts.sessions",
+        "transcripts.loads",
+        "transcripts.load_starts",
+        "events.session_batches",
+      ].includes(source)
+  );
+  if (coverage("experiment membership") === null && refused === undefined)
     throw new HttpError(
       503,
       "source_unavailable",
       "This data set holds no read of experiment membership, so its experiments are not known."
     );
+  const generation = read.receipt.generation;
+  const firstPoint = read.from + Number((read.trims?.fromTrimNs ?? 0) > 0);
+  const hasCutNotes =
+    db.query("SELECT 1 FROM sqlite_schema WHERE name = 'session_cut_notes'").get() !== null;
+  const hasCandidateNotes =
+    db.query("SELECT 1 FROM sqlite_schema WHERE name = 'experiment_cut_notes'").get() !== null &&
+    db.query("SELECT 1 FROM generation WHERE experiment_cut_notes_generation_id = id").get() !==
+      null;
+  const legacyCandidateNotes =
+    !hasCandidateNotes &&
+    hasCutNotes &&
+    read.receipt.coverage.some(({ source }) => source === unknownSessionsSource);
+  let candidateDetail: string | null = null;
+  if (hasCandidateNotes || legacyCandidateNotes) {
+    const notes = hasCandidateNotes
+      ? "SELECT host, reason, session_id FROM experiment_cut_notes"
+      : `SELECT host, session_id,
+           CASE WHEN reason GLOB 'linked_*' THEN 'unknown_membership' ELSE reason END AS reason
+         FROM session_cut_notes note
+         WHERE generation_id = ? AND state = 'unknown' AND (
+           reason = 'unknown_membership' OR (
+             host IN (
+               SELECT host FROM coverage
+               WHERE source IN ('experiment membership', 'legacy trial membership')
+             ) AND NOT EXISTS (
+               SELECT 1 FROM experiment_memberships member
+               WHERE member.host = note.host AND member.session_id = note.session_id
+                 AND member.started_at < ? AND coalesce(member.ended_at, member.started_at) >= ?
+             )
+           )
+         )`;
+    candidateDetail =
+      db
+        .query<
+          { host: string; reason: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
+          (string | number)[]
+        >(
+          `SELECT host, reason, json_group_array(session_id ORDER BY session_id) AS sessions
+           FROM (${notes}) GROUP BY host, reason ORDER BY host, reason`
+        )
+        .all(...(hasCandidateNotes ? [] : [generation, read.to, firstPoint]))
+        .map(({ host, reason, sessions }) =>
+          sessionRowsDetail(reason, host, JSON.parse(sessions) as string[])
+        )
+        .join(" ") || null;
+  }
+  const totalUnknown: ExperimentList["total_unknown"] =
+    refused !== undefined
+      ? {
+          reason: "membership_refused",
+          detail: [`${refused.source}. ${replicaStatusUnavailable}`, candidateDetail]
+            .filter(Boolean)
+            .join(" "),
+        }
+      : candidateDetail === null
+        ? null
+        : { reason: "unverified_candidate", detail: candidateDetail };
   const adding = coverage(sessionsBeingAddedSource);
-  const sessionsReason =
-    adding === null ? null : (adding.detail ?? "New sessions are being added to this data set.");
-  const counted = `WITH members AS (
-      ${windowedExperimentMembers(db, read.receipt.generation, "SELECT * FROM experiment_memberships")}
+  const sessionsUnknown =
+    totalUnknown?.detail ??
+    (adding === null ? null : (adding.detail ?? "New sessions are being added to this data set."));
+  const rowless = hasCutNotes
+    ? `UNION ALL
+       SELECT m.experiment_id, m.host, m.session_id, 1
+       FROM session_cut_notes n JOIN experiment_memberships m USING (host, session_id)
+       WHERE n.generation_id = $generation AND n.state = 'unknown' AND n.reason = 'rowless'
+         AND ((m.started_at < $to AND coalesce(m.ended_at, m.started_at) >= $firstPoint)
+           OR EXISTS (SELECT 1 FROM observed o
+             WHERE o.experiment_id = m.experiment_id AND o.host = m.host AND o.session_id = m.session_id))`
+    : "";
+  const counted = `WITH observed AS (
+      SELECT DISTINCT experiment_id, host, session_id
+      FROM (${windowedExperimentMembers(db, generation, "SELECT * FROM experiment_memberships")})
+    ), observed_or_rowless AS (
+      SELECT experiment_id, host, session_id, 0 AS rowless FROM observed
+      ${rowless}
+    ), members AS (
+      SELECT experiment_id, host, session_id, max(rowless) AS rowless
+      FROM observed_or_rowless GROUP BY experiment_id, host, session_id
     ), counted AS (
-      SELECT experiment_id AS id, count(DISTINCT host || char(0) || session_id) AS sessions
+      SELECT experiment_id AS id, count(*) FILTER (WHERE rowless = 0) AS sessions,
+        json_group_array(json_array(host, session_id) ORDER BY host, session_id)
+          FILTER (WHERE rowless = 1) AS missing
       FROM members GROUP BY experiment_id
     )`;
-  const window = { from: read.from, to: read.to };
+  const window: Bindings = { from: read.from, to: read.to };
+  if (hasCutNotes) {
+    window.generation = generation;
+    window.firstPoint = firstPoint;
+  }
   const total =
-    db.query<{ n: number }, Bindings>(`${counted} SELECT count(*) AS n FROM counted`).get(window)
-      ?.n ?? 0;
+    totalUnknown === null
+      ? (db
+          .query<{ n: number }, Bindings>(`${counted} SELECT count(*) AS n FROM counted`)
+          .get(window)?.n ?? 0)
+      : null;
   const rows = db
-    .query<{ id: string; sessions: number }, Bindings>(
-      `${counted} SELECT id, sessions FROM counted ORDER BY sessions DESC, id LIMIT $limit OFFSET $offset`
+    .query<{ id: string; sessions: number; missing: string }, Bindings>(
+      `${counted} SELECT id, sessions, missing FROM counted ORDER BY sessions DESC, id LIMIT $limit OFFSET $offset`
     )
     .all({ ...window, ...page });
   return {
-    items: rows.map(({ id, sessions }) =>
-      sessionsReason === null
-        ? { id, sessions, sessionsReason }
-        : { id, sessions: null, sessionsReason }
-    ),
+    items: rows.map(({ id, sessions, missing }) => {
+      const rowlessByHost = Map.groupBy(
+        JSON.parse(missing) as [string, string][],
+        ([host]) => host
+      );
+      const details = [...rowlessByHost].map(([host, rows]) =>
+        sessionRowsDetail(
+          "rowless",
+          host,
+          rows.map(([, session]) => session)
+        )
+      );
+      if (sessionsUnknown !== null) details.unshift(sessionsUnknown);
+      return {
+        label: `experiment:${id}`,
+        experiment: id,
+        sessions: details.length === 0 ? sessions : null,
+        sessions_unknown: details.join(" ") || null,
+      };
+    }),
     total,
     ...page,
     window: read.receipt.window,
-    generation: read.receipt.generation,
+    total_unknown: totalUnknown,
   };
 }

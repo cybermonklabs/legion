@@ -1,4 +1,5 @@
 import {
+  issueTimelineVisibilitySource,
   type Receipt,
   workComparisonSource,
   workNotMeasuredSource,
@@ -50,7 +51,7 @@ export function roundedHoursTitle(ms: number) {
   return cellHours(ms) === exact ? undefined : exact;
 }
 
-/** A part of a count for a narrow table cell, "1.2K/2.7K": from 1,000 a count takes compact form. */
+/** A part of a count for a narrow table cell, "1.4K/2.9K": from 1,000 a count takes compact form. */
 export function cellCount(part: number, whole: number) {
   return `${compact.format(part)}/${compact.format(whole)}`;
 }
@@ -128,6 +129,7 @@ export function timelineCoverage(receipt: Receipt, totals: Summary["totals"]) {
   return {
     alarm: loss?.alarm,
     notices: [
+      detail(issueTimelineVisibilitySource),
       detail(workRemeasurementSource),
       workCoverageLabel(totals.partialWorkSessions, totals.sessions),
       detail(workNotMeasuredSource),
@@ -138,6 +140,7 @@ export function timelineCoverage(receipt: Receipt, totals: Summary["totals"]) {
       ...receipt,
       coverage: receipt.coverage.filter(
         ({ source }) =>
+          source !== issueTimelineVisibilitySource &&
           source !== workComparisonSource &&
           source !== workRemeasurementSource &&
           source !== workNotMeasuredSource

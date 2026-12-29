@@ -3,9 +3,19 @@ import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { StoreResponseError } from "../sources/store";
+import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../shared/contract";
+import { cutHostsSql } from "../sources/cut-guard";
+import { createReader, StoreResponseError } from "../sources/store";
+import { replicaStatusRows, storeAnswer } from "../sources/store.fixture";
 import type { Sources } from "../sources/types";
 import { registerSurfaces } from "../surface-registry";
+import {
+  migrations as experimentMigrations,
+  refresh as refreshExperiment,
+} from "../surfaces/experiment/storage";
+import { migrations as pullsMigrations } from "../surfaces/pulls/schema";
+import { queries as pullsQueries } from "../surfaces/pulls/source";
+import { pullsStep } from "../surfaces/pulls/storage";
 import { openReadModel, type RefreshStep, surfacePreparation } from "./index";
 
 const directories = temporaryDirectories("activity-history");
@@ -62,6 +72,237 @@ function initialPart(): Awaited<ReturnType<RefreshStep["prepare"]>> {
     },
   };
 }
+
+test.each(["experiment", "pulls"] as const)(
+  "%s history lets the publisher commit provisional data and coverage together",
+  async (surface) => {
+    const day = 24 * hour;
+    const window = { from: day, to: 3 * day + hour, observedAt: 3 * day + hour };
+    const earlierHour = day + 12 * hour;
+    const member = { host: "fixture-host", sessionId: "fixture-session" };
+    const pull = { repo: "example/widgets", number: 7 };
+    const notice = replicaStatusUnavailable;
+    const unavailable = new Set(
+      surface === "experiment"
+        ? ["events.tool_call_days", "transcripts.resets"]
+        : ["events.ci_jobs", "events.github_deliveries"]
+    );
+    const statusTables = eventReplicaStatusSources.filter(
+      (table) => table !== "events.session_invalidations"
+    );
+    const path = join(await directories(), "replica-history.sqlite");
+    let filling = false;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        let rows: readonly object[] = [];
+        if (sql.includes("FROM system.replicas"))
+          rows = replicaStatusRows(
+            sql,
+            (table): Readonly<Record<string, string | number>> | null =>
+              !filling || !unavailable.has(table)
+                ? {}
+                : table === "transcripts.resets"
+                  ? { log_pointer: 0, log_max_index: 0 }
+                  : null,
+            statusTables
+          );
+        else if (sql === cutHostsSql)
+          rows = [
+            {
+              host: member.host,
+              state: "committed",
+              loads: 1,
+              batch: 1,
+              at: 1,
+              block: 1,
+              hash: "1",
+            },
+          ];
+        else if (sql.startsWith("/* experiment:tools */")) {
+          const from = Number(form.get("param_from"));
+          const to = Number(form.get("param_to"));
+          if (from <= earlierHour && earlierHour < to)
+            rows = [
+              {
+                ...member,
+                hour: earlierHour,
+                class: "git",
+                ms: 2500,
+                calls: 1,
+                slices: [[0, 2500, 1]],
+              },
+            ];
+        } else if (sql === pullsQueries.credits)
+          rows = [
+            { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },
+          ];
+        else if (sql === pullsQueries.newest) rows = [{ ...pull, newest: earlierHour }];
+        else if (sql === pullsQueries.listed.github)
+          rows = [
+            {
+              ...pull,
+              kind: "pr",
+              id: "pull-opened",
+              action: "opened",
+              label: "Fixture pull request",
+              outcome: "open",
+              revision: "fixture-head",
+              reason: "",
+              at: earlierHour,
+              mergedAt: null,
+              receivedAt: earlierHour,
+            },
+          ];
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+          headers: { "X-ClickHouse-Server-Display-Name": "history-fixture" },
+        });
+      },
+    });
+    const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
+    const [step] = surface === "experiment" ? refreshExperiment(store) : [pullsStep(store)];
+    if (!step?.prepareHistory) throw new Error("The fixture surface has no history step.");
+    const prepareHistory = step.prepareHistory.bind(step);
+    const model = registerSurfaces(
+      [
+        {
+          migrations: surface === "experiment" ? experimentMigrations : pullsMigrations,
+          refresh: () => [
+            {
+              ...step,
+              async prepareHistory(cut, historySignal, context) {
+                const part = await prepareHistory(cut, historySignal, context);
+                if (part === null) return null;
+                const write = typeof part === "function" ? part : part.write;
+                const surfaceWrite: typeof write = (db, generation) => {
+                  db.run("UPDATE history_callback SET active = 1");
+                  try {
+                    return write(db, generation);
+                  } finally {
+                    db.run("UPDATE history_callback SET active = 0");
+                  }
+                };
+                return typeof part === "function" ? surfaceWrite : { ...part, write: surfaceWrite };
+              },
+            },
+          ],
+          routes: () => [],
+        },
+      ],
+      store
+    ).openWriter(path);
+    const input: Sources = {
+      ...sources,
+      proveReplica: store.proveReplica,
+      async *experiments() {
+        yield {
+          ...member,
+          experimentId: "fixture-exp",
+          startedAt: day,
+          endedAt: earlierHour,
+          title: null,
+          role: null,
+          evidence: "experiment_path",
+        };
+      },
+    };
+    const stamps = model.db.query<{ proof: string | null; readCheckpoint: string | null }, []>(
+      `SELECT replica_proof_generation_id AS proof, replica_read_generation_id AS readCheckpoint
+       FROM generation`
+    );
+    const notices = model.db.query(
+      "SELECT source, state, detail FROM coverage WHERE detail = ? ORDER BY source"
+    );
+    const dataTable = surface === "experiment" ? "experiment_tool_hours" : "pulls_snapshot";
+    const data = model.db.query(
+      surface === "experiment"
+        ? `SELECT hour, ms FROM ${dataTable}`
+        : `SELECT number, title FROM ${dataTable}`
+    );
+    const expectedRows =
+      surface === "experiment" ? [[earlierHour, 2500]] : [[7, "Fixture pull request"]];
+    const expectedNotices = [...unavailable].map((source) => [source, "unknown", notice]);
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const initial = await model.refresh(input, window, signal);
+      const before = surfacePreparation(model.db, surface);
+      expect(before?.completeFrom).toBeGreaterThan(window.from);
+      const initialStamps = stamps.get();
+      expect(initialStamps).toEqual({
+        proof: expect.stringContaining(initial.id),
+        readCheckpoint: initial.id,
+      });
+      expect(notices.values(notice)).toEqual([]);
+      expect(data.values()).toEqual([]);
+
+      filling = true;
+      model.db.run("CREATE TEMP TABLE history_callback (active INTEGER NOT NULL)");
+      model.db.run("INSERT INTO history_callback VALUES (0)");
+      for (const table of ["coverage", "generation"]) {
+        for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
+          model.db.run(`CREATE TEMP TRIGGER guard_${table}_${operation}
+            BEFORE ${operation} ON main.${table}
+            WHEN (SELECT active FROM history_callback) = 1
+            BEGIN SELECT RAISE(ABORT, 'surface callback wrote ${table}'); END`);
+        }
+      }
+      model.db.run(`CREATE TEMP TRIGGER refuse_history_checkpoint
+        AFTER UPDATE OF complete_from ON main.surface_preparations
+        WHEN NEW.surface = '${surface}' AND NEW.complete_from IS NULL
+        BEGIN
+          SELECT CASE
+            WHEN NOT EXISTS (SELECT 1 FROM ${dataTable})
+              OR (SELECT count(*) FROM coverage WHERE state = 'unknown' AND detail = '${notice}')
+                <> ${unavailable.size}
+              OR (SELECT replica_proof_generation_id FROM generation) IS NOT NULL
+            THEN RAISE(ABORT, 'history results were missing at the checkpoint')
+            ELSE RAISE(ABORT, 'history fixture refused the completed checkpoint')
+          END;
+        END`);
+
+      await model.fillHistory(Date.now() + 30_000, signal);
+      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
+        expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
+      ]);
+      expect(
+        model.db
+          .query("SELECT failed_waits, reason FROM surface_history_status WHERE surface = ?")
+          .get(surface)
+      ).toMatchObject({ failed_waits: 1, reason: expect.any(String) });
+      expect(surfacePreparation(model.db, surface)).toEqual(before);
+      expect(data.values()).toEqual([]);
+      expect(notices.values(notice)).toEqual([]);
+      expect(stamps.get()).toEqual(initialStamps);
+
+      model.db.run("DROP TRIGGER refuse_history_checkpoint");
+      errors.mockClear();
+      await model.fillHistory(Date.now() + 30_000, signal);
+      expect(errors.mock.calls).toEqual([]);
+      expect(surfacePreparation(model.db, surface)).toMatchObject({
+        generation: initial.id,
+        completeFrom: null,
+      });
+      expect(data.values()).toEqual(expectedRows);
+      expect(notices.values(notice)).toEqual(expectedNotices);
+      expect(stamps.get()).toEqual({ proof: null, readCheckpoint: initial.id });
+
+      if (surface === "experiment") {
+        filling = false;
+        const refreshed = await model.refresh(input, window, signal);
+        expect(data.values()).toEqual(expectedRows);
+        expect(notices.values(notice)).toEqual(expectedNotices);
+        expect(stamps.get()).toEqual({ proof: null, readCheckpoint: refreshed.id });
+      }
+    } finally {
+      errors.mockRestore();
+      model.close();
+      await upstream.stop(true);
+    }
+  }
+);
 
 test("history exposes its rows and exact checkpoint together in the same generation", async () => {
   const path = join(await directories(), "model.sqlite");
@@ -255,6 +496,82 @@ test("three history failures keep the visible checkpoint and record the last his
     model.close();
   }
 });
+
+test.each(["full turn", "spare turn"] as const)(
+  "history keeps published rows and records a later refusal in a %s",
+  async (turn) => {
+    const path = join(await directories(), "part-then-refusal.sqlite");
+    const refusal = new StoreResponseError(500, 241);
+    let recover = false;
+    const checkpoints: (number | null | undefined)[] = [];
+    const step: RefreshStep = {
+      surface: "probe",
+      async prepare() {
+        return initialPart();
+      },
+      async prepareHistory(_cut, _signal, { last }) {
+        checkpoints.push(last?.completeFrom);
+        if (last?.completeFrom === 2 * hour)
+          return {
+            completeFrom: hour,
+            write(db) {
+              db.run("INSERT INTO probe_parts VALUES (?)", [hour]);
+              return undefined;
+            },
+          };
+        if (!recover) throw refusal;
+        return (db) => {
+          db.run("INSERT INTO probe_parts VALUES (0)");
+          return undefined;
+        };
+      },
+    };
+    const first: RefreshStep = {
+      surface: "first",
+      async prepare() {
+        return { completeFrom: hour, write: () => undefined };
+      },
+      async prepareHistory() {
+        return () => undefined;
+      },
+    };
+    const model = writer(path, turn === "full turn" ? [step] : [first, step]);
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const current = await model.refresh(sources, range, signal);
+      const status = model.db.query(
+        `SELECT reason, last_failed_at AS lastFailedAt, failed_waits AS failedWaits,
+                last_attempt_at AS lastAttemptAt
+         FROM surface_history_status WHERE surface = 'probe'`
+      );
+      await model.fillHistory(Date.now() + 1000, signal);
+      expect(checkpoints).toEqual([2 * hour, hour]);
+      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([refusal]);
+      expect(parts(model.db)).toEqual([hour, 2 * hour]);
+      expect(surfacePreparation(model.db, "probe")).toMatchObject({
+        generation: current.id,
+        observedAt: range.observedAt,
+        completeFrom: hour,
+      });
+      expect(status.get()).toEqual({
+        reason: expect.stringContaining(`ClickHouse ${refusal.clickHouseCode}`),
+        lastFailedAt: expect.any(Number),
+        failedWaits: 0,
+        lastAttemptAt: turn === "full turn" ? expect.any(Number) : null,
+      });
+
+      recover = true;
+      await model.fillHistory(Date.now() + 1000, signal);
+      expect(checkpoints).toEqual([2 * hour, hour, hour]);
+      expect(parts(model.db)).toEqual([0, hour, 2 * hour]);
+      expect(surfacePreparation(model.db, "probe")?.completeFrom).toBeNull();
+      expect(status.get()).toMatchObject({ reason: null, lastFailedAt: null, failedWaits: 0 });
+    } finally {
+      errors.mockRestore();
+      model.close();
+    }
+  }
+);
 
 test("each partial surface gets a full turn when a part takes more than half a wait", async () => {
   const path = join(await directories(), "fairness.sqlite");

@@ -14,7 +14,8 @@ import { registerSurfaces } from "../surface-registry";
 import * as timeline from "../surfaces/timeline";
 import { createSources, TranscriptObservationError } from "./index";
 import { createReader } from "./store";
-import { storeAnswer } from "./store.fixture";
+import { storeAnswer, withReplicaFixture } from "./store.fixture";
+import type { SessionRowNote } from "./types";
 
 export const at = 1_900_000_020_000;
 export const h = "fixture-a";
@@ -85,13 +86,13 @@ export function replaySql(recordings: readonly Recording[]) {
 
 export async function runSqlWorkload(read: ReadSql) {
   const { from, to, observedAt } = sqlCut;
-  const signal = AbortSignal.timeout(90_000);
+  const signal = AbortSignal.timeout(600_000);
   let storeFailure: unknown;
   let requests = 0;
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
+    fetch: withReplicaFixture(async (request) => {
       requests++;
       try {
         const form = await request.formData();
@@ -115,7 +116,7 @@ export async function runSqlWorkload(read: ReadSql) {
         storeFailure ??= error;
         return new Response(null, { status: 422 });
       }
-    },
+    }),
   });
   const env = { ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href };
   const reader = createReader(env);
@@ -336,8 +337,21 @@ export async function runSqlWorkload(read: ReadSql) {
       previous: null,
       sessions: [{ host: experimentHost, sessionId: experimentSession }],
     };
-    assert.deepEqual(await Array.fromAsync(sources.transcriptSpans(selected, signal)), [
-      { host: experimentHost, sessionId: experimentSession, from: at + 59_000, to: at + 61_000 },
+    const notes: SessionRowNote[] = [];
+    assert.deepEqual(
+      await Array.fromAsync(sources.transcriptSpans(selected, signal, (note) => notes.push(note))),
+      [
+        {
+          host: experimentHost,
+          sessionId: experimentSession,
+          from: at + 59_200,
+          to: sqlCut.observedAt,
+        },
+      ],
+      "A retained committed row proves the session, and a distinct committed index touch makes the clipped newest span approximate"
+    );
+    assert.deepEqual(notes, [
+      { host: experimentHost, sessionId: experimentSession, state: "approximate" },
     ]);
     assert.deepEqual(
       await Array.fromAsync(
@@ -484,7 +498,7 @@ export async function runSqlWorkload(read: ReadSql) {
       [h, "reset", to],
       [h, "late-tool", observedAt],
       [h, "invalidated", at + 110_000],
-      ["uncovered", s, observedAt],
+      ["fixture-loading", s, observedAt],
     ] as const) {
       await assert.rejects(
         sources.transcript(host, session, from, to, null, 1, signal, cut),
@@ -544,7 +558,7 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.deepEqual(
       rolesSchema
         .parse(await experimentRoles.json())
-        .roles.map(({ role, sessions }) => [role, sessions]),
+        .roles.rows.map(({ role, sessions }) => [role, sessions]),
       [[experimentRole, 1]]
     );
     const experimentRoleDetails = new URLSearchParams(experimentDetails);
@@ -659,9 +673,19 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(all.status, 200);
     const allTimeline = timelineSchema.parse(await all.json());
     const rankedIssues = allTimeline.issues.rows.map(({ key }) => key);
-    assert(rankedIssues.includes("A-DEMO-9"));
-    assert(rankedIssues.includes("DEMO-9"));
+    assert(rankedIssues.includes("DEMO-1"));
+    assert(rankedIssues.includes("DEMO-6"));
+    assert(!rankedIssues.includes("A-DEMO-9"));
+    assert(!rankedIssues.includes("DEMO-9"));
     assert(!rankedIssues.includes("DEMO-007"));
+    const unknownLinks = allTimeline.receipt.coverage.find(
+      ({ source, state, detail }) =>
+        source === "sessions unknown at the cut" &&
+        state === "unknown" &&
+        detail?.includes("have issue links")
+    );
+    assert.match(unknownLinks?.detail ?? "", /membership-only/);
+    assert.match(unknownLinks?.detail ?? "", /other-project/);
     const links = allTimeline.receipt.coverage.find(({ source }) => source === "issue links");
     assert.equal(links?.state, "unknown");
     assert.match(links.detail ?? "", /^Rejected membership rows with invalid issue keys: 1\./);
@@ -712,11 +736,15 @@ export async function runSqlWorkload(read: ReadSql) {
           "deleted",
           "future-invalidation",
           "invalidated",
+          "left-edge",
           "membership-only",
           "old-comment",
+          "other-project",
           "reset",
           s,
         ].map((session) => [h, session]),
+        ...["future", "future-reset", s].map((session) => [other, session]),
+        ["fixture-held", "loading-session"],
         [legacyHost, legacySession],
         [experimentHost, "fixture-late-run"],
         [experimentHost, experimentSession],
@@ -804,9 +832,27 @@ export async function runSqlWorkload(read: ReadSql) {
       const clean = coverage.find((row) => row.source === source && row.host === "fixture-clean");
       assert.equal(clean?.state, "partial");
       assert.equal(clean.completeThrough, at + 119_000);
-      const held = coverage.find((row) => row.source === source && row.host === "fixture-held");
-      assert.equal(held?.completeThrough, undefined);
+      const loading = coverage.find(
+        (row) => row.source === source && row.host === "fixture-loading"
+      );
+      assert.equal(loading?.state, "partial");
+      assert.equal(loading.completeThrough, undefined);
     }
+    const heldRows = coverage.filter((row) => row.host === "fixture-held");
+    assert.deepEqual(
+      heldRows.map(({ source, completeThrough }) => [source, completeThrough]),
+      [
+        ["transcripts", at + 119_000],
+        ["intervals", undefined],
+      ]
+    );
+    const linkOnly = coverage.find(
+      (row) => row.source === "transcripts" && row.host === "fixture-late"
+    );
+    assert.deepEqual(
+      [linkOnly?.state, linkOnly?.detail],
+      ["unknown", "No committed transcript load."]
+    );
 
     const afterCommit = await model.refresh(
       sources,

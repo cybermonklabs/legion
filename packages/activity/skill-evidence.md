@@ -89,20 +89,34 @@ An omitted completion field in a fixture takes the value shown in `server/skill-
 | `Skill` | One JSON object with a string `skill` name |
 | `bash`, `Bash`, `shell`, `exec_command` | The command string or a JSON object carrying it in `command`. `exec_command` also accepts `cmd`. |
 
-A native reader's path can be `skill://name`, `skill://pi-envoy/name`, `skill://agent-infra/name`, or a direct path ending in `/name/SKILL.md`.
-A name begins with a letter, digit, underscore or hyphen and can also contain a dot after its first character.
-A line selection, such as `:1-20`, is stripped from the reported file path.
-A successful selection is marked Unknown with a partial-read reason because it does not establish a full guide read.
-The skill URI is available when the reader used a URI.
-The filesystem path is unknown in that case.
+A native URI can name a bare guide such as `skill://outline` or a qualified guide such as `skill://maple-tools/outline`.
+Each name segment begins with an ASCII letter, digit, underscore or hyphen and may also contain dots after its first character.
+A single optional `/SKILL.md` suffix gives the same canonical guide name.
+The guide’s leaf name cannot be `SKILL.md`.
+Deeper, malformed or traversing URIs produce no guide attempt.
+The response keeps the canonical name and leaves the file field empty for URI reads.
 
-`read` accepts semicolon lists and recorded comma or whitespace lists of local paths.
-The path-list notice must match the requested operands before a member can be Loaded or Failed.
+A `skill://` request can open a guide file or return a resource.
+The transcript keeps the rendered text and the tool’s completion status.
+A resource can return the same `[Skill file: ...]` line and body as a guide.
+With that capture, a complete URI result stays Unknown with `reader-not-supported`.
+Activity keeps a plausible two-segment attempt even when the result text looks like a companion.
+A recorded tool error can establish Failed for a standalone URI.
+
+A native `read` result that contains only an empty-file notice or a file banner with no body gives Unknown with `result-missing` for URI reads and local paths.
+A matched whole result for an explicit local `SKILL.md` path can establish Loaded.
+The `:raw` selector changes the output format and still allows a whole file read.
+A native directory listing at such a path stays Unknown with `reader-not-supported`.
+Line selections such as `:1-20` leave a partial read and are stripped from a reported local file path.
+
+`read` accepts semicolon lists and recorded comma or whitespace lists.
 A comma between line ranges stays part of the selector.
-The detector uses the full local file header or an explicit error for the requested operand.
-Skill URLs use the captured order.
-Reference files take their own result slots, and a partial sequence of headers needs a named result to anchor it.
-Missing or conflicting member evidence stays Unknown, even when the overall call succeeded.
+The path-list notice can establish the requested operands and their order, including local paths with spaces.
+The stored text joins the members' output with blank lines and has no record of which member produced each line.
+An earlier file or resource can contain a quoted guide header, companion header or exact file error.
+Activity reports plausible guide attempts in order.
+Whole results without member attribution give `bundle-result-unattributed`, while missing and incomplete results keep their own reasons.
+An unrelated offer stays Unknown unless a separate read establishes that a guide loaded.
 
 The shell grammar accepts a single invocation such as `cat -- a/{x,y}/SKILL.md a/README.md`.
 It also accepts a single `cd /absolute/path &&` prefix, as recorded by the shell command tool.
@@ -115,6 +129,8 @@ Expansion produces `a/x/SKILL.md` and `a/y/SKILL.md` in the example.
 Literal non-skill files count as operands when deciding whether a failed bundle can be attributed.
 
 The proven file readers are `cat`, `/bin/cat` and `/usr/bin/cat`.
+A successful literal `cat` with several operands establishes that each path opened.
+Its combined output does not give the body length of each file.
 A literal `head` or `tail` command is recorded with unknown coverage.
 Other command combinations are outside the grammar, as are options other than `--`, quotes, nested or unclosed braces, substitutions, globs, redirects and pipelines.
 No tool text is executed.
@@ -122,17 +138,18 @@ An `exec` code cell is excluded because its success can mask failure in its `exe
 
 | Completion evidence | State |
 | --- | --- |
-| Completion and explicit success, plus zero exit status and usable output for a supported shell reader | Loaded, even when no offer inventory was captured |
-| A single-file read with a recorded error, including a file error in its matched tool result | Failed |
-| Missing completion, result, exit status or usable shell output, a partial reader, or an unattributed failure in a bundle or a command with a `cd` prefix | Unknown with the associated reason |
+| Completed call with a matched, dated, nonempty, whole result and proof of the guide's identity. A shell `cat` also needs a zero exit status. | Loaded |
+| An attributable explicit tool error, file error or nonzero shell exit | Failed |
+| Missing completion, result or exit status, partial output, uncertain file identity, a `Skill` launch acknowledgement, a background shell launch or an unattributed bundle or setup error | Unknown with the associated reason |
 | An explicit inventory entry with no matching read and a different successful guide read on the same host and in the same session, using retained evidence up to the end of the selected window | Not observed |
 
 Activity matches a tool result by host, session, call ID, transcript file and result line.
 If no line was recorded, it uses the result only when that call and transcript file have one matching result.
 The response carries the result classification and leaves the stored text in ClickHouse.
-For background calls, the end must be later than the original result receipt.
-A completed single-file command can be confirmed by its later completion and zero exit status.
-For bundles, a launch receipt alone leaves each file unknown.
+The classification detects tool truncation notices, shaken or elided results, ingest masks, ellipsis omissions, and saved previews.
+A background shell call needs an end after its original result receipt.
+The launch receipt confirms that the tool started the operation.
+A later successful exit still needs a captured whole result.
 
 ## Offer grammar
 
@@ -155,7 +172,8 @@ An earlier attempt whose result arrived at or after the window end stays Unknown
 The evidence request reads both periods together.
 If the store cannot complete that read, the tab requests the in-window reads and leaves unmatched offers unknown.
 The captured inventory shows which guides were listed, including when the list was empty.
-A guide absent from a captured inventory has no recorded offer.
+An offer ending in `/SKILL.md` can match the canonical read name or its bare name.
+Offer strings contribute to display and comparison only.
 When a guide has no matching read, missing offer evidence or a missing successful comparison read leaves its read status unknown.
 An undated call keeps unmatched offers unknown even when the same session has a different confirmed read.
 A failed or unknown read remains visible under its own state.

@@ -275,6 +275,37 @@ test("a refused question shows the server's message", async () => {
   expect(page.queryByText("Could not confirm submission.")).toBeNull();
 });
 
+test.each([
+  {
+    code: "answer_visibility_unverified",
+    message: "Visibility for this saved answer is unknown. Start a new conversation and ask again.",
+  },
+  {
+    code: "answer_scope_unverified",
+    message: "The scope of this saved answer is unknown. Start a new conversation and ask again.",
+  },
+])(
+  "a saved Ask replay refused with $code lets the reader start over",
+  async ({ code, message }) => {
+    const sent = replaceFetch(({ path }, index) => {
+      if (path === "/api/ask/status") return json({ error: { code, message } }, 409);
+      if (index === 0) return json({ id: firstJob, status: "reading", elapsedMs: 100 });
+      return json({ id: secondJob, status: "complete", elapsedMs: 900, answer });
+    });
+    const page = renderDrawer({ selection });
+    ask("Which issue events were recorded?");
+    expect((await page.findByRole("alert")).textContent).toBe(message);
+    fireEvent.click(page.getByRole("button", { name: "New conversation" }));
+    await page.findByRole("heading", { name: "Try a question" });
+    ask("How many issues are in scope?");
+    await page.findByText("3 issues are in the selection.");
+    expect(sent.at(-1)?.body).toEqual({
+      question: "How many issues are in scope?",
+      mode: "scoped",
+    });
+  }
+);
+
 // Fails if a question refused at the start is not put back in the composer.
 test.each([
   { status: 409, code: "scope_conflict" },
@@ -292,7 +323,7 @@ test.each([
 // Fails if a question that ends without an answer leaves the composer empty.
 test("a question that fails before an answer goes back to the composer", async () => {
   const message =
-    "The selected scope (DEMO-3 + DEMO-11) holds no LINUX issues. Change the scope or edit the question.";
+    "The selected scope (DEMO-3 + DEMO-11) holds no FIXTURE issues. Change the scope or edit the question.";
   replaceFetch(({ path }) =>
     path === "/api/ask"
       ? json({ id: firstJob, status: "planning", elapsedMs: 0 })
@@ -304,9 +335,9 @@ test("a question that fails before an answer goes back to the composer", async (
         })
   );
   const page = renderDrawer({ selection });
-  ask("How many LINUX issues are in scope?");
+  ask("How many FIXTURE issues are in scope?");
   expect((await page.findByRole("alert")).textContent).toBe(message);
-  page.getByDisplayValue("How many LINUX issues are in scope?");
+  page.getByDisplayValue("How many FIXTURE issues are in scope?");
 });
 
 // Fails if a cancelled question leaves the composer empty.

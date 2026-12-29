@@ -19,7 +19,7 @@ import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from 
 export type Bindings = Record<string, number | string | null>;
 
 type Coverage = Receipt["coverage"][number];
-type CoverageRow = Omit<Coverage, "through" | "classifierVersions"> & {
+type CoverageRow = Omit<Coverage, "through" | "classifierVersions" | "code"> & {
   through: number | null;
   complete_through: number | null;
   versions: string | null;
@@ -29,9 +29,16 @@ function coverageAt(
   { through, complete_through, state, versions, detail, ...row }: CoverageRow,
   to: number
 ): Coverage {
+  const missingHostCoverage =
+    row.host === null &&
+    (row.source === "transcripts" || row.source === "intervals") &&
+    state === "unknown" &&
+    through === null &&
+    complete_through === null;
   return {
     ...row,
     through: through === null ? null : iso(through),
+    ...(missingHostCoverage ? { code: "no_coverage_record" } : {}),
     state:
       state === "unknown"
         ? state
@@ -125,7 +132,13 @@ export function readHostCoverage(
   let notMeasured = 0;
   const coverage = db
     .query<
-      CoverageRow & UncountedWork & { known: number; not_measured: number; newest: number | null },
+      CoverageRow &
+        UncountedWork & {
+          known: number;
+          not_measured: number;
+          newest: number | null;
+          missing: number;
+        },
       Bindings
     >(`
     WITH member_hosts AS MATERIALIZED (
@@ -145,6 +158,7 @@ export function readHostCoverage(
     host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
     SELECT s.source, h.host, c.through,
       coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions,
+      c.source IS NULL AS missing,
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
       coalesce(u.recovery_unavailable, 0) AS recovery_unavailable,
@@ -170,10 +184,15 @@ export function readHostCoverage(
         not_measured,
         known,
         newest,
+        missing,
         ...row
       }) => {
         if (known === 1 && row.source === "intervals") notMeasured += not_measured;
         const coverage = coverageAt(row, window.to);
+        if (missing === 1) {
+          coverage.code = "no_coverage_record";
+          coverage.detail = "No coverage record for this host.";
+        }
         if (
           row.source === "transcripts" &&
           newest !== null &&

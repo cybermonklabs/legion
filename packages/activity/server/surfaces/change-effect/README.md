@@ -71,6 +71,18 @@ The first-parent commits a head contains always form a prefix of that history, s
 Each answer is stored with the commit at the end of the history it was found against; after a rewrite of the default branch that commit is no longer at that position, and the answer is not used until a refresh finds it again.
 A change off that history, such as a merge into a release branch, is checked directly: the refresh takes every merged pull request's revision in those days from the store, and each configured case's revision, and records for each one off the history which heads contain it.
 One walk of every reachable commit and of every head the mirror still holds, parents first (`git rev-list --all --stdin --topo-order --reverse --parents`), gives both answers for all heads at once.
+The refresh keeps, for each push and each closed pull request delivery (by the store's key for it), the revision its newest stored copy names and that copy's receipt, so a copy that replaces an earlier one replaces the revision it named; a pushed revision or merged change stays while any delivery that names it qualifies, and is in a case window when any of them is.
+For workflow runs it keeps the head and receipt of each attempt's highest-ranked action.
+A head stays in the set while at least one of its run attempts or pushes has a receipt in the last sixteen days or a case window.
+The refresh records its store cutoff with these rows.
+Each later refresh reads store writes (`written_at`) from `storeVisibilityMarginMs` (15 minutes) before that cutoff and reads the history of each workflow attempt those writes touch.
+The overlap allows a receipt that reaches the replica after a read to be picked up on the next refresh.
+A write that becomes visible after it falls outside the overlap needs a whole read.
+A refresh whose store read or write failed keeps the earlier cutoff, so the next refresh reads from there; a change of the mirrored repositories or of the cases' windows reads the whole sixteen days and windows again.
+The store's GitHub and CI views drop every row of a private repository, and a change of visibility writes no row, so a read of the writes since the cutoff cannot see one.
+Each refresh therefore first asks which mirrored repositories the views show, as those with a workflow run in `events.ci_runs_public`, and keeps that set with the rows (migration `change_effect.006`, which also keys each receipt by its delivery; a database that takes it reads whole at its next refresh).
+When the set differs from the kept one, or a kept row's repository is not in it, the refresh reads the whole sixteen days and windows again: a repository made private loses its rows, and one made public gains its older rows.
+A repository with no workflow run is never in the set, so while the rows name it every refresh reads whole.
 The page reads these tables in one SQLite transaction per request, so a refresh that publishes during a read cannot mix two histories; it never runs git.
 A head the mirror does not hold after the fetch is stored as unknown, but an answer found at an earlier refresh is kept: whether one commit contains another never changes.
 A change off the default branch that no refresh checked can be placed only as the revision itself or through the pull request rule.

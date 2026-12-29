@@ -13,7 +13,7 @@ import {
 } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
-import { storeAnswer } from "../../sources/store.fixture";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import type { SurfaceModule } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
@@ -334,7 +334,7 @@ export class StoreRefusal extends Error {
   }
 }
 
-function serveStore(read: () => ReadSql) {
+function serveStore(read: () => ReadSql, lagging: () => boolean) {
   let failure: unknown;
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -349,7 +349,17 @@ function serveStore(read: () => ReadSql) {
           assert(key.startsWith("param_") && typeof value === "string");
           return [key.slice(6), value];
         });
-        return storeAnswer(await read()(sql.replaceAll("\r\n", "\n"), params));
+        const text = sql.replaceAll("\r\n", "\n");
+        const body = text.includes("FROM system.replicas")
+          ? replicaStatusRows(text, () => ({ queue_size: lagging() ? 1 : 0 }), [
+              "events.github_deliveries",
+            ])
+              .map((row) => JSON.stringify(row))
+              .join("\n")
+          : await read()(text, params);
+        return storeAnswer(body, {
+          headers: { "X-ClickHouse-Server-Display-Name": "pulls-fixture" },
+        });
       } catch (cause) {
         if (cause instanceof StoreRefusal)
           return new Response(cause.message, {
@@ -407,6 +417,7 @@ export interface Step {
   readSeconds?: number;
   tree?: Record<string, string[]>;
   history?: false | number;
+  replicaLagging?: boolean;
 }
 
 /** A read model writer of the real core with the Pulls refresh as its one surface. */
@@ -439,15 +450,18 @@ export function pullsWriter(
   let read: ReadSql | undefined;
   let current: Step | undefined;
   let advance = 0;
-  const served = serveStore(() => {
-    assert(read && current);
-    const answer = read;
-    const seconds = current.readSeconds ?? 0;
-    return (sql, params) => {
-      if (sql === queries.listed.github) advance += seconds * 1_000;
-      return answer(sql, params);
-    };
-  });
+  const served = serveStore(
+    () => {
+      assert(read && current);
+      const answer = read;
+      const seconds = current.readSeconds ?? 0;
+      return (sql, params) => {
+        if (sql === queries.listed.github) advance += seconds * 1_000;
+        return answer(sql, params);
+      };
+    },
+    () => current?.replicaLagging === true
+  );
   const step = pullsStep(served.store, {
     pullsPerRead,
     historyPulls,
@@ -524,7 +538,8 @@ export function pullsWriter(
 /**
  * The rows of each table the Pulls surface owns, sorted, to compare two read models; all but
  * `pulls_cut`, which holds the generation's own ID and capture time, and `pulls_load`, which holds
- * the window start of each pull request's load.
+ * the window start of each pull request's load. The newest scope comparison ignores history
+ * revision because partitioning may publish the same values in a different number of parts.
  */
 export function pullsTables(db: Database) {
   const tables = db
@@ -538,7 +553,12 @@ export function pullsTables(db: Database) {
     tables.map((table) => [
       table,
       db
-        .query(`SELECT * FROM ${table}`)
+        .query(
+          table === "pulls_newest_cut"
+            ? `SELECT singleton, observed_at, includes_checked_jobs, eligibility_version,
+                window_from, window_to FROM pulls_newest_cut`
+            : `SELECT * FROM ${table}`
+        )
         .all()
         .map((row) => JSON.stringify(row))
         .sort(),

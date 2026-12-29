@@ -1,14 +1,20 @@
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
+import { withReplicaScope } from "./replica";
 import {
   createReader,
+  formFieldLimitBytes,
   isRecoveryReadFailure,
   operatorCause,
   type Params,
+  partsWithinFieldLimit,
   recoveryFailureSummary,
   StoreAnswerError,
   StoreIncompleteError,
@@ -16,11 +22,118 @@ import {
   StoreResponseError,
   StoreUnavailableError,
   UnreadSessionsError,
+  visibleSince,
 } from "./store";
-import { storeAnswer } from "./store.fixture";
+import { replicaStatusRows, storeAnswer } from "./store.fixture";
+
+test("a key list splits into parts whose form field each stays within the store's limit", () => {
+  const keys = Array.from(
+    { length: 3_000 },
+    (_, i) => [`host-${i % 7}`, `session-${"x".repeat(60)}-${i}`] as const
+  );
+  const parts = [...partsWithinFieldLimit(keys, (key) => [...key])];
+  const field = (part: readonly (readonly string[])[]) =>
+    `[${part.map(([host, session]) => `['${host}','${session}']`).join(",")}]`;
+  expect(Buffer.byteLength(field(keys))).toBeGreaterThan(formFieldLimitBytes);
+  expect(parts.length).toBeGreaterThan(1);
+  for (const [index, part] of parts.entries()) {
+    expect(Buffer.byteLength(field(part))).toBeLessThanOrEqual(formFieldLimitBytes);
+    const next = parts[index + 1]?.[0];
+    if (next)
+      expect(Buffer.byteLength(field([...part, next]))).toBeGreaterThan(formFieldLimitBytes);
+  }
+  expect(parts.flat()).toEqual(keys);
+});
+
+test("a key list that fits stays one part, and an empty list makes no part", () => {
+  expect([...partsWithinFieldLimit(["a", "b"], (key) => key)]).toEqual([["a", "b"]]);
+  expect([...partsWithinFieldLimit([], (key: string) => key)]).toEqual([]);
+});
+
+test("an incremental read starts 15 minutes before its previous cut, and never before 0", () => {
+  expect(visibleSince(1_900_000_900_000)).toBe(1_900_000_000_000);
+  expect(visibleSince(900_000)).toBe(0);
+  expect(visibleSince(60_000)).toBe(0);
+  expect(visibleSince(0)).toBe(0);
+});
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
+
+test("uses the Activity store URL when both URLs are configured", async () => {
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/activity") return storeAnswer('{"value":1}\n');
+      if (path === "/deployment") return storeAnswer('{"value":2}\n');
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    const read = createReader({
+      ACTIVITY_TRANSCRIPT_STORE_URL: new URL("/activity", store.url).href,
+      TRANSCRIPT_STORE_URL: new URL("/deployment", store.url).href,
+    });
+    const rows = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal)
+    );
+    expect(rows).toEqual([{ value: 1 }]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
+test("pairs store URLs with their own credentials before making a request", async () => {
+  const requests: string[] = [];
+  const serve = (name: string, token: string, value: number) =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        requests.push(name);
+        return request.headers.get("Authorization") === `Bearer ${token}`
+          ? storeAnswer(`${JSON.stringify({ value })}\n`)
+          : new Response(null, { status: 401 });
+      },
+    });
+  using deployment = serve("deployment", "deployment-fixture", 1);
+  using activity = serve("activity", "activity-fixture", 2);
+  const directory = await mkdtemp(join(tmpdir(), "activity-store-pairs-"));
+  try {
+    const deploymentToken = join(directory, "deployment");
+    const activityToken = join(directory, "activity");
+    await Bun.write(deploymentToken, "deployment-fixture\n");
+    await Bun.write(activityToken, "activity-fixture\n");
+    const deploymentEnvironment = {
+      TRANSCRIPT_STORE_URL: deployment.url.href,
+      TRANSCRIPT_STORE_TOKEN_FILE: deploymentToken,
+    };
+    const crossed = { ...deploymentEnvironment, ACTIVITY_TRANSCRIPT_STORE_URL: activity.url.href };
+    const pairedActivity = { ...crossed, ACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE: activityToken };
+    for (const [env, value] of [
+      [deploymentEnvironment, 1],
+      [pairedActivity, 2],
+    ] as const) {
+      const read = createReader(env);
+      const rows = await Array.fromAsync(
+        read(`SELECT ${value} AS value`, {}, decode, new AbortController().signal)
+      );
+      expect(rows).toEqual([{ value }]);
+    }
+    expect(() => createReader(crossed)).toThrow(/\bACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE\b/);
+    expect(() =>
+      createReader({
+        TRANSCRIPT_STORE_URL: deployment.url.href,
+        ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL: activity.url.href,
+      })
+    ).toThrow(/\bTRANSCRIPT_STORE_IDENTITY_URL\b/);
+    expect(requests).toEqual(["deployment", "activity"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("a second query uses the original deadline after a slow identity response", async () => {
   let identityCalls = 0;
@@ -52,7 +165,7 @@ test("a second query uses the original deadline after a slow identity response",
   const clock = spyOn(performance, "now").mockImplementation(() => elapsedMs);
   try {
     const read: StoreReader = createReader({
-      TRANSCRIPT_STORE_URL: store.url.href,
+      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
       ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL: new URL("/identity", store.url).href,
     });
     const fetchHandler = createHandler(
@@ -114,7 +227,7 @@ test.each([9_000, 9_999, 10_001])(
     try {
       const read = createReader({
         TRANSCRIPT_STORE_URL: store.url.href,
-        ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL: new URL("/identity", store.url).href,
+        TRANSCRIPT_STORE_IDENTITY_URL: new URL("/identity", store.url).href,
       });
       const fetchHandler = createHandler(
         [
@@ -279,6 +392,41 @@ async function withRecordingStore(
   }
 }
 
+test("the fixed replica probe reads grade metadata while the store reader refuses raw grade rows", async () => {
+  const queries: string[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const query = String((await request.formData()).get("query"));
+      queries.push(query);
+      const rows = replicaStatusRows(query)
+        .map((row) => JSON.stringify(row))
+        .join("\n");
+      return storeAnswer(rows, { headers: { "X-ClickHouse-Server-Display-Name": "fixture" } });
+    },
+  });
+  try {
+    const signal = new AbortController().signal;
+    const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+    await withReplicaScope(async () => {
+      await expect(
+        Array.fromAsync(read("SELECT * FROM events.graded_runs", {}, decode, signal))
+      ).rejects.toThrow("the scoped grade read");
+      expect(queries).toEqual([]);
+      if (read.proveReplica === undefined) throw new Error("The reader has no replica probe.");
+      await read.proveReplica(signal);
+    })();
+    expect(queries).toHaveLength(2);
+    for (const query of queries) {
+      expect(query).toContain("FROM system.replicas");
+      expect(query).toContain("('events', 'graded_runs')");
+    }
+  } finally {
+    await store.stop(true);
+  }
+});
+
 type StatementCase = { name: string; sql: string; params?: Params };
 
 test.each<StatementCase>([
@@ -416,7 +564,7 @@ test.each<StatementCase>([
 
 test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
   const refusal =
-    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";
+    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.81 GiB, maximum: 1.75 GiB. (MEMORY_LIMIT_EXCEEDED)";
   let body = refusal;
   const store = Bun.serve({
     hostname: "127.0.0.1",
