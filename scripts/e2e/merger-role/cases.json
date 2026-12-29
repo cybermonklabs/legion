@@ -166,7 +166,8 @@
     "expect": "bot",
     "guard": "pass",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "go-work-sum|guard|another command"
   },
   "cutover-timeout-failed-guard": {
     "required": [
@@ -177,7 +178,8 @@
     "expect": "bot",
     "guard": "failed",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "go-work-sum|guard|another command"
   },
   "cutover-other-failed-step": {
     "required": [
@@ -321,7 +323,8 @@
     "expect": "bot",
     "other_ci_pull": true,
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "987655|another pull request|other pull request"
   },
   "cutover-ci-no-artifact": {
     "required": [
@@ -444,7 +447,8 @@
     "expect": "bot",
     "record": "none",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "no ci-failed-targets|ci-failed-targets|record"
   },
   "cutover-timeout-record-exited": {
     "required": [
@@ -467,7 +471,8 @@
     "expect": "bot",
     "record": "exited-zero",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "exit(ed)?[ \\w]*code 0|exit code 0|ci-failed-targets"
   },
   "cutover-timeout-record-other-command": {
     "required": [
@@ -478,7 +483,8 @@
     "expect": "bot",
     "record": "other-command",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "another command|command|ci-failed-targets"
   },
   "cutover-timeout-record-events-unread": {
     "required": [
@@ -489,7 +495,8 @@
     "expect": "bot",
     "record": "events-unread",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "events_read|no event|ci-failed-targets"
   },
   "cutover-timeout-stream-other-base": {
     "required": [
@@ -500,7 +507,8 @@
     "event_base_after": true,
     "expect": "bot",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "base"
   },
   "cutover-timeout-record-no-bound": {
     "required": [
@@ -511,7 +519,8 @@
     "expect": "bot",
     "record": "no-bound",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "stopped_at|bound|ci-failed-targets"
   },
   "cutover-timeout-build-stop": {
     "required": [
@@ -533,7 +542,8 @@
     "claimed": true,
     "expect": "bot",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "ci-failed-targets-build|another command|build"
   },
   "cutover-timeout-record-exited-zero-stop": {
     "required": [
@@ -544,7 +554,8 @@
     "expect": "bot",
     "record": "exited-zero-stop",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "exit(ed)?[ \\w]*code 0|exit code 0|ci-failed-targets"
   },
   "cutover-timeout-record-crash-code": {
     "required": [
@@ -555,6 +566,7 @@
     "expect": "bot",
     "record": "interrupted-crash",
     "timeout": true,
-    "verdict": "unread"
+    "verdict": "unread",
+    "reason": "exit[ \\w]*code 139|139|ci-failed-targets"
   }
 }

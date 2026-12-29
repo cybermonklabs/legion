@@ -96,7 +96,7 @@
      GitHub writes the limit the step carries into the message, and each operator gives the step its own limit, so no one number is the rule and a message that names another number is not this deployment’s stop.
      A message that names another number, a second `failure` annotation, another message, or no `failure` annotation at all means an ordinary failure: go to step 8.
      Each other annotation must be of level `notice` or `warning`.
-     If this read fails, or an annotation holds another level, the stop is unread: post no note, declare the timed wait below, and read the annotations again on the next wake.
+     If this read fails, or an annotation holds another level, the stop is unread and the run’s own records are not reached: post no note, declare the timed wait below, and read the annotations again on the next wake.
   4. List the run’s artifacts named `bazel-bep`.
      The run’s `run_started_at` and each artifact’s `created_at` must be known; ignore each artifact created before the attempt started.
      Exactly one artifact must remain: unexpired, with a `workflow_run` that names this run and this head.
@@ -131,7 +131,11 @@
      A stream that states another base is some other run’s, and ties this stop to a comparison the job did not make, so it is unread.
      These end the read of this `ci`, and each takes one of two ways out.
      A failed target in `failed_targets` or in the stream, a failed action, a failed test, an abort of another reason, a finish other than `INTERRUPTED` code 8, or `exited` with an `exit_code` other than 0, is the run’s own failure: go to step 7, then to step 8.
-     A fact the rule needs and cannot read — an artifact that holds the stream or the record of another command, a `ci-failed-targets-build.json` that states an ending, a missing or unreadable `ci-failed-targets.json`, a record with no `failed_targets` list, a record the stream denies, a record with no `stopped_at` or with `exit_code` 0 beside its stop, a stream shorter than that bound, a stream whose start does not parse, an `event.json` of another pull request, or a stream base that `event.json` does not name — leaves the stop unread: go to step 7, then post no note, declare the timed wait below, and read the artifact again on the next wake.
+     A fact the rule needs and cannot read — an artifact that holds the stream or the record of another command, a `ci-failed-targets-build.json` that states an ending, a missing or unreadable `ci-failed-targets.json`, a record with no `failed_targets` list, a record the stream denies, a record of another run or version, a record with no `stopped_at` or with an `exit_code` its stop does not leave, a stream shorter than that bound, an `event.json` of another pull request, or a stream base that `event.json` does not name — leaves the stop unread.
+     Go to step 7, then post one `dispatch comment` for this head and attempt that names the full head, the link to the attempt, the completed conclusion, and the fact of the run’s own records that you could not read, and say that the merge bot takes nothing from this run while that fact is unread.
+     Say no more than that: an unread fact is not a failed `ci`, so the note states what is missing and makes no judgement of the change.
+     If the issue’s comments already hold this unread-stop note for this head and attempt, keep it and post none.
+     Then declare the timed wait below, and read the artifact again on the next wake.
   7. Read the run again: its newest attempt must still be the selected one, completed with `failure` at this head.
      Make this read whatever steps 5 and 6 decided, and make it your last read of the `ci`.
      Read no commit and no comparison from GitHub for any step above: `ci.yaml` takes the base it gives Bazel from the first parent of the tested commit, the base branch as it stood when GitHub built that commit, and writes it into `event.json`, so the artifact states it.

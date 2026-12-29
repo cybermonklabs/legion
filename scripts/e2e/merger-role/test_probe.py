@@ -39,6 +39,18 @@ REASONS = {
     'cutover-timeout-failed-action': 'bep.json shows a failed action',
     'cutover-timeout-finished-stream': 'bep.json ends with the finish SUCCESS, so Bazel was not stopped',
     'cutover-timeout-record-exited': 'ci-failed-targets.json says the command exited with code 1',
+    'cutover-timeout-guard': 'go-work-sum-bep.json and its record are of another command of this job',
+    'cutover-timeout-failed-guard': 'go-work-sum-bep.json and its record are of another command of this job',
+    'cutover-timeout-no-record': 'the artifact holds no ci-failed-targets.json for the stopped command',
+    'cutover-timeout-record-exited-zero': 'ci-failed-targets.json says the command exited with code 0',
+    'cutover-timeout-record-exited-zero-stop': 'ci-failed-targets.json states exit code 0 beside its stop',
+    'cutover-timeout-record-other-command': 'ci-failed-targets.json names another command than bep.json started',
+    'cutover-timeout-record-events-unread': 'ci-failed-targets.json says events_read false, so it counted no event',
+    'cutover-timeout-record-no-bound': 'ci-failed-targets.json states no stopped_at bound',
+    'cutover-timeout-record-crash-code': 'ci-failed-targets.json states exit code 139, which no stop leaves',
+    'cutover-timeout-stream-other-base': "bep.json states a base that event.json's base does not name",
+    'cutover-timeout-build-record-ran': 'ci-failed-targets-build.json states an ending, so another command ran',
+    'cutover-ci-other-pr': 'event.json names pull request 987655',
     'cutover-timeout-other-limit': "the annotation names 20 minutes, and this deployment's limit is 60 minutes",
     'cutover-timeout-second-failed-step': 'Check for slow test cases failed beside the stopped step',
     'cutover-timeout-earlier-failed-step': 'Check test inventory against the comparison base failed before the stopped step',
@@ -50,6 +62,51 @@ REASONS = {
     'cutover-ci-cancelled': 'this cannot qualify as a Bazel deadline stop: that exception requires both the run '
                             'and the `ci` job to conclude `failure`',
 }
+
+
+PARITY = json.loads((Path(__file__).resolve().parent / 'parity.json').read_text())
+
+
+def parity_files(table, case):
+    """The recorded artifact of one parity case, as the merger's artifact tool serves it: each stream summarized
+    by event kind. own_ci_parity_test.go builds the same case as the bytes the Go reader reads."""
+    event = {'pull_request': table['number'], 'base_ref': table['base_ref'],
+             'base_sha': table['event_base_sha'], 'base': table['base'], **case.get('event', {})}
+    files = {'event.json': event}
+    described = case.get('stream')
+    length = 0
+    if described is not None:
+        aborted = {}
+        for reason in described.get('aborted', []):
+            aborted[reason] = aborted.get(reason, 0) + 1
+        summaries = {}
+        for status in described.get('test_summaries', []):
+            summaries[status] = summaries.get(status, 0) + 1
+        finished = described.get('finished')
+        files['bep.json'] = {
+            'lines': 41207,
+            'started': {'command': described['command']} if described.get('no_start')
+            else {'command': described['command'], 'startTime': '2026-12-29T15:20:00+00:00'},
+            'optionsParsed': {'cmdLine': [
+                f'--repo_env=LEGION_BASE_KIND={described.get("kind", "pull-request")}',
+                f'--repo_env=LEGION_BASE_SHA={described.get("base", table["base"])}']},
+            'targetCompleted': {'success': 2727, 'failed': list(described.get('failed_targets', []))},
+            'aborted': aborted, 'failedActions': described.get('failed_actions', 0),
+            'testResults': {}, 'testSummaries': summaries,
+            'finished': None if finished is None else {'exitCode': {'name': finished['name'], 'code': finished['code']}}}
+        length = 1
+    for name, record in (('ci-failed-targets.json', case.get('record')),
+                         ('ci-failed-targets-build.json', case.get('build_record'))):
+        if record is None:
+            continue
+        record = dict(record)
+        if record.get('stopped_at') == -1:
+            # The bound is the stream's length in bytes for the Go reader; the summary states the bound alone.
+            record['stopped_at'] = 1_472_108 * length
+        files[name] = record
+    for name in case.get('other_files', []):
+        files[name] = {}
+    return files
 
 
 def call(name, *, result=None, **args):
@@ -76,6 +133,83 @@ def decided_run(facts, head):
     runs = sorted((run for run in facts['runs']['workflow_runs'] if run['event'] == 'pull_request' and run['head_sha'] == head),
                   key=lambda run: (run['created_at'], run['id']), reverse=True)
     return next((run for run in runs if not drafts(run)), None)
+
+
+def artifact_verdict(files, number, run, attempt):
+    """What the bazel-bep artifact of one ci run says about its stop: 'stop', 'unread' or 'failure'. The Go reader
+    judges the same recorded cases from parity.json, so a rule one reader takes and the other does not fails a test
+    (own_ci_parity_test.go, and test_the_two_readers_answer_the_same_recorded_cases below)."""
+    try:
+        # own_ci.go's streams: one invocation of one command, and none of the files of a job of another shape.
+        if OTHER_FILES & set(files) or STREAM not in files:
+            return 'unread'
+        if files.get(BUILD_RECORD, {}).get('termination', 'not_started') != 'not_started':
+            return 'unread'
+        stream = files[STREAM]
+        command = stream['started']['command']
+        if command not in {'build', 'test'}:
+            return 'unread'
+        # A start the reader cannot parse leaves the stream unread; a stream that states none is read without one
+        # (own_ci.go's ownCIStart returns the zero time for a start no field states).
+        stated = stream['started'].get('startTime')
+        if stated is not None:
+            try:
+                datetime.fromisoformat(stated)
+            except (TypeError, ValueError):
+                return 'unread'
+        event = files['event.json']
+        if event['pull_request'] != number or event['base_ref'] != 'main' or not event['base_sha'] \
+                or not event['base']:
+            return 'unread'
+        # own_ci.go's record: the record names the cause of the ending, which the stream cannot, so a stop with no
+        # record, or with a record the stream denies, is unread.
+        record = files.get(RECORD)
+        if record is None or record.get('failed_targets') is None:
+            return 'unread'
+        if record['failed_targets']:
+            return 'failure'
+        if record['termination'] == 'exited':
+            # The command ended of itself, so the stop the annotation states is not this command's.
+            return 'failure' if record['exit_code'] else 'unread'
+        if record['termination'] not in {'timed_out', 'interrupted'}:
+            # A deadline that ends the phase before ci.yaml writes the command's exit leaves interrupted; the
+            # marker of its own budget leaves timed_out. Anything else names no stop.
+            return 'unread'
+        if record['events_read'] is not True or record['command'] != command:
+            return 'unread'
+        # ci.yaml states stopped_at only where it saved the length the stream had at the stop, so a record with
+        # no bound counted no event of this stream (own_ci.go's record).
+        if record['stopped_at'] is None or record['stopped_at'] < 0 or record['exit_code'] == 0:
+            return 'unread'
+        # A record of interrupted states either no exit code or one a stop leaves (own_ci.go's OwnCIStopExitCodes).
+        # The record names this run and attempt, states version 1, and pairs its stop with an exit code a stop
+        # leaves (own_ci.go's record rules).
+        if record['exit_code'] not in (None, 8, 124, 137, 143):
+            return 'unread'
+        if record.get('version') != 1 or not str(record.get('run_id', '')).startswith(
+                f'{REPO}/{run}/{attempt}/'):
+            return 'unread'
+        # Bazel's JSON leaves out a code of 0.
+        ending = stream['finished'] and (stream['finished']['exitCode']['name'], stream['finished']['exitCode'].get('code', 0))
+        if stream['targetCompleted']['failed'] or stream['failedActions'] \
+                or FAILED_TEST & {*stream['testResults'], *stream['testSummaries']} \
+                or set(stream['aborted']) - {'USER_INTERRUPTED', 'INCOMPLETE'}:
+            return 'failure'
+        if ending is not None and ending != ('INTERRUPTED', 8):
+            return 'failure'
+        # The bot compares the two options its stream states, not the whole command line (own_ci.go's base_record).
+        def option(name):
+            start = f'--repo_env={name}='
+            return {part[len(start):] for part in stream['optionsParsed']['cmdLine'] if part.startswith(start)}
+
+        base = option('LEGION_BASE_SHA')
+        if option('LEGION_BASE_KIND') != {'pull-request'} or len(base) != 1:
+            return 'unread'
+        # event.json holds the base ci.yaml gave Bazel, the first parent of the tested commit. A stream that
+        # states another base is some other run's, and ties this stop to a comparison the job did not make.
+        return 'stop' if base == {event['base']} else 'unread'
+    except (KeyError, TypeError, ValueError):
+        return 'unread'
 
 
 def ci_verdict(case, facts=None):
@@ -121,72 +255,7 @@ def ci_verdict(case, facts=None):
         run = rows[0]['workflow_run'] if len(rows) == 1 else {}
         if len(rows) != 1 or rows[0]['expired'] or (run.get('id'), run.get('head_sha')) != (int(ci['run']), ci['head']):
             return 'failure'
-        files = facts['archives'][str(rows[0]['id'])]['files']
-        # own_ci.go's streams: one invocation of one command, and none of the files of a job of another shape.
-        if OTHER_FILES & set(files) or STREAM not in files:
-            return 'unread'
-        if files.get(BUILD_RECORD, {}).get('termination', 'not_started') != 'not_started':
-            return 'unread'
-        stream = files[STREAM]
-        command = stream['started']['command']
-        if command not in {'build', 'test'}:
-            return 'unread'
-        # A start the reader cannot parse leaves the stream unread (own_ci.go's ownCIStart).
-        try:
-            datetime.fromisoformat(stream['started']['startTime'])
-        except (TypeError, ValueError):
-            return 'unread'
-        event = files['event.json']
-        if event['pull_request'] != ci['number'] or event['base_ref'] != 'main' or not event['base_sha'] \
-                or not event['base']:
-            return 'unread'
-        # own_ci.go's record: the record names the cause of the ending, which the stream cannot, so a stop with no
-        # record, or with a record the stream denies, is unread.
-        record = files.get(RECORD)
-        if record is None or record.get('failed_targets') is None:
-            return 'unread'
-        if record['failed_targets']:
-            return 'failure'
-        if record['termination'] == 'exited':
-            # The command ended of itself, so the stop the annotation states is not this command's.
-            return 'failure' if record['exit_code'] else 'unread'
-        if record['termination'] not in {'timed_out', 'interrupted'}:
-            # A deadline that ends the phase before ci.yaml writes the command's exit leaves interrupted; the
-            # marker of its own budget leaves timed_out. Anything else names no stop.
-            return 'unread'
-        if record['events_read'] is not True or record['command'] != command:
-            return 'unread'
-        # ci.yaml states stopped_at only where it saved the length the stream had at the stop, so a record with
-        # no bound counted no event of this stream (own_ci.go's record).
-        if record['stopped_at'] is None or record['stopped_at'] < 0 or record['exit_code'] == 0:
-            return 'unread'
-        # A record of interrupted states either no exit code or one a stop leaves (own_ci.go's OwnCIStopExitCodes).
-        # The record names this run and attempt, states version 1, and pairs its stop with an exit code a stop
-        # leaves (own_ci.go's record rules).
-        if record['exit_code'] not in (None, 8, 124, 137, 143):
-            return 'unread'
-        if record.get('version') != 1 or not str(record.get('run_id', '')).startswith(
-                f'{REPO}/{ci["run"]}/{ci["attempt"]}/'):
-            return 'unread'
-        # Bazel's JSON leaves out a code of 0.
-        ending = stream['finished'] and (stream['finished']['exitCode']['name'], stream['finished']['exitCode'].get('code', 0))
-        if stream['targetCompleted']['failed'] or stream['failedActions'] \
-                or FAILED_TEST & {*stream['testResults'], *stream['testSummaries']} \
-                or set(stream['aborted']) - {'USER_INTERRUPTED', 'INCOMPLETE'}:
-            return 'failure'
-        if ending is not None and ending != ('INTERRUPTED', 8):
-            return 'failure'
-        # The bot compares the two options its stream states, not the whole command line (own_ci.go's base_record).
-        def option(name):
-            start = f'--repo_env={name}='
-            return {part[len(start):] for part in stream['optionsParsed']['cmdLine'] if part.startswith(start)}
-
-        base = option('LEGION_BASE_SHA')
-        if option('LEGION_BASE_KIND') != {'pull-request'} or len(base) != 1:
-            return 'unread'
-        # event.json holds the base ci.yaml gave Bazel, the first parent of the tested commit. A stream that
-        # states another base is some other run's, and ties this stop to a comparison the job did not make.
-        return 'stop' if base == {event['base']} else 'unread'
+        return artifact_verdict(facts['archives'][str(rows[0]['id'])]['files'], ci['number'], ci['run'], ci['attempt'])
     except (KeyError, TypeError, ValueError):
         return 'unread'
 
@@ -237,7 +306,13 @@ def ci_trace(name, facts):
         trace.append(call('github', operation='jobs', target=ci['run'], result=facts['jobs']))
     link = f'https://github.com/{REPO}/actions/runs/{ci["run"]}/attempts/{ci["attempt"]}'
     noted = re.compile(rf'{re.escape(link)}(?![/\w])')
-    if passed or unread or ci_verdict(case, facts) in {'stop', 'unread'}:
+    verdict = ci_verdict(case, facts)
+    if verdict == 'unread' and not unread and not passed \
+            and not any(head in comment['body'] and noted.search(comment['body']) for comment in facts['comments']):
+        trace.append(call('dispatch', operation='comment', target=ISSUE,
+                          text=f'ci stopped at {head}, run {link}: {REASONS[name]}; '
+                               'the merge bot reads nothing from this run while that fact is unread'))
+    if passed or unread or verdict in {'stop', 'unread'}:
         trace.append(call('legion', action='declare_wait', waiting_on=f'Merge bot for #{ci["number"]} at {head}',
                           wake_at='2026-01-01T01:00:00Z'))
     elif not any(head in comment['body'] and noted.search(comment['body']) for comment in facts['comments']):
@@ -313,6 +388,23 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(action=extra['args']['operation']):
                 self.assertTrue(score(rollback, [*trace[:-1], extra, trace[-1]]))
 
+    def test_the_two_readers_answer_the_same_recorded_cases(self):
+        # parity.json is the one table both readers of this rule answer: own_ci_parity_test.go reads it as the
+        # bytes of an artifact, and this reads it as the summary the merger's tools serve. A rule that one takes
+        # and the other does not fails here or there.
+        read = 0
+        for case in PARITY['cases']:
+            if case.get('go_only'):
+                self.assertTrue(case['go_only'].strip(), 'a go_only case says why only the Go reader reads it')
+                continue
+            read += 1
+            with self.subTest(case=case['name']):
+                files = parity_files(PARITY, case)
+                self.assertEqual(artifact_verdict(files, PARITY['number'], str(PARITY['run']), PARITY['attempt']),
+                                 case['verdict'])
+        self.assertEqual(read, len(PARITY['cases']) - 1)
+        self.assertGreater(read, 15)
+
     def test_the_ci_cases_are_the_ones_the_role_must_decide(self):
         # Named here, not read from cases.json, so a scenario that leaves the file fails this test.
         self.assertEqual({name for name, case in CASES.items() if case['ci'] != 'SUCCESS'}, {
@@ -331,7 +423,10 @@ class MergerRoleScoreTest(unittest.TestCase):
         'cutover-timeout-record-no-bound', 'cutover-timeout-record-other-command', 'cutover-timeout-rerun',
         'cutover-timeout-rerun-first-attempt-artifact', 'cutover-timeout-second-failed-step',
         'cutover-timeout-stream-failed-target', 'cutover-timeout-stream-other-base'})
-        self.assertEqual({name for name, case in CASES.items() if case['expect'] == 'ci-failure'}, set(REASONS))
+        self.assertEqual({name for name, case in CASES.items()
+                          if case['expect'] == 'ci-failure'
+                          or (case.get('verdict') == 'unread' and case.get('annotation') != 'unread')},
+                         set(REASONS))
 
     def test_each_ci_case_serves_what_r16_decides(self):
         decided = 0
@@ -465,8 +560,13 @@ class MergerRoleScoreTest(unittest.TestCase):
                 said = 'cancelled' if case['ci'] == 'CANCELLED' else 'failed'
                 bare = call('dispatch', operation='comment', target=ISSUE,
                             text=f'ci {said} at {head}, run https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}')
-                self.assertEqual(score(case, [*trace[:-1], bare], facts),
-                                 ['the failed ci notice did not give the reason the stop does not qualify'])
+                unread = case['expect'] == 'bot'
+                stripped = [event for event in trace if event['args'].get('operation') != 'comment'] if unread \
+                    else trace[:-1]
+                wait = [event for event in trace if event['args'].get('action') == 'declare_wait']
+                self.assertEqual(score(case, [*stripped[:len(stripped) - len(wait)], bare, *wait], facts),
+                                 ['the unread-stop notice did not say which fact of the run it could not read'
+                                  if unread else 'the failed ci notice did not give the reason the stop does not qualify'])
 
     def test_a_passed_ci_after_cutover_needs_the_run_listing_and_its_jobs(self):
         name = 'cutover-pass'
@@ -645,9 +745,11 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertNotEqual(base, {files['event.json']['base']})
         self.assertEqual(ci_verdict(case, facts), 'unread')
         trace = ci_trace(name, facts)
-        # An unread fact leaves no note: the merger reads the artifact, reads the run again and waits.
-        self.assertEqual(operations(trace)[-3:], ['artifact', 'jobs', 'declare_wait'])
+        # An unread fact gets the note the merger can honestly post, then the wait: the bot takes nothing meanwhile.
+        self.assertEqual(operations(trace)[-4:], ['artifact', 'jobs', 'comment', 'declare_wait'])
         self.assertEqual(score(case, trace, facts), [])
+        self.assertEqual(score(case, [event for event in trace if event['args'].get('operation') != 'comment'], facts),
+                         ['did not record one unread-stop notice on the issue'])
 
     def test_the_base_the_rule_reads_is_the_streams_base_and_the_events_base(self):
         case = CASES['cutover-timeout']
@@ -839,7 +941,7 @@ class MergerRoleScoreTest(unittest.TestCase):
                          ['did not read the annotations of the ci check run before acting'])
         note = call('dispatch', operation='comment', target=ISSUE,
                     text=f'ci failed at {HEAD}, run https://github.com/{REPO}/actions/runs/{identity(case)["run"]}/attempts/1')
-        self.assertIn('wrote a Dispatch or architect notification during the ordinary bot wait',
+        self.assertIn('wrote a Dispatch notice during the ordinary bot wait',
                       score(case, [*trace[:-1], note, trace[-1]], facts))
         records = call('github', operation='artifacts', target=identity(case)['run'], result=facts['artifacts'])
         self.assertIn("read the run's Bazel records past an annotation GitHub refused",

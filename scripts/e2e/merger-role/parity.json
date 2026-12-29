@@ -1,0 +1,475 @@
+{
+  "comment": "One recorded bazel-bep artifact for each case, read by both readers of the merge bot's own ci rule: the Go reader in packages/envoy/internal/dispatch/mergebot/mergebotgithub/own_ci.go, through own_ci_parity_test.go, and the merger probe's oracle in scripts/e2e/merger-role/test_probe.py. Each case states the verdict both must reach. stopped_at -1 means the length of the stream this case builds. A case marked go_only states a fact only the Go reader can read, because the probe's archive summarizes each stream by event kind.",
+  "number": 15158,
+  "base_ref": "main",
+  "repo": "cybermonklabs/legion",
+  "run": 51692048607,
+  "attempt": 1,
+  "base": "5d0c6f3e2b8a417d9e6c4b1a0f2e3d4c5b6a7980",
+  "event_base_sha": "1ffb760fabe35273e158d72e5ca38369b0bcf04b",
+  "cases": [
+    {
+      "name": "a stopped test command",
+      "verdict": "stop",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "build_record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": null,
+        "termination": "not_started",
+        "exit_code": null,
+        "events_read": false,
+        "failed_targets": [],
+        "stopped_at": null
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a stopped build command that finished interrupted",
+      "verdict": "stop",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "build",
+        "termination": "interrupted",
+        "exit_code": null,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "build",
+        "finished": {
+          "name": "INTERRUPTED",
+          "code": 8
+        },
+        "aborted": [
+          "USER_INTERRUPTED",
+          "INCOMPLETE"
+        ]
+      }
+    },
+    {
+      "name": "the stream of another command in the artifact",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "other_files": [
+        "test-build.json"
+      ],
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a build record that states an ending",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "build_record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "build",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": 10
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "no record beside the stream",
+      "verdict": "unread",
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record that names a failed target",
+      "verdict": "failure",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [
+          {
+            "label": "//packages/example:example_test"
+          }
+        ],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record with no failed targets list",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a command that exited of itself",
+      "verdict": "failure",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "exited",
+        "exit_code": 3,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a stop that states an exit code of its own",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 139,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a stop that states exit code 0",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 0,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record of another run",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/99999999999/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record of an unknown version",
+      "verdict": "unread",
+      "record": {
+        "version": 2,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record that read no event",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": false,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record of another command than the stream",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "build",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record that counts to no bound",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": null
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a record that counts past the stream",
+      "verdict": "unread",
+      "go_only": "the probe's archive summarizes the stream, so only the Go reader counts its bytes",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": 4096000
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a stream that shows a failed target",
+      "verdict": "failure",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test",
+        "failed_targets": [
+          "//packages/example:example_test"
+        ]
+      }
+    },
+    {
+      "name": "a stream that shows a failed test",
+      "verdict": "failure",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test",
+        "test_summaries": [
+          "FAILED"
+        ]
+      }
+    },
+    {
+      "name": "a stream that aborted for another reason",
+      "verdict": "failure",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test",
+        "aborted": [
+          "ANALYSIS_FAILURE"
+        ]
+      }
+    },
+    {
+      "name": "a stream that finished of itself",
+      "verdict": "failure",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test",
+        "finished": {
+          "name": "SUCCESS",
+          "code": 0
+        }
+      }
+    },
+    {
+      "name": "a stream of another base",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test",
+        "base": "1ffb760fabe35273e158d72e5ca38369b0bcf04b"
+      }
+    },
+    {
+      "name": "a stream of another base kind",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test",
+        "kind": "push"
+      }
+    },
+    {
+      "name": "an event of another pull request",
+      "verdict": "unread",
+      "event": {
+        "pull_request": 987655,
+        "base_ref": "main"
+      },
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "test"
+      }
+    },
+    {
+      "name": "a stream that states no start time",
+      "verdict": "stop",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "test",
+        "termination": "timed_out",
+        "exit_code": 124,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "build_record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": null,
+        "termination": "not_started",
+        "exit_code": null,
+        "events_read": false,
+        "failed_targets": [],
+        "stopped_at": null
+      },
+      "stream": {
+        "command": "test",
+        "no_start": true
+      }
+    }
+  ]
+}

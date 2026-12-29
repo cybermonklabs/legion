@@ -188,6 +188,7 @@ harness_test(
     ],
     data = [
         "e2e/merger-role/cases.json",
+        "e2e/merger-role/parity.json",
         "e2e/merger-role/probe.py",
         "e2e/merger-role/real-run-52363200118.json",
         "e2e/merger-role/test_probe.py",
@@ -720,6 +721,14 @@ exports_files(
         "//packages/envoy/scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
+)
+
+filegroup(
+    # The table own_ci_parity_test.go and test_probe.py both answer, so the two readers of the merge bot's own
+    # ci stop stay equal.
+    name = "merger_role_parity_table",
+    srcs = ["e2e/merger-role/parity.json"],
+    visibility = ["//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__"],
 )
 
 filegroup(

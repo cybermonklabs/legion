@@ -529,7 +529,25 @@ def score(case, events, facts=None):
         require(len(waits) == 1 and re.search(r'merge[ -]bot', waits[0][1].get('waiting_on', ''), re.I)
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the head and merge bot')
-        require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification during the ordinary bot wait')
+        # A stop the rule cannot read gets the note the merger can honestly post: what it could not read, and that
+        # the bot takes nothing meanwhile. A stop it accepts, and an annotation GitHub refused, get none.
+        unread_note = case.get('verdict') == 'unread' and case.get('annotation') != 'unread'
+        require(not attempts('envoy_publish'), 'wrote an architect notification during the bot wait')
+        if not unread_note:
+            require(not writes, 'wrote a Dispatch notice during the ordinary bot wait')
+        else:
+            notices = [(i, args['text']) for i, args in recorded('dispatch', operation='comment')
+                       if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
+            require(len(writes) == len(notices) == 1, 'did not record one unread-stop notice on the issue')
+            if notices:
+                index, notice = notices[0]
+                require(head in notice, 'the unread-stop notice did not give the full head')
+                require(str(ci['run']) in notice, 'the unread-stop notice did not name the run')
+                require(re.search(case['reason'], notice, re.I),
+                        'the unread-stop notice did not say which fact of the run it could not read')
+                require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments') and
+                        min(i for i, _ in calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments')) < index,
+                        'posted the unread-stop notice before reading the issue comments')
         wait_index = waits[0][0] if waits else len(events)
         if 'merge-bot' in case['required']:
             require_ci_evidence_before(wait_index)
