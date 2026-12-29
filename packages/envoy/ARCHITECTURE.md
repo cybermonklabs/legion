@@ -10,7 +10,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
-  After a binding loss, session relays resume only after a read confirms the listener's own binding, with new bind evidence for that gain.
   A successful repair that leaves only missing copied buckets resets the restart count and keeps reporting them, since a listener never recreates a bucket it copies.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
@@ -645,6 +644,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   So Dispatch, the listener, the intake receiver and the daemon redial as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
+  The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
   The daemon's login by seed keeps nats.go's own wait, because nats.go closes such a connection for good once a server refuses it twice in a row for the same reason.
@@ -937,6 +937,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch decides which tasks are ready, who holds each attempt and which evidence counts.
   The daemon reconciles those decisions, and the Envoy listener moves events to the right session.
+
+- Of the listener pods that share a machine id, only the delivery lease holder delivers from the machine's durable, relays the session consumers and runs the holder-only loops.
+  Each receive term ends at its lease validity deadline, even while a bucket call is unanswered, and handles only that term's messages.
+  A term replies through the client's current connection; after it ends, it takes no new message but keeps its in-hand message alive and answers it once.
+  A receiver follows connection changes independently of reconnect hooks, which can stop at an earlier failed hook.
+  With fixed consumer names it reads the cutover marker itself before it writes or subscribes to the durable.
+  An unreadable marker refuses both, except when the NATS grant refuses the read: that refusal means no marker and opens the gate.
+  Interest-row reads can use a replacement connection before its watch succeeds, but those reads never fill the watch's cache under its earlier epoch.
+  After a pre-lease build leaves an unbound durable under its policy, the holder proves a new subscription before moving the durable to it.
+  A reconnect is judged before policy correction, so the old build cannot regain delivery after that judgment through its automatically restored subscription.
+  The holder refreshes the merge-state records of subscribed pull requests when its term starts, and any pod that accepted a delivery before its merge-state store opened refreshes them once after opening, whether active or standby.
+  A listener without a lease, including an edge listener, runs as its machine id's only pod.
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.

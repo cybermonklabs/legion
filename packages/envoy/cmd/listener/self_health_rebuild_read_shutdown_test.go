@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -12,12 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind(t *testing.T) {
+func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredRead(t *testing.T) {
 	t.Parallel()
-	const machine = "self-health-unanswered-bind"
+	const machine = "self-health-unanswered-read"
 	consumer := "listener-" + machine
 	uri := testnats.URL(t)
-	relay := startListenerRelay(t, uri)
+	proxy := testnats.StartProxy(t, uri)
+	relay := startListenerRelay(t, proxy.URL())
 	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), relay.relayed, machine)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -39,43 +41,36 @@ func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind(t *testing.T) {
 	config := info.Config
 	config.DeliverSubject = natsgo.NewInbox()
 
-	trigger := "PUB $JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer + " "
+	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer
 	changed := make(chan error, 1)
-	relay.mu.Lock()
-	relay.trigger = []byte(trigger)
-	relay.holdAfter = 6
-	relay.hookTrigger = []byte(trigger)
-	relay.hookAfter = 1
-	relay.hook = func() {
+	withheld := make(chan *testnats.Withheld, 1)
+	relay.pause("PUB "+subject+" ", 1, func() {
 		if err := control.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(ctx)); err != nil {
 			changed <- fmt.Errorf("delete durable: %w", err)
 			return
 		}
-		_, err := control.JS().AddConsumer(bus.Stream, &config, natsgo.Context(ctx))
-		changed <- err
-	}
-	for _, link := range relay.links {
-		link.seen = nil
-	}
-	relay.mu.Unlock()
-	if err := testwait.Receive(t, "the monitor lookup to trigger durable recreation", changed); err != nil {
+		if _, err := control.JS().AddConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+			changed <- fmt.Errorf("create durable again: %w", err)
+			return
+		}
+		relay.hookAfter = 5
+		relay.hook = func() { withheld <- proxy.Withhold(subject, "") }
+		changed <- nil
+	})
+	if err := testwait.Receive(t, "the monitor's read to trigger the durable's recreation", changed); err != nil {
 		t.Fatalf("recreate durable: %v", err)
 	}
-	testwait.Receive(t, "the rebuild's bind lookup to reach the relay", relay.swallowed)
-	request := testwait.Until(t, "the relay to capture the whole bind lookup", func() (natsgo.Msg, bool) {
-		return relay.heldRequest()
-	})
-	if request.Subject != "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer || request.Reply == "" {
-		t.Fatalf("held request is not the durable lookup: %+v", request)
-	}
+	held := testwait.Receive(t, "the rebuild's read of the durable to reach the relay", withheld)
+	testwait.Receive(t, "the proxy to keep the rebuild's read of the durable from the server", held.Held())
 	if output := listener.Output.String(); !strings.Contains(output, "self-health probe failed") || strings.Contains(output, "self-health rebuild started") {
-		t.Fatalf("the monitor did not enter its rebuild with the lookup held:\n%s", output)
+		t.Fatalf("the monitor did not enter its rebuild with the read held:\n%s", output)
 	}
 
-	relay.drop()
-	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, `envoy nats resubscribe left to the bind in flight name="envoy-listener `)
-	listener.Terminate(t)
-	listener.WaitExit(t, "SIGTERM during the self-health rebuild's unanswered bind")
+	terminated := listener.Terminate(t)
+	listener.WaitExit(t, "SIGTERM during the self-health rebuild's unanswered read")
+	if took := time.Since(terminated); took >= 5*time.Second {
+		t.Fatalf("exit after SIGTERM took %s, want < 5s", took)
+	}
 	output := listener.Output.String()
 	for _, line := range []string{shutdownSignalLine, "envoy-listener shutdown complete"} {
 		if !strings.Contains(output, line) {
