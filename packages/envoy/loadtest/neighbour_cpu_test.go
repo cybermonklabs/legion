@@ -916,3 +916,58 @@ func TestTheAddedReadsCountOnceInADatabasesWork(t *testing.T) {
 		}
 	}
 }
+
+func TestCalibrationProxyCPUVoidsTheReadingAndItsTrial(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		proxied  bool
+		share    *float64
+		wantVoid bool
+	}{
+		{"below the limit", true, new(0.89), false},
+		{"at the limit", true, new(0.90), true},
+		{"above the limit", true, new(0.95), true},
+		{"no sample", true, nil, true},
+		{"direct", false, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := neighbourCPUTestRun(t, func(run *neighbourFile) {
+				run.SQLProxy = c.proxied
+			})
+			if c.share != nil {
+				var samples strings.Builder
+				for seconds := -5; seconds <= 3605; seconds += 5 {
+					fmt.Fprintf(&samples, `{"at":%q,"role":"runner-sql-proxy","pod":"runner-cal","container":"cloud-sql-proxy","usage_usec":%.0f,"throttled_usec":0,"cpu_max":"1600000 100000","memory_current":1000,"inactive_file":0,"error":""}`+"\n",
+						neighbourCPUTestWindow.Add(time.Duration(seconds)*time.Second).Format(time.RFC3339Nano), float64(seconds+5)*16**c.share*1e6)
+				}
+				if err := os.WriteFile(strings.TrimSuffix(path, ".json")+"-cgroup.jsonl", []byte(samples.String()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			srv := httptest.NewServer(neighbourCPUTestFake(true, 64))
+			t.Cleanup(srv.Close)
+			if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(filepath.Dir(path), neighbourCPUFileName)
+			f, _, err := readStepFile[neighbourCPUFile](out, "CPU file", "CPU file", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.Void != c.wantVoid || f.Void && (f.Meets || f.Tier != nil || f.OwnWorkTier != nil) {
+				t.Fatalf("void %t, meets %t, tier %+v; want void %t and no usable tier for a void run", f.Void, f.Meets, f.Tier, c.wantVoid)
+			}
+			if c.proxied && len(f.SQLProxies) != 1 {
+				t.Fatalf("proxy readings = %+v, want the driver recorded even without a sample", f.SQLProxies)
+			}
+			if c.wantVoid {
+				if len(f.VoidReasons) == 0 || !strings.Contains(f.VoidReasons[0], "void.sql_proxy.") {
+					t.Fatalf("void reasons = %v, want the shared proxy judge's line", f.VoidReasons)
+				}
+				if _, err := readNeighbourTrial(out, neighbourProfile{Hour: f.Hour, Multiple: f.Multiple}); err == nil || !strings.Contains(err.Error(), "void") {
+					t.Fatalf("void trial accepted: %v", err)
+				}
+			}
+		})
+	}
+}

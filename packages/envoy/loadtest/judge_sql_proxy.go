@@ -43,11 +43,14 @@ func (p sqlProxyReading) cores() []float64 {
 
 // On a run that is proxied, a proxy with no sample is given as unmeasured: left out, it would void nothing.
 func readSQLProxies(step string, procs []dispatchProcess, ws, we time.Time, proxied bool) ([]sqlProxyReading, error) {
-	path := filepath.Join(step, "cgroup.jsonl")
+	return readSQLProxySamples(filepath.Join(step, "cgroup.jsonl"), procs, ws, we, proxied)
+}
+
+func readSQLProxySamples(path string, procs []dispatchProcess, ws, we time.Time, proxied bool) ([]sqlProxyReading, error) {
 	pods := map[string]*roleSamples{}
-	missing := "cgroup.jsonl holds no sample of its " + cgroupSQLProxyContainer + " container in the window"
+	missing := filepath.Base(path) + " holds no sample of its " + cgroupSQLProxyContainer + " container in the window"
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		missing = "the step holds no cgroup.jsonl"
+		missing = "the step holds no " + filepath.Base(path)
 	} else if pods, err = readCgroupSamplesBy(path, ws, we, we, func(s *cgroupSample) string {
 		if s.Container != cgroupSQLProxyContainer || s.Pod == "" {
 			return ""

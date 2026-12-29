@@ -117,11 +117,6 @@ func setTestCPUPerLoad(p neighbourProfile) float64 {
 	return all.sum() / work.sum()
 }
 
-// TestTrialsSetTheReadsOfEachMinute: a second of load costs in the trial what a second of
-// production's work did over the hour, so each database's reads and writes of each minute, at the times
-// that the trial gave their calls, come to 5% more than its own CPU target there, but where its writes
-// alone cost more. A read keeps the length of its lists in the trial, and one that the trial did not run
-// keeps its calls and is named. The writes stay as they are.
 func TestTrialsSetTheReadsOfEachMinute(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	snapshots, _, _ := neighbourTestSnapshots(t, nil)
@@ -154,7 +149,7 @@ func TestTrialsSetTheReadsOfEachMinute(t *testing.T) {
 				}
 			}
 			writes := setTestWrites(was, m) * setTestWriteMs
-			cpu, want := (ms+writes)/60e3*perLoad, max(1.05*target[m], writes/60e3*perLoad)
+			cpu, want := (ms+writes)/60e3*perLoad, max(1.03*target[m], writes/60e3*perLoad)
 			if math.Abs(cpu-want) > 1e-3*want+1e-6 {
 				t.Errorf("%s's calls of minute %d cost %.4f CPU s/s by the trial's times, want %.4f", d.Name, m, cpu, want)
 				break
@@ -249,7 +244,7 @@ func TestAReadOfLargeRowsRunsItsAddedCallsWithoutSendingThem(t *testing.T) {
 	for m := range target {
 		added := max(0, s1.Calls[m]-s1.ProductionCalls[m])
 		ms := (s1.Calls[m]-added)*s1.MeanExecMs + added*s1.MeanExecMs/2 + s2.Calls[m]*s2.MeanExecMs + setTestWrites(was, m)*setTestWriteMs
-		if cpu, want := ms/60e3*perLoad, 1.05*target[m]; math.Abs(cpu-want) > 1e-3*want+1e-6 {
+		if cpu, want := ms/60e3*perLoad, 1.03*target[m]; math.Abs(cpu-want) > 1e-3*want+1e-6 {
 			t.Errorf("legion_infra's calls of minute %d cost %.4f CPU s/s, want %.4f", m, cpu, want)
 			break
 		}
@@ -276,8 +271,8 @@ func TestTheReadsOfATrialStandWhereItForecastsTheHour(t *testing.T) {
 	if err != nil {
 		t.Fatalf("neighbour-profile -trials: %v", err)
 	}
-	if !set.Setting.Forecast.within() || !nearRel(math.Round(1e3*set.Setting.Forecast.Hour)/1e3, 1.05) {
-		t.Fatalf("the set reads are forecast at %s, want 1.05", set.Setting.Forecast)
+	if !set.Setting.Forecast.within() || !nearRel(math.Round(1e3*set.Setting.Forecast.Hour)/1e3, 1.03) {
+		t.Fatalf("the set reads are forecast at %s, want 1.03", set.Setting.Forecast)
 	}
 	_, sum, err := readNeighbourProfile(setPath)
 	if err != nil {
@@ -302,8 +297,8 @@ func TestTheReadsOfATrialStandWhereItForecastsTheHour(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a trial that costs a fifth more: %v", err)
 	}
-	if again.Setting.RanForecast == nil || math.Abs(again.Setting.RanForecast.Hour-1.26) > 0.005 || math.Abs(again.Setting.Forecast.Hour-1.05) > 0.001 {
-		t.Fatalf("the reads that the trial ran are forecast at %v and the new ones at %s, want 1.26 and 1.05", again.Setting.RanForecast, again.Setting.Forecast)
+	if again.Setting.RanForecast == nil || math.Abs(again.Setting.RanForecast.Hour-1.236) > 0.005 || math.Abs(again.Setting.Forecast.Hour-1.03) > 0.001 {
+		t.Fatalf("the reads that the trial ran are forecast at %v and the new ones at %s, want 1.236 and 1.03", again.Setting.RanForecast, again.Setting.Forecast)
 	}
 	_, sum, err = readNeighbourProfile(againPath)
 	if err != nil {

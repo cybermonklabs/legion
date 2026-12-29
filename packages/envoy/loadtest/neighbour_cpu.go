@@ -58,6 +58,9 @@ type neighbourCPUFile struct {
 	NeedsRuling         []string               `json:"needs_ruling,omitempty"`
 	Tier                *neighbourTier         `json:"tier,omitempty"`
 	OwnWorkTier         *neighbourTier         `json:"own_work_tier,omitempty"`
+	SQLProxies          []sqlProxyReading      `json:"sql_proxies,omitempty"`
+	Void                bool                   `json:"void"`
+	VoidReasons         []string               `json:"void_reasons,omitempty"`
 }
 
 type neighbourCPUDatabase struct {
@@ -264,6 +267,8 @@ shape-price prices the neighbours' own instance at tier.`)
 		switch {
 		case err != nil:
 			return err
+		case prior.Void:
+			return fmt.Errorf("-tier-runs %s is void: %s", path, strings.Join(prior.VoidReasons, "; "))
 		case prior.ProfileSHA256 != run.ProfileSHA256:
 			return fmt.Errorf("-tier-runs %s ran profile %s, not this run's %s", path, prior.ProfileSHA256, run.ProfileSHA256)
 		}
@@ -295,6 +300,23 @@ shape-price prices the neighbours' own instance at tier.`)
 		return err
 	}); err != nil {
 		return err
+	}
+	if run.SQLProxy {
+		samples := strings.TrimSuffix(*neighbourPath, ".json") + "-cgroup.jsonl"
+		f.SQLProxies, err = readSQLProxySamples(samples, nil, run.WindowStart, run.WindowEnd, true)
+		if err != nil {
+			return fmt.Errorf("Auth Proxy samples: %w", err)
+		}
+		for _, line := range sqlProxyVoidMeasures(f.SQLProxies) {
+			if line.State != measurePass {
+				f.VoidReasons = append(f.VoidReasons, line.ID+": "+line.Reason)
+			}
+		}
+		f.Void = len(f.VoidReasons) > 0
+		if f.Void {
+			f.Meets, f.Tier, f.OwnWorkTier = false, nil, nil
+			f.Misses = append(f.Misses, f.VoidReasons...)
+		}
 	}
 	if err := writeIndentedJSON(*out, f); err != nil {
 		return err

@@ -1781,15 +1781,25 @@ calibrate_trials() {
 }
 
 calibrate_drive() {
-  local kind=$1 profile=$2 out=$3 duration=$4 minutes=${5:-} job=calibrate-$1 login="" started rc
-  [ "$SQL_PROXY" = null ] || login=${SQL_PROXY_DSN[*]}$'\n'
+  local kind=$1 profile=$2 out=$3 duration=$4 minutes=${5:-} job=calibrate-$1 login="" started rc proxy=""
+  [ "$SQL_PROXY" = null ] || { login=${SQL_PROXY_DSN[*]}$'\n'; proxy=" -sql-proxy"; }
   note "calibrate: driving the neighbour load ($kind) alone on the instance (loadgen neighbour-drive${minutes:+ $minutes} -full-minute -warmup ${CALIBRATE_WARMUP_S}s -duration ${duration}s -conns $REPLAY_NEIGHBOUR_CONNS) into $out"
   started=$(utc_ms)
   # shellcheck disable=SC2016
-  runner_start "$job" sh -c "$(printf '# %s\nDSN_DBNAME=postgres\n%s%s\n/work/loadgen neighbour-drive -dsn-file "$f" -profile %s%s -full-minute -warmup %ss -duration %ss -conns %s -out %s\n' \
-    "$job" "$login" "$COPY_DSN_ENV_PREFIX" "$profile" "${minutes:+ $minutes}" "$CALIBRATE_WARMUP_S" "$duration" "$REPLAY_NEIGHBOUR_CONNS" "$CALIBRATE_DIR/$out")" sh
+  runner_start "$job" sh -c "$(printf '# %s\nDSN_DBNAME=postgres\n%s%s\n/work/loadgen neighbour-drive -dsn-file "$f" -profile %s%s -full-minute -warmup %ss -duration %ss -conns %s%s -out %s\n' \
+    "$job" "$login" "$COPY_DSN_ENV_PREFIX" "$profile" "${minutes:+ $minutes}" "$CALIBRATE_WARMUP_S" "$duration" "$REPLAY_NEIGHBOUR_CONNS" "$proxy" "$CALIBRATE_DIR/$out")" sh
   rc=$(runner_wait "$job" $((duration + RUNNER_RUN_SLACK_SECONDS)))
   [ "$rc" = 0 ] || die "calibrate: loadgen neighbour-drive ($kind) ended with $rc; see $RUN_DIR/logs/$job.log"
+  if [ "$SQL_PROXY" != null ]; then
+    local samples=${out%.json}-cgroup.jsonl
+    : >"$RUN_DIR/$samples"
+    if [ -f "$RUN_DIR/cgroup.jsonl" ]; then
+      jq -c 'select(.role == "runner-sql-proxy")' "$RUN_DIR/cgroup.jsonl" >"$RUN_DIR/$samples" ||
+        die "calibrate: reading the Auth Proxy samples failed"
+    fi
+    runner_put "$RUN_DIR/$samples" "$CALIBRATE_DIR/$samples"
+    step_job_files calibrate "$samples"
+  fi
   scratch_step "drive-$kind" "$started"
 }
 

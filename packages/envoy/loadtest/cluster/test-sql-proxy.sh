@@ -157,6 +157,12 @@ grep -A9 -- '^calibrate-whole ' "$fake/runner-starts" | grep -qxF 'DSN_HOST=127.
 ! grep -q 'DSN_HOST=' "$fake/neighbour-runs" || fail "the neighbour seed goes through the proxy: $(cat "$fake/neighbour-runs")"
 grep -qF -- '-check-target -restore-create -target cloudsql' "$fake/guard-runs" && grep -qF -- '-proxy-address 127.0.0.1:5432' "$fake/guard-runs" ||
   fail "calibrate's target guard does not hold the proxy to the direct address: $(cat "$fake/guard-runs")"
+grep -A9 -- '^calibrate-whole ' "$fake/runner-starts" | grep -qE -- 'neighbour-drive .* -sql-proxy( |$)' ||
+  fail "calibrate does not record that the neighbour load uses the proxy"
+test -f "$fake/runner/work/steps/calibrate/neighbour-cgroup.jsonl" ||
+  fail "calibrate did not copy the proxy samples beside neighbour.json"
+grep -qE '^calibrate [^ ]+ .*neighbour-cgroup.jsonl' "$fake/job-files-runs" ||
+  fail "calibrate did not ship the proxy samples with the reading"
 cal_json=$fake/runner/work/steps/calibrate/calibrate.json
 jq -e --arg i "$sql_proxy_image" --arg c "$connection" '.sql_proxy == {image: $i, connection_name: $c, servers: {cpu: 12, memory: "4Gi"}, driver: {cpu: 20, memory: "4Gi"}}' "$cal_json" >/dev/null ||
   fail "calibrate.json does not record the proxy: $(jq -c .sql_proxy "$cal_json")"

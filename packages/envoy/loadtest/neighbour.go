@@ -199,11 +199,7 @@ func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighb
 	}
 	work := db.Target.workMs().scaled(1.0 / 60e3)
 	d.WorkTarget = db.workTarget()
-	for m := range d.CPUTarget {
-		if inst.StatementSPerS[m] > 0 {
-			d.CPUTarget[m] = work[m] / inst.StatementSPerS[m] * inst.CPUSecondsPerSecond[m]
-		}
-	}
+	d.CPUTarget = inst.cpuTarget(db.Name, work)
 	if db.Writes != nil {
 		for _, op := range db.Writes.Operations {
 			w := neighbourWriteRun{Operation: op.Operation, ProductionStatements: op.Statements, ProductionTuples: op.Tuples}
@@ -247,9 +243,27 @@ type neighbourSeriesSource struct {
 }
 
 type neighbourInstance struct {
-	CPUSecondsPerSecond neighbourMinutes `json:"cpu_s_per_s"`
-	StatementSPerS      neighbourMinutes `json:"statement_s_per_s"`
-	DispatchDatabase    string           `json:"dispatch_database"`
+	CPUSecondsPerSecond neighbourMinutes    `json:"cpu_s_per_s"`
+	StatementSPerS      neighbourMinutes    `json:"statement_s_per_s"`
+	DispatchDatabase    string              `json:"dispatch_database"`
+	CPUPerWork          neighbourCPUPerWork `json:"cpu_per_work,omitempty"`
+}
+
+func (i neighbourInstance) cpuTarget(database string, work neighbourMinutes) neighbourMinutes {
+	if len(i.CPUPerWork) > 0 {
+		of, ok := i.CPUPerWork[database]
+		if !ok {
+			of = i.CPUPerWork[neighbourEveryOther]
+		}
+		return work.scaled(of)
+	}
+	var out neighbourMinutes
+	for m := range out {
+		if i.StatementSPerS[m] > 0 {
+			out[m] = work[m] / i.StatementSPerS[m] * i.CPUSecondsPerSecond[m]
+		}
+	}
+	return out
 }
 
 type neighbourGroup struct {

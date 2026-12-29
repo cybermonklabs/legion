@@ -147,6 +147,7 @@ type neighbourFile struct {
 	Hour                      time.Time                 `json:"hour"`
 	Multiple                  float64                   `json:"multiple"`
 	Setting                   *neighbourSetting         `json:"setting,omitempty"`
+	SQLProxy                  bool                      `json:"sql_proxy,omitempty"`
 	Only                      []string                  `json:"only,omitempty"`
 	DriveStart                time.Time                 `json:"drive_start"`
 	DriveEnd                  time.Time                 `json:"drive_end"`

@@ -123,8 +123,13 @@ Where the rows that a call returns grow with its list and production's calls ret
 The hour and every shape's run keep the lengths of the newest trial, since its times hold for calls of those lengths.
 A call on synthetic data does not cost what production's call costs, so ten times production's calls do not cost ten times its CPU.
 `neighbour-profile -trials` therefore sets the reads of each minute from earlier trials of the load, and the writes keep ten times their calls (`setting` in the profile).
-Google measures CPU for the whole instance alone, so a database's CPU target in a minute is ten times its share of production's CPU there, by its share of the statements' work, which is their execution time without I/O and lock waits.
-The reads of each database are set to cost 1.05 times that target in every minute together with its writes; 1.05 is the middle of the band that the hour is judged by.
+`neighbour-profile -cpu-per-work DATABASE=SECONDS` sets a database's CPU target to its aggregate statement work times that coefficient and the load multiple.
+Repeat it for each measured database and give `*=SECONDS` for every other database.
+The profile records the coefficients as `instance.cpu_per_work`, and `-check` uses those recorded values unless given others.
+Without coefficients, a database's target remains its share of production's instance CPU, by its share of statement work.
+Statement work is execution time without I/O and lock waits.
+The reads and writes together aim at 1.03 times the target in each minute.
+The acceptance limits remain 1.00 to 1.10 on the sum of the databases' CPU.
 Those reads run at another number of calls than ten times production's, and the comparison says so in one sentence.
 The calls above production's own (`production_calls` in the profile: ten times the series' calls of the minute, before the reads are set, or for a borrowed mix the lender's calls scaled to the database's work) send rows that production never sends, and those of a read with large rows can pass what the instance's network carries.
 `neighbour-profile -read-forms` takes what a call of each read sends, costs and touches in both forms, and marks `serialize` one of more than 64 kB that touches the same blocks in both, within 10%.
@@ -391,6 +396,11 @@ A run is void (class `sql_proxy`) where the CPU of a proxy, beside a server or b
 That line is unmeasured, which voids the run too, for a proxy with no whole minute of good samples or no limit, and `judge-input -sql-proxy`, which a run with the proxy gives, names each Dispatch pod's proxy and the driver's that cgroup.jsonl holds no sample of.
 A run without the proxy has no such line.
 shape.json and calibrate.json record the proxy as `sql_proxy`: its image, its connection name and the CPUs and memory of the servers' and the driver's, or null.
+For each proxied calibration trial and hour, `calibrate` ships `<neighbour-file>-cgroup.jsonl` beside its JSON.
+`neighbour-drive -sql-proxy` records the connection path in that JSON.
+`neighbour-cpu` reads those samples and applies the same Auth Proxy CPU rule as the shape judge.
+Its `void`, `void_reasons` and `sql_proxies` record the result.
+A void calibration supplies no tier, cannot serve as an earlier tier run and cannot set reads through `neighbour-profile -trials`.
 A shape's run.json records the same, since it ships with the measured step: the campaign judges a run from then on, and its shape.json is written at the Job's end.
 
 `loadgen campaign` takes the same values as `-sql-proxy-image` and so on, with `-sql-proxy-version`, the version that production runs, and is refused without them unless it is a dry run.
