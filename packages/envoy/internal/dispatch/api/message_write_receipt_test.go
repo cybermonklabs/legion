@@ -138,8 +138,9 @@ func TestAnAcceptThatPromisesAReceiptIsPendingUntilTheSessionReportsTheRowWritte
 }
 
 // A plugin that predates receipts accepts with no write_receipt member: its attempt stays
-// unknown, null, which no reader takes as written or as not written. A receipt the session sends
-// later is still the truth and is stored.
+// unknown, null, which no reader takes as written or as not written. A repeat that adds the
+// promise is refused and leaves it null. A receipt the session sends later is still the truth
+// and is stored.
 func TestAnAcceptWithoutTheReceiptMemberLeavesTheReceiptUnknown(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
@@ -157,6 +158,15 @@ func TestAnAcceptWithoutTheReceiptMemberLeavesTheReceiptUnknown(t *testing.T) {
 	}
 	if events := writtenEvents(t, database, root.ID); len(events) != 0 {
 		t.Fatalf("an accept without a promise appended message.written %v", events)
+	}
+	late := putDeliveryState(t, handler, root.ID, 1, map[string]any{
+		"state": "accepted", "actor": receiptActor("s1"), "write_receipt": "required",
+	})
+	if late.Code != http.StatusConflict || responseCode(t, late) != "ACCEPT_ALREADY_ACCEPTED" {
+		t.Fatalf("a repeat that adds the promise: status=%d body=%s, want 409 ACCEPT_ALREADY_ACCEPTED", late.Code, late.Body.String())
+	}
+	if got := readAttempt(t, handler, root.ID, "s1"); got.WriteReceipt != nil {
+		t.Fatalf("a refused repeat that adds the promise left attempt 1 as %+v, want write_receipt null", got)
 	}
 
 	written := putDeliveryState(t, handler, root.ID, 1, map[string]any{"state": "written", "actor": receiptActor("s1")})
@@ -307,14 +317,19 @@ func TestAReceiptAlreadyWrittenStaysWrittenAfterAnotherPromisingAccept(t *testin
 	}
 	stored := decodeBody[receiptAttempt](t, written)
 
-	for _, again := range []*httptest.ResponseRecorder{
-		putDeliveryState(t, handler, root.ID, 1, promise),
-		bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/1/accept", root.ID), map[string]any{
+	for _, again := range []struct {
+		route string
+		code  string
+		got   *httptest.ResponseRecorder
+	}{
+		{"v2", "", putDeliveryState(t, handler, root.ID, 1, promise)},
+		{"v1", "ACCEPT_ALREADY_ACCEPTED", bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/1/accept", root.ID), map[string]any{
 			"actor": receiptActor("s1"), "write_receipt": "required",
-		}),
+		})},
 	} {
-		if again.Code != http.StatusOK && responseCode(t, again) != "ACCEPT_ALREADY_ACCEPTED" {
-			t.Fatalf("a promising accept after the receipt: status=%d body=%s, want 200 or 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
+		if again.code == "" && again.got.Code != http.StatusOK ||
+			again.code != "" && (again.got.Code != http.StatusConflict || responseCode(t, again.got) != again.code) {
+			t.Fatalf("a promising %s accept after the receipt: status=%d body=%s, want %q (empty is 200)", again.route, again.got.Code, again.got.Body.String(), again.code)
 		}
 		if got := readAttempt(t, handler, root.ID, "s1"); receiptOf(got) != "written" || got.WriteReceiptAt == nil ||
 			!got.WriteReceiptAt.Equal(*stored.WriteReceiptAt) {
