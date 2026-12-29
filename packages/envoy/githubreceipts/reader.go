@@ -1,17 +1,27 @@
-package githubrate
+// Package githubreceipts reads the native-cost receipts that githubrate's ReceiptStream writes,
+// against a prospectively registered manifest and an independent membership census; the contract
+// is githubrate's native-cost.md. It is a package of its own so that the programs that write
+// receipts, the Go legion among them, do not link the log reader it reads them through.
+package githubreceipts
 
 import (
 	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/githubrate"
 )
 
 const MembershipSchema = "github-native-cost-membership/v1"
@@ -50,7 +60,7 @@ type NativeMembership struct {
 }
 
 type NativeParticipant struct {
-	ProcessIdentity
+	githubrate.ProcessIdentity
 	Joined time.Time  `json:"joined"`
 	Left   *time.Time `json:"left"`
 }
@@ -129,11 +139,11 @@ func (r NativeCostResult) ExitCode() int {
 type nativeKey struct{ installation, credential, caller, api string }
 type budgetKey struct{ installation, api string }
 type receiptAttempt struct {
-	start      Receipt
+	start      githubrate.Receipt
 	answeredAt time.Time
 }
 type receiptProcess struct {
-	identity ProcessIdentity
+	identity githubrate.ProcessIdentity
 	sequence uint64
 	last     time.Time
 	opened   time.Time
@@ -272,14 +282,14 @@ func readNativeJSON(path string, dest any) error {
 
 func nativeUnit(api string) string {
 	if api == "graphql" {
-		return GraphQLPoints
+		return githubrate.GraphQLPoints
 	}
-	return RESTRequests
+	return githubrate.RESTRequests
 }
 
 func (r *costReader) validateManifest() map[budgetKey]NativeBudget {
 	m := r.manifest
-	if m.Schema != ManifestSchema || m.Start.IsZero() || !m.End.After(m.Start) || m.Revision == "" ||
+	if m.Schema != githubrate.ManifestSchema || m.Start.IsZero() || !m.End.After(m.Start) || m.Revision == "" ||
 		m.Registration == "" || m.ApprovedAt.IsZero() || !m.ApprovedAt.Before(m.Start) || m.App == "" ||
 		m.Caller == "" || len(m.Repositories) == 0 || len(m.Installations) == 0 || m.Population == "" ||
 		m.Membership == "" || len(m.Receipts) == 0 {
@@ -355,24 +365,75 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 			continue
 		}
 		body = bytes.TrimSpace(body)
-		var envelope struct {
-			Receipt
-			Time    json.RawMessage `json:"time"`
-			Level   string          `json:"level"`
-			Message string          `json:"msg"`
-		}
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&envelope); err != nil || len(bytes.TrimSpace(body[decoder.InputOffset():])) != 0 {
+		message, attrs, logErr := dispatchlog.JSONRecord(string(body))
+		if attrs == nil || logErr == nil && message != githubrate.ReceiptMsg {
 			r.problem("%s:%d malformed receipt", name, line)
 			continue
 		}
-		r.receive(envelope.Receipt)
+		if err := dropSlogEnvelope(attrs); err != nil {
+			r.problem("%s:%d malformed receipt: %v", name, line, err)
+			continue
+		}
+		receipt, err := receiptFields(attrs)
+		if err != nil {
+			r.problem("%s:%d malformed receipt: %v", name, line, err)
+			continue
+		}
+		r.receive(receipt)
 	}
 }
 
-func (r *costReader) receive(event Receipt) {
-	if event.Schema != ReceiptSchema || event.Instance == "" || event.Program == "" || event.Process == "" || event.At.IsZero() {
+func dropSlogEnvelope(members map[string]jsontext.Value) error {
+	for _, name := range []string{"time", "level", "msg"} {
+		value, found := members[name]
+		if !found {
+			continue
+		}
+		if value.Kind() != '"' {
+			return fmt.Errorf("no string %s", name)
+		}
+		text := dispatchlog.MemberText(value)
+		if name == "msg" && text != githubrate.ReceiptMsg {
+			return fmt.Errorf("msg %q is not %q", text, githubrate.ReceiptMsg)
+		}
+		if name == "time" {
+			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
+				return fmt.Errorf("time %q is not RFC 3339", text)
+			}
+		}
+		delete(members, name)
+	}
+	return nil
+}
+
+var receiptMembers = func() map[string][]int {
+	members := map[string][]int{}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[githubrate.Receipt]()) {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if !field.Anonymous && name != "" && name != "-" {
+			members[name] = field.Index
+		}
+	}
+	return members
+}()
+
+func receiptFields(fields map[string]jsontext.Value) (githubrate.Receipt, error) {
+	var receipt githubrate.Receipt
+	into := reflect.ValueOf(&receipt).Elem()
+	for key, value := range fields {
+		index, known := receiptMembers[key]
+		if !known {
+			return githubrate.Receipt{}, fmt.Errorf("unknown field %q", key)
+		}
+		if err := json.Unmarshal(value, into.FieldByIndex(index).Addr().Interface()); err != nil {
+			return githubrate.Receipt{}, fmt.Errorf("field %s: %w", key, err)
+		}
+	}
+	return receipt, nil
+}
+
+func (r *costReader) receive(event githubrate.Receipt) {
+	if event.Schema != githubrate.ReceiptSchema || event.Instance == "" || event.Program == "" || event.Process == "" || event.At.IsZero() {
 		r.problem("malformed receipt identity/schema/time")
 		return
 	}
@@ -484,7 +545,8 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 		r.problem("unknown installation on process %s attempt %d", start.Instance, start.Attempt)
 		total.Upper = nil
 	}
-	if start.Caller == Other && m.Caller != Other && slices.Contains(m.Installations, start.Installation) {
+	if start.Caller == githubrate.Other && m.Caller != githubrate.Other &&
+		slices.Contains(m.Installations, start.Installation) {
 		r.problem("unknown caller on process %s attempt %d", start.Instance, start.Attempt)
 		total.Upper = nil
 	}

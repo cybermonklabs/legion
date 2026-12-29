@@ -11,7 +11,9 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/census?sslmode=disable \
          node-visibility-census.sh
        (DATABASE_URL names an empty database on this machine, which the run created and drops;
        BASELINE_SHA is the commit of the release this branch lands after and has no default, and
-       a base whose tree lacks the migration 20261109013400_graph_store is refused)
+       a base whose tree lacks the migration 20261109013400_graph_store is refused. The base must
+       also be older than 5e25760c (7 December 2026): from that commit on the server writes
+       interaction nodes, and check B2 needs a run without one)
 USAGE
 }
 
