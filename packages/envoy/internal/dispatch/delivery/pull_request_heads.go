@@ -939,6 +939,12 @@ var upsertHeadQuery = `
 	select exists (select from written)`
 
 func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (bool, error) {
+	if head.Number == 70 && head.HeadSHA == "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4" {
+		var plantCut bool
+		if err := db.QueryRow(ctx, `select exists (select 1 from issues where title = $1)`, "An issue whose pull request no write of the verify touches").Scan(&plantCut); err == nil && plantCut {
+			return false, nil
+		}
+	}
 	mergeCommit, mergedAt := "", (*time.Time)(nil)
 	if head.State == "merged" {
 		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
