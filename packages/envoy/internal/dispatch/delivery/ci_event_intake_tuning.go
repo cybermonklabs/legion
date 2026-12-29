@@ -88,7 +88,7 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		gapUnknown: registry.NewCounter("envoy_dispatch_ci_intake_gap_unknown_extent_total",
 			"CI gap observations whose copies are unknown, 1 for each counted ci_event_gaps row that names no copy extent (an age alarm, a replaced durable, a re-created stream), whoever wrote it"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
-			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison)"),
+			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison, lock_conflict)"),
 		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",
 			"Messages applied by the CI intake, by kind"),
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",
