@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { DispatchRecorder } from "./record-dispatch.ts";
 import {
   compareTime,
@@ -87,7 +87,8 @@ function recordedRequest(
   requests: readonly Row[],
   item: string,
   answer: NativeAnswer,
-  expected: string | null
+  expected: string | null,
+  requireRecorded: boolean
 ) {
   const nativeSession = text(answer.act?.session);
   const hits: { id: string; judge_session: string | null }[] = [];
@@ -101,6 +102,8 @@ function recordedRequest(
       request.status >= 300 ||
       typeof request.route !== "string" ||
       !dispatchAnswerRoutes.includes(request.route) ||
+      request.idempotency_replayed === true ||
+      (requireRecorded && request.idempotency_replayed !== false) ||
       request.reply == null
     ) {
       continue;
@@ -116,6 +119,7 @@ function recordedRequest(
     if (
       request.item !== item ||
       reply.item !== item ||
+      (requireRecorded && session === null) ||
       (request.judge_session != null && session === null) ||
       (nativeSession !== null && nativeSession !== session)
     ) {
@@ -132,7 +136,8 @@ function recordedRequest(
 export async function readDispatchAnswerReplacement(
   readConfig: unknown,
   expectation: unknown,
-  requests: readonly Row[] = []
+  requests: readonly Row[] = [],
+  allowUnrecorded = false
 ) {
   const config = parseReadConfig(readConfig);
   const expected = object(expectation, "replacement scope");
@@ -146,6 +151,15 @@ export async function readDispatchAnswerReplacement(
     original.event_id === replacement.event_id
   ) {
     throw new SourceError("Expected two distinct positive Dispatch event IDs");
+  }
+  const requireRecorded = !allowUnrecorded;
+  if (
+    requireRecorded &&
+    (!original.request_id ||
+      !replacement.request_id ||
+      original.request_id === replacement.request_id)
+  ) {
+    throw new SourceError("Expected two distinct recorder request IDs for comparison");
   }
 
   await new DispatchRecorder(config).checkIdentity();
@@ -178,8 +192,20 @@ export async function readDispatchAnswerReplacement(
     throw new SourceError("Scoped Dispatch replacement did not match the original answer");
   }
 
-  const priorRequest = recordedRequest(requests, item, prior.answer, original.request_id);
-  const nextRequest = recordedRequest(requests, item, next.event.answer, replacement.request_id);
+  const priorRequest = recordedRequest(
+    requests,
+    item,
+    prior.answer,
+    original.request_id,
+    requireRecorded
+  );
+  const nextRequest = recordedRequest(
+    requests,
+    item,
+    next.event.answer,
+    replacement.request_id,
+    requireRecorded
+  );
   if (priorRequest !== null && priorRequest.id === nextRequest?.id) {
     throw new SourceError("Both Dispatch answers matched the same recorded request");
   }
@@ -192,17 +218,29 @@ export async function readDispatchAnswerReplacement(
 }
 
 const usage =
-  "Usage: bun dispatch-answer-replacements.ts CONFIG.json EXPECTED.json OUT.json [REQUESTS.jsonl]\n" +
-  "CONFIG.json uses the recorder's dispatch setting. EXPECTED.json names issue, item, original " +
-  "and replacement. Each event takes event_id and an optional request_id.";
+  "Usage: bun dispatch-answer-replacements.ts [--allow-unrecorded] CONFIG.json EXPECTED.json OUT.json [REQUESTS.jsonl]\n" +
+  "Comparison requires two distinct request IDs in EXPECTED.json and their recorded sender sessions.\n" +
+  "Use --allow-unrecorded to inspect source answers when one has no recorded request.";
 
 async function main(args: string[]) {
   if (args.length === 1 && args[0] === "--help") {
     console.log(usage);
     return;
   }
-  const [configPath, expectedPath, outputPath, requestPath] = args;
-  if (!configPath || !expectedPath || !outputPath || args.length > 4) throw new SourceError(usage);
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { "allow-unrecorded": { type: "boolean" } },
+  });
+  const [configPath, expectedPath, outputPath, requestPath] = positionals;
+  if (
+    !configPath ||
+    !expectedPath ||
+    !outputPath ||
+    positionals.length > 4 ||
+    (!values["allow-unrecorded"] && !requestPath)
+  )
+    throw new SourceError(usage);
   const config = object(await Bun.file(configPath).json(), "recorder configuration");
   const expectation: unknown = await Bun.file(expectedPath).json();
   const requests = requestPath
@@ -211,7 +249,12 @@ async function main(args: string[]) {
         .filter((line) => line.trim() !== "")
         .map((line) => object(JSON.parse(line), "recorded Dispatch request"))
     : [];
-  const result = await readDispatchAnswerReplacement(config.dispatch, expectation, requests);
+  const result = await readDispatchAnswerReplacement(
+    config.dispatch,
+    expectation,
+    requests,
+    values["allow-unrecorded"]
+  );
   writeFileSync(outputPath, `${JSON.stringify(result)}\n`, { flag: "wx", mode: 0o600 });
 }
 

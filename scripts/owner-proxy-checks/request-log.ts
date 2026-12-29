@@ -1,6 +1,7 @@
 import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
 import {
+  dispatchAnswerRoutes,
   judgeSessionId,
   projectReply,
   queryFor,
@@ -269,10 +270,21 @@ function serverFor(config: RequestConfig, fd: number) {
             reply = { schema: "invalid-json" };
           }
         }
+        const answerReplay = answer.headers.get("Idempotency-Replayed");
         log("response", {
           status,
           upstreamRequestId,
           reply,
+          ...(service === "dispatch" &&
+            request.method === "POST" &&
+            dispatchAnswerRoutes.includes(route.path) && {
+              idempotency_replayed:
+                answerReplay === "?1"
+                  ? true
+                  : answerReplay === null || answerReplay === "?0"
+                    ? false
+                    : null,
+            }),
           clientAborted: request.signal.aborted,
         });
         const answered = forwardedHeaders(answer.headers);

@@ -110,6 +110,7 @@ function request(id: string, judge_session: string, at: string) {
     route: "/api/v1/asks/{id}/answer",
     method: "POST",
     status: 200,
+    idempotency_replayed: false,
     item,
     reply: { schema: "dispatch-answer", item, at },
   };
@@ -132,7 +133,7 @@ test("captures an exact native replacement without changing the waiting-item lif
     issue,
     item,
     original: { event_id: 108, request_id: originalRequest },
-    replacement: { event_id: 132 },
+    replacement: { event_id: 132, request_id: replacementRequest },
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -172,7 +173,7 @@ test("captures an exact native replacement without changing the waiting-item lif
   };
   const writeRequests = (...requests: object[]) =>
     writeFileSync(requestsPath, requests.map((row) => JSON.stringify(row)).join("\n"));
-  async function capture(name: string, scope: object = expected, useRequests = true) {
+  async function capture(name: string, scope: object = expected, allowUnrecorded = false) {
     writeFileSync(expectedPath, JSON.stringify(scope));
     const path = join(dir, `${name}.json`);
     const proc = Bun.spawn(
@@ -182,7 +183,7 @@ test("captures an exact native replacement without changing the waiting-item lif
         configPath,
         expectedPath,
         path,
-        ...(useRequests ? [requestsPath] : []),
+        ...(allowUnrecorded ? ["--allow-unrecorded"] : [requestsPath]),
       ],
       { env: { ...process.env, [tokenEnv]: token }, stdout: "pipe", stderr: "pipe" }
     );
@@ -235,10 +236,22 @@ test("captures an exact native replacement without changing the waiting-item lif
         request: { id: replacementRequest, judge_session: repairer },
       },
     });
+    writeRequests(firstRequest);
+    await rejects("missing-repair-request", /matching recorded request/);
+    await rejects("omitted-repair-request-id", /two distinct recorder request IDs/, {
+      ...expected,
+      replacement: { event_id: 132 },
+    });
+    writeRequests({ ...firstRequest, judge_session: null }, repairRequest);
+    await rejects("missing-session", /matching recorded request/);
+    writeRequests(firstRequest, { ...repairRequest, idempotency_replayed: true });
+    await rejects("replayed-repair", /matching recorded request/);
+    writeRequests(firstRequest, repairRequest);
+
     const nativeOnly = await capture(
       "native-only",
-      { ...expected, original: { event_id: 108 } },
-      false
+      { ...expected, original: { event_id: 108 }, replacement: { event_id: 132 } },
+      true
     );
     expect(nativeOnly.code).toBe(0);
     expect(JSON.parse(readFileSync(nativeOnly.path, "utf8"))).toMatchObject({
@@ -248,14 +261,14 @@ test("captures an exact native replacement without changing the waiting-item lif
 
     await rejects("other-ask", /replacement event/, {
       ...expected,
-      replacement: { event_id: 119 },
+      replacement: { ...expected.replacement, event_id: 119 },
     });
     events = [...before, answered(132, 5, item, replacement)];
     await rejects("nonreplacement", /replacement event/);
     events = [...before, changed];
     await rejects("wrong-request", /matching recorded request/, {
       ...expected,
-      replacement: { event_id: 132, request_id: originalRequest },
+      replacement: { event_id: 132, request_id: otherItem },
     });
     writeRequests(firstRequest, { ...repairRequest, judge_session: judge });
     await rejects("wrong-sender", /matching recorded request/);

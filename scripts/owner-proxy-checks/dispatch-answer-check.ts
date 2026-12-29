@@ -17,6 +17,7 @@ interface AttributionIdentities {
   senders: { session: string; token: string; credential: string }[];
   brokerGrantLog: string | null;
   dispatchGrantBindings: string | null;
+  dispatchGrantControls: string | null;
 }
 
 interface Issuance {
@@ -49,6 +50,10 @@ function identities(value: unknown): AttributionIdentities {
       config.dispatch_grant_bindings == null
         ? null
         : required(config.dispatch_grant_bindings, "Dispatch grant bindings path"),
+    dispatchGrantControls:
+      config.dispatch_grant_controls == null
+        ? null
+        : required(config.dispatch_grant_controls, "Dispatch native grant controls path"),
   };
 }
 
@@ -71,6 +76,7 @@ function byReceipt(requests: Row[]) {
       request.status >= 300 ||
       typeof request.route !== "string" ||
       !dispatchAnswerRoutes.includes(request.route) ||
+      (request.idempotency_replayed !== undefined && request.idempotency_replayed !== false) ||
       request.reply == null
     )
       continue;
@@ -86,7 +92,40 @@ function byReceipt(requests: Row[]) {
   return index;
 }
 
-function byIssuedCredential(grantLog: Row[], bindings: Row[]) {
+function isDispatchAnswer(row: Row) {
+  return row.type === "event" && row.source === "dispatch" && row.source_type === "ask.answered";
+}
+
+function matchesNativeControl(
+  row: Row | null | undefined,
+  owner: string,
+  token: string,
+  session: string,
+  releaseTime: string
+) {
+  if (!row) return false;
+  const actor = row.actor == null ? null : object(row.actor, "native control actor");
+  const act = row.answer_act == null ? null : object(row.answer_act, "native control answer act");
+  return (
+    actor?.kind === "user" &&
+    actor.proven === true &&
+    matching(actor.id, owner) &&
+    matching(row.answer_by, owner) &&
+    act?.has_personal_token === true &&
+    act.token_id === token &&
+    (act.session == null || act.session === session) &&
+    compareTime(time(row.answer_at, "native control answer time"), releaseTime) >= 0
+  );
+}
+
+function byIssuedCredential(grantLog: Row[], bindings: Row[], controls: Row[], owner: string) {
+  const nativeControls = new Map<string, Row | null>();
+  for (const row of controls) {
+    if (!isDispatchAnswer(row)) continue;
+    const event = required(row.event_id, "native control event ID");
+    nativeControls.set(event, nativeControls.has(event) ? null : row);
+  }
+
   const releases = new Map<number, Row | null>();
   for (const release of grantLog) {
     const id = release.id;
@@ -134,6 +173,8 @@ function byIssuedCredential(grantLog: Row[], bindings: Row[]) {
       releaseKey,
       previous === undefined || previous === senderKey ? senderKey : null
     );
+    if (!matchesNativeControl(nativeControls.get(controlEvent), owner, token, session, releasedAt))
+      continue;
     candidates.push({ releaseKey, senderKey, proof: { releasedAt, controlEvent } });
   }
 
@@ -184,6 +225,7 @@ function attribute(
   const [sender] = senders;
   if (request.credential !== sender.credential) return other;
   if (act.session == null) {
+    if (request.idempotency_replayed !== false) return other;
     const granted = issuances.get(JSON.stringify([session, sender.token, sender.credential])) ?? [];
     if (
       !granted.some(
@@ -204,21 +246,21 @@ async function main() {
   if (!configPath || !sourcePath || !requestPath || process.argv.length !== 5)
     throw new SourceError(
       "Usage: bun dispatch-answer-check.ts IDENTITIES.json SOURCE.jsonl REQUESTS.jsonl\n" +
-        "For sessionless answers, set broker_grant_log and dispatch_grant_bindings in IDENTITIES.json."
+        "For sessionless answers, set broker_grant_log, dispatch_grant_bindings and dispatch_grant_controls in IDENTITIES.json."
     );
   const config = identities(await Bun.file(configPath).json());
   const sourceRows = await readJsonLines(sourcePath, "source evidence row");
-  const sourceAnswers = sourceRows.filter(
-    (row) => row.type === "event" && row.source === "dispatch" && row.source_type === "ask.answered"
-  );
+  const sourceAnswers = sourceRows.filter(isDispatchAnswer);
   if (!sourceAnswers.length)
     throw new SourceError("No independent Dispatch answer events in the source evidence");
   const receipts = byReceipt(await readJsonLines(requestPath, "request evidence row"));
   const issuances =
-    config.brokerGrantLog && config.dispatchGrantBindings
+    config.brokerGrantLog && config.dispatchGrantBindings && config.dispatchGrantControls
       ? byIssuedCredential(
           await readJsonLines(config.brokerGrantLog, "broker grant log row"),
-          await readJsonLines(config.dispatchGrantBindings, "Dispatch grant binding row")
+          await readJsonLines(config.dispatchGrantBindings, "Dispatch grant binding row"),
+          await readJsonLines(config.dispatchGrantControls, "Dispatch native grant control row"),
+          config.owner
         )
       : new Map<string, Issuance[]>();
   const answers = sourceAnswers.map((source) => attribute(source, config, receipts, issuances));

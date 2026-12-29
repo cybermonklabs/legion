@@ -20,6 +20,7 @@ const receipt = {
   service: "dispatch",
   method: "POST",
   status: 200,
+  idempotency_replayed: false,
   route: "/api/v1/asks/{id}/answer",
   item,
   credential,
@@ -42,6 +43,17 @@ const binding = {
   token_id: tokenId,
   control_event_id: "50",
 };
+const control = {
+  type: "event",
+  source: "dispatch",
+  source_type: "ask.answered",
+  event_id: "50",
+  item: otherItem,
+  actor: { kind: "user", id: owner, proven: true },
+  answer_by: owner,
+  answer_at: "2020-01-01T00:01:00.123455Z",
+  answer_act: { session: judge, token_id: tokenId, has_personal_token: true },
+};
 const competingReceipt = {
   ...receipt,
   id: "00000000-0000-4000-8000-000000000007",
@@ -54,6 +66,7 @@ interface Case {
   requests?: object[];
   audit?: object[] | null;
   bindings?: object[] | null;
+  controls?: object[];
   want: "proxy" | "other";
 }
 
@@ -61,7 +74,32 @@ const cases: Case[] = [
   { name: "broker release and unique answer receipt", want: "proxy" },
   { name: "source omits the session field", sourceSession: undefined, want: "proxy" },
   { name: "missing broker log", audit: null, want: "other" },
+  {
+    name: "the binding cites a nonexistent native control event",
+    controls: [{ ...control, event_id: "49" }],
+    want: "other",
+  },
+  {
+    name: "the native control proves a different token",
+    controls: [{ ...control, answer_act: { ...control.answer_act, token_id: "different-token" } }],
+    want: "other",
+  },
   { name: "missing independent token binding", bindings: null, want: "other" },
+  {
+    name: "the sole response is a retry by a judge with a valid release",
+    requests: [{ ...receipt, idempotency_replayed: true }],
+    want: "other",
+  },
+  {
+    name: "the legacy capture cannot distinguish an initial response from a replay",
+    requests: [{ ...receipt, idempotency_replayed: undefined }],
+    want: "other",
+  },
+  {
+    name: "a replay does not obscure the original response",
+    requests: [receipt, { ...competingReceipt, idempotency_replayed: true }],
+    want: "proxy",
+  },
   {
     name: "swapped judge configured with the same token",
     requests: [competingReceipt],
@@ -129,6 +167,7 @@ for (const sample of cases) {
     const requestPath = join(dir, "requests.jsonl");
     const auditPath = join(dir, "broker-grant-log.jsonl");
     const bindingPath = join(dir, "dispatch-grant-bindings.jsonl");
+    const controlsPath = join(dir, "dispatch-grant-controls.jsonl");
     const audit = sample.audit === undefined ? [release] : sample.audit;
     const bindings = sample.bindings === undefined ? [binding] : sample.bindings;
     const session = "sourceSession" in sample ? sample.sourceSession : null;
@@ -143,6 +182,7 @@ for (const sample of cases) {
         ],
         ...(audit === null ? {} : { broker_grant_log: auditPath }),
         ...(bindings === null ? {} : { dispatch_grant_bindings: bindingPath }),
+        dispatch_grant_controls: controlsPath,
       })
     );
     writeRows(sourcePath, [
@@ -161,6 +201,7 @@ for (const sample of cases) {
     writeRows(requestPath, sample.requests ?? [receipt]);
     if (audit !== null) writeRows(auditPath, audit);
     if (bindings !== null) writeRows(bindingPath, bindings);
+    writeRows(controlsPath, sample.controls ?? [control]);
     const child = Bun.spawn(
       [
         process.execPath,

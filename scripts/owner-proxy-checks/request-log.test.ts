@@ -233,6 +233,41 @@ test.each([
   }
 });
 
+test("the request recorder distinguishes an initial Dispatch answer response from its replay", async () => {
+  const body = { id: questionId, answer: { at: "2026-01-01T00:01:00Z" } };
+  let calls = 0;
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch() {
+      return Response.json(
+        body,
+        calls++ === 0 ? {} : { headers: { "Idempotency-Replayed": "?1" } }
+      );
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    const path = `/dispatch/api/v1/asks/${questionId}/answer`;
+    const original = await through(run.url, keyA, path, { method: "POST" });
+    const replay = await through(run.url, keyA, path, { method: "POST" });
+    expect(await original.json()).toEqual(body);
+    expect(await replay.json()).toEqual(body);
+    expect(replay.headers.get("Idempotency-Replayed")).toBe("?1");
+    const rows = (await readFile(run.log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(
+      rows.filter((row) => row.phase === "response").map((row) => row.idempotency_replayed)
+    ).toEqual([false, true]);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
 test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty successes", async () => {
   let confirmEmpty = false;
   const dispatch = Bun.serve({
