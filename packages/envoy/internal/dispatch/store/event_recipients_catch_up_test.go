@@ -386,7 +386,12 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		}
 		asWriter := catchUpStoreAs(t, database, writer, writerPassword)
 		asOlder := catchUpStoreAs(t, database, older, olderPassword)
-		asReader := catchUpStoreAs(t, database, reader, readerPassword)
+		recorded := &storetest.StatementArgsRecorder{}
+		asReader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.User, config.ConnConfig.Password = reader, readerPassword
+			config.MinConns, config.MinIdleConns = 0, 0
+			config.ConnConfig.Tracer = recorded
+		})
 
 		before := aPersonsComment(t, database)
 		beforeAt := publishAsAnOlderOutbox(t, database, before.ID, contracts.LegacyAgentSubject("session-before"))
@@ -442,6 +447,26 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("commit the hidden publish: %v", err)
 		}
 		if missed := passOn(t, asReader); !missed.Hidden || missed.Read != 0 {
+			for index, statement := range recorded.Matching("order by published_at, id limit $2") {
+				t.Logf("published read %d: args=%+v", index, statement.Args)
+			}
+			t.Logf("before event=%d at=%s, seen event=%d at=%s, late event=%d at=%s", before.ID, beforeAt, seen.ID, publishStart, late.ID, lateStart)
+			t.Logf("rows after the pass: %+v", storetest.ReadRecipientRows(t, database, []int64{before.ID, seen.ID, late.ID}))
+			rows, err := database.Pool.Query(ctx, `select pid, usename, state, xact_start from pg_stat_activity where datname = current_database()`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				values, err := rows.Values()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("backend: %+v", values)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
 			t.Fatalf("the pass after a hidden publish below the last read's end read %d events, a hidden start: %t; want none, under the hidden start",
 				missed.Read, missed.Hidden)
 		}
