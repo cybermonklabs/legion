@@ -158,11 +158,15 @@ class Builds:
         # the last line of `leanplug` about each unit
         self.said = {}
         toolchain = pathlib.Path(options.toolchain).resolve()
-        self.env = {name: value for name, value in os.environ.items() if name != "LAKE_CACHE_DIR"} | {
-            "PATH": f"{toolchain}/bin:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            "LAKE_ARTIFACT_CACHE": "false",
-            "LAKESIDE": str(self.bin / "lakeside"),
-        }
+        # the short list of `run_edits.settings`: a build of a trial gets no other variable of the session, so that
+        # nothing of the session gets into its store
+        self.env = run_edits.settings(
+            HOME=str(self.work),
+            PATH=f"{toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
+            LEAN_SYSROOT=str(toolchain),
+            LAKE_ARTIFACT_CACHE="false",
+            LAKESIDE=str(self.bin / "lakeside"),
+        )
         # variables of one project's builds, beside those
         self.extra = {}
 
