@@ -194,9 +194,10 @@ type scanner struct {
 	// doc is the JSON body the step's last line was in, while it is open; docs counts the bodies.
 	doc  *document
 	docs int
-	// fold is gh api's print of a GraphQL answer's errors ("gh: " and the first error's message,
-	// then one message a line), while its next line may follow; foldLine is its last line, and
-	// foldIn whether it is among the prints yet.
+	// fold is gh's print of an answer (gh api's print of a GraphQL answer's errors, "gh: " and the
+	// first error's message, then one message a line; or gh's line with its status and the rest of
+	// its message), while its next line may follow; foldLine is its last line, and foldIn whether
+	// it is among the prints yet.
 	fold     *print
 	foldLine int
 	foldIn   bool
@@ -302,7 +303,11 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 	if p.form == formJSON && len(top) > 0 {
 		p.echo = top[0]
 	}
-	if !annotated && ghEntries(body) {
+	// The plain lines right after gh's line are more of its answer's print: gh api's errors after a
+	// line with no status, or the rest of a message after one with it. A gh line whose own message
+	// is one of the six documented messages folds nothing, so rule (A) takes away no refusal a
+	// script prints after it.
+	if !annotated && bytes.HasPrefix(body, ghPrefix) && e&permissionWords == 0 {
 		s.fold, s.foldLine, s.foldIn = p, n, e != 0
 	}
 	if e == 0 {
@@ -349,10 +354,11 @@ func lineOwn(body []byte) []byte {
 	return ownOfLine(body)
 }
 
-// continues folds a line into gh api's print of a GraphQL answer's errors where it is that print's
-// next line in its step and a plain line, one more error's message: the print is one answer's, and
-// none of its messages is the answer's own. other is a line that cannot be one (an annotation, a
-// line of a JSON body). It answers whether it folded the line.
+// continues folds a line into gh's print of an answer where it is that print's next line in its
+// step and a plain line: one more error's message of gh api's print of a GraphQL answer's errors,
+// none of which is the answer's own, or more of the message gh printed with its status. other is a
+// line that cannot be one (an annotation, a line of a JSON body). It answers whether it folded the
+// line.
 func (s *scanner) continues(n int, body []byte, other bool) bool {
 	f := s.fold
 	if f == nil {

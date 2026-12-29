@@ -21,7 +21,9 @@ body: |-
   line a script wrote (`github-rate-refusal class=<c> credential=<cred> [request=<id>] [answer=<n>]
   [words=<gh's words>]`). The prints of one answer are joined only by what names it: one request ID,
   a copy of a mark and the mark the mark step prints of the same line, a mark's `words=` and the
-  print that holds them, or one message printed in two forms in one step. Each answer's class is
+  print that holds them, gh's line and the plain lines right after it in its step (unless gh's line
+  shows one of the documented messages below as its own), or one message printed in two forms in
+  one step. Each answer's class is
   decided once, by one rule over all its prints: a documented message that is no rate limit's
   ("Resource not accessible by integration", "Must have admin rights") as the answer's own message
   on a 403, whether GitHub's print or a mark's `words=` shows it, a status other than 403 or 429, or
