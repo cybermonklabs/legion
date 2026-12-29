@@ -24,9 +24,7 @@ func runReportCreateProofFixtures() []createProofFixture {
 				t.Fatalf("the route tour has no PUT %s", submission)
 				return tour, tourRequest{}
 			},
-			Status: http.StatusOK, Primary: []string{"workflow_run_reports", "handoffs"},
-			Source:          "routes_v2_tour_run_reports_test.go: runReportTourSteps; workflow_reports.go: acceptRunReport; handoffs.go: insertHandoff; workflowstore.InsertRunReport",
-			NaturalIdentity: "workflow_run_reports (issue_key, run_id, launch, after_receipt); acceptRunReport answers the stored receipt for identical facts and refuses other facts",
+			Status: http.StatusOK, Stores: map[string]int{"workflow_run_reports": 1, "handoffs": 1},
 			ExpectEvents: func(_ *testing.T, _ *routeTour, request tourRequest) createProofEventBuilder {
 				return func(t *testing.T, first *httptest.ResponseRecorder, _ []createProofRow) []createProofExpectedEvent {
 					var receipt report.Receipt

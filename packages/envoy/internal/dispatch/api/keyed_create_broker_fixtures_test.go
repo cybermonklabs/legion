@@ -41,21 +41,14 @@ func brokerCreateProofFixtures(routes []apiRoute) []createProofFixture {
 		default:
 			continue
 		}
-		fields := []string{"credential_id"}
-		if v2 {
-			fields = append(fields, "record_id")
-		}
 		fixtures = append(fixtures, createProofFixture{
-			Route: name, Variant: "real-broker-launcher-credential", Status: http.StatusOK,
+			Route: name, Variant: "real-broker-launcher-credential", Arm: "approved", Status: http.StatusOK,
 			SetupExternal: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest, func(*testing.T) []createProofRow) {
 				return brokerCreateProofSetup(t, v2)
 			},
-			ExternalPrimary: []string{"broker.launcher_credentials"},
-			AckRowFields:    fields,
-			Change:          brokerCreateProofChangedCode,
-			Source:          "contract_test.go: newContractRig/startMachineLogin; cipher/machine/machine.go: ApplyDecision; cipher/enroll/enroll.go: MintLauncherCredentialTx",
-			EventAbsence:    "approveCredentialRecord and putCredentialRequestStateV2 relay the broker without appending a Dispatch event; the broker commits launcher_credentials and credential_request_events together in machine.Service.ApplyDecision",
-			NaturalIdentity: "machine.Service.ApplyDecision refuses an already terminal record; that natural terminal approval is not an unkeyed duplicate control",
+			Stores:       map[string]int{"broker.launcher_credentials": 1},
+			Change:       brokerCreateProofChangedCode,
+			EventAbsence: "approveCredentialRecord and putCredentialRequestStateV2 relay the broker without appending a Dispatch event; the broker commits launcher_credentials and credential_request_events together in machine.Service.ApplyDecision",
 		})
 	}
 	return fixtures

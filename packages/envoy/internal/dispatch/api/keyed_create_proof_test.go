@@ -23,19 +23,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type createProofRow struct {
-	Table    string         `json:"table"`
-	Identity string         `json:"identity"`
-	Key      map[string]any `json:"key"`
-	Body     map[string]any `json:"-"`
+	Table    string            `json:"table"`
+	Identity string            `json:"identity"`
+	Key      map[string]any    `json:"key"`
+	Bound    map[string]string `json:"bound,omitempty"`
+	Body     map[string]any    `json:"-"`
 }
 
 func (row createProofRow) String() string {
@@ -58,17 +56,17 @@ type createProofOpenedEvent struct {
 }
 
 type createProofAck struct {
-	Status          int                      `json:"status"`
-	Digest          string                   `json:"digest"`
-	Identities      []string                 `json:"-"`
-	BoundIdentities []string                 `json:"identities"`
-	EventIDs        []int64                  `json:"event_ids"`
-	OpenedEvents    []createProofOpenedEvent `json:"opened_events,omitempty"`
+	Status       int                      `json:"status"`
+	Digest       string                   `json:"digest"`
+	EventIDs     []int64                  `json:"event_ids"`
+	OpenedEvents []createProofOpenedEvent `json:"opened_events,omitempty"`
 }
 
 type createProofEvidence struct {
 	Scenario          string             `json:"scenario"`
 	Acknowledgements  []createProofAck   `json:"acknowledgements"`
+	Stores            map[string]int     `json:"stores"`
+	NoCreation        string             `json:"no_creation,omitempty"`
 	Creations         []createProofRow   `json:"creations"`
 	CommittedEvents   []createProofEvent `json:"committed_events"`
 	ConsumedEventIDs  []int64            `json:"consumed_event_ids"`
@@ -144,18 +142,12 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 		request.Header = make(http.Header)
 	}
 	request.Header.Set("Prefer", RecipientPreference)
-	tables := slices.Clone(fixture.Primary)
-	if strings.HasSuffix(fixture.Route, "/legion-outages") {
-		tables = []string{"issues", "comments", "core_outage_items", "core_outage_effects"}
-	}
+	tables := slices.DeleteFunc(slices.Sorted(maps.Keys(fixture.Stores)), func(table string) bool { return strings.HasPrefix(table, "broker.") })
 	before := createProofRows(t, tour.database, tables)
 	if external != nil {
 		before = append(before, external(t)...)
 	}
-	var beforeEventArtifacts []createProofRow
-	if strings.HasSuffix(fixture.Route, "/legion-outages") {
-		beforeEventArtifacts = createProofRows(t, tour.database, []string{"artifacts"})
-	}
+	prior := createProofReadPrior(t, tour.database, request, before)
 	firstEvent := lastEventID(t, tour.database)
 	consumed, finishConsumer := createProofConsumer(t, tour)
 	var checkCreated func(*testing.T, *httptest.ResponseRecorder, []createProofRow, []createProofEvent)
@@ -172,7 +164,7 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 	key := uuid.NewString()
 	first := tour.send(t, route, request, key)
 	if first.Code != fixture.Status || first.Code < 200 || first.Code >= 300 {
-		t.Fatalf("valid create %s: %d %s, want %d", fixture.Source, first.Code, first.Body.String(), fixture.Status)
+		t.Fatalf("valid create: %d %s, want %d", first.Code, first.Body.String(), fixture.Status)
 	}
 	ack := createProofAcknowledgement(t, first)
 	if fixture.Acknowledgement != nil {
@@ -184,29 +176,22 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 		after = append(after, external(t)...)
 	}
 	created := createProofNewRows(before, after)
-	for _, table := range append(slices.Clone(fixture.Primary), fixture.ExternalPrimary...) {
-		if !slices.ContainsFunc(created, func(row createProofRow) bool { return row.Table == table }) {
-			t.Fatalf("successful create added no primary identity to %s: before=%v after=%v", table, before, after)
-		}
-	}
+	lost, doubled := createProofCounts(t, fixture, created)
 	committed := createProofEvents(t, tour.database, firstEvent)
 	if strings.HasSuffix(fixture.Route, "/legion-outages") {
-		createProofOutage(t, fixture, request, first, created)
+		createProofOutage(t, request, first, created)
 	}
 	if checkCreated != nil {
 		checkCreated(t, first, created, committed)
 	}
 	var expectedEvents []createProofExpectedEvent
 	if buildEvents != nil {
-		eventRows := created
-		if strings.HasSuffix(fixture.Route, "/legion-outages") {
-			eventRows = append(slices.Clone(created), createProofNewRows(beforeEventArtifacts, createProofRows(t, tour.database, []string{"artifacts"}))...)
-		}
-		expectedEvents = buildEvents(t, first, eventRows)
+		expectedEvents = buildEvents(t, first, created)
 	}
 	baseline := databaseFingerprint(t, tour.database)
 	again := tour.send(t, route, request, key)
-	if route.AnswerHoldsSecret && route.Replay == nil {
+	keepsSecret := route.AnswerHoldsSecret && route.Replay == nil
+	if keepsSecret {
 		if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 			t.Fatalf("secret replay: %d %s, want 409 KEY_COMMITTED", again.Code, again.Body.String())
 		}
@@ -295,7 +280,9 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 	createProofAwaitConsumed(t, committed, consumed)
 	finishConsumer()
 	observed := consumed()
-	evidence := createProofReconcile(t, tour.database, fixture, ack, created, committed, observed, request)
+	evidence := createProofReconcile(t, tour.database, fixture, ack, createProofReadWrite(t, request, first.Body.Bytes(), prior, created, committed), observed)
+	evidence.Lost += lost
+	evidence.Doubled += doubled
 	eventProblems, lostEvents := createProofCompareEvents(expectedEvents, committed, observed)
 	if fixture.EventAbsence != "" && len(committed) != 0 {
 		eventProblems = append(eventProblems, "event absence contradicted: "+fixture.EventAbsence)
@@ -306,7 +293,7 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 		t.Error(problem)
 	}
 	evidence.Replay = "original-success"
-	if route.AnswerHoldsSecret {
+	if keepsSecret {
 		evidence.Replay = "409 KEY_COMMITTED; secret not retained"
 	}
 	evidence.ChangedBodyStatus = refused.Code
@@ -412,7 +399,6 @@ func createProofAcknowledgement(t *testing.T, answer *httptest.ResponseRecorder)
 	if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	var identities []string
 	var eventIDs []int64
 	var openedEvents []createProofOpenedEvent
 	var walk func(any, string)
@@ -434,14 +420,7 @@ func createProofAcknowledgement(t *testing.T, answer *httptest.ResponseRecorder)
 			for _, child := range item {
 				walk(child, name)
 			}
-		case string:
-			if item != "" && (name == "id" || name == "key" || name == "issue" || name == "project" || name == "repo" ||
-				name == "parent" || name == "run" || name == "commit" || name == "last_commit" || name == "address" || name == "ref" ||
-				name == "target" || name == "supersedes" || strings.HasSuffix(name, "_id") || strings.HasSuffix(name, "_key")) {
-				identities = append(identities, item)
-			}
 		case float64:
-			identities = append(identities, strconv.FormatFloat(item, 'f', -1, 64))
 			if name == "event_ids" || name == "event_id" {
 				eventIDs = append(eventIDs, int64(item))
 			}
@@ -458,20 +437,7 @@ func createProofAcknowledgement(t *testing.T, answer *httptest.ResponseRecorder)
 			}
 		}
 	}
-	if strings.Contains(t.Name(), "/attestations/") || strings.Contains(t.Name(), "/pull-request-attestations/") {
-		var record model.AttestationRecord
-		if err := json.Unmarshal(answer.Body.Bytes(), &record); err != nil {
-			t.Fatal(err)
-		}
-		var pull *workflowstore.StepPullRequest
-		if record.Repo != nil && record.PullRequest != nil {
-			pull = &workflowstore.StepPullRequest{Repo: *record.Repo, Number: *record.PullRequest}
-		}
-		id := workflowstore.AttestationID(record.Issue, record.Generation, record.Task, record.Attester, record.Place, record.TaskBlockID, record.AttesterBlockID, pull)
-		identities = append(identities, id, fmt.Sprintf("%s/%d/%d", id, record.Attempt, record.Entry))
-	}
-	slices.Sort(identities)
-	return createProofAck{Status: answer.Code, Digest: hex.EncodeToString(digest[:]), Identities: slices.Compact(identities), EventIDs: eventIDs, OpenedEvents: openedEvents}
+	return createProofAck{Status: answer.Code, Digest: hex.EncodeToString(digest[:]), EventIDs: eventIDs, OpenedEvents: openedEvents}
 }
 
 func createProofRows(t *testing.T, database *store.Store, tables []string) []createProofRow {
@@ -514,6 +480,7 @@ func createProofRows(t *testing.T, database *store.Store, tables []string) []cre
 			}
 			if table == "push_subscriptions" {
 				digest := sha256.Sum256([]byte(createProofText(row.Key["endpoint"])))
+				row.Body["endpoint_id"] = base64.RawURLEncoding.EncodeToString(digest[:])
 				row.Identity = "endpoint-sha256:" + hex.EncodeToString(digest[:])
 				row.Key = map[string]any{"endpoint_sha256": hex.EncodeToString(digest[:])}
 			}
@@ -637,125 +604,33 @@ func createProofAwaitConsumed(t *testing.T, committed []createProofEvent, consum
 	}
 }
 
-func createProofReconcile(t *testing.T, database *store.Store, fixture createProofFixture, ack createProofAck, created []createProofRow, committed []createProofEvent, consumed []model.Event, request tourRequest) createProofEvidence {
+func createProofCounts(t *testing.T, fixture createProofFixture, created []createProofRow) (lost, doubled int) {
 	t.Helper()
-	evidence := createProofEvidence{Scenario: fixture.Route + "/" + fixture.Variant, Acknowledgements: []createProofAck{ack}, Creations: created, CommittedEvents: committed, Acknowledged: 1}
-	bound := false
-	var unbound []createProofRow
-	addressed := map[[2]string]bool{}
-	for _, address := range ack.Identities {
-		if ref, ok := text.ParseRef(address, text.Origins{}); ok {
-			addressed[[2]string{ref.Kind, text.TargetID(ref)}] = true
+	for _, table := range slices.Sorted(maps.Keys(fixture.Stores)) {
+		var stored []createProofRow
+		for _, row := range created {
+			if row.Table == table {
+				stored = append(stored, row)
+			}
+		}
+		if want := fixture.Stores[table]; len(stored) != want {
+			t.Errorf("the first call stored %d new rows in %s, want %d: %v", len(stored), table, want, stored)
+			lost, doubled = lost+max(want-len(stored), 0), doubled+max(len(stored)-want, 0)
 		}
 	}
-	for _, row := range created {
-		if row.Table == "graph_nodes" {
-			if createProofGraphBound(t, row, created, addressed) {
-				bound = true
-			} else {
-				unbound = append(unbound, row)
-			}
-			continue
+	return lost, doubled
+}
+
+func createProofReconcile(t *testing.T, database *store.Store, fixture createProofFixture, ack createProofAck, write createProofWrite, consumed []model.Event) createProofEvidence {
+	t.Helper()
+	created, committed := slices.Clone(write.created), write.events
+	evidence := createProofEvidence{Scenario: fixture.Route + "/" + fixture.Variant, Acknowledgements: []createProofAck{ack}, Stores: fixture.Stores, NoCreation: fixture.NoCreation,
+		Creations: created, CommittedEvents: committed, Acknowledged: 1}
+	for index, row := range created {
+		if created[index].Bound = write.bind(t, row); created[index].Bound == nil {
+			evidence.Doubled++
+			t.Errorf("the request, its answer and its events do not name the stored row %v", row)
 		}
-		rowBound := false
-		fields := fixture.AckRowFields
-		if len(fields) == 0 {
-			fields = createProofRowAckFields(row.Table)
-		}
-		matched, present := 0, 0
-		for _, field := range fields {
-			value, held := row.Body[field]
-			if !held || value == nil {
-				continue
-			}
-			present++
-			text := createProofText(value)
-			if slices.ContainsFunc(ack.Identities, func(id string) bool { return id == text || strings.HasSuffix(id, "/"+text) }) {
-				matched++
-			}
-		}
-		strict := strings.HasPrefix(row.Table, "broker.") || strings.HasSuffix(fixture.Route, "/deliveries")
-		if matched > 0 && (!strict || matched == present && present == len(fields)) {
-			rowBound = true
-		}
-		if row.Table == "artifact_versions" && slices.Contains(ack.Identities, createProofText(row.Body["number"])) {
-			artifact := createProofText(row.Body["artifact_id"])
-			if artifact == request.Path["id"] || slices.Contains(ack.Identities, artifact) {
-				rowBound = true
-			} else if request.Path["slug"] != "" {
-				var linked bool
-				if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from artifacts where id::text = $1 and slug = $2 and (issue_key = $3 or project_key = $3))`,
-					artifact, request.Path["slug"], request.Path["key"]).Scan(&linked); err != nil {
-					t.Fatal(err)
-				}
-				if linked {
-					rowBound = true
-				}
-			}
-		}
-		if (row.Table == "doc_updates" || row.Table == "artifact_versions") && strings.Contains(fixture.Route, "/asks/{id}") {
-			var linked bool
-			if err := database.Pool.QueryRow(t.Context(), `
-				select exists (select 1 from asks where id::text = any($1) and block_artifact_id::text = $2)`,
-				ack.Identities, createProofText(row.Body["artifact_id"])).Scan(&linked); err != nil {
-				t.Fatal(err)
-			}
-			if linked {
-				rowBound = true
-			}
-		}
-		if row.Table == "asks" && request.Path["slug"] != "" && strings.HasSuffix(fixture.Route, "/edits") &&
-			createProofText(row.Body["block_id"]) == postCalls[fixture.Route].askBlock {
-			var linked bool
-			if err := database.Pool.QueryRow(t.Context(), `
-				select exists (select 1 from artifacts where id::text = $1 and slug = $2
-				 and (issue_key = $3 or (issue_key is null and project_key = $3)))`,
-				createProofText(row.Body["block_artifact_id"]), request.Path["slug"], request.Path["key"]).Scan(&linked); err != nil {
-				t.Fatal(err)
-			}
-			rowBound = linked
-		}
-		if row.Table == "doc_updates" && strings.Contains(fixture.Route, "/rebuild") &&
-			fmt.Sprint(row.Body["artifact_id"]) == request.Path["id"] &&
-			slices.Contains(ack.Identities, createProofText(row.Body["version"])) {
-			rowBound = true
-		}
-		if row.Table == "push_subscriptions" {
-			endpoint, _ := row.Body["endpoint"].(string)
-			digest := sha256.Sum256([]byte(endpoint))
-			if slices.Contains(ack.Identities, base64.RawURLEncoding.EncodeToString(digest[:])) {
-				rowBound = true
-			}
-		}
-		if row.Table == "doc_updates" && strings.HasSuffix(fixture.Route, "/reversal") {
-			var linked bool
-			if err := database.Pool.QueryRow(t.Context(), `
-				select exists (select 1 from going_plan_landings
-				 where run_id::text = any($1) and effect->>'artifact' = $2 and reversal is not null)`,
-				ack.Identities, fmt.Sprint(row.Body["artifact_id"])).Scan(&linked); err != nil {
-				t.Fatal(err)
-			}
-			if linked {
-				rowBound = true
-			}
-		}
-		if !rowBound {
-			rowBound = createProofCompanionBound(t, database, row, created, committed, ack)
-		}
-		if rowBound {
-			bound = true
-		} else {
-			unbound = append(unbound, row)
-		}
-	}
-	evidence.Acknowledgements[0].BoundIdentities = slices.Clone(ack.Identities)
-	if !bound {
-		evidence.Lost++
-		t.Error("successful client ACK names no independently stored primary creation identity")
-	}
-	if len(unbound) > 0 {
-		evidence.Doubled += len(unbound)
-		t.Errorf("created identities have no client-ACK or acknowledged-event binding: %v", unbound)
 	}
 	byID := map[int64]createProofEvent{}
 	last := map[string]int{}
@@ -776,8 +651,8 @@ func createProofReconcile(t *testing.T, database *store.Store, fixture createPro
 		}
 	}
 	for _, opened := range ack.OpenedEvents {
-		if strings.Contains(fixture.Route, "/asks/{id}") && opened.AskID != request.Path["id"] {
-			t.Errorf("opening event names ask %s instead of requested ask %s", opened.AskID, request.Path["id"])
+		if strings.Contains(fixture.Route, "/asks/{id}") && opened.AskID != write.path["id"] {
+			t.Errorf("opening event names ask %s instead of requested ask %s", opened.AskID, write.path["id"])
 		}
 		var createdAsks []string
 		for _, row := range created {
@@ -818,175 +693,5 @@ func createProofReconcile(t *testing.T, database *store.Store, fixture createPro
 		}
 		evidence.ConsumedEventIDs = append(evidence.ConsumedEventIDs, event.ID)
 	}
-	if len(created) == 0 || evidence.Acknowledged == 0 {
-		t.Error("scenario has no primary creation or successful client ACK")
-	}
 	return evidence
-}
-
-func createProofRowAckFields(table string) []string {
-	switch table {
-	case "artifact_versions":
-		return []string{"artifact_id", "number"}
-	case "architecture_snapshots":
-		return []string{"commit"}
-	case "comments":
-		return []string{"id"}
-	case "core_outage_items":
-		return []string{"dispatch_issue"}
-	case "check_result_supersessions":
-		return []string{"earlier_result_id"}
-	case "events", "workflow_task_imports", "workflow_people_waits", "workflow_task_waits":
-		return []string{"id", "import_id"}
-	case "check_result_retractions":
-		return []string{"result_id"}
-	default:
-		return []string{"id", "key", "ask_id"}
-	}
-}
-
-func createProofGraphBound(t *testing.T, row createProofRow, created []createProofRow, addressed map[[2]string]bool) bool {
-	t.Helper()
-	kind, id := createProofText(row.Body["kind"]), createProofText(row.Body["id"])
-	acknowledged := func(item createProofRow) bool {
-		return addressed[[2]string{createProofText(item.Body["kind"]), createProofText(item.Body["id"])}]
-	}
-	if kind != graphstore.KindPerson && kind != graphstore.KindSession {
-		return acknowledged(row)
-	}
-	return slices.ContainsFunc(created, func(item createProofRow) bool {
-		if item.Table != "graph_nodes" || !acknowledged(item) {
-			return false
-		}
-		var actor model.Actor
-		raw, err := json.Marshal(item.Body["made_by"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(raw, &actor); err != nil {
-			t.Fatal(err)
-		}
-		authorKind, authorID, ok := graphstore.AuthorOf(actor)
-		return ok && authorKind == kind && authorID == id
-	})
-}
-
-func createProofCompanionBound(t *testing.T, database *store.Store, row createProofRow, created []createProofRow, committed []createProofEvent, ack createProofAck) bool {
-	t.Helper()
-	has := func(value any) bool { return value != nil && slices.Contains(ack.Identities, createProofText(value)) }
-	switch row.Table {
-	case "artifact_versions":
-		return has(row.Body["artifact_id"]) || has(row.Body["accepted_from"]) || createProofRepairBound(t, row, created, committed, has)
-	case "comments":
-		issue, id := createProofText(row.Body["issue_key"]), createProofText(row.Body["id"])
-		outage := false
-		for _, item := range created {
-			if item.Table != "core_outage_effects" || !has(item.Body["project"]) || !has(item.Body["item"]) {
-				continue
-			}
-			if err := database.Pool.QueryRow(t.Context(), `
-				select exists (select 1 from core_outage_items
-				 where project = $1 and item = $2 and dispatch_issue = $3)`,
-				createProofText(item.Body["project"]), createProofText(item.Body["item"]), issue).Scan(&outage); err != nil {
-				t.Fatal(err)
-			}
-			if outage {
-				break
-			}
-		}
-		if outage {
-			for _, event := range committed {
-				if event.Type != "comment.created" || event.Owner != "issue:"+issue {
-					continue
-				}
-				var payload map[string]any
-				if err := json.Unmarshal(event.Payload, &payload); err != nil {
-					t.Fatal(err)
-				}
-				if createProofText(payload["id"]) == id {
-					return true
-				}
-			}
-		}
-	case "doc_updates":
-		for _, version := range created {
-			if version.Table == "artifact_versions" && createProofText(version.Body["artifact_id"]) == createProofText(row.Body["artifact_id"]) &&
-				(has(version.Body["accepted_from"]) || has(version.Body["artifact_id"]) || has(version.Body["number"])) {
-				return true
-			}
-		}
-	case "components":
-		for _, snapshot := range created {
-			if snapshot.Table == "architecture_snapshots" && createProofText(snapshot.Body["id"]) == createProofText(row.Body["snapshot_id"]) && has(snapshot.Body["commit"]) {
-				return true
-			}
-		}
-	case "workflow_nodes":
-		id := createProofText(row.Body["id"])
-		if slices.ContainsFunc(ack.Identities, func(held string) bool { return strings.HasPrefix(id, held+"/") }) {
-			return true
-		}
-	case "core_outage_effects":
-		return has(row.Body["project"]) && has(row.Body["item"])
-	case "workflow_task_imports":
-		return has(row.Body["import_id"]) && has(row.Body["plan_id"])
-	case "workflow_task_attempts":
-		if has(row.Body["id"]) {
-			return true
-		}
-		for _, imported := range created {
-			if imported.Table != "workflow_task_imports" {
-				continue
-			}
-			contents := createProofObject(t, imported.Body["contents"])
-			attempts, _ := contents["attempts"].([]any)
-			for _, item := range attempts {
-				a, _ := item.(map[string]any)
-				if has(imported.Body["import_id"]) && a["id"] == row.Body["id"] {
-					return true
-				}
-			}
-		}
-	case "workflow_run_launches", "workflow_task_import_continuations":
-		return has(row.Body["run_id"])
-
-	}
-	var linked bool
-	if err := database.Pool.QueryRow(t.Context(), `
-		select exists (select 1 from events where id = any($1::bigint[]) and (
-			payload->>'id' = $2 or payload->>'comment_id' = $2 or payload->>'message_id' = $2 or
-			payload->>'artifact_id' = $2 or payload->>'handoff_id' = $2))`,
-		ack.EventIDs, createProofText(row.Body["id"])).Scan(&linked); err != nil {
-		t.Fatal(err)
-	}
-	return linked
-}
-
-func createProofRepairBound(t *testing.T, row createProofRow, created []createProofRow, committed []createProofEvent, has func(any) bool) bool {
-	t.Helper()
-	number, _ := row.Body["number"].(float64)
-	acknowledged := slices.ContainsFunc(created, func(previous createProofRow) bool {
-		return previous.Table == "artifact_versions" && previous.Body["artifact_id"] == row.Body["artifact_id"] &&
-			previous.Body["number"] == number-1 && has(previous.Body["number"])
-	})
-	if !acknowledged {
-		return false
-	}
-	owner := ""
-	for _, event := range committed {
-		var payload struct {
-			ArtifactID string `json:"artifact_id"`
-			Version    json.RawMessage
-		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if event.Type == "artifact.version" && payload.ArtifactID == createProofText(row.Body["artifact_id"]) {
-			owner = event.Owner
-		}
-		if event.Type == "block.repaired" && event.Owner == owner && string(payload.Version) == createProofText(number) {
-			return true
-		}
-	}
-	return false
 }

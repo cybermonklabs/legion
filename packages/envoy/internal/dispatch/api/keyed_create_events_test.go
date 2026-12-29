@@ -264,6 +264,9 @@ func createProofEventServer(t *testing.T, tour *routeTour) *server {
 }
 
 func createProofEventContract(fixture *createProofFixture) {
+	if fixture.ExpectEvents != nil || fixture.EventAbsence != "" {
+		return
+	}
 	name := strings.Replace(strings.Replace(fixture.Route, "/api/v1", "", 1), "/api/v2", "", 1)
 	switch name {
 	case "POST /agents/{session_id}/artifacts":
@@ -821,20 +824,14 @@ func createProofIssueEvents(fixture createProofFixture) func(*testing.T, *routeT
 			var result []createProofExpectedEvent
 			if opening {
 				fields := map[string]any{"key": key, "project": project, "title": title, "status": "triage", "parent": nil, "assignee": assignee, "last_seq": 1}
-				if outage {
-					var primary []string
-					for _, row := range created {
-						if row.Table == "artifacts" && row.Body["issue_key"] == key && row.Body["is_primary"] == true {
-							primary = append(primary, createProofText(row.Body["id"]))
-						}
-					}
-					if len(primary) != 1 {
-						t.Fatalf("outage issue %s has %d newly created primary documents, want one", key, len(primary))
-					}
-					fields["primary_artifact_id"] = primary[0]
-				} else {
-					fields["primary_artifact_id"] = createProofAnswerID(t, answer, "primary_artifact_id")
+				var primary []string
+				if err := tour.database.Pool.QueryRow(t.Context(), `select array(select id::text from artifacts where issue_key = $1 and is_primary)`, key).Scan(&primary); err != nil {
+					t.Fatal(err)
 				}
+				if len(primary) != 1 || !outage && createProofAnswerID(t, answer, "primary_artifact_id") != primary[0] {
+					t.Fatalf("issue %s stores the primary documents %v, want the one its answer names: %+v", key, primary, answer)
+				}
+				fields["primary_artifact_id"] = primary[0]
 				if external, ok := body["external"].(string); ok && external != "" {
 					repo, number, found := strings.Cut(external, "#")
 					if !found {
@@ -914,11 +911,7 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 			}
 			return expected
 		}
-		var revision int64
-		if err := tour.database.Pool.QueryRow(t.Context(), `
-			select coalesce((select revision from delivery_rank_project_revisions where project_key = $1), 0)`, named.Project).Scan(&revision); err != nil {
-			t.Fatal(err)
-		}
+		revision := createProofRankRevision(t, tour, named.Project)
 		order := func(keys ...string) createProofExpectedEvent {
 			return createProofRankOrderEvent(named.Project, revision, keys)
 		}
@@ -994,6 +987,16 @@ func createProofWaitingIssues(t *testing.T, tour *routeTour, project string) []s
 		t.Fatal(err)
 	}
 	return keys
+}
+
+func createProofRankRevision(t *testing.T, tour *routeTour, project string) int64 {
+	t.Helper()
+	var revision int64
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce((select revision from delivery_rank_project_revisions where project_key = $1), 0)`, project).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	return revision
 }
 
 func createProofRankOrderEvent(project string, before int64, keys []string) createProofExpectedEvent {

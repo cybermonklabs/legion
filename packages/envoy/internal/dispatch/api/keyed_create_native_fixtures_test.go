@@ -28,9 +28,8 @@ func nativeCreateProofFixtures() []createProofFixture {
 				rig := newReasoningRigOn(t, testServerOptions{testHooks: true})
 				return reasoningRequest(rig, map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"})
 			},
-			Status:  http.StatusCreated,
-			Primary: []string{"graph_nodes"},
-			Source:  "reasoning_routes_test.go: newReasoningRig; TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape (standard constraint)",
+			Status: http.StatusCreated,
+			Stores: map[string]int{"graph_nodes": 2},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/constraints",
@@ -41,9 +40,8 @@ func nativeCreateProofFixtures() []createProofFixture {
 					"measurement": "p99 write latency", "value": "41 ms", "taken_where": "staging, 2026-11-15",
 				})
 			},
-			Status:  http.StatusCreated,
-			Primary: []string{"graph_nodes"},
-			Source:  "reasoning_routes_test.go: newReasoningRig; TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape (measurement constraint)",
+			Status: http.StatusCreated,
+			Stores: map[string]int{"graph_nodes": 2},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/risks",
@@ -56,9 +54,8 @@ func nativeCreateProofFixtures() []createProofFixture {
 					"early_warning": "Writes queue.", "prevention": "Build the index concurrently.", "prevented_by": rig.check,
 				})
 			},
-			Status:  http.StatusCreated,
-			Primary: []string{"graph_nodes"},
-			Source:  "reasoning_routes_test.go: newReasoningRig; reasoningRig.invoke; TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape (risk)",
+			Status: http.StatusCreated,
+			Stores: map[string]int{"graph_nodes": 1},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/lenses",
@@ -70,10 +67,9 @@ func nativeCreateProofFixtures() []createProofFixture {
 					"findings": []string{"A second region doubles the cost.", "Failover takes minutes."},
 				})
 			},
-			Status:  http.StatusCreated,
-			Before:  createProofBeforeLens,
-			Primary: []string{"graph_nodes"},
-			Source:  "reasoning_routes_test.go: newReasoningRig; TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape (lens and findings)",
+			Status: http.StatusCreated,
+			Before: createProofBeforeLens,
+			Stores: map[string]int{"graph_nodes": 4},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/nodes/{id}/findings",
@@ -85,9 +81,8 @@ func nativeCreateProofFixtures() []createProofFixture {
 				request.Path["id"] = "lens/" + lens.ID
 				return tour, request
 			},
-			Status:  http.StatusCreated,
-			Primary: []string{"graph_nodes"},
-			Source:  "reasoning_routes_test.go: newReasoningRig; reasoningRig.invoke; TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape (added finding)",
+			Status: http.StatusCreated,
+			Stores: map[string]int{"graph_nodes": 1},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
@@ -98,11 +93,9 @@ func nativeCreateProofFixtures() []createProofFixture {
 				request.Path["slug"] = rig.slug
 				return tour, request
 			},
-			Status:          http.StatusOK,
-			Before:          createProofBeforeConversion,
-			Primary:         []string{"graph_nodes"},
-			Source:          "premortem_convert_test.go: newPremortemRig; premortemRig.premortemMap; reasoning_display_trees_test.go: TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader",
-			NaturalIdentity: "one conversion per source artifact: ConvertPremortem returns AlreadyConverted after its moved_to tuple exists, without another lens or risk",
+			Status: http.StatusOK,
+			Before: createProofBeforeConversion,
+			Stores: map[string]int{"graph_nodes": 13},
 		},
 		{
 			Route:   "POST /api/v1/projects/{key}/results",
@@ -122,9 +115,8 @@ func nativeCreateProofFixtures() []createProofFixture {
 				request.Body = body
 				return request
 			},
-			Status:  http.StatusCreated,
-			Primary: []string{"spec_check_results"},
-			Source:  "spec_results_test.go: newSpecResultsRig; specResultsRig.token; passOf; TestAJobsResultIsStoredAsAnAttestationOfItsRun; TestAKeyOfOneRunNeverAnswersAnotherRun",
+			Status: http.StatusCreated,
+			Stores: map[string]int{"spec_check_results": 1},
 		},
 		{
 			Route:   "POST /api/v2/projects/{key}/legion-outages",
@@ -146,17 +138,13 @@ func nativeCreateProofFixtures() []createProofFixture {
 				}
 				return tour, request
 			},
-			Change:          createProofChangedOutage,
-			Status:          http.StatusOK,
-			Primary:         []string{"comments", "core_outage_effects"},
-			Source:          "routes_v2_tour_legion_outages_test.go: outageByItsDaemon; legion_outage.go: joinExistingOutage, queueOutageEffect, outageJoinComment",
-			NaturalIdentity: "a new effect under an existing open outage creates exactly one symptom comment and effect, but no second issue or outage item",
+			Change: createProofChangedOutage,
+			Status: http.StatusOK,
+			Stores: map[string]int{"issues": 0, "comments": 1, "core_outage_items": 0, "core_outage_effects": 1},
 		},
 		{
 			Route: "POST /api/v2/issues/{key}/notice-comments", Variant: "daemon-notice", Status: http.StatusCreated,
-			Primary:         []string{"comments"},
-			Source:          "route_callers_writes_test.go: notice-comments; notice_comments.go: createNoticeCommentV2",
-			NaturalIdentity: "one notice comment is created for each unkeyed request",
+			Stores: map[string]int{"comments": 1},
 			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 				issue := tour.issue(t)
 				project := legionProjectOf(issue.Key)

@@ -34,14 +34,11 @@ func importCreateProofFixtures() []createProofFixture {
 		"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
 	} {
 		fixtures = append(fixtures, createProofFixture{
-			Route:           route,
-			Variant:         "first-import-with-new-component",
-			Setup:           architectureSetup(nil),
-			Status:          http.StatusOK,
-			Primary:         []string{"architecture_snapshots", "components"},
-			AckRowFields:    []string{"commit"},
-			Source:          "architecture_source_test.go: newArchitectureSourceServer, twoSourceFake, createTestProject, putSource, TestArchitectureSourceSyncRoute; architecture_source.go: syncArchitectureSource, syncArchitectureSources, syncSingularArchitectureSource; architecture/importer.go: Importer.project",
-			NaturalIdentity: "the first import creates a snapshot under (project_key, commit) and a component under (project_key, id); ACK last_commit names architecture_snapshots.commit, and components.snapshot_id links the new component to that snapshot",
+			Route:   route,
+			Variant: "first-import-with-new-component",
+			Setup:   architectureSetup(nil),
+			Status:  http.StatusOK,
+			Stores:  map[string]int{"architecture_snapshots": 1, "components": 1},
 		})
 	}
 	for _, variant := range []struct {
@@ -52,14 +49,11 @@ func importCreateProofFixtures() []createProofFixture {
 		{"every-source-first-import", map[string]any{}},
 	} {
 		fixtures = append(fixtures, createProofFixture{
-			Route:           "POST /api/v2/projects/{key}/architecture-syncs",
-			Variant:         variant.name,
-			Setup:           architectureSetup(variant.body),
-			Status:          http.StatusOK,
-			Primary:         []string{"architecture_snapshots", "components"},
-			AckRowFields:    []string{"commit"},
-			Source:          "architecture_source_test.go: newArchitectureSourceServer, twoSourceFake, createTestProject, putSource; routes_v2_tour_projects_test.go: architecture-syncs named-source/every-source request bodies; v2_projects.go: syncArchitectureV2; architecture/importer.go: Importer.project",
-			NaturalIdentity: "the first import creates a snapshot under (project_key, commit) and a component under (project_key, id); each ACK page item carries last_commit, not snapshot or component IDs, so the component correlates through components.snapshot_id to the snapshot named by that commit",
+			Route:   "POST /api/v2/projects/{key}/architecture-syncs",
+			Variant: variant.name,
+			Setup:   architectureSetup(variant.body),
+			Status:  http.StatusOK,
+			Stores:  map[string]int{"architecture_snapshots": 1, "components": 1},
 		})
 	}
 	for _, retraction := range []struct {
@@ -73,6 +67,7 @@ func importCreateProofFixtures() []createProofFixture {
 		fixtures = append(fixtures, createProofFixture{
 			Route:   retraction.route,
 			Variant: "new-retraction-retains-result",
+			Arm:     "retracted",
 			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 				t.Helper()
 				result := tour.result(t, tour.issue(t))
@@ -86,11 +81,8 @@ func importCreateProofFixtures() []createProofFixture {
 					As:   tourPerson("alice"),
 				}
 			},
-			Status:          retraction.status,
-			Primary:         []string{"check_result_retractions"},
-			AckRowFields:    []string{"result_id"},
-			Source:          "routes_v2_tour_issues_test.go: routeTour.result, issuesTourSteps result-state setup; results_retract_test.go: TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson; results_retract.go: retractCheckResultAs, insertCheckResultRetraction; v2_issues.go: putResultStateV2",
-			NaturalIdentity: "check_result_retractions.result_id is the new primary identity; the original check_results row stays unchanged; v1 ACK carries result_id and v2 ACK carries the same identity as result.id with its retracted record",
+			Status: retraction.status,
+			Stores: map[string]int{"check_result_retractions": 1},
 		})
 	}
 	return fixtures

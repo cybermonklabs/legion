@@ -18,9 +18,7 @@ func taskCreateProofFixtures() []createProofFixture {
 	fixtures := []createProofFixture{
 		{
 			Route: "PUT /api/v2/issues/{key}/workflow/import", Variant: "plan-and-current-attempt", Status: http.StatusOK,
-			Primary:         []string{"workflow_task_imports", "workflow_nodes", "workflow_task_attempts"},
-			Source:          "route_callers_requests_test.go: callerWorkflowImport; task_cutover_atomic_import_test.go: checkImportReceipt",
-			NaturalIdentity: "one import and plan per issue; the receipt names the import and the selected plan",
+			Stores: map[string]int{"workflow_task_imports": 1, "workflow_nodes": 1, "workflow_task_attempts": 1},
 			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 				issue := tour.issue(t)
 				return tour, tourRequest{Path: map[string]string{"key": issue.Key}, As: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As,
@@ -54,9 +52,7 @@ func taskCreateProofFixtures() []createProofFixture {
 		},
 		{
 			Route: "PUT /api/v2/issues/{key}/workflow/import/continuation", Variant: "rollback-started-worker", Status: http.StatusOK,
-			Primary:         []string{"workflow_task_import_continuations", "workflow_task_attempts", "workflow_run_launches"},
-			Source:          "route_callers_requests_test.go: callerWorkflowImport; workflowstore.TaskWorkflow.ContinueImport",
-			NaturalIdentity: "the import and positional run identify one continuation, attempt and launch",
+			Stores: map[string]int{"workflow_task_import_continuations": 1, "workflow_task_attempts": 1, "workflow_run_launches": 1},
 			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 				issue := tour.issue(t)
 				rig := taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
@@ -85,9 +81,7 @@ func taskCreateProofFixtures() []createProofFixture {
 		},
 		{
 			Route: "PUT /api/v2/issues/{key}/workflow/waits/{id}", Variant: "person-answer-wait", Status: http.StatusOK,
-			Primary:         []string{"workflow_people_waits"},
-			Source:          "workflow_people_test.go: newPeopleReviewFixture, peopleReviewFixture.open; workflow_people.go: declareWorkflowWait",
-			NaturalIdentity: "the caller supplies a wait UUID for one ask revision",
+			Stores: map[string]int{"workflow_people_waits": 1},
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
 				f := newPeopleReviewFixture(t)
 				ask := f.open(t)
@@ -105,9 +99,7 @@ func taskCreateProofFixtures() []createProofFixture {
 		},
 		{
 			Route: "PUT /api/v2/issues/{key}/workflow/waits/{id}", Variant: "task-launch-wait", Status: http.StatusOK,
-			Primary:         []string{"workflow_task_waits"},
-			Source:          "workflow_tasks_test.go: taskWorkflowRig; workflow_task_waits.go: writeTaskWorkflowWait; workflowstore.DeclareTaskWait",
-			NaturalIdentity: "the project's daemon supplies a wait UUID for the exact current attempt and launch",
+			Stores: map[string]int{"workflow_task_waits": 1},
 			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 				issue := tour.issue(t)
 				rig := taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}

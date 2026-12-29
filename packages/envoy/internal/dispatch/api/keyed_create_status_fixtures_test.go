@@ -26,9 +26,9 @@ func statusCreateProofFixtures() []createProofFixture {
 		{route: "POST /api/v1/issues/{key}/status-writes", marked: true},
 		{route: "POST /api/v2/issues/{key}/status-writes", marked: true},
 	} {
-		primary := []string{"comments"}
+		stores := map[string]int{"comments": 1}
 		if endpoint.marked {
-			primary = append(primary, "event_write_ids")
+			stores["event_write_ids"] = 1
 		}
 		fixtures = append(fixtures, createProofFixture{
 			Route:   endpoint.route,
@@ -45,10 +45,8 @@ func statusCreateProofFixtures() []createProofFixture {
 				}
 				return request(rig, child, body)
 			},
-			Status:       http.StatusOK,
-			Primary:      primary,
-			AckRowFields: []string{"issue_key"},
-			Source:       "parent_status_reopen_authority_test.go: TestAPersonCanReopenAClosedChildAndItsParent; status_change_test.go: newStatusChangeRig; issue_patch.go: writeIssueAttempt; parent_status_rule.go: queueReopenAboveEvents; route_api_v2_issues_{key}_status-writes+post.go: createIssueStatusWrite/queueWriteID (both mounts)",
+			Status: http.StatusOK,
+			Stores: stores,
 		})
 	}
 	for _, route := range []string{
@@ -61,22 +59,18 @@ func statusCreateProofFixtures() []createProofFixture {
 			childStatus  string
 			status       string
 			option       string
-			source       string
 		}{
 			{
 				name: "cascade-into-work-comments-and-summary", parentStatus: "backlog", childStatus: "backlog",
 				status: "todo", option: optionIncludeChildren,
-				source: "status_change_test.go: TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead; status_change.go: statusChangeRead.steps (named issue first), statusChangeRun.call/finish",
 			},
 			{
 				name: "cascade-close-comments-and-summary", parentStatus: "in_progress", childStatus: "todo",
 				status: "done", option: optionIncludeChildren,
-				source: "status_change_test.go: TestIncludeChildrenMovesTheOpenIssuesUnderIt; status_change.go: statusChangeRead.steps (descendants first), statusChangeRun.call/finish",
 			},
 			{
 				name: "unlink-child-comment-and-summary", parentStatus: "in_progress", childStatus: "todo",
 				status: "done", option: optionUnlinkChildren,
-				source: "status_change_test.go: TestUnlinkChildrenMakesEachARoot; status_change.go: statusChangeRead.steps, statusChangeRun.call/finish",
 			},
 		} {
 			fixtures = append(fixtures, createProofFixture{
@@ -88,10 +82,8 @@ func statusCreateProofFixtures() []createProofFixture {
 					rig.file(t, "Open child changed with its parent", variant.childStatus, parent)
 					return request(rig, parent, map[string]any{"status": variant.status, variant.option: true})
 				},
-				Status:       http.StatusOK,
-				Primary:      []string{"comments"},
-				AckRowFields: []string{"issue_key"},
-				Source:       variant.source + "; v2_issues.go: patchIssueV2/statusChangeInput",
+				Status: http.StatusOK,
+				Stores: map[string]int{"comments": 2},
 			})
 		}
 	}

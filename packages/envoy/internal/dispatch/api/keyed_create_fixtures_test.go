@@ -3,7 +3,6 @@
 package api
 
 import (
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -23,92 +22,76 @@ type createProofFixture struct {
 	Variant         string
 	Setup           func(*testing.T, *routeTour) (*routeTour, tourRequest)
 	SetupExternal   func(*testing.T, *routeTour) (*routeTour, tourRequest, func(*testing.T) []createProofRow)
-	ExternalPrimary []string
 	EventAbsence    string
 	ExpectEvents    func(*testing.T, *routeTour, tourRequest) createProofEventBuilder
 	Change          func(*testing.T, tourRequest) tourRequest
 	Status          int
-	Primary         []string
+	Stores          map[string]int
+	NoCreation      string
+	Arm             string
 	ReplayMoves     []string
-	AckRowFields    []string
-	Source          string
-	NaturalIdentity string
 	Acknowledgement func(*testing.T, *httptest.ResponseRecorder)
 	Before          func(*testing.T, *routeTour, tourRequest) func(*testing.T, *httptest.ResponseRecorder, []createProofRow, []createProofEvent)
 	Replay          func(*testing.T, *store.Store, *httptest.ResponseRecorder, *httptest.ResponseRecorder)
 }
 
-var createProofTourTables = map[string][]string{
-	"POST /agents/{session_id}/artifacts":                     {"artifacts", "artifact_versions"},
-	"POST /agents/{session_id}/messages":                      {"messages"},
-	"POST /artifacts/{id}/approval-requests":                  {"asks"},
-	"POST /artifacts/{id}/asks":                               {"asks"},
-	"POST /artifacts/{id}/comments":                           {"comments"},
-	"POST /artifacts/{id}/edits":                              {"artifact_versions"},
-	"POST /artifacts/{id}/plan-reviews":                       {"artifact_reviews"},
-	"POST /artifacts/{id}/rebuilds":                           {"doc_updates"},
-	"POST /artifacts/{id}/reviews":                            {"artifact_reviews"},
-	"POST /artifacts/{id}/versions":                           {"artifact_versions"},
-	"POST /issues/{key}/artifacts":                            {"artifacts", "artifact_versions"},
-	"POST /projects/{key}/artifacts":                          {"artifacts", "artifact_versions"},
-	"POST /issues":                                            {"issues"},
-	"POST /issues/{key}/asks":                                 {"asks"},
-	"POST /issues/{key}/comments":                             {"comments"},
-	"POST /issues/{key}/messages":                             {"messages"},
-	"POST /comments/{id}/replies":                             {"comments"},
-	"POST /messages/{id}/replies":                             {"messages"},
-	"POST /comments/{id}/deliveries":                          {"comment_deliveries"},
-	"POST /messages/{id}/deliveries":                          {"message_deliveries"},
-	"POST /broadcasts":                                        {"broadcasts", "messages"},
-	"POST /issues/{key}/handoffs":                             {"handoffs"},
-	"POST /issues/{key}/parent-approvals":                     {"artifact_reviews"},
-	"POST /projects/{key}/legion-outages":                     {"issues", "comments", "core_outage_items", "core_outage_effects"},
-	"POST /issues/{key}/lenses":                               {"graph_nodes"},
-	"POST /issues/{key}/results":                              {"check_results"},
-	"POST /issues/{key}/result-carries":                       {"check_results"},
-	"POST /me/agent-tokens":                                   {"agent_tokens"},
-	"POST /priorities":                                        {"priority_nodes"},
-	"POST /projects":                                          {"projects"},
-	"POST /deploys":                                           {"deploys"},
-	"POST /going-requests":                                    {"going_requests"},
-	"POST /going-runs":                                        {"going_runs"},
-	"POST /definitions":                                       {"definitions"},
-	"POST /asks/{id}/rewrites":                                {"ask_rewrites"},
-	"POST /asks/{id}/instructed-rewrites":                     {"ask_rewrites"},
-	"POST /me/push-subscriptions":                             {"push_subscriptions"},
-	"POST /search-records/{id}/opened-hits":                   {"search_opened_hits"},
-	"PUT /projects/{key}/architecture-sources/{owner}/{repo}": {"architecture_sources"},
-	"PUT /issues/{key}/plans/{id}":                            {"workflow_nodes"},
-	"PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      {"workflow_nodes"},
-	"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": {"workflow_nodes"},
-	"PUT /results/{id}/supersession":                  {"check_result_supersessions"},
-	"DELETE /issues/{key}/subscribers/{session_id}":   {"events"},
-	"DELETE /artifacts/{id}/subscribers/{session_id}": {"events"},
+var createProofTourTables = map[string]map[string]int{
+	"POST /agents/{session_id}/artifacts":                     {"artifacts": 1, "artifact_versions": 1},
+	"POST /agents/{session_id}/messages":                      {"messages": 1},
+	"POST /artifacts/{id}/approval-requests":                  {"asks": 1},
+	"POST /artifacts/{id}/asks":                               {"asks": 1},
+	"POST /artifacts/{id}/comments":                           {"comments": 1},
+	"POST /artifacts/{id}/edits":                              {"artifact_versions": 1},
+	"POST /artifacts/{id}/plan-reviews":                       {"artifact_reviews": 1},
+	"POST /artifacts/{id}/rebuilds":                           {"doc_updates": 1},
+	"POST /artifacts/{id}/reviews":                            {"artifact_reviews": 1},
+	"POST /artifacts/{id}/versions":                           {"artifact_versions": 1},
+	"POST /issues/{key}/artifacts":                            {"artifacts": 1, "artifact_versions": 1},
+	"POST /projects/{key}/artifacts":                          {"artifacts": 1, "artifact_versions": 1},
+	"POST /issues":                                            {"issues": 1},
+	"POST /issues/{key}/asks":                                 {"asks": 1},
+	"POST /issues/{key}/comments":                             {"comments": 1},
+	"POST /issues/{key}/messages":                             {"messages": 1},
+	"POST /comments/{id}/replies":                             {"comments": 1},
+	"POST /messages/{id}/replies":                             {"messages": 1},
+	"POST /comments/{id}/deliveries":                          {"comment_deliveries": 1},
+	"POST /messages/{id}/deliveries":                          {"message_deliveries": 1},
+	"POST /broadcasts":                                        {"broadcasts": 1, "messages": 1},
+	"POST /issues/{key}/handoffs":                             {"handoffs": 1},
+	"POST /issues/{key}/parent-approvals":                     {"artifact_reviews": 1},
+	"POST /projects/{key}/legion-outages":                     {"issues": 1, "comments": 1, "core_outage_items": 1, "core_outage_effects": 1},
+	"POST /issues/{key}/lenses":                               {"graph_nodes": 1},
+	"POST /issues/{key}/results":                              {"check_results": 1},
+	"POST /issues/{key}/result-carries":                       {"check_results": 1},
+	"POST /me/agent-tokens":                                   {"agent_tokens": 1},
+	"POST /priorities":                                        {"priority_nodes": 1},
+	"POST /projects":                                          {"projects": 1},
+	"POST /deploys":                                           {"deploys": 1},
+	"POST /going-requests":                                    {"going_requests": 1},
+	"POST /going-runs":                                        {"going_runs": 1},
+	"POST /definitions":                                       {"definitions": 1},
+	"POST /asks/{id}/rewrites":                                {"ask_rewrites": 1},
+	"POST /asks/{id}/instructed-rewrites":                     {"ask_rewrites": 1},
+	"POST /me/push-subscriptions":                             {"push_subscriptions": 1},
+	"POST /search-records/{id}/opened-hits":                   {"search_opened_hits": 1},
+	"PUT /projects/{key}/architecture-sources/{owner}/{repo}": {"architecture_sources": 1},
+	"PUT /issues/{key}/plans/{id}":                            {"workflow_nodes": 1},
+	"PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      {"workflow_nodes": 2},
+	"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": {"workflow_nodes": 2},
+	"PUT /results/{id}/supersession":                  {"check_result_supersessions": 1},
+	"DELETE /issues/{key}/subscribers/{session_id}":   {"events": 1},
+	"DELETE /artifacts/{id}/subscribers/{session_id}": {"events": 1},
+}
+
+var createProofStepStores = map[string]map[string]int{
+	"POST /artifacts/{id}/edits: a question block written":             {"artifact_versions": 1, "asks": 1},
+	"POST /artifacts/{id}/edits: a question block reworded":            {"artifact_versions": 1, "asks": 0},
+	"POST /artifacts/{id}/edits: an answered question block taken out": {"artifact_versions": 1, "asks": 0},
+	"POST /artifacts/{id}/edits: " + createProofPutBackVariant:         {"artifact_versions": 2, "asks": 0},
 }
 
 var createProofNonCreatingSteps = map[string]string{
 	"POST /artifacts/{id}/approval-requests: a hand-back": "requestApproval edits the open approval ask in place, so the step stores no second ask",
-}
-
-var createProofNaturalIdentity = map[string]string{
-	"POST /agents/{session_id}/artifacts":                                   "owner and slug identify the artifact; another upload can add a version",
-	"POST /issues/{key}/artifacts":                                          "owner and slug identify the artifact; another upload can add a version",
-	"POST /projects/{key}/artifacts":                                        "owner and slug identify the artifact; another upload can add a version",
-	"POST /artifacts/{id}/approval-requests":                                "one open approval ask is renewed rather than duplicated",
-	"POST /artifacts/{id}/rebuilds":                                         "a repaired document loads and cannot be rebuilt again",
-	"POST /issues/{key}/parent-approvals":                                   "the standing review of the same version is returned",
-	"POST /projects/{key}/legion-outages":                                   "project/item/effect is naturally unique independently of a request key",
-	"POST /priorities":                                                      "the supplied or title-derived priority id is unique",
-	"POST /projects":                                                        "the project key is unique",
-	"POST /deploys":                                                         "RepeatedDeploy returns the equivalent current deployment",
-	"POST /asks/{id}/rewrites":                                              "one ask_rewrites row per ask; another run replaces it",
-	"POST /asks/{id}/instructed-rewrites":                                   "one ask_rewrites row per ask; another run replaces it",
-	"POST /me/push-subscriptions":                                           "endpoint is the registration primary key",
-	"PUT /projects/{key}/architecture-sources/{owner}/{repo}":               "project and repository identify the upserted source",
-	"PUT /results/{id}/supersession":                                        "the later result identifies its one supersession",
-	"PUT /issues/{key}/plans/{id}":                                          "caller plan id identifies one workflow node",
-	"PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}": "current and per-run attestation ids derive from their complete identities",
-	"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": "attestation identity also includes the pull request",
 }
 
 func createProofTourName(route apiRoute) string {
@@ -130,7 +113,7 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 			strings.Contains(route.Pattern, "/artifacts/{slug}/") {
 			continue
 		}
-		primary, creates := createProofTourTables[name]
+		stores, creates := createProofTourTables[name]
 		if !creates {
 			continue
 		}
@@ -141,18 +124,15 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 			}
 			fixture := createProofFixture{
 				Route: route.Method + " " + route.Pattern, Variant: step.Name, Status: step.Status,
-				Primary: slices.Clone(primary), ReplayMoves: slices.Clone(step.ReplayMoves),
-				Source:          "routes_v2_tour*_test.go: tourSteps/tourStep.setup (" + step.name() + ")",
-				NaturalIdentity: createProofNaturalIdentity[name],
-				AckRowFields:    createProofAckFields(name),
+				Stores: maps.Clone(stores), ReplayMoves: slices.Clone(step.ReplayMoves),
+			}
+			if step := createProofStepStores[name+": "+step.Name]; step != nil {
+				fixture.Stores = maps.Clone(step)
 			}
 			switch name {
 			case "POST /agents/{session_id}/messages", "POST /issues/{key}/messages":
 				fixture.ReplayMoves = append(fixture.ReplayMoves, "deliveries.*.session_id", "deliveries.*.envelope_id", "deliveries.*.state")
-				fixture.Source += "; messages.go: recoveredMessage/replayAgentMessage/replayIssueMessage; relay_message_intent.go: messageRelay.settleRow"
 				fixture.Replay = createProofMessageReplay
-			case "POST /me/push-subscriptions":
-				fixture.Source += "; push_subscriptions_test.go: pushTestBody; push/pushstore/subscriptions.go: Put (endpoint upsert)"
 			case "POST /broadcasts":
 				fixture.Replay = createProofBroadcastReplay
 			case "POST /artifacts/{id}/approval-requests":
@@ -187,7 +167,6 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 			}
 			if name == "POST /issues" && step.Name == "an import of a reference already imported" {
 				fixture.Variant, fixture.Status = "first-external-import", http.StatusCreated
-				fixture.NaturalIdentity = "an external reference resolves to its imported issue on an unkeyed repeat"
 			}
 			fixtures = append(fixtures, fixture)
 		}
@@ -198,14 +177,13 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 	fixtures = append(fixtures, taskCreateProofFixtures()...)
 	fixtures = append(fixtures, additionalCreateProofFixtures(routes)...)
 	fixtures = append(fixtures, correctionCreateProofFixtures()...)
+	fixtures = append(fixtures, closingCreateProofFixtures()...)
+	fixtures = append(fixtures, relationCreateProofFixtures()...)
 	fixtures = append(fixtures, importCreateProofFixtures()...)
 	fixtures = append(fixtures, statusCreateProofFixtures()...)
 	fixtures = append(fixtures, brokerCreateProofFixtures(routes)...)
 	for index := range fixtures {
 		fixture := &fixtures[index]
-		if len(fixture.AckRowFields) == 0 {
-			fixture.AckRowFields = createProofAckFields(fixture.Route)
-		}
 		createProofEventContract(fixture)
 	}
 	slices.SortFunc(fixtures, func(a, b createProofFixture) int {
@@ -222,13 +200,13 @@ func additionalCreateProofFixtures(routes []apiRoute) []createProofFixture {
 		case "POST /api/v1/issues/{key}/artifacts/{slug}/edits", "POST /api/v1/projects/{key}/artifacts/{slug}/edits",
 			"POST /api/v1/issues/{key}/artifacts/{slug}/versions", "POST /api/v1/projects/{key}/artifacts/{slug}/versions":
 			call := postCalls[name]
-			primary, status := []string{"artifact_versions"}, http.StatusCreated
+			stores, status := map[string]int{"artifact_versions": 1}, http.StatusCreated
 			if strings.HasSuffix(route.Pattern, "/edits") {
 				status = http.StatusOK
-				primary = append(primary, "asks")
+				stores["asks"] = 1
 			}
 			fixtures = append(fixtures, createProofFixture{Route: name, Variant: "legacy-slug-create", Status: status,
-				Primary: primary, Source: "every_create_stores_its_node_test.go: postCalls, askBlockEdit; routes_v2_tour_documents_test.go: issueDocument",
+				Stores: stores,
 				Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 					if !call.succeeds || call.body == nil {
 						t.Fatalf("%s has no successful postCalls fixture", name)
@@ -246,7 +224,7 @@ func additionalCreateProofFixtures(routes []apiRoute) []createProofFixture {
 			})
 		case "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
 			fixtures = append(fixtures, createProofFixture{Route: name, Variant: "review-exact-version", Status: http.StatusCreated,
-				Primary: []string{"artifact_reviews"}, Source: "documentsTourSteps: guarded review; createArtifactVersionReview/recordArtifactReview",
+				Stores: map[string]int{"artifact_reviews": 1},
 				Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 					issue := tour.issue(t)
 					return tour, tourRequest{Path: map[string]string{"id": issue.Document, "number": strconv.Itoa(tour.latestVersion(t, issue.Document))}, Body: map[string]any{"state": "approved"}, As: tourPerson("alice")}
@@ -255,7 +233,7 @@ func additionalCreateProofFixtures(routes []apiRoute) []createProofFixture {
 		}
 		if name == "POST /api/v1/me/agent-tokens" || name == "POST /api/v2/me/agent-tokens" {
 			fixtures = append(fixtures, createProofFixture{Route: name, Variant: "read-only-token", Status: http.StatusCreated,
-				Primary: []string{"agent_read_tokens"}, Source: "agent_tokens.go: createAgentTokenFrom read-only branch; meTourSteps",
+				Stores: map[string]int{"agent_read_tokens": 1},
 				Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 					return tour, tourRequest{Body: map[string]any{"name": "keyed read token " + uuid.NewString(), "scopes": []string{model.ScopeRead}}, As: tourPerson("alice")}
 				},
@@ -263,7 +241,7 @@ func additionalCreateProofFixtures(routes []apiRoute) []createProofFixture {
 		}
 		if name == "POST /api/v1/issues" || name == "POST /api/v2/issues" {
 			fixtures = append(fixtures, createProofFixture{Route: name, Variant: "issue-with-primary-document", Status: http.StatusCreated,
-				Primary: []string{"issues", "artifacts", "artifact_versions"}, Source: "postCalls[POST /api/v1/issues]; routeTour.issue",
+				Stores: map[string]int{"issues": 1, "artifacts": 1, "artifact_versions": 1},
 				Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 					body := maps.Clone(postCalls["POST /api/v1/issues"].body.(map[string]any))
 					body["project"], body["title"] = tour.project(t), "Keyed issue "+uuid.NewString()
@@ -273,40 +251,12 @@ func additionalCreateProofFixtures(routes []apiRoute) []createProofFixture {
 		}
 		if name == "POST /api/v1/artifacts/{id}/rebuild" || name == "POST /api/v2/artifacts/{id}/rebuilds" {
 			fixtures = append(fixtures, createProofFixture{Route: name, Variant: "rebuild-with-replacement-markdown", Status: http.StatusOK,
-				Primary:         []string{"doc_updates", "artifact_versions"},
-				Source:          "postCalls[POST /api/v1/artifacts/{id}/rebuild]; routeTour.unloadableDocument; docs.RebuildDocument",
-				NaturalIdentity: "rebuild replaces corrupt history and creates a new named text version; a second unkeyed rebuild is refused after the document loads",
+				Stores: map[string]int{"doc_updates": 1, "artifact_versions": 1},
 				Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 					return tour, tourRequest{Path: map[string]string{"id": tour.unloadableDocument(t)}, Body: map[string]any{"markdown": "# Rebuilt\n\nA different complete document.\n"}, As: tourPerson("alice")}
 				},
 			})
 		}
 	}
-	for _, fixture := range fixtures {
-		if fixture.Route == "" || fixture.Setup == nil || len(fixture.Primary) == 0 {
-			panic(fmt.Sprintf("invalid create fixture: %+v", fixture))
-		}
-	}
 	return fixtures
-}
-
-func createProofAckFields(name string) []string {
-	switch {
-	case strings.Contains(name, "/comments/{id}/deliveries"):
-		return []string{"comment_id", "target", "attempt"}
-	case strings.Contains(name, "/messages/{id}/deliveries"):
-		return []string{"message_id", "attempt"}
-	case strings.Contains(name, "/search-records/{id}/opened-hits"):
-		return []string{"search_id"}
-	case strings.Contains(name, "/architecture-sources/{owner}/{repo}"):
-		return []string{"repo"}
-	case strings.Contains(name, "/legion-outages"):
-		return []string{"dispatch_issue", "key", "id"}
-	case strings.Contains(name, "/results/{id}/supersession"):
-		return []string{"earlier_result_id"}
-	case strings.Contains(name, "/subscribers/{session_id}"):
-		return []string{"id"}
-	default:
-		return nil
-	}
 }

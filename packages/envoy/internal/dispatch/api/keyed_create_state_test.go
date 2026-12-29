@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -25,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func createProofOutage(t *testing.T, fixture createProofFixture, request tourRequest, first *httptest.ResponseRecorder, created []createProofRow) {
+func createProofOutage(t *testing.T, request tourRequest, first *httptest.ResponseRecorder, created []createProofRow) {
 	t.Helper()
 	var answer legionOutageRecord
 	if err := json.Unmarshal(first.Body.Bytes(), &answer); err != nil {
@@ -42,27 +43,9 @@ func createProofOutage(t *testing.T, fixture createProofFixture, request tourReq
 	if answer.Project != request.Path["key"] || answer.Item != input.Item || answer.Issue == "" || answer.Ended {
 		t.Fatalf("outage ACK does not identify the requested open item: %+v", answer)
 	}
-	opening := fixture.Variant != "existing-open-outage-new-obligation"
-	wantCreated := map[string]int{"issues": 0, "comments": 1, "core_outage_items": 0, "core_outage_effects": 1}
-	if opening {
-		wantCreated["issues"], wantCreated["core_outage_items"] = 1, 1
-	}
-	for table, want := range wantCreated {
-		count := 0
-		for _, row := range created {
-			if row.Table == table {
-				count++
-			}
-		}
-		if count != want {
-			t.Errorf("one outage join created %d %s rows, want exactly %d", count, table, want)
-		}
-	}
 	wantBody := fmt.Sprintf("Obligation %s of %s, episode %d, is in the outage.\n\nLast start error: %s", input.Kind, input.Subject, input.Episode, input.LastError)
-	var comments []createProofRow
 	for _, row := range created {
 		if row.Table == "comments" {
-			comments = append(comments, row)
 			if row.Body["issue_key"] != answer.Issue || row.Body["body"] != wantBody {
 				t.Errorf("outage symptom comment does not match its acknowledged issue and requested obligation: %+v", row.Body)
 			}
@@ -82,9 +65,6 @@ func createProofOutage(t *testing.T, fixture createProofFixture, request tourReq
 				t.Errorf("outage effect differs from the acknowledged obligation: %+v", row.Body)
 			}
 		}
-	}
-	if len(comments) != 1 {
-		t.Errorf("one outage join created %d symptom comments, want exactly one", len(comments))
 	}
 }
 
@@ -454,7 +434,7 @@ func TestKeyedOutageChangedBodiesRemainValid(t *testing.T) {
 
 func createProofFreshOutageChange(t *testing.T, fixture createProofFixture) {
 	t.Helper()
-	tables := []string{"issues", "comments", "core_outage_items", "core_outage_effects"}
+	tables := slices.Sorted(maps.Keys(fixture.Stores))
 	tour, request := fixture.Setup(t, newRouteTour(t))
 	route := createProofRoute(t, tour, fixture.Route)
 	first := tour.send(t, route, request, uuid.NewString())
@@ -464,7 +444,7 @@ func createProofFreshOutageChange(t *testing.T, fixture createProofFixture) {
 	createProofQuiet(t, tour)
 	before, event := createProofRows(t, tour.database, tables), lastEventID(t, tour.database)
 	changed := fixture.Change(t, request)
-	fixture.Variant = "existing-open-outage-new-obligation"
+	fixture.Stores = map[string]int{"issues": 0, "comments": 1, "core_outage_items": 0, "core_outage_effects": 1}
 	buildEvents := fixture.ExpectEvents(t, tour, changed)
 	consumed, finishConsumer := createProofConsumer(t, tour)
 	answer := tour.send(t, route, changed, uuid.NewString())
@@ -473,7 +453,8 @@ func createProofFreshOutageChange(t *testing.T, fixture createProofFixture) {
 	}
 	createProofQuiet(t, tour)
 	created := createProofNewRows(before, createProofRows(t, tour.database, tables))
-	createProofOutage(t, fixture, changed, answer, created)
+	createProofCounts(t, fixture, created)
+	createProofOutage(t, changed, answer, created)
 	expected := buildEvents(t, answer, created)
 	committed := createProofEvents(t, tour.database, event)
 	createProofAwaitConsumed(t, committed, consumed)
