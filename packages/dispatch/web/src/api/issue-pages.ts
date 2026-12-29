@@ -26,14 +26,14 @@ async function withPageSlot(read: () => Promise<IssueSummaryPage>): Promise<Issu
 }
 
 export async function everyIssue(
-  readPage: (offset: number) => Promise<IssueSummaryPage>
+  readPage: (page: { limit: number; offset: number }) => Promise<IssueSummaryPage>
 ): Promise<IssueSummary[]> {
   let failure: { error: unknown } | undefined;
   const read = (offset: number) =>
     withPageSlot(async () => {
       if (failure !== undefined) throw failure.error;
       try {
-        return await readPage(offset);
+        return await readPage({ limit: MAX_ISSUE_PAGE_LIMIT, offset });
       } catch (error) {
         failure ??= { error };
         throw error;

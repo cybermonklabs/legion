@@ -1,3 +1,4 @@
+import { ISSUE_PAGE_ROWS } from "../../api/issue-pages";
 import type { IssueSummary, IssueSummaryPage } from "../../api/types";
 
 interface PageRequest {
@@ -12,7 +13,8 @@ export function issuePageOf(
   return { issues: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
 }
 
-export const readsWhole = ({ limit }: Pick<PageRequest, "limit">): boolean => limit !== 200;
+export const readsWhole = ({ limit }: Pick<PageRequest, "limit">): boolean =>
+  limit !== ISSUE_PAGE_ROWS;
 
 export function pageRequests<T extends PageRequest>(pages: {
   readonly mock: { readonly calls: readonly (readonly [T])[] };

@@ -10,6 +10,7 @@ import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { dateKey } from "../activity/activity-model";
 import {
   type AdvancesListing,
   type ListingRead,
@@ -264,7 +265,11 @@ const PriorityShown = memo(function PriorityShown({
           </Suspense>
         </section>
       </div>
-      <PriorityMargin id={id} />
+      <PriorityMargin
+        id={id}
+        today={dateKey(new Date().toISOString())}
+        timeZone={new Intl.DateTimeFormat().resolvedOptions().timeZone}
+      />
     </div>
   );
 });

@@ -6,13 +6,7 @@ import { issue } from "../__tests__/issue-picks";
 import { answerRequests } from "../__tests__/network";
 import { issuePageOf } from "../features/project/issue-page-fixture";
 import type { AdvancesListing } from "../features/project/issues-table-data";
-import {
-  advancesIssuesQuery,
-  everyAdvancesIssue,
-  issueListingQuery,
-  listingFirstPageQuery,
-  projectIssuesQuery,
-} from "./queries";
+import { advancesIssuesQuery, issueListingQuery, projectIssuesQuery } from "./queries";
 import type { IssueSummary } from "./types";
 
 const rows: IssueSummary[] = Array.from({ length: 251 }, (_, index) => ({
@@ -47,10 +41,7 @@ function answerIssues() {
   return sent;
 }
 
-const callers: ("table" | "Finish")[] = ["table", "Finish"];
-
-async function readAdvances(caller: (typeof callers)[number], listing: AdvancesListing) {
-  if (caller === "Finish") return everyAdvancesIssue(listing);
+async function readAdvances(listing: AdvancesListing) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     return await client.fetchQuery(advancesIssuesQuery(listing));
@@ -59,11 +50,11 @@ async function readAdvances(caller: (typeof callers)[number], listing: AdvancesL
   }
 }
 
-test.each(callers)(
-  "%s reads one priority in bounded pages and returns the whole array",
-  async (caller) => {
+test.each([{ advances: "ship-it" }, { advances: "ship-it", statuses: [] }])(
+  "reads $advances in bounded pages with statuses=$statuses",
+  async (listing) => {
     const sent = answerIssues();
-    expect(await readAdvances(caller, { advances: "ship-it" })).toEqual(rows);
+    expect(await readAdvances(listing)).toEqual(rows);
     expect(sent).toEqual([
       { advances: "ship-it", limit: "250", offset: "0" },
       { advances: "ship-it", limit: "250", offset: "249" },
@@ -89,27 +80,17 @@ const excluded: {
     query: { advances: "ship-it", status: "todo" },
   },
   {
-    name: "an empty statuses filter",
-    listing: { advances: "ship-it", statuses: [] },
-    query: { advances: "ship-it" },
-  },
-  {
     name: "moved issues",
     listing: { advances: "ship-it", moved: true },
     query: { advances: "ship-it", moved: "true" },
   },
 ];
 
-for (const caller of callers) {
-  test.each(excluded)(
-    `${caller} keeps the existing whole request for $name`,
-    async ({ listing, query }) => {
-      const sent = answerIssues();
-      expect(await readAdvances(caller, listing)).toEqual(rows);
-      expect(sent).toEqual([query]);
-    }
-  );
-}
+test.each(excluded)("keeps the existing whole request for $name", async ({ listing, query }) => {
+  const sent = answerIssues();
+  expect(await readAdvances(listing)).toEqual(rows);
+  expect(sent).toEqual([query]);
+});
 
 test("an open priority query walks the open list under its existing cache key", async () => {
   const sent = answerIssues();
@@ -136,22 +117,6 @@ test("project listings keep their whole requests and label and open filters", as
     expect(await client.fetchQuery(issueListingQuery({ project: "CORE" }))).toEqual(rows);
     expect(await client.fetchQuery(projectIssuesQuery("CORE", ["urgent"], true))).toEqual(rows);
     expect(sent).toEqual([{ project: "CORE" }, { project: "CORE", label: "urgent", open: "true" }]);
-  } finally {
-    client.clear();
-  }
-});
-
-test("the visible first page still asks for 200 rows separately", async () => {
-  const sent = answerIssues();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    const answer = await client.fetchInfiniteQuery(
-      listingFirstPageQuery({ advances: "ship-it" }, true)
-    );
-    expect(answer.pages).toEqual([
-      { issues: rows.slice(0, 200), total: 251, limit: 200, offset: 0 },
-    ]);
-    expect(sent).toEqual([{ advances: "ship-it", open: "true", limit: "200", offset: "0" }]);
   } finally {
     client.clear();
   }

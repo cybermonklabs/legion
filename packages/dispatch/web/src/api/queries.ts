@@ -1,4 +1,4 @@
-import { INBOX_THREAD_KINDS, MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
@@ -525,14 +525,12 @@ export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
     listing.advances === "none" ||
     listing.advances === "any" ||
     listing.own ||
-    listing.statuses !== undefined ||
+    listing.statuses?.length ||
     listing.moved
   ) {
     return api.listIssues(params);
   }
-  return everyIssue((offset) =>
-    api.listIssuePage({ ...params, limit: MAX_ISSUE_PAGE_LIMIT, offset })
-  );
+  return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
 }
 
 export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>

@@ -27,12 +27,14 @@ const day = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   month: "long",
   weekday: "long",
+  timeZone: "UTC",
 });
 const dayOfAnotherYear = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   month: "long",
   weekday: "long",
   year: "numeric",
+  timeZone: "UTC",
 });
 
 export function dayLabel(date: string, today: string): string {
@@ -43,7 +45,7 @@ export function dayLabel(date: string, today: string): string {
   if (date === dateKey(yesterday.toISOString())) return "Yesterday";
 
   const sameYear = date.slice(0, 4) === today.slice(0, 4);
-  return (sameYear ? day : dayOfAnotherYear).format(localDate(date));
+  return (sameYear ? day : dayOfAnotherYear).format(new Date(date));
 }
 
 function sameActor(left: Actor, right: Actor): boolean {

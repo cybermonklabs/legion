@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
@@ -23,13 +23,14 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
-import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
+import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
 import type {
   Issue,
   IssueSummary,
   PatchPriorityInput,
   Priorities,
   Priority,
+  PriorityAct,
   PriorityRow,
 } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -544,6 +545,69 @@ test("the work under the priority is the issues table, scoped, under its own pre
   expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toEqual([]);
   await description();
 });
+
+test.each([
+  {
+    name: "the next day",
+    at: "2026-10-04T17:00:00Z",
+    next: "2026-10-05T17:00:00Z",
+    zone: "America/Los_Angeles",
+    before: "Today",
+    after: "Yesterday",
+  },
+  {
+    name: "another zone on the same calendar day",
+    at: "2026-10-04T03:00:00Z",
+    next: "2026-10-04T17:00:00Z",
+    zone: "Europe/London",
+    before: "Yesterday",
+    after: "Today",
+  },
+])(
+  "a work-list change updates history headings on $name",
+  async ({ at, next, zone, before, after }) => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles";
+    setSystemTime(new Date("2026-10-04T17:00:00Z"));
+    try {
+      const { client, description } = page("rocq-lean", [issue("CORE-1", ["rocq-lean"])]);
+      await description();
+      const history = priorityHistoryQuery("rocq-lean").queryKey;
+      await waitFor(() => expect(client.getQueryData<PriorityAct[]>(history)).toEqual([]));
+      await act(async () => {
+        client.setQueryData(history, [
+          {
+            actor: { id: "alice", kind: "user" },
+            asserted: true,
+            at,
+            field: "title",
+            issue: "",
+            value: "A history act",
+          },
+        ]);
+      });
+      const margin = screen.getByRole("complementary", { name: "Margin" });
+      expect(within(margin).getByText(before, { exact: true })).toBeVisible();
+
+      process.env.TZ = zone;
+      setSystemTime(new Date(next));
+      await act(async () => {
+        client.setQueryData(advancesIssuesQuery({ advances: "rocq-lean" }, true).queryKey, [
+          issue("CORE-1", ["rocq-lean"]),
+          issue("CORE-2", ["rocq-lean"]),
+        ]);
+      });
+
+      await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+      expect(within(margin).getByText(after, { exact: true })).toBeVisible();
+      expect(within(margin).queryByText(before, { exact: true })).toBeNull();
+    } finally {
+      setSystemTime();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
+  }
+);
 
 const manyIssues = (count: number) =>
   Array.from({ length: count }, (_, index) => issue(`CORE-${index + 1}`, ["rocq-lean"]));

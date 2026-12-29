@@ -7,7 +7,7 @@ import {
 
 import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { activityDescription, buildActivityItems, dateKey } from "./activity-model";
+import { activityDescription, buildActivityItems, dateKey, dayLabel } from "./activity-model";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -62,6 +62,29 @@ test("day dividers name Today and Yesterday and spell an older day in full", () 
       year: "numeric",
     }).format(older),
   ]);
+});
+
+test("day labels keep their calendar date when the local time zone changes", () => {
+  const previousZone = process.env.TZ;
+  try {
+    for (const zone of ["America/New_York", "Europe/Berlin"]) {
+      process.env.TZ = zone;
+      for (const date of ["2026-12-28", "2025-12-28"]) {
+        const [year, month, day] = date.split("-").map(Number);
+        const local = new Date(year ?? 0, (month ?? 1) - 1, day);
+        const expected = new Intl.DateTimeFormat(undefined, {
+          day: "numeric",
+          month: "long",
+          weekday: "long",
+          ...(year === 2026 ? {} : { year: "numeric" }),
+        }).format(local);
+        expect(dayLabel(date, "2026-12-31")).toBe(expected);
+      }
+    }
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
 });
 
 const projectEvent = {

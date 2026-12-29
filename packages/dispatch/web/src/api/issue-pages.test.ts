@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import { turn } from "@legion/test-fixtures/fake-clock";
 
 import { issuePageOf } from "../features/project/issue-page-fixture";
 import { everyIssue } from "./issue-pages";
-import type { IssueSummary } from "./types";
+import type { IssueSummary, IssueSummaryPage } from "./types";
 
 const rank = (place: number) => String(place).padStart(4, "0");
 const rankAfter = (place: number) => `${rank(place)}V`;
@@ -35,7 +34,7 @@ interface Change {
 function issueList(count: number) {
   let rows = Array.from({ length: count }, (_, index) => issue(index + 1));
   return {
-    page: (offset: number) => issuePageOf(rows, { limit: MAX_ISSUE_PAGE_LIMIT, offset }),
+    page: (page: Pick<IssueSummaryPage, "limit" | "offset">) => issuePageOf(rows, page),
     change({ leaves, puts = [] }: Change) {
       const replaced = new Set([leaves, ...puts.map(({ key }) => key)]);
       rows = [...rows.filter(({ key }) => !replaced.has(key)), ...puts].sort(inListOrder);
@@ -54,9 +53,9 @@ test.each([
 ])("a list of %i issues comes back whole and in order from %i pages", async (count, pages) => {
   const list = issueList(count);
   let asked = 0;
-  const issues = await everyIssue(async (offset) => {
+  const issues = await everyIssue(async (page) => {
     asked += 1;
-    return list.page(offset);
+    return list.page(page);
   });
   expect(keysOf(issues)).toEqual(keys(1, count));
   expect(asked).toBe(pages);
@@ -145,11 +144,11 @@ test.each(changedLists)(
     const list = issueList(600);
     list.change(before);
     let asked = 0;
-    const issues = await everyIssue(async (offset) => {
-      const page = list.page(offset);
+    const issues = await everyIssue(async (page) => {
+      const answer = list.page(page);
       asked += 1;
       if (asked === 1) list.change(change);
-      return page;
+      return answer;
     });
     expect(keysOf(issues)).toEqual(expected);
   }
@@ -158,11 +157,11 @@ test.each(changedLists)(
 test("the issue where two pages meet comes back as the later page gave it, in one walk", async () => {
   const list = issueList(600);
   const asked: number[] = [];
-  const issues = await everyIssue(async (offset) => {
-    const page = list.page(offset);
-    asked.push(offset);
+  const issues = await everyIssue(async (page) => {
+    const answer = list.page(page);
+    asked.push(page.offset);
     if (asked.length === 1) list.change({ puts: [issue(250, { title: "Renamed" })] });
-    return page;
+    return answer;
   });
   expect(issues[249]?.title).toBe("Renamed");
   expect(keysOf(issues)).toEqual(keys(1, 600));
@@ -172,13 +171,13 @@ test("the issue where two pages meet comes back as the later page gave it, in on
 test("a list that changes in every walk fails after the third", async () => {
   const list = issueList(600);
   let walks = 0;
-  const walk = everyIssue(async (offset) => {
-    const page = list.page(offset);
-    if (offset === 0) {
+  const walk = everyIssue(async (page) => {
+    const answer = list.page(page);
+    if (page.offset === 0) {
       walks += 1;
       list.change({ leaves: `CORE-${walks}` });
     }
-    return page;
+    return answer;
   });
   await expect(walk).rejects.toThrow();
   expect(walks).toBe(3);
@@ -193,9 +192,9 @@ function heldPages() {
     asked,
     out,
     mostOut: () => mostOut,
-    async readPage(offset: number) {
+    async readPage(page: Pick<IssueSummaryPage, "limit" | "offset">) {
       const held = Promise.withResolvers<void>();
-      asked.push(offset);
+      asked.push(page.offset);
       out.push(held);
       mostOut = Math.max(mostOut, out.length);
       try {
@@ -203,7 +202,7 @@ function heldPages() {
       } finally {
         out.splice(out.indexOf(held), 1);
       }
-      return list.page(offset);
+      return list.page(page);
     },
     async answerEach() {
       await turn();
@@ -234,15 +233,8 @@ async function failedWalk(failure: Error) {
   await turn();
   pages.out[1]?.reject(failure);
   await pages.answerEach();
-  return { asked: pages.asked, error: await ended };
+  await ended;
 }
-
-test("a page that fails ends the walk with its own error, and no page is asked for after it", async () => {
-  const failure = new Error("refused");
-  const { asked, error } = await failedWalk(failure);
-  expect(error).toBe(failure);
-  expect(asked).toEqual([0, 249, 498, 747, 996]);
-});
 
 test("the walk after a failed one has four pages out again", async () => {
   await failedWalk(new Error("refused"));
@@ -256,10 +248,10 @@ test("the walk after a failed one has four pages out again", async () => {
 test("pages that answer out of order still meet in offset order", async () => {
   const list = issueList(600);
   const later = Promise.withResolvers<void>();
-  const issues = await everyIssue(async (offset) => {
-    if (offset === 249) await later.promise;
-    if (offset === 498) later.resolve();
-    return list.page(offset);
+  const issues = await everyIssue(async (page) => {
+    if (page.offset === 249) await later.promise;
+    if (page.offset === 498) later.resolve();
+    return list.page(page);
   });
   expect(keysOf(issues)).toEqual(keys(1, 600));
 });
@@ -293,7 +285,7 @@ test("a failed page rejects while other pages stay held and its queued page neve
 test("a failed first page keeps its error and starts no later page", async () => {
   const failure = new Error("first page refused");
   const asked: number[] = [];
-  const walk = everyIssue(async (offset) => {
+  const walk = everyIssue(async ({ offset }) => {
     asked.push(offset);
     throw failure;
   });

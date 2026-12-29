@@ -88,7 +88,11 @@ function PriorityWithWork({ work }: { work: readonly string[] }) {
           <p key={key}>{key}</p>
         ))}
       </section>
-      <PriorityMargin id="rocq-lean" />
+      <PriorityMargin
+        id="rocq-lean"
+        today={activityModel.dateKey(new Date().toISOString())}
+        timeZone={new Intl.DateTimeFormat().resolvedOptions().timeZone}
+      />
     </>
   );
 }
@@ -254,7 +258,11 @@ test("a history that cannot be read says so, and lists nothing", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
-      <PriorityMargin id="rocq-lean" />
+      <PriorityMargin
+        id="rocq-lean"
+        today={activityModel.dateKey(new Date().toISOString())}
+        timeZone={new Intl.DateTimeFormat().resolvedOptions().timeZone}
+      />
     </QueryClientProvider>
   );
   restores.push(() => {
