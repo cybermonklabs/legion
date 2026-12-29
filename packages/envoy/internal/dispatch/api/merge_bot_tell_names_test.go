@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// seedLowerLayer stores acme/widgets#41, which claims issues, each made here. Without words it holds the head alone, as
-// before Dispatch reads the pull request's body and commits.
 func seedLowerLayer(t *testing.T, database *store.Store, words bool, issues ...string) {
 	t.Helper()
 	for _, key := range issues {
@@ -31,9 +29,6 @@ func seedLowerLayer(t *testing.T, database *store.Store, words bool, issues ...s
 		where repo = 'acme/widgets' and number = 41`, issues[0], issues)
 }
 
-// holdMergeBotComments tells HIDDEN-1 of #2 for each cause that can name #41, and holds the whole text of each comment
-// and of its event, which is the message that the issue's sessions get. The control is the text that gives every cause:
-// it always names #41, and a deployment with nothing private and nobody limited reads it.
 func holdMergeBotComments(t *testing.T) {
 	const notReady, unknown = "it was not ready when the merge bot read it again", "this unit failed when tested alone on main. The cause is unknown"
 	causes := []struct {
@@ -54,7 +49,13 @@ func holdMergeBotComments(t *testing.T) {
 			"\nCause details:\n```\nfailed: //pkg:x_test\n//pkg:y_test\nwhich #41 changes\n```", ""},
 		{"its own failure, whose log line names another", mergebot.LeftOwnFailure, "//pkg:x_test", "pkg/x.go:3:2: undefined: y, added by #41", nil,
 			"the failed test reads a file that this pull request changes",
-			"\nFailed test:\n```\n//pkg:x_test\n```\nLog line:\n```\npkg/x.go:3:2: undefined: y, added by #41\n```", "\nFailed test:\n```\n//pkg:x_test\n```"},
+			"\nFailed test:\n```\n//pkg:x_test\n```\nLog line:\n```\npkg/x.go:3:2: undefined: y, added by #41\n```", ""},
+		{"a cancelled job whose name holds a number", mergebot.LeftCancelledThrice, "Retest PR #41", "", nil,
+			"the staging work was cancelled 3 times", "\nCancelled work:\n```\nRetest PR #41\n```", ""},
+		{"a test that failed alone, whose label holds a number", mergebot.LeftFailedAlone, "//pkg:pr-#41_test", "", nil,
+			"its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause",
+			"\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:pr-#41_test\n```",
+			"\nThe merge bot holds these heads until a head of this unit changes."},
 		{"its own failure without a log line", mergebot.LeftOwnFailure, "//pkg:x_test", "", []int{},
 			"the failed test reads a file that this pull request changes", "\nFailed test:\n```\n//pkg:x_test\n```", ""},
 		{"a text whose names nobody stored, as an older build writes it", mergebot.LeftNotReady,

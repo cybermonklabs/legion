@@ -69,20 +69,27 @@ func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.Stagin
 	return NewMergeBotTeller(Deps{Store: database, Docs: documents, Events: broker}), database, left
 }
 
+func newOpenTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+	t.Helper()
+	teller, database, left := newTellerCase(t, mode)
+	seedExec(t, database, "every project public, since copied text goes otherwise", `update projects set visibility = 'public' where key = 'HIDDEN'`)
+	return teller, database, left
+}
+
 func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, mode, reason, test, explanation, evidence string
-		run                                             int64
-		named                                           []int
+		name, mode, reason, test, explanation, runs, evidence string
+		run                                                   int64
+		named                                                 []int
 	}{
-		{"conflict", mergebot.ModeStage, mergebot.LeftConflict, "pkg/x.go", "Reason: it conflicts with main and the pull requests before it in the staging.", "Run: none (no commit was built)\nFiles:\n```\npkg/x.go\n```", 0, nil},
-		{"cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "shard (x86-64-3)", "Reason: the staging work was cancelled 3 times.", "Run: https://github.com/acme/widgets/actions/runs/401\nCancelled work:\n```\nshard (x86-64-3)\n```", 401, nil},
-		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.", "Run: none (no staging run was selected)\nCancelled work:\n```\nstart\n```", 0, nil},
-		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```", 402, nil},
-		{"not ready", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Run: https://github.com/acme/widgets/actions/runs/403\nNot ready:\n```\ndesign_gate_not_open\n```", 403, []int{}},
-		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404, nil},
-		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#41", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#41\n```", 405, []int{41}},
+		{"conflict", mergebot.ModeStage, mergebot.LeftConflict, "pkg/x.go", "Reason: it conflicts with main and the pull requests before it in the staging.", "Run: none (no commit was built)", "Files:\n```\npkg/x.go\n```", 0, nil},
+		{"cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "shard (x86-64-3)", "Reason: the staging work was cancelled 3 times.", "Run: https://github.com/acme/widgets/actions/runs/401", "Cancelled work:\n```\nshard (x86-64-3)\n```", 401, nil},
+		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.", "Run: none (no staging run was selected)", "Cancelled work:\n```\nstart\n```", 0, nil},
+		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402", "Failed test:\n```\n//pkg:x_test\n```", 402, nil},
+		{"not ready", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Run: https://github.com/acme/widgets/actions/runs/403", "Not ready:\n```\ndesign_gate_not_open\n```", 403, []int{}},
+		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.", "Failed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404, nil},
+		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#41", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405", "Layer below:\n```\n#41\n```", 405, []int{41}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			teller, database, left := newTellerCase(t, tc.mode)
@@ -97,10 +104,13 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 			if err := database.Pool.QueryRow(t.Context(), `select body,author->>'kind',author->>'id',id::text from comments`).Scan(&body, &kind, &actor, &commentID); err != nil {
 				t.Fatal(err)
 			}
-			for _, text := range []string{tc.explanation, tc.evidence} {
+			for _, text := range []string{tc.explanation, tc.runs} {
 				if !strings.Contains(body, text) {
 					t.Errorf("missing %q in %q", text, body)
 				}
+			}
+			if known := tc.named != nil; strings.Contains(body, tc.runs+"\n"+tc.evidence) != known || strings.Contains(body, "```") != known {
+				t.Errorf("the comment of a private project holds its cause, want that only where its names are known (%t): %q", known, body)
 			}
 			for _, secret := range []string{"HIDDEN", "secret-rank", "priority", "P2"} {
 				if strings.Contains(body, secret) {
@@ -159,7 +169,7 @@ func TestMergeBotTellerQuotesUntrustedEvidence(t *testing.T) {
 		{"unicode_controls", "pkg/\u202ex\u200b.go\u0085\u2028\u2029", "```\npkg/x.go\n```"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			teller, database, left := newTellerCase(t, mergebot.ModeStage)
+			teller, database, left := newOpenTellerCase(t, mergebot.ModeStage)
 			left.Test = tc.input
 			if tc.name == "ask_path" && itemblocks.Check("body", "Files: "+tc.input) == nil {
 				t.Fatal("the unfenced control did not expose the injected ask")
@@ -195,7 +205,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if itemblocks.Check("body", "Failed test: "+tc.input) == nil {
 				t.Fatal("the over-limit control was accepted")
 			}
-			teller, database, left := newTellerCase(t, mergebot.ModeStage)
+			teller, database, left := newOpenTellerCase(t, mergebot.ModeStage)
 			left.Reason, left.Run, left.Test = mergebot.LeftOwnFailure, 402, tc.input
 			if told, err := teller.Tell(t.Context(), left); err != nil || !told {
 				t.Fatalf("Tell long evidence = %t %v", told, err)

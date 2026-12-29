@@ -27,11 +27,10 @@ type MergeBotTeller struct{ s *server }
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
 func NewMergeBotTeller(deps Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{deps: deps.systemWork()}}
+	return &MergeBotTeller{s: &server{deps: deps}}
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-	ctx = asServer(ctx)
 	s := t.s
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -73,7 +72,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	created, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err
 	}
@@ -101,34 +100,17 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-// speakableCause gives left as its comment may print it, and whether the comment leaves the cause out. The comment is
-// stored once for every reader of the issue. So while a project is private or a member is limited, it names another
-// pull request only where a limited member who sees the issue's project alone may know it: every issue of it is of that
-// project, and its words are read. A cause that waits for a layer stands without the layer's number. Any other cause is
-// left out completely, with its failed tests and details, since they can also hold the rank and the files of the pull
-// request that it names, and so is one that names an issue of another project. A rank inherited from such an issue stands
-// without the issue and its place. A log line is raw text of a test run, so nobody knows what it names, and it always goes.
 func (s *server) speakableCause(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergebot.StagingLeft, bool, error) {
-	names := mergebot.NamesOthers(left.Reason)
-	if !names && left.Log == "" {
-		return left, false, nil
-	}
 	limited, err := access.RecipientAccessRequired(ctx, tx)
 	if err != nil || !limited {
 		return left, false, err
 	}
-	left.Log = ""
-	if !names {
-		return left, false, nil
-	}
-	project, _, _, err := issueProject(ctx, tx, left.IssueKey)
+	project, _, err := issueProject(ctx, tx, left.IssueKey)
 	if err != nil {
 		return left, false, err
 	}
 	left.Test = mergewindow.WithoutHiddenLenders(left.Test, func(lender string) bool { return lender == project })
 	readers := model.Viewer{Sees: []string{project}, Restricted: true, AnyPrivate: true}
-	// A notice can be told long after its text was stored. A pull request in it can have another issue by then, while the
-	// text still gives the key and the board rank of the one before.
 	shown := left.Test
 	if err := s.withholdRelationshipText(withHeldViewer(ctx, readers), tx, &shown); err != nil {
 		return left, false, err

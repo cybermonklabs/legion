@@ -157,7 +157,7 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visible.staging(&answer, named)
-	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer, named)...); err != nil {
+	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer)...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -168,8 +168,6 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// mergeBotStagingDay answers the day's stagings and, of each departure whose test can name another pull request, the ones
-// that it may name: nil where they are not known.
 func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, map[mergeBotDeparture][]int, error) {
 	read, readLeft := reads.DayStagings, reads.DayStagingLeft
 	if byEnd {
@@ -234,9 +232,7 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 			}
 			if visible {
 				entry.Test = l.Test
-				if mergebot.NamesOthers(l.Reason) {
-					named[mergeBotDeparture{row.ID, l.Number, l.Head}] = l.Named
-				}
+				named[mergeBotDeparture{row.ID, l.Number, l.Head}] = l.Named
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}

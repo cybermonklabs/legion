@@ -61,7 +61,7 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 			{Number: 8, Head: "visible-member-head", Rank: mergewindow.DeliveryRank{Known: true, Unread: "waiting on dispatch://PRIV-7007/spec"}},
 		},
 		LeftOut: []mergebot.LeftOut{
-			{Number: 9, Head: "visible-left-head", Check: "visible check citing PRIV-7010", Reason: mergebot.LeftOutCheckNotPassed,
+			{Number: 9, Head: "visible-left-head", Check: "visible check citing #7007 and PRIV-7010", Reason: mergebot.LeftOutCheckNotPassed,
 				Rank: mergewindow.DeliveryRank{Known: true}},
 		},
 	}
@@ -142,8 +142,6 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 		}
 		return batches, ofOpen
 	}
-	// An open transaction holds back the events after it from every reader, so the outsider reads the log once the member
-	// was given both batches.
 	var member int
 	horizontest.PollInProcess(t, "the event of each batch in the log of the member of every project", database, func() bool {
 		member, _ = readLog("alice")
@@ -278,13 +276,11 @@ func TestARankThatNamesAnIssueAndNoProjectIsRedactedWhileAProjectIsPrivate(t *te
 			}
 		}
 	}
-	// A rank is judged by its project alone, so one that holds none gives its key to nobody, whatever is public.
 	requireNoKey("with every project public")
 	seedExec(t, database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	requireNoKey("with PRIV private")
 }
 
-// Every input of the delivery row is set and names nothing, so the pull request counts as read and claims no issue.
 func seedReadPullRequest(t *testing.T, database *store.Store, repo string, number int, head string) {
 	t.Helper()
 	seedExec(t, database, "the head of a pull request read whole", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, url, state, merged_at,
@@ -296,11 +292,10 @@ func seedReadPullRequest(t *testing.T, database *store.Store, repo string, numbe
 			attribution_branch_keys, attribution_cited_issues)
 		values ($1::text, $2::integer, 'Merged', 'https://github.com/' || $1::text || '/pull/' || ($2::integer)::text, 'alice', now(), $1::text,
 			'{}', '{}', '{}', '{}', '{}', '{}', '{}')`, repo, number)
-	// A repository that a hidden project names shows a pull request only once its claims are settled, which the server's
-	// worker does after the write commits.
 	if err := database.SettleItemClaimMarks(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
+	storetest.StoreWholeRead(t, database.Pool, repo, number)
 }
 
 func seedRelationshipHead(t *testing.T, database *store.Store, repo string, number int, head, issue string) {
@@ -356,18 +351,40 @@ func TestTheShadowReportHoldsNoQueueReadOfAHiddenPullRequest(t *testing.T) {
 	}
 }
 
-func TestAQueueBranchNamesItsPullRequestInEachFormThatGitHubGives(t *testing.T) {
+func TestTheShadowReportGivesTheNamesItCopiesOnlyToAReaderOfEveryProject(t *testing.T) {
 	t.Parallel()
-	for branch, want := range map[string]int{
-		"gh-readonly-queue/main/pr-14413-2e5cc830ca047193073b0fc0d6cacd3f490c4c23":             14413,
-		"refs/heads/gh-readonly-queue/main/pr-14413-2e5cc830ca047193073b0fc0d6cacd3f490c4c23":  14413,
-		"refs/heads/gh-readonly-queue/release/2/pr-7-2e5cc830ca047193073b0fc0d6cacd3f490c4c23": 7,
-		"refs/heads/main": 0,
-		"refs/heads/work/gh-readonly-queue/main/pr-7-a": 0,
-		"": 0,
+	report := func(named bool) mergeBotShadowV2 {
+		outcome := mergeBotOutcomeV2{Number: 8, Head: "h8", Kind: mergebot.OutcomeLeftOwnFailure}
+		run := mergeBotShadowRunV2{Cause: &mergeBotShadowCauseV2{Known: true, Verdict: "leaves", Named: []int{8}, Tests: []string{}}}
+		bot := mergeBotRunV2{ID: 2}
+		if named {
+			outcome.Test = new("//pkg:pr-#7007_test")
+			run.HeadBranch, run.Cause.Tests = "gh-readonly-queue/release-#7007/pr-8-base", []string{"//pkg:pr-#7007_test"}
+			bot.HeadBranch = mergeBotStagingBranches + "pr-#7007"
+		}
+		member := outcome
+		run.Members = []mergeBotShadowMemberV2{{Number: 8, Head: "h8", Outcome: &member}}
+		return mergeBotShadowV2{Outcomes: []mergeBotOutcomeV2{outcome}, Runs: []mergeBotShadowRunV2{run}, BotRuns: []mergeBotRunV2{bot}}
+	}
+	for reader, tc := range map[string]struct {
+		visible mergeBotVisibility
+		named   bool
+	}{
+		"every project": {mergeBotVisibility{all: true}, true},
+		"some projects": {mergeBotVisibility{numbers: map[int]bool{8: true}, observed: map[int]bool{8: true}}, false},
 	} {
-		if got := mergeBotBranchNumber(branch); got != want {
-			t.Errorf("the branch %q names pull request %d, want %d", branch, got, want)
+		answer := report(true)
+		tc.visible.shadow(&answer)
+		got, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(report(tc.named))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("a reader of %s reads\n%s\nwant\n%s", reader, got, want)
 		}
 	}
 }

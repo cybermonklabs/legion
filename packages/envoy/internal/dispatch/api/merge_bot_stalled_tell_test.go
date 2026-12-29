@@ -12,7 +12,7 @@ func TestMergeBotTellerExplainsStallsWithoutClaimingATestFailed(t *testing.T) {
 	t.Parallel()
 	for _, run := range []int64{0, 100} {
 		t.Run(map[bool]string{true: "no_run", false: "completed_run"}[run == 0], func(t *testing.T) {
-			teller, database, notice := newTellerCase(t, mergebot.ModeStage)
+			teller, database, notice := newOpenTellerCase(t, mergebot.ModeStage)
 			if _, err := database.Pool.Exec(t.Context(), `delete from merge_bot_staging_left where staging=$1`, notice.Staging); err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +65,7 @@ func TestMergeBotTellerExplainsStaleStackWithoutATestOrRun(t *testing.T) {
 
 func TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold(t *testing.T) {
 	t.Parallel()
-	teller, database, notice := newTellerCase(t, mergebot.ModeStage)
+	teller, database, notice := newOpenTellerCase(t, mergebot.ModeStage)
 	notice.Reason = mergebot.LeftCancelledThrice
 	notice.Run = 100
 	notice.Test = "shard"
