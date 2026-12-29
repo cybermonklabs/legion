@@ -29,7 +29,7 @@ func TestMailKeepsTheTimeAndTheExplicitRefusalDuringAnOutage(t *testing.T) {
 		{"PRIV", keptBob, false, false},
 		{"SHA", keptAda, false, true},
 	} {
-		answer, err := projectaccess.MailAccess(t.Context(), r.client, row.project, row.person)
+		answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, row.project, row.person)
 		var missing *projectaccess.ProjectNotFoundError
 		if row.missing {
 			if !errors.As(err, &missing) || !missing.AskedAt.Equal(asked) {
@@ -38,8 +38,11 @@ func TestMailKeepsTheTimeAndTheExplicitRefusalDuringAnOutage(t *testing.T) {
 		} else if err != nil || answer.Visible != row.visible || !answer.AskedAt.Equal(asked) {
 			t.Errorf("mail answer = %+v, %v; want visible %t, asked at %v", answer, err, row.visible, asked)
 		}
+		if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, row.project, row.person); err == nil || errors.Is(err, projectaccess.ErrProjectNotFound) {
+			t.Errorf("live mail lookup during outage = %+v, %v; want an unanswered lookup", answer, err)
+		}
 	}
-	if _, err := projectaccess.MailAccess(t.Context(), r.client, "UNASKED", keptAda); err == nil {
+	if _, err := projectaccess.KeptMailAccess(t.Context(), r.client, "UNASKED", keptAda); err == nil {
 		t.Error("a project without an answer was treated as an explicit refusal")
 	}
 }
@@ -54,20 +57,20 @@ func TestMailNeverRestoresAProjectAfterAnExplicitRefusalWasNotKept(t *testing.T)
 	dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: keptCarol})
 	r.clock.advance(projectaccess.CacheTTL)
 	refusedAt := r.clock.read()
-	answer, err := projectaccess.MailAccess(t.Context(), r.client, "PRIV", keptAda)
+	answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptAda)
 	if err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
 		t.Fatalf("live refusal = %+v, %v; want not visible at %v", answer, err, refusedAt)
 	}
 	dispatch.SetDown(true)
 	r.clock.advance(projectaccess.CacheTTL)
 	for range 2 {
-		answer, err := projectaccess.MailAccess(t.Context(), r.client, "PRIV", keptAda)
+		answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda)
 		if err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
 			t.Fatalf("unkept refusal during outage = %+v, %v; want original refusal at %v", answer, err, refusedAt)
 		}
 	}
 	st.Close()
-	answer, err = projectaccess.MailAccess(t.Context(), r.client, "PRIV", keptAda)
+	answer, err = projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda)
 	if err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
 		t.Fatalf("unkept refusal with the database away = %+v, %v; want original refusal", answer, err)
 	}
@@ -82,7 +85,7 @@ func TestMailWithNeitherDispatchNorAKeptAnswerHasNoVerdict(t *testing.T) {
 	dispatch.SetDown(true)
 	r.clock.advance(projectaccess.CacheTTL)
 	st.Close()
-	if answer, err := projectaccess.MailAccess(t.Context(), r.client, "PRIV", keptAda); err == nil {
+	if answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda); err == nil {
 		t.Fatalf("unreadable project standing = %+v; want an unanswered lookup", answer)
 	}
 }
@@ -97,7 +100,7 @@ func TestMailPrefersACurrentVerdictThatCouldNotBeKept(t *testing.T) {
 	dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: keptBob})
 	r.clock.advance(projectaccess.CacheTTL)
 	allowedAt := r.clock.read()
-	if answer, err := projectaccess.MailAccess(t.Context(), r.client, "PRIV", keptBob); err != nil || !answer.Visible {
+	if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptBob); err != nil || !answer.Visible {
 		t.Fatalf("live project after adding the member = %+v, %v", answer, err)
 	}
 	dispatch.SetDown(true)
@@ -126,7 +129,7 @@ func TestMailProjectPersistenceEndsWithItsLookup(t *testing.T) {
 	defer cancel()
 	keeper := &mailKeepAfterCancel{Keeper: storetest.Open(t), cancel: cancel}
 	r := keepingClientOf(dispatch, keeper)
-	answer, err := projectaccess.MailAccess(ctx, r.client, "PRIV", keptAda)
+	answer, _, err := projectaccess.LiveMailAccess(ctx, r.client, "PRIV", keptAda)
 	if err != nil || !answer.Visible {
 		t.Fatalf("mail answer = %+v, %v; want Dispatch's answer although nothing kept it", answer, err)
 	}

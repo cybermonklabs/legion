@@ -46,7 +46,6 @@ func TestMailProjectsCannotChangeTheIssuedTokenShape(t *testing.T) {
 		{"unsorted issued", []string{"PRIV", "INFRA"}, []string{}},
 		{"duplicate issued", []string{"PRIV", "PRIV"}, []string{}},
 		{"malformed issued", []string{"not.a.project"}, []string{}},
-		{"named token with two issued projects", []string{"INFRA", "PRIV"}, []string{}},
 		{"empty issued claim with a project", []string{}, []string{"PRIV"}},
 		{"missing effective projects", []string{"PRIV"}, nil},
 	} {
@@ -54,10 +53,56 @@ func TestMailProjectsCannotChangeTheIssuedTokenShape(t *testing.T) {
 			answer := ciphertoken.Introspection{
 				Active: true, Session: "ses_mail", Person: "ada@example.com",
 				ClientID: ciphertoken.ExchangeClientID, Thumbprint: "verified-key",
-				ProjectScope: ciphertoken.ProjectScopeNamed, Projects: row.effective, IssuedProjects: row.issued,
+				ProjectScope: ciphertoken.ProjectScopePerson, Projects: row.effective, IssuedProjects: row.issued,
 			}
 			if _, err := ciphertoken.SessionCaller(answer); !errors.Is(err, ciphertoken.ErrNotASession) {
 				t.Errorf("caller error = %v; want ErrNotASession", err)
+			}
+		})
+	}
+}
+
+func TestMailProjectsAcceptsASortedIssuedAndEffectivePair(t *testing.T) {
+	t.Parallel()
+	answer := ciphertoken.Introspection{
+		Active: true, Session: "ses_mail", Person: "ada@example.com",
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: "verified-key",
+		ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"INFRA", "PRIV"}, IssuedProjects: []string{"INFRA", "PRIV"},
+	}
+	caller, err := ciphertoken.SessionCaller(answer)
+	if err != nil || !slices.Equal(caller.Projects, []string{"INFRA", "PRIV"}) ||
+		!slices.Equal(caller.IssuedProjects, []string{"INFRA", "PRIV"}) {
+		t.Fatalf("sorted project pair = %+v, %v; want both projects", caller, err)
+	}
+}
+
+func TestNamedMailProjectsStillAllowsOnlyOneIssuedProject(t *testing.T) {
+	t.Parallel()
+	answer := ciphertoken.Introspection{
+		Active: true, Session: "ses_mail", Person: "ada@example.com",
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: "verified-key",
+		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{}, IssuedProjects: []string{"INFRA", "PRIV"},
+	}
+	if _, err := ciphertoken.SessionCaller(answer); !errors.Is(err, ciphertoken.ErrNotASession) {
+		t.Fatalf("named caller error = %v; want ErrNotASession", err)
+	}
+}
+
+func TestLegacyMailReaderAcceptsOmittedAndExplicitEmptyProjects(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, projects string }{
+		{"omitted", ""},
+		{"explicit empty", `,"projects":[]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			raw := `{"active":true,"session":"ses_mail","person":"ada@example.com","client_id":"dispatch-token-exchange","jkt":"verified-key","project_scope":"person"` + row.projects + `}`
+			var answer ciphertoken.Introspection
+			if err := json.Unmarshal([]byte(raw), &answer); err != nil {
+				t.Fatal(err)
+			}
+			caller, err := ciphertoken.SessionCaller(answer)
+			if err != nil || len(caller.Projects) != 0 || caller.IssuedProjects != nil || caller.ProjectsCheckedAt != 0 {
+				t.Fatalf("legacy empty projects = %+v, %v; want no projects and no mail check time", caller, err)
 			}
 		})
 	}

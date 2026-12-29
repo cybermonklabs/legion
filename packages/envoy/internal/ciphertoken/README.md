@@ -15,10 +15,11 @@ The opted-in answer contains `issued_projects` from the verified token and an ef
 The effective list may contain only issued projects, and a missing or null effective list beside an issued list is refused.
 An answer without `issued_projects` is read as the legacy form.
 
-Only an explicit Dispatch refusal removes a person's project.
-An unanswered project stays with the original time Dispatch was last asked, or without a usable time when it never answered.
-`projects_checked_at` is the oldest such time among retained projects, in Unix milliseconds.
-An empty effective list and a token without a person use the introspection time.
+A live Dispatch answer decides access.
+A stored or remembered refusal removes a project only when its question time is more than one minute after the token's stored request time; an earlier refusal keeps the project without a usable check time.
+Other saved verdicts keep their original question time.
+`projects_checked_at` is the oldest such time among all issued projects, including effective refusals, in Unix milliseconds.
+Only a token with no issued project or no person uses the introspection time without a project check.
 A verifier cache preserves this field unchanged.
 
 The listener writes that time with a registration or landed role claim and gives private mail back once it is nine minutes old or missing.

@@ -2,19 +2,27 @@ package projectaccess
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// MailAccess answers a live or kept project verdict with its original check time.
-// A failed lookup without a kept verdict remains an error, never a refusal.
-func MailAccess(ctx context.Context, access Access, project, person string) (Answer, error) {
+// LiveMailAccess answers from Dispatch or its current cache without reading kept standing.
+// checked is true only when Dispatch was asked.
+func LiveMailAccess(ctx context.Context, access Access, project, person string) (answer Answer, checked bool, err error) {
 	if client, ok := access.(*Client); ok {
-		return client.mailAccess(ctx, project, person)
+		if cached, found := client.cachedAnswer(accessKey{project: project, person: record.CanonicalLogin(person)}); found {
+			if cached.projectNotFound {
+				return Answer{}, false, &ProjectNotFoundError{Project: project, AskedAt: cached.at}
+			}
+			return cached.answer, false, nil
+		}
 	}
-	return access.Access(ctx, project, person)
+	ctx = context.WithValue(Fresh(ctx), mailReadKey{}, true)
+	read, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	answer, err = access.Access(read, project, person)
+	return answer, true, err
 }
 
 // KeptMailAccess returns a project's last recorded verdict without waiting for Dispatch.
@@ -32,17 +40,6 @@ func KeptMailAccess(ctx context.Context, access Access, project, person string) 
 }
 
 type mailReadKey struct{}
-
-func (c *Client) mailAccess(ctx context.Context, project, person string) (Answer, error) {
-	ctx = context.WithValue(ctx, mailReadKey{}, true)
-	read, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	answer, err := c.Access(read, project, person)
-	cancel()
-	if err == nil || errors.Is(err, ErrProjectNotFound) || c.kept == nil {
-		return answer, err
-	}
-	return c.keptMailAccess(ctx, project, person, err)
-}
 
 func (c *Client) keptMailAccess(ctx context.Context, project, person string, cause error) (Answer, error) {
 	if c.kept == nil {

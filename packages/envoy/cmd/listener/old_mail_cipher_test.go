@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -25,24 +26,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type cipherMailRig struct {
-	*privateRig
-	clock    *clocktest.Fake
-	dispatch *projectaccesstest.Server
-	provider *oauth.Provider
+type mailCipher struct {
+	dispatch  *projectaccesstest.Server
+	provider  *oauth.Provider
+	cipherURL string
+	tokens    *brokerTokens
 }
 
-const mailPerson = "member@example.com"
+type cipherMailRig struct {
+	*privateRig
+	*mailCipher
+	clock *clocktest.Fake
+}
 
-func newCipherMailRig(t *testing.T) *cipherMailRig {
+const (
+	mailPerson   = "member@example.com"
+	mailOutsider = "outsider@example.com"
+)
+
+func startMailCipher(t *testing.T, now func() time.Time) *mailCipher {
 	t.Helper()
-	clk := clocktest.New(time.Now().Truncate(time.Millisecond))
-	rig := newPrivateRigWith(t, privateRigOptions{now: clk.Now, nakDelay: 20 * time.Millisecond})
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
-		"PRIV": {Visibility: "private", Owner: mailPerson},
-	}, map[string]string{mailPerson: projectaccess.MemberFull})
+		"PRIV":  {Visibility: "private", Owner: mailPerson},
+		"INFRA": {Visibility: "public", Owner: mailPerson},
+	}, map[string]string{mailPerson: projectaccess.MemberFull, mailOutsider: projectaccess.MemberFull})
 	access := projectaccess.New(dispatch.URL, dispatch.Account, nil)
-	access.UseClock(clk.Now)
+	access.UseClock(now)
 	st := storetest.Open(t)
 	access.Keep(st, nil, nil)
 	tokens := oauthstore.New(st.Pool)
@@ -51,7 +60,7 @@ func newCipherMailRig(t *testing.T) *cipherMailRig {
 	}
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime: time.Minute, RefreshLifetime: time.Hour, AccessLifetime: time.Hour,
-		ProofSkew: time.Minute, IntrospectionNow: clk.Now,
+		ProofSkew: time.Minute, IntrospectionNow: now,
 		Exchange: oauth.ExchangeConfig{Projects: access},
 	}, tokens)
 	if err != nil {
@@ -79,12 +88,31 @@ func newCipherMailRig(t *testing.T) *cipherMailRig {
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(server.Close)
-	rig.brokers = listenerBrokerTokensOver(t, server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
-		o.AsksCurrentProjects, o.Now = true, clk.Now
-	})
-	rig.rebuildRoutes()
+	return &mailCipher{dispatch: dispatch, provider: provider, cipherURL: server.URL,
+		tokens: listenerBrokerTokensOver(t, server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
+			o.AsksCurrentProjects, o.Now = true, now
+		})}
+}
+
+func newCipherMailRig(t *testing.T) *cipherMailRig {
+	t.Helper()
+	rig := newCipherMailRigBeforeTheClick(t)
 	rig.makePrivate(t, "PRIV")
-	return &cipherMailRig{privateRig: rig, clock: clk, dispatch: dispatch, provider: provider}
+	return rig
+}
+
+func newCipherMailRigBeforeTheClick(t *testing.T) *cipherMailRig {
+	t.Helper()
+	clk := clocktest.New(time.Now().Truncate(time.Millisecond))
+	rig := newPrivateRigWith(t, privateRigOptions{now: clk.Now, nakDelay: 20 * time.Millisecond})
+	cipher := startMailCipher(t, clk.Now)
+	rig.brokers = cipher.tokens
+	rig.rebuildRoutes()
+	return &cipherMailRig{privateRig: rig, mailCipher: cipher, clock: clk}
+}
+
+func (c *mailCipher) removeMember() {
+	c.dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: "other@example.com"})
 }
 
 func (r *cipherMailRig) mint(t *testing.T, sessionID string, person bool) string {
@@ -97,10 +125,23 @@ func (r *cipherMailRig) mint(t *testing.T, sessionID string, person bool) string
 		claims.Service = jobService
 		principal = jobService
 	}
-	token, err := r.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
-		ID: sessionID, Session: sessionID, Principal: principal, Subject: principal,
+	return r.mintFor(t, r.caller.JKT(), principal, claims)
+}
+
+func (r *cipherMailRig) mintOutsider(t *testing.T, sessionID string, projects ...string) string {
+	t.Helper()
+	return r.mintFor(t, r.caller.JKT(), mailOutsider, oauthwire.Claims{
+		Session: sessionID, Person: mailOutsider,
+		ProjectScope: oauthwire.ProjectScopePerson, Projects: append([]string{}, projects...),
+	})
+}
+
+func (c *mailCipher) mintFor(t *testing.T, jkt, principal string, claims oauthwire.Claims) string {
+	t.Helper()
+	token, err := c.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+		ID: claims.Session, Session: claims.Session, Principal: principal, Subject: principal,
 		ExpiresAt: time.Now().Add(time.Hour), Claims: claims,
-	}, r.caller.JKT())
+	}, jkt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +172,98 @@ func (r *cipherMailRig) quote(t *testing.T) (contracts.Envelope, uint64) {
 	return item, ack.Sequence
 }
 
+func (r *cipherMailRig) writeLegacyEntry(t *testing.T, sessionID, token string) {
+	t.Helper()
+	r.register(t, sessionID, token)
+	legacy := leaderEntry(t, r.privateRig, sessionID)
+	legacy.ProjectsCheckedAt = 0
+	if err := r.deps.sessions.Put(sessionID, legacy); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the registry's copy of the legacy entry", func() bool {
+		entry, err := r.deps.sessions.Get(sessionID)
+		return err == nil && entry.ProjectsCheckedAt == 0
+	})
+}
+
+func requireMarkerFirst(t *testing.T, who string, stand *sessionStandIn, marker contracts.Envelope) {
+	t.Helper()
+	frame := testwait.Receive(t, "the public marker for "+who, stand.frames)
+	if frame.item.EventID != marker.EventID {
+		t.Fatalf("%s received event %q on %s before public marker %q", who, frame.item.EventID, frame.item.Topic, marker.EventID)
+	}
+}
+
+func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRigBeforeTheClick(t)
+	const member, sender, subscribe = "ses_mail_member", "ses_mail_sender", "/v1/interests/subscribe"
+	everything := []string{issueWild, "notifications.>"}
+	memberToken, senderToken := r.mint(t, member, true), r.mint(t, sender, true)
+	nonmemberToken := r.mintOutsider(t, "ses_mail_nonmember", "INFRA")
+	followers := []struct {
+		id       string
+		register func(id string) *httptest.ResponseRecorder
+	}{
+		{member, func(id string) *httptest.ResponseRecorder { return r.subscribe(t, memberToken, id, everything...) }},
+		{"ses_mail_nonmember", func(id string) *httptest.ResponseRecorder { return r.subscribe(t, nonmemberToken, id, everything...) }},
+		{"ses_mail_tokenless", func(id string) *httptest.ResponseRecorder {
+			return r.services(t)["open loopback"](http.MethodPost, subscribe, consumerRegistration(id, "epoch-1", everything...))
+		}},
+		{"ses_mail_shared_key", func(id string) *httptest.ResponseRecorder {
+			return r.callShared(t, http.MethodPost, subscribe, consumerRegistration(id, "epoch-1", everything...))
+		}},
+	}
+	stands := make([]*sessionStandIn, len(followers))
+	for i, follower := range followers {
+		stands[i] = startSessionStandIn(t, r.url, follower.id, answerDone)
+		requireStatus(t, follower.register(follower.id), http.StatusOK, follower.id+"'s wildcard registration before the click")
+	}
+	requireStatus(t, r.subscribe(t, senderToken, sender), http.StatusOK, "the sender's registration")
+	requireStatus(t, r.claimAs(t, memberToken, member, privRole), http.StatusOK, "the member's claim of PRIV's role")
+
+	r.makePrivate(t, "PRIV")
+	r.at(t, r.clock.Now().Add(90*time.Second))
+	for _, follower := range followers {
+		requireStatus(t, follower.register(follower.id), http.StatusOK, follower.id+"'s wildcard registration after the click")
+	}
+
+	send := func(path, body, what string) string {
+		t.Helper()
+		answer := r.call(t, http.MethodPost, senderToken, path, body)
+		requireStatus(t, answer, http.StatusOK, what)
+		var sent struct {
+			EventID string `json:"event_id"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil || sent.EventID == "" {
+			t.Fatalf("decode the event id of %s from %s: %v", what, answer.Body.String(), err)
+		}
+		return sent.EventID
+	}
+	issue, _ := r.storeEvent(t, privEvent)
+	role := send("/v1/messages/publish", fmt.Sprintf(`{"topic":%q,"message":"for PRIV's architect","source":"agent","source_session":%q}`,
+		contracts.RoleSubject("PRIV", privRole), sender), "the message to PRIV's role")
+	agent := send(sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's agent"}`, member, sender), "the message to PRIV's agent")
+	public, _ := r.storeEvent(t, infraEvent)
+
+	var got []string
+	for _, frame := range stands[0].receive(t, 4) {
+		got = append(got, frame.item.EventID)
+	}
+	want := []string{issue.EventID, role, agent, public.EventID}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s received %v, want PRIV's issue, role and agent messages and the public one %v", member, got, want)
+	}
+	for i, follower := range followers[1:] {
+		requireMarkerFirst(t, follower.id, stands[i+1], public)
+	}
+	if withheld := r.withheld(t, withheldPrivateProject); withheld != 3 {
+		t.Errorf("private frames withheld = %d, want PRIV's issue message once from each of the three that may not see it", withheld)
+	}
+}
+
 func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 	t.Parallel()
 	for _, outage := range []bool{false, true} {
@@ -151,7 +284,7 @@ func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 			for _, stand := range stands {
 				requireFrames(t, stand.receive(t, 2), initial, marker)
 			}
-			r.dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: "other@example.com"})
+			r.removeMember()
 			r.dispatch.SetProjectsDown(outage)
 			for step := 1; step <= 20; step++ {
 				r.at(t, base.Add(time.Duration(step)*30*time.Second))
@@ -177,22 +310,48 @@ func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 			_, privateSeq := r.storeEvent(t, privEvent)
 			quote, _ := r.quote(t)
 			public, publicSeq := r.storeEvent(t, infraEvent)
-			for i, stand := range stands {
-				if outage || i == 1 {
-					stand.noneBefore(t, public)
-					testwait.Until(t, "expired mail and its quote to remain unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
-						info := consumerInfo(t, r.privateRig, ids[i])
-						return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 2 && info.Delivered.Stream >= publicSeq
-					})
-				} else {
-					frames := stand.receive(t, 2)
+			for i, id := range ids {
+				t.Run(id, func(t *testing.T) {
+					if outage || i == 1 {
+						requireMarkerFirst(t, id, stands[i], public)
+						testwait.Until(t, "expired mail and its quote to remain unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
+							info := consumerInfo(t, r.privateRig, id)
+							return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 2 && info.Delivered.Stream >= publicSeq
+						})
+						return
+					}
+					frames := stands[i].receive(t, 2)
 					requireFrames(t, frames, quote, public)
 					if strings.Contains(frames[0].item.Payload, "Private words") || strings.Contains(frames[0].item.Payload, `"quote"`) || !strings.Contains(frames[0].item.Payload, "Public reply") {
 						t.Fatalf("fresh refusal delivered private reply text: %s", frames[0].item.Payload)
 					}
-				}
+				})
 			}
 		})
+	}
+}
+
+func TestCipherRegistrationAfterARemovalDropsTheSilentAgentsQueuedPrivateMail(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const id = "ses_mail_removed_queue"
+	token := r.mint(t, id, true)
+	stand := startSessionStandIn(t, r.url, id, answerDone)
+	r.register(t, id, token)
+	r.removeMember()
+	r.at(t, r.clock.Now().Add(10*time.Minute))
+	queued, marker, markerSeq := r.queuePrivateMail(t, id, stand)
+	if got := r.withheld(t, withheldPrivateProject); got != -1 {
+		t.Fatalf("private frames dropped before the registration = %d, want them to wait", got)
+	}
+	r.register(t, id, token)
+	requireMarkerFirst(t, id+" after Dispatch's no", stand, marker)
+	testwait.Until(t, "the removed agent's private queue to leave its consumer", func() (*natsgo.ConsumerInfo, bool) {
+		info := consumerInfo(t, r.privateRig, id)
+		return info, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
+	})
+	if got := r.withheld(t, withheldPrivateProject); got != int64(len(queued)) {
+		t.Errorf("private frames dropped after the registration = %d, want each of the %d queued", got, len(queued))
 	}
 }
 
@@ -261,6 +420,93 @@ func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.
 	}
 }
 
+func TestMailOfferedOnceDispatchsNoIsNineMinutesOldWaitsForTheNextAnswer(t *testing.T) {
+	t.Parallel()
+	for _, restored := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the person has the project again %t", restored), func(t *testing.T) {
+			t.Parallel()
+			r := newCipherMailRig(t)
+			ids := []string{"ses_mail_no_silent", "ses_mail_no_registering"}
+			tokens := make([]string, len(ids))
+			stands := make([]*sessionStandIn, len(ids))
+			refused := r.clock.Now().Add(2 * time.Minute)
+			r.removeMember()
+			r.at(t, refused)
+			for i, id := range ids {
+				tokens[i] = r.mint(t, id, true)
+				stands[i] = startSessionStandIn(t, r.url, id, answerDone)
+				r.register(t, id, tokens[i])
+				if entry := leaderEntry(t, r.privateRig, id); len(entry.Projects) != 0 || entry.ProjectsCheckedAt != refused.UnixMilli() {
+					t.Fatalf("Dispatch's no left %s with %+v, want no project and the time of the no", id, entry)
+				}
+			}
+			r.dispatch.SetProjectsDown(true)
+
+			acks := watchAcks(t, r.url)
+			offer := func(after time.Duration, waits bool) string {
+				t.Helper()
+				private, seq := r.storeEvent(t, privEvent)
+				public, _ := r.storeEvent(t, infraEvent)
+				for i, id := range ids {
+					answer := acks.answer(t, consumerInfo(t, r.privateRig, id).Name, seq, 1)
+					if waits && !answer.waited(20*time.Millisecond) {
+						t.Fatalf("mail offered to %s %s after Dispatch's no was answered %s; want a NAK asking the server to wait", id, after, answer)
+					}
+					if !waits && !answer.acknowledged() {
+						t.Fatalf("mail offered to %s %s after Dispatch's no was answered %s; want it dropped", id, after, answer)
+					}
+					requireMarkerFirst(t, fmt.Sprintf("%s %s after Dispatch's no", id, after), stands[i], public)
+				}
+				return private.EventID
+			}
+			for after := 90 * time.Second; after < 9*time.Minute; after += 90 * time.Second {
+				r.at(t, refused.Add(after))
+				r.register(t, ids[1], tokens[1])
+			}
+			r.at(t, refused.Add(9*time.Minute-time.Second))
+			offer(9*time.Minute-time.Second, false)
+			var waiting []string
+			for _, after := range []time.Duration{9 * time.Minute, 10*time.Minute + 30*time.Second} {
+				r.at(t, refused.Add(after))
+				r.register(t, ids[1], tokens[1])
+				waiting = append(waiting, offer(after, true))
+			}
+			slices.Sort(waiting)
+
+			dropped := int64(2)
+			if restored {
+				r.dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: mailPerson})
+			} else {
+				waiting, dropped = nil, 6
+			}
+			r.dispatch.SetProjectsDown(false)
+			r.at(t, refused.Add(12*time.Minute))
+			for i, id := range ids {
+				r.register(t, id, tokens[i])
+				var got []string
+				for _, frame := range stands[i].receive(t, len(waiting)) {
+					got = append(got, frame.item.EventID)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, waiting) {
+					t.Fatalf("%s received %v after Dispatch's next answer, want the mail that waited %v", id, got, waiting)
+				}
+			}
+			last, lastSeq := r.storeEvent(t, infraEvent)
+			for i, id := range ids {
+				requireMarkerFirst(t, id+" after Dispatch's next answer", stands[i], last)
+				testwait.Until(t, "the mail that waited to leave "+id+"'s consumer", func() (*natsgo.ConsumerInfo, bool) {
+					info := consumerInfo(t, r.privateRig, id)
+					return info, info.AckFloor.Stream >= lastSeq && info.NumAckPending == 0
+				})
+			}
+			if got := r.withheld(t, withheldPrivateProject); got != dropped {
+				t.Errorf("private frames dropped = %d, want %d", got, dropped)
+			}
+		})
+	}
+}
+
 func TestCipherPersonlessRegistrationKeepsItsProjectAfterElevenMinutes(t *testing.T) {
 	t.Parallel()
 	r := newCipherMailRig(t)
@@ -280,43 +526,76 @@ func TestCipherPersonlessRegistrationKeepsItsProjectAfterElevenMinutes(t *testin
 	requireFrames(t, stand.receive(t, 1), item)
 }
 
+func TestTheListenersOwnVerifierBringsAMembersProjectsWithTheirCheck(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	tokens := newBrokerTokens(listenerBrokerConfig{
+		BrokerURL: r.cipherURL, AccountTokenFile: accountTokenFile(t, "listener-account-token"), Origin: listenerBrokerOrigin,
+	})
+	if err := tokens.open(t.Context(), r.harness.client.Conn, 1); err != nil {
+		t.Fatalf("open the listener's own verifier: %v", err)
+	}
+	r.brokers = tokens
+	r.rebuildRoutes()
+
+	const member, removed = "ses_mail_wired_member", "ses_mail_wired_removed"
+	stand := startSessionStandIn(t, r.url, member, answerDone)
+	r.register(t, member, r.mint(t, member, true))
+	private, _ := r.storeEvent(t, privEvent)
+	public, _ := r.storeEvent(t, infraEvent)
+	if first := testwait.Receive(t, "the member's first message", stand.frames); first.item.EventID != private.EventID {
+		t.Fatalf("%s received event %q on %s first, want PRIV's event %q before the public one %q", member, first.item.EventID, first.item.Topic, private.EventID, public.EventID)
+	}
+
+	r.removeMember()
+	r.at(t, r.clock.Now().Add(projectaccess.CacheTTL))
+	r.register(t, removed, r.mint(t, removed, true))
+	if entry := leaderEntry(t, r.privateRig, removed); len(entry.Projects) != 0 || entry.ProjectsCheckedAt != r.clock.Now().UnixMilli() {
+		t.Fatalf("the removed person's registration left %+v, want no project and the time of Dispatch's no", entry)
+	}
+}
+
 func TestLegacyMailWaitsUntilARoleClaimSuppliesACheck(t *testing.T) {
 	t.Parallel()
 	for _, ownToken := range []bool{false, true} {
 		t.Run(fmt.Sprintf("claims with its own token %t", ownToken), func(t *testing.T) {
 			t.Parallel()
 			r := newCipherMailRig(t)
-			const id = "ses_mail_legacy_claiming"
+			const id, publicID, role = "ses_mail_legacy_claiming", "ses_mail_legacy_public", "legacy-reviewer"
 			token := r.mint(t, id, true)
 			stand := startSessionStandIn(t, r.url, id, answerDone)
-			r.register(t, id, token)
-			legacy := leaderEntry(t, r.privateRig, id)
-			legacy.ProjectsCheckedAt = 0
-			if err := r.deps.sessions.Put(id, legacy); err != nil {
-				t.Fatal(err)
+			r.writeLegacyEntry(t, id, token)
+			sharedClaim := func(sessionID string) *httptest.ResponseRecorder {
+				return r.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))
 			}
-			testwait.Eventually(t, "the registry's copy of the legacy entry", func() bool {
-				entry, err := r.deps.sessions.Get(id)
-				return err == nil && entry.ProjectsCheckedAt == 0
-			})
-			r.dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: "other@example.com"})
+			if !ownToken {
+				requireStatus(t, r.subscribe(t, r.mintOutsider(t, publicID, "INFRA"), publicID), http.StatusOK, "the public session's registration")
+				requireStatus(t, sharedClaim(publicID), http.StatusOK, "the shared key's claim for a public session")
+			}
+			r.removeMember()
 			r.dispatch.SetProjectsDown(!ownToken)
 			for minute := 0; minute <= 10; minute++ {
 				if minute > 0 {
 					r.at(t, r.clock.Now().Add(time.Minute))
-					claim := func() *httptest.ResponseRecorder {
-						if ownToken {
-							return r.claimAs(t, token, id, "legacy-reviewer")
+					before := leaderEntry(t, r.privateRig, id)
+					if ownToken {
+						requireStatus(t, r.claimAs(t, token, id, role), http.StatusOK, "the legacy entry's role claim")
+					} else {
+						hidden, unknown := sharedClaim(id), sharedClaim("ses_mail_legacy_unknown")
+						requireStatus(t, hidden, http.StatusNotFound, "the shared key's claim for the hidden legacy entry")
+						if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() {
+							t.Fatalf("the shared key's claim answers %d %s for the hidden entry and %d %s for an unknown session", hidden.Code, hidden.Body, unknown.Code, unknown.Body)
 						}
-						return r.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"legacy-reviewer"}`, id))
 					}
-					requireStatus(t, claim(), http.StatusOK, "the legacy entry's role claim")
 					entry := leaderEntry(t, r.privateRig, id)
 					if ownToken && (len(entry.Projects) != 0 || entry.ProjectsCheckedAt == 0) {
 						t.Fatalf("the token's claim after Dispatch's refusal left %+v, want no project and a check time", entry)
 					}
 					if !ownToken && entry.ProjectsCheckedAt != 0 {
 						t.Fatalf("a role claim created legacy mail time %d", entry.ProjectsCheckedAt)
+					}
+					if !ownToken && !reflect.DeepEqual(entry, before) {
+						t.Fatalf("the shared key's claim changed the hidden legacy entry from %+v to %+v", before, entry)
 					}
 				}
 				_, privateSeq := r.storeEvent(t, privEvent)
@@ -330,6 +609,49 @@ func TestLegacyMailWaitsUntilARoleClaimSuppliesACheck(t *testing.T) {
 					return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= markerSeq
 				})
 			}
+			if ownToken {
+				return
+			}
+			if holder := r.holder(t, role); holder != publicID {
+				t.Errorf("%s is held by %q after the claims for the hidden entry, want the public session %s", role, holder, publicID)
+			}
+		})
+	}
+}
+
+func TestALegacyAgentsOwnClaimsDuringAnOutageGiveNoPrivateMailFromMinuteTen(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const id = "ses_mail_legacy_outage"
+	token := r.mint(t, id, true)
+	stand := startSessionStandIn(t, r.url, id, answerDone)
+	removed := r.clock.Now()
+	r.writeLegacyEntry(t, id, token)
+	r.removeMember()
+	r.dispatch.SetProjectsDown(true)
+	claimAt := func(after time.Duration) {
+		t.Helper()
+		r.at(t, removed.Add(after))
+		requireStatus(t, r.claimAs(t, token, id, "legacy-reviewer"), http.StatusOK, "the legacy agent's own role claim")
+	}
+	unclaimed, _ := r.storeEvent(t, privEvent)
+	marker, _ := r.storeEvent(t, infraEvent)
+	requireMarkerFirst(t, id+" before its first claim", stand, marker)
+
+	claimAt(time.Minute)
+	requireFrames(t, stand.receive(t, 1), unclaimed)
+	for minute := 2; minute < 10; minute++ {
+		claimAt(time.Duration(minute) * time.Minute)
+	}
+	claimAt(10 * time.Minute)
+	_, privateSeq := r.storeEvent(t, privEvent)
+	for _, after := range []time.Duration{10*time.Minute + 15*time.Second, 10*time.Minute + 30*time.Second, 11 * time.Minute} {
+		claimAt(after)
+		public, publicSeq := r.storeEvent(t, infraEvent)
+		requireMarkerFirst(t, fmt.Sprintf("%s after its claim %s after the removal", id, after), stand, public)
+		testwait.Until(t, "the legacy agent's private mail to stay unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
+			info := consumerInfo(t, r.privateRig, id)
+			return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= publicSeq
 		})
 	}
 }

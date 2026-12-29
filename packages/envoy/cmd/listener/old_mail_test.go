@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -160,19 +161,27 @@ func TestAgedMailWaitsWithoutAcknowledgementAndRecoversAtRegistration(t *testing
 
 func TestAFreshEmptyMailScopeDrainsMoreThan1024PrivateFrames(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateRig(t)
+	rig := newCipherMailRig(t)
 	const sessionID = "ses_mail_empty_queue"
+	token := rig.mintOutsider(t, sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	requireStatus(t, rig.subscribe(t, mailTokenAt(rig, sessionID, time.Now().UnixMilli()), sessionID, issueWild), http.StatusOK, "registration with no effective projects")
-	rig.makePrivate(t, "PRIV")
+	rig.register(t, sessionID, token)
 	var lastPrivate uint64
-	for range 1025 {
+	for i := range 1025 {
+		if i > 0 && i%125 == 0 {
+			rig.at(t, rig.clock.Now().Add(90*time.Second))
+			rig.register(t, sessionID, token)
+		}
 		_, lastPrivate = rig.storeEvent(t, privEvent)
 	}
+	entry := leaderEntry(t, rig.privateRig, sessionID)
+	if len(entry.Projects) != 0 || entry.ProjectsCheckedAt != rig.clock.Now().UnixMilli() {
+		t.Fatalf("Cipher's last empty-scope registration left %+v", entry)
+	}
 	marker, _ := rig.storeEvent(t, infraEvent)
-	standIn.noneBefore(t, marker)
+	requireMarkerFirst(t, sessionID, standIn, marker)
 	testwait.Until(t, "all refused private frames to leave the consumer", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig, sessionID)
+		info := consumerInfo(t, rig.privateRig, sessionID)
 		return info, info.AckFloor.Stream > lastPrivate && info.NumAckPending == 0
 	})
 	if got := rig.withheld(t, withheldPrivateProject); got != 1025 {
@@ -191,26 +200,8 @@ func TestAnAgedMailScopeKeepsMoreThan1024FramesUntilRegistration(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	offset.Store(int64(mailProjectCheckLifetime))
 	rig.read(t)
-	waiting := make(map[string]bool, 1026)
-	var firstSeq uint64
-	for i := range 1025 {
-		item, seq := rig.storeEvent(t, privEvent)
-		waiting[item.EventID] = true
-		if i == 0 {
-			firstSeq = seq
-		}
-	}
-	marker, markerSeq := rig.storeEvent(t, infraEvent)
+	waiting, marker, markerSeq := rig.queuePrivateMail(t, sessionID, standIn)
 	waiting[marker.EventID] = true
-	testwait.Until(t, "the full acknowledgement window to retain aged mail", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig, sessionID)
-		return info, info.NumAckPending == 1024 && info.AckFloor.Stream < firstSeq && info.Delivered.Stream < markerSeq
-	})
-	select {
-	case frame := <-standIn.frames:
-		t.Fatalf("an aged full queue delivered event %s", frame.item.EventID)
-	default:
-	}
 	requireStatus(t, rig.subscribe(t, mailTokenAt(rig, sessionID, rig.private.now().UnixMilli(), "PRIV"), sessionID, issueWild), http.StatusOK, "fresh registration after the queue filled")
 	for range 1026 {
 		frame := standIn.receive(t, 1)[0]
@@ -226,6 +217,30 @@ func TestAnAgedMailScopeKeepsMoreThan1024FramesUntilRegistration(t *testing.T) {
 		info := consumerInfo(t, rig, sessionID)
 		return info, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
 	})
+}
+
+func (r *privateRig) queuePrivateMail(t *testing.T, sessionID string, stand *sessionStandIn) (map[string]bool, contracts.Envelope, uint64) {
+	t.Helper()
+	waiting := make(map[string]bool, 1025)
+	var firstSeq uint64
+	for i := range 1025 {
+		item, seq := r.storeEvent(t, privEvent)
+		waiting[item.EventID] = true
+		if i == 0 {
+			firstSeq = seq
+		}
+	}
+	marker, markerSeq := r.storeEvent(t, infraEvent)
+	testwait.Until(t, "the full acknowledgement window to retain aged mail", func() (*natsgo.ConsumerInfo, bool) {
+		info := consumerInfo(t, r, sessionID)
+		return info, info.NumAckPending == 1024 && info.AckFloor.Stream < firstSeq && info.Delivered.Stream < markerSeq
+	})
+	select {
+	case frame := <-stand.frames:
+		t.Fatalf("%s's aged full queue delivered event %s", sessionID, frame.item.EventID)
+	default:
+	}
+	return waiting, marker, markerSeq
 }
 
 func TestAPersonlessProjectTokenKeepsPrivateMailWithAFreshCheck(t *testing.T) {

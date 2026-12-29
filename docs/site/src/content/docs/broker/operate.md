@@ -300,10 +300,12 @@ Both the account and that exact value are required; other readers and older list
 The opted-in answer adds `issued_projects` for verified token identity and `projects_checked_at` for private mail.
 Its `projects` is the effective subset, including an explicit `[]` when Dispatch has refused the last project.
 `issued_projects` grants no access.
-`projects_checked_at` is the oldest original Dispatch asking time among the effective projects, in Unix milliseconds; an empty list or a token without a person uses the current check time.
-Dispatch errors preserve each project's last verdict and original time, including an explicit refusal, and never refresh the time.
-If no verdict was kept, the project stays in the list without a usable check time.
-The projection shares one second across distinct person/project pairs and consults kept verdicts before waiting on live Dispatch reads.
+`projects_checked_at` is the oldest original Dispatch asking time among all issued projects, including refused ones, in Unix milliseconds.
+Only a token with no issued project or no person uses the current time without a project check.
+A live Dispatch answer takes priority.
+A stored or remembered refusal removes a project only when its question time is more than one minute after the token's stored request time; an earlier refusal leaves the project in the list without a usable check time.
+Other saved verdicts retain their original time, and an unanswered project with no verdict has no usable check time.
+Stored reads share 250 milliseconds inside the one-second projection budget before live Dispatch reads, with at most four readers in each phase.
 Duplicate batch positions share those lookups.
 A listener stores that time only with projects from a token check, on registration or a landed broker role claim.
 Its private mail waits without acknowledgement when the check is missing or at least nine minutes old; its public mail, role claims and topics remain.

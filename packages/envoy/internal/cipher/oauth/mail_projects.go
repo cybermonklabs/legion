@@ -31,6 +31,7 @@ type mailProjectKey struct {
 type mailProjectAnswer struct {
 	removed bool
 	asked   time.Time
+	current bool
 }
 
 func (p *Provider) mailProjects(ctx context.Context, answers []IntrospectionResult) {
@@ -60,32 +61,36 @@ func (p *Provider) mailProjects(ctx context.Context, answers []IntrospectionResu
 	if p.exchange.Projects != nil {
 		read, cancel := projectaccess.ReadContext(ctx, time.Second, exchangeReadReserve)
 		defer cancel()
-		settle := func(i int, answer projectaccess.Answer, err error) {
+		settle := func(i int, answer projectaccess.Answer, err error, current bool) {
 			var missing *projectaccess.ProjectNotFoundError
 			switch {
 			case errors.As(err, &missing):
-				verdicts[i] = mailProjectAnswer{removed: true, asked: missing.AskedAt}
+				verdicts[i] = mailProjectAnswer{removed: true, asked: missing.AskedAt, current: current}
 			case err == nil:
-				verdicts[i] = mailProjectAnswer{removed: !answer.Visible, asked: answer.AskedAt}
+				verdicts[i] = mailProjectAnswer{removed: !answer.Visible, asked: answer.AskedAt, current: current}
 			}
 		}
+		stored, cancelStored := context.WithTimeout(read, 250*time.Millisecond)
 		var kept errgroup.Group
 		kept.SetLimit(4)
 		for i, key := range distinct {
 			kept.Go(func() error {
-				answer, err := projectaccess.KeptMailAccess(read, p.exchange.Projects, key.project, key.person)
-				settle(i, answer, err)
+				if stored.Err() == nil {
+					answer, err := projectaccess.KeptMailAccess(stored, p.exchange.Projects, key.project, key.person)
+					settle(i, answer, err, false)
+				}
 				return nil
 			})
 		}
 		_ = kept.Wait()
+		cancelStored()
 		var checking errgroup.Group
 		checking.SetLimit(4)
 		for i, key := range distinct {
 			checking.Go(func() error {
 				if read.Err() == nil {
-					answer, err := projectaccess.MailAccess(read, p.exchange.Projects, key.project, key.person)
-					settle(i, answer, err)
+					answer, checked, err := projectaccess.LiveMailAccess(read, p.exchange.Projects, key.project, key.person)
+					settle(i, answer, err, checked)
 				}
 				return nil
 			})
@@ -104,19 +109,22 @@ func (p *Provider) mailProjects(ctx context.Context, answers []IntrospectionResu
 		for _, project := range answer.IssuedProjects {
 			if answer.Person != "" {
 				verdict := verdicts[keys[mailProjectKey{person: record.CanonicalLogin(answer.Person), project: project}]]
-				if verdict.removed {
-					continue
+				if verdict.removed && !verdict.current && !verdict.asked.After(answers[i].authorizedAt.Add(time.Minute)) {
+					verdict.removed, verdict.asked = false, time.Time{}
 				}
 				if verdict.asked.IsZero() {
 					unknown = true
 				} else if oldest.IsZero() || verdict.asked.Before(oldest) {
 					oldest = verdict.asked
 				}
+				if verdict.removed {
+					continue
+				}
 			}
 			effective = append(effective, project)
 		}
 		answer.Projects = effective
-		if answer.Person == "" || len(effective) == 0 {
+		if answer.Person == "" || len(answer.IssuedProjects) == 0 {
 			oldest = now
 		}
 		if !unknown {

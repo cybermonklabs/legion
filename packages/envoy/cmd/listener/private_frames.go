@@ -30,11 +30,16 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if m.private == nil {
 		return framePasses()
 	}
-	var held sessionScope
-	if entry, err := m.sessions.Get(sessionID); err == nil {
-		held = mailScope(entry, m.private.now())
-	}
+	held := m.privateScope(sessionID)
 	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
+}
+
+func (m *sessionRelays) privateScope(sessionID string) sessionScope {
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil {
+		return sessionScope{}
+	}
+	return mailScope(entry, m.private.now())
 }
 
 func mailScope(entry session.SessionEntry, now time.Time) sessionScope {
@@ -48,62 +53,82 @@ func mailScope(entry session.SessionEntry, now time.Time) sessionScope {
 }
 
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
-	named, err := privateFrameProjects(scope)
-	if len(named) == 0 && err == nil {
+	named, unread := privateFrameProjects(scope)
+	return privateAccessVerdict(held, current, named, unread, func(private []string, readable bool) frameVerdict {
+		if scope.text.Owner == "" {
+			return framePasses()
+		}
+		pending := false
+		verdict := cutFrame(scope.text, func(project string) bool {
+			if slices.Contains(held.projects, project) {
+				return true
+			}
+			if readable && !slices.Contains(private, project) {
+				return true
+			}
+			if !readable || !held.known {
+				pending = true
+			}
+			return false
+		}, func() bool {
+			if !readable || !held.known {
+				pending = true
+				return false
+			}
+			return !slices.ContainsFunc(private, func(project string) bool {
+				return !slices.Contains(held.projects, project)
+			})
+		})
+		if pending && verdict.action == framePass {
+			return frameGivesBack()
+		}
+		return verdict
+	})
+}
+
+func privateAccessVerdict(held sessionScope, current func() (private []string, readable bool), named []string, unread string, checkReferences func(private []string, readable bool) frameVerdict) frameVerdict {
+	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
 	private, readable := current()
-	if err != nil {
-		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
+	if verdict := privateProjectsVerdict(private, readable, held, named, unread); verdict.action != framePass {
+		return verdict
+	}
+	if unread != "" || (readable && len(private) == 0) {
+		return framePasses()
+	}
+	return checkReferences(private, readable)
+}
+
+func privateProjectsVerdict(private []string, readable bool, scope sessionScope, named []string, unread string) frameVerdict {
+	if unread != "" {
+		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
 		switch {
 		case !readable:
 			return frameGivesBack()
 		case !unnamed:
 			return framePasses()
-		case !held.known:
+		case !scope.known:
 			return frameGivesBack()
 		}
-		return frameUnread(err)
+		return frameDrops(unread)
 	}
 	for _, project := range named {
 		switch {
-		case held.known && slices.Contains(held.projects, project):
+		case scope.known && slices.Contains(scope.projects, project):
 		case !readable:
 			return frameGivesBack()
 		case !slices.Contains(private, project):
-		case !held.known:
+		case !scope.known:
 			return frameGivesBack()
 		default:
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if scope.text.Owner == "" || (readable && len(private) == 0) {
-		return framePasses()
-	}
-	pending := false
-	verdict := cutFrame(scope.text, func(project string) bool {
-		if slices.Contains(held.projects, project) {
-			return true
-		}
-		if readable && !slices.Contains(private, project) {
-			return true
-		}
-		if !readable || !held.known {
-			pending = true
-		}
-		return false
-	}, func() bool {
-		return readable && held.known && !slices.ContainsFunc(private, func(project string) bool {
-			return !slices.Contains(held.projects, project)
-		})
-	})
-	if pending && verdict.action == framePass {
-		return frameGivesBack()
-	}
-	return verdict
+	return framePasses()
 }
 
-func privateFrameProjects(scope copyScope) ([]string, error) {
+func privateFrameProjects(scope copyScope) (named []string, unread string) {
 	text := scope.text
 	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) &&
 		(scope.direct && scope.ownSubject() || text.Event == nil && dispatchAnnouncement(scope.subject, text.Topic, text.Data)) {
@@ -116,7 +141,7 @@ func privateFrameProjects(scope copyScope) ([]string, error) {
 	}
 	named, err := projects(text)
 	if err != nil {
-		return nil, err
+		return nil, frameUnread(err).reason
 	}
 	if scope.isForm {
 		named = append(named, contracts.SubjectProjects(text.Topic)...)
@@ -127,7 +152,7 @@ func privateFrameProjects(scope copyScope) ([]string, error) {
 	if scope.origin != scope.subject {
 		named = append(named, contracts.SubjectProjects(scope.origin)...)
 	}
-	return named, nil
+	return named, ""
 }
 
 func unmarkedFrameProjects(text frameprojects.Text) ([]string, error) {

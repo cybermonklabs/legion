@@ -40,6 +40,8 @@ func TestMailIntrospectionRequiresBothTheListenerAndItsRequestOptIn(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	checked := time.Now().Add(2 * time.Minute)
+	access.UseClock(func() time.Time { return checked })
 	listener := ts.accountToken(t, listenerAccount, "", time.Hour)
 	for _, batch := range []bool{false, true} {
 		for _, row := range []struct {

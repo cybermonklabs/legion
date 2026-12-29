@@ -125,10 +125,11 @@ This endpoint adds no NATS credential source and changes no consumer renewal pat
 The Envoy listener asks for effective project access with `envoy_projects=current` in the scalar form or the batch URL query.
 Cipher supplies that form only to the configured `listener` account that asks for it.
 Its `issued_projects` preserve the token's verified identity, while `projects` grants access and is an explicit `[]` after the last project is removed.
-Only a project Dispatch explicitly refuses leaves that list.
-A project Dispatch cannot answer stays with its original check time; an unanswered project with no kept verdict gives no usable time.
-`projects_checked_at` is the oldest original Dispatch project check among the effective projects, in Unix milliseconds.
-An empty list and a token without a person use the current check time.
+An answer Dispatch gives now decides access.
+A stored or remembered refusal removes a project only when Dispatch was asked more than one minute after the token's stored request time; an earlier refusal leaves the project uncertain, with no usable check time.
+A project Dispatch cannot answer otherwise keeps its last verdict and original time.
+`projects_checked_at` is the oldest original Dispatch check among all issued projects, including effective refusals, in Unix milliseconds.
+Only a token with no issued project or no person uses the current time without a project check.
 Cached answers and session or role renewal never restart that age.
 Shared listeners give private mail back without acknowledgement when its check is missing or at least nine minutes old, so a member's waiting messages arrive after a fresh registration.
 An agent with a fresh empty list drops private mail and continues to receive public mail.

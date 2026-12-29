@@ -73,6 +73,7 @@ type SessionEntry struct {
 	CredentialAt     int64            `json:"credential_at,omitempty"`
 	RepositoryGap    string           `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConfirmsGap      bool             `json:"confirms_gap,omitempty"`
 
 	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
 

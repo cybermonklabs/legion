@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"time"
 
 	"authelia.com/provider/oauth2"
 	"golang.org/x/sync/errgroup"
@@ -22,6 +23,8 @@ import (
 type IntrospectionResult struct {
 	Answer oauthwire.Introspection
 	Err    error
+
+	authorizedAt time.Time
 }
 
 // IntrospectBatch answers each token in order, including duplicates, for reader, the listed
@@ -94,7 +97,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 			}
 			boundCount++
 		}
-		results[at] = IntrospectionResult{Answer: answer, Err: err}
+		results[at] = IntrospectionResult{Answer: answer, Err: err, authorizedAt: request.GetRequestedAt()}
 		if err != nil || !answer.Active {
 			continue
 		}

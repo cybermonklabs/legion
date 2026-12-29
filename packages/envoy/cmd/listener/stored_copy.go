@@ -27,10 +27,12 @@ type requestSender struct {
 	proven                   bool
 	tokenSession             string
 	readsKeyTaken            bool
+	authorization            *mailAuthorization
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
+	sender.authorization = mailAuthorizationOf(r.Context())
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
 	}
@@ -51,7 +53,7 @@ func readsKeyTaken(r *http.Request) bool {
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
 	switch {
 	case s.mayRead(held):
-		return held
+		return s.authorization.envelope(held)
 	case s.readsKeyTaken:
 		return contracts.Envelope{
 			EventID:      held.EventID,
@@ -72,7 +74,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 		return true
 	}
 	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
-		(!s.proven || held.SourceSession == s.tokenSession)
+		(!s.proven || held.SourceSession == s.tokenSession) && s.authorization.names(held.SourceSession)
 }
 
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
