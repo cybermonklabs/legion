@@ -281,10 +281,11 @@ func TestALostAnswerIsReadAgainAfterTheLease(t *testing.T) {
 // A stored answer the intake applies covers its receipt and ends its claim, so no later pass reads
 // the object (control). The pass reads run 70000 and stops right after the broker stored the answer
 // (stopAfterStore). The intake applies it; the claim ends; once the lease would have ended a pass
-// reads nothing. Where the process stopped before the answer's lease grew and the claim lapses
-// before the intake applies the answer, a pass reads once more: that is the bound of a stop between
-// the store and the lease (the second subtest; the release before keeps the claim, 1 read, fails).
-// A W2 that took no dedicated answer leaves receipt-1 uncovered (fails).
+// reads nothing. Where the process stopped right after the broker stored the answer and the plain
+// lease passes before the intake applies it, the claim still stands, as its answer was stored in
+// ci_repair_outbox before the publish: a pass reads nothing more (the second subtest; a lease
+// written after the publish lets the claim lapse, 2 reads, fails). A W2 that took no dedicated
+// answer leaves receipt-1 uncovered (fails).
 func TestAStoredAnswerIsAppliedAndNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("applied before the lease ends", func(t *testing.T) {
@@ -306,7 +307,7 @@ func TestAStoredAnswerIsAppliedAndNotReadAgain(t *testing.T) {
 			t.Errorf("after the answer applied a pass read run 70000 again: %d reads, want 1", reads)
 		}
 	})
-	t.Run("the claim lapses before the answer applies", func(t *testing.T) {
+	t.Run("a stop after the broker store keeps the claim", func(t *testing.T) {
 		t.Parallel()
 		rig := newKeyRig(t, 1)
 		rig.step.stopAfterStore = func() bool { return true }
@@ -314,15 +315,15 @@ func TestAStoredAnswerIsAppliedAndNotReadAgain(t *testing.T) {
 		rig.step.stopAfterStore = nil
 		rig.ageClaims(CIRepairClaimLease + time.Minute)
 		rig.pass(nil)
-		if reads := rig.reads("70000"); reads != 2 {
-			t.Fatalf("after a stop between the store and the lease, the lapsed claim's pass read run 70000 %d times in all, want 2", reads)
+		if reads := rig.reads("70000"); reads != 1 {
+			t.Fatalf("after a stop right after the broker store, the pass past the plain lease read run 70000 %d times in all, want 1", reads)
 		}
-		if n := rig.rereads("lease"); n != 1 {
-			t.Errorf("the repair counted %d rereads of a lapsed lease, want 1", n)
+		if n := rig.rereads("lease"); n != 0 {
+			t.Errorf("the repair counted %d rereads of a lapsed lease, want 0", n)
 		}
 		rig.intake()
 		if n := rig.uncovered("receipt-1"); n != 0 {
-			t.Errorf("after both answers applied receipt-1 is uncovered %d times, want 0", n)
+			t.Errorf("after the answer applied receipt-1 is uncovered %d times, want 0", n)
 		}
 	})
 }
@@ -414,8 +415,11 @@ func TestANotFoundAnswerEndsReadsAndLeavesTheReceiptUncovered(t *testing.T) {
 		rig.pass(nil)
 		rig.ageClaims(CIRepairClaimLease + time.Minute)
 		rig.pass(nil)
-		if reads := rig.reads("70000"); reads != 2 {
-			t.Errorf("a stop after a stored 404 costs one more read: run 70000 read %d times in all, want 2", reads)
+		if reads := rig.reads("70000"); reads != 1 {
+			t.Errorf("a stop after a stored 404 costs no read: its stored answer is replayed, and run 70000 was read %d times in all, want 1", reads)
+		}
+		if n := rig.count(`select count(*) from ci_receipt_ends where object_id = 70000 and ended_reason = 'not_found'`); n != 1 {
+			t.Errorf("ci_receipt_ends holds %d not_found rows of run 70000, want 1", n)
 		}
 	})
 }
@@ -1435,9 +1439,10 @@ func TestACoverageAdvanceMarksItsHeadOwed(t *testing.T) {
 
 // An answer of an older claim generation still covers its receipts, and leaves the newer claim
 // alone. Pass A reads run 70000 through copy 3 and stops after the store; three copies later the
-// claim lapses and pass B takes it over, its read cut off. A's answer then applies: receipt-1 is
-// covered and B's claim stays live. The release before has no takeover (fails: pass B sent 0
-// reads); coverage written only for the live generation leaves receipt-1 uncovered (fails).
+// stored answer's claim lapses (CIRepairStoredAnswerLease) and pass B takes it over, its read cut
+// off. A's answer then applies: receipt-1 is covered and B's claim stays live. The release before
+// has no takeover (fails: pass B sent 0 reads); coverage written only for the live generation leaves
+// receipt-1 uncovered (fails).
 func TestAnOlderGenerationsAnswerStillCovers(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
@@ -1445,7 +1450,7 @@ func TestAnOlderGenerationsAnswerStillCovers(t *testing.T) {
 	rig.pass(nil)
 	rig.step.stopAfterStore = nil
 	rig.copies(3)
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(CIRepairStoredAnswerLease + time.Minute)
 	rig.drop("70000", true)
 	rig.pass(nil)
 	if rig.drops() != 1 {

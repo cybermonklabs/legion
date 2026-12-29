@@ -500,6 +500,15 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 			return err
 		}
 	}
+	if s.stopBeforePublish != nil && s.stopBeforePublish() {
+		return nil
+	}
+	if s.publishRefused != nil {
+		owner, repo, _ := strings.Cut(o.Repo, "/")
+		if err := s.publishRefused(contracts.GithubCIRepairSubject(owner, repo)); err != nil {
+			return err
+		}
+	}
 	bodiless, err := s.Publisher.PublishReadBodiless(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue,
 		Need: receiptNeed, ClaimGeneration: claim.gen})
 	if s.stopAfterStore != nil && s.stopAfterStore() {
