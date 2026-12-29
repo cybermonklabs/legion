@@ -133,8 +133,8 @@ func TestGitHubAppMintWritesALineForEachAnswerOfGitHub(t *testing.T) {
 
 // TokenLive asks GitHub whether a scope's token still works, a call of the
 // broker's own that no Airlock call line records. Each answer writes the mint
-// call line too, and a rate refusal names rate_limited, which agent-infra's
-// refusal metric reads (INFRA-3663).
+// call line too, with the installation the caller names, and a rate refusal
+// names rate_limited, which agent-infra's refusal metric reads (INFRA-3663).
 func TestGitHubAppTokenLiveWritesALineForEachAnswerOfGitHub(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -145,6 +145,7 @@ func TestGitHubAppTokenLiveWritesALineForEachAnswerOfGitHub(t *testing.T) {
 	}{
 		{"a live token", http.StatusOK, "4999", true, map[string]any{"status": float64(http.StatusOK), "ratelimit_remaining": float64(4999)}},
 		{"a rate refusal", http.StatusForbidden, "0", false, map[string]any{"status": float64(http.StatusForbidden), "ratelimit_remaining": float64(0), "rate_limited": true}},
+		{"a 429 with quota left", http.StatusTooManyRequests, "4999", false, map[string]any{"status": float64(http.StatusTooManyRequests), "ratelimit_remaining": float64(4999), "rate_limited": true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +165,7 @@ func TestGitHubAppTokenLiveWritesALineForEachAnswerOfGitHub(t *testing.T) {
 			if live != c.live || (err == nil) != c.live {
 				t.Fatalf("TokenLive = %v, %v; want live %v", live, err, c.live)
 			}
-			want := map[string]any{"msg": "broker: GitHub answered a mint call", "path": "/installation/repositories",
+			want := map[string]any{"msg": "broker: GitHub answered a mint call", "path": "/installation/repositories", "installation": "7",
 				"ratelimit_reset": float64(1798441103), "ratelimit_resource": "core"}
 			for k, v := range c.want {
 				want[k] = v
