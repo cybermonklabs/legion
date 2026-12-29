@@ -1391,7 +1391,6 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	url := kube.serve(t)
 	log := quietLogger()
 	opts := issueSandboxOptions(t, st, log)
-	opts.Conns = fake.NewConns()
 	opts.Project, opts.DispatchProject = project, cfg.Project
 	opts.Sandbox, err = sandboxConfig(k.Sandbox)
 	if err != nil {
