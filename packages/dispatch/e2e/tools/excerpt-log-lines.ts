@@ -1,71 +1,23 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
+import { logFields } from "../../scripts/dispatch-log-line";
+
 export interface ServerLine {
   readonly line: string;
   readonly msg: string;
   readonly fields: Readonly<Record<string, string>>;
-}
-
-const SIMPLE_ESCAPES: Record<string, number> = {
-  '"': 0x22,
-  "'": 0x27,
-  "\\": 0x5c,
-  a: 0x07,
-  b: 0x08,
-  f: 0x0c,
-  n: 0x0a,
-  r: 0x0d,
-  t: 0x09,
-  v: 0x0b,
-};
-
-const HEX_ESCAPES: Record<string, number> = { U: 8, u: 4, x: 2 };
-
-function unquote(inner: string): string | undefined {
-  if (!inner.includes("\\")) return inner;
-  const encoder = new TextEncoder();
-  const bytes: number[] = [];
-  let at = 0;
-  while (at < inner.length) {
-    const slash = inner.indexOf("\\", at);
-    const plain = slash < 0 ? inner.slice(at) : inner.slice(at, slash);
-    bytes.push(...encoder.encode(plain));
-    if (slash < 0) break;
-    const escaped = inner[slash + 1] ?? "";
-    const simple = SIMPLE_ESCAPES[escaped];
-    const hex = HEX_ESCAPES[escaped];
-    if (simple !== undefined) {
-      bytes.push(simple);
-      at = slash + 2;
-    } else if (hex !== undefined) {
-      const digits = inner.slice(slash + 2, slash + 2 + hex);
-      if (!/^[0-9a-fA-F]+$/.test(digits) || digits.length !== hex) return undefined;
-      const value = Number.parseInt(digits, 16);
-      if (escaped === "x") bytes.push(value);
-      else if (value > 0x10ffff) return undefined;
-      else bytes.push(...encoder.encode(String.fromCodePoint(value)));
-      at = slash + 2 + hex;
-    } else if (/^[0-7]{3}$/.test(inner.slice(slash + 1, slash + 4))) {
-      bytes.push(Number.parseInt(inner.slice(slash + 1, slash + 4), 8));
-      at = slash + 4;
-    } else {
-      return undefined;
-    }
-  }
-  return new TextDecoder().decode(Uint8Array.from(bytes));
+  readonly exactTime: boolean;
 }
 
 export function parseServerLine(line: string): ServerLine | undefined {
+  const parsed = logFields(line);
+  if (typeof parsed?.time !== "string" || typeof parsed.message !== "string") return undefined;
   const fields: Record<string, string> = {};
-  const field = /([A-Za-z_][\w.]*)=(?:"((?:[^"\\]|\\.)*)"|(\S*))/g;
-  for (const [, key, quoted, bare] of line.matchAll(field)) {
-    const value = quoted !== undefined ? unquote(quoted) : bare.startsWith('"') ? undefined : bare;
-    if (value === undefined) return undefined;
-    fields[key] = value;
+  for (const [key, value] of Object.entries(parsed)) {
+    fields[key] = typeof value === "string" ? value : JSON.stringify(value);
   }
-  if (fields.time === undefined || fields.msg === undefined) return undefined;
-  return { fields, line, msg: fields.msg };
+  return { exactTime: line.startsWith("{"), fields, line, msg: parsed.message };
 }
 
 interface OwedEvent {
@@ -212,14 +164,14 @@ function serverLines(log: string): (ServerLine & { lineNumber: number })[] {
   });
 }
 
-function timestampInterval(time: string): Interval | undefined {
+function timestampInterval(time: string, exact: boolean): Interval | undefined {
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/.exec(time);
   if (match === null) return undefined;
   const [, seconds, fraction = "", zone] = match;
   const epoch = Date.parse(`${seconds}${zone}`);
   if (!Number.isFinite(epoch)) return undefined;
   const start = BigInt(epoch) * 1_000_000n + BigInt(fraction.padEnd(9, "0"));
-  return { end: start + 10n ** BigInt(9 - fraction.length), start };
+  return { end: start + (exact ? 1n : 10n ** BigInt(9 - fraction.length)), start };
 }
 
 function requestInterval(read: OwedRead): Interval | undefined {
@@ -335,7 +287,7 @@ export function matchOwedLines(report: unknown, log: string): MatchedEvent[] {
   }
   const obligations = [...pending.values()];
   for (const line of serverLines(log)) {
-    const time = timestampInterval(line.fields.time);
+    const time = timestampInterval(line.fields.time, line.exactTime);
     const record: MatchedRecord = {
       line: line.line,
       lineNumber: line.lineNumber,
@@ -441,10 +393,10 @@ export function matchAbsentLines(report: unknown, log: string): AbsentEvent[] {
           const interval = read === undefined ? undefined : requestInterval(read);
           const node = read?.node;
           const owedSomewhere = owing.has(`${message}\n${node}`);
-          const logged = lines.filter(({ fields, msg }) => {
+          const logged = lines.filter(({ exactTime, fields, msg }) => {
             if (msg !== message || fields.node !== node) return false;
             if (!owedSomewhere) return true;
-            const time = timestampInterval(fields.time);
+            const time = timestampInterval(fields.time, exactTime);
             return interval === undefined || time === undefined || overlaps(time, interval);
           });
           absent.push({

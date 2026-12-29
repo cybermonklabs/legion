@@ -1230,7 +1230,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   appendMyAnswers(targets, event);
   appendPersonPages(targets, event);
   appendDocumentPanel(targets, event);
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
@@ -1352,9 +1352,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "merge_bot.group_recorded" ||
     event.type === "merge_window.stack_lending_changed"
   ) {
-    return [];
-  }
-  if (event.type === "subscription.remove_requested") {
     return [];
   }
   if (
@@ -1610,7 +1607,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
     return targets;
   }
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", key] });
     return targets;
   }
