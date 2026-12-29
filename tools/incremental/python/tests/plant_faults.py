@@ -274,6 +274,27 @@ FAULTS = {
         "",
         "notes_a_path_again",
     ),
+    "the watch's own listing is remembered as the program's": (
+        "    if (own_listing || !in_stage || hooked != 1",
+        "    if (!in_stage || hooked != 1",
+        "watch_lists_itself",
+    ),
+    "what Python announced before the watch's own listing is lost": (
+        "    if (!on && own_listing) announced = announced_before;",
+        "    if (!on && own_listing) (void)announced_before;",
+        "watch_lists_in_an_audit_hook",
+    ),
+    "past what the set of listed directories holds, a look is no read": (
+        "    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;",
+        "    if (0) return 1;",
+        "scandir_is_a_read_in_each",
+    ),
+    "the listed directories are forgotten at each stage's begin": (
+        "    hook_python(1);\n    in_stage = 1;",
+        "    hook_python(1);\n    for (unsigned i = 0; i < SCANNED; i++) atomic_store(&scanned[i], 0);\n"
+        "    atomic_store(&scans, 0);\n    in_stage = 1;",
+        "later_stage_looks_at",
+    ),
 }
 
 

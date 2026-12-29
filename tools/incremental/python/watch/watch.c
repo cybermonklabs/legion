@@ -481,28 +481,49 @@ static int left_out(unsigned what, int dir, const void *from) {
 }
 
 // os.scandir gives DirEntry.stat, which Python does not announce: a look from the interpreter at a path in a directory that
-// it listed so is an r, since what it found counts. The directories, as their paths were given, by a hash.
-#define SCANNED 64
-static uint64_t scanned[SCANNED];
+// it listed so is an r, since what it found counts. The directories, as their paths were given, by a hash. The entries can
+// live on into a later stage, so a directory stays there for the life of the process; past what the set holds, each look
+// counts. The watch's own listings (watch_own_listing) are not kept.
+#define SCANNED 1024
+#define PROBES 16
+static _Atomic uint64_t scanned[SCANNED];
 static _Atomic unsigned scans;
+static _Atomic int scanned_too_many;
+static __thread int own_listing __attribute__((tls_model("initial-exec")));
+static __thread unsigned announced_before __attribute__((tls_model("initial-exec")));
 
 static uint64_t directory_key(const char *path, size_t size) {
     while (size && path[size - 1] == '/') size--;
-    return hash_of(0x9e3779b97f4a7c15u, path, size);
+    return hash_of(0x9e3779b97f4a7c15u, path, size) | 1;
 }
 
 static void remember_scan(const char *path, const void *from) {
-    if (in_stage && hooked == 1 && (announced & SCANS) && path && from_interpreter(from))
-        scanned[atomic_fetch_add(&scans, 1) % SCANNED] = directory_key(path, strlen(path));
+    if (own_listing || !in_stage || hooked != 1 || !(announced & SCANS) || !path || !from_interpreter(from)) return;
+    uint64_t key = directory_key(path, strlen(path));
+    for (unsigned i = 0; i < PROBES; i++) {
+        uint64_t had = 0;
+        if (atomic_compare_exchange_strong(&scanned[(key + i) % SCANNED], &had, key)) {
+            atomic_fetch_add(&scans, 1);
+            return;
+        }
+        if (had == key) return;
+    }
+    atomic_store(&scanned_too_many, 1);
 }
 
 static int in_scanned(int dir, const char *path, const void *from) {
-    unsigned count = atomic_load_explicit(&scans, memory_order_relaxed);
-    if (!count || dir != AT_FDCWD || !path || !in_stage || !from_interpreter(from)) return 0;
+    if (!atomic_load_explicit(&scans, memory_order_relaxed) && !atomic_load_explicit(&scanned_too_many, memory_order_relaxed))
+        return 0;
+    if (dir != AT_FDCWD || !path || !in_stage || !from_interpreter(from)) return 0;
+    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;
     const char *slash = strrchr(path, '/');
-    uint64_t key = slash ? directory_key(path, (size_t)(slash - path)) : 0;
-    for (unsigned i = 0; slash && i < count && i < SCANNED; i++)
-        if (scanned[i] == key) return 1;
+    if (!slash) return 0;
+    uint64_t key = directory_key(path, (size_t)(slash - path));
+    for (unsigned i = 0; i < PROBES; i++) {
+        uint64_t had = atomic_load_explicit(&scanned[(key + i) % SCANNED], memory_order_relaxed);
+        if (had == key) return 1;
+        if (!had) return 0;
+    }
     return 0;
 }
 
@@ -2106,7 +2127,6 @@ OUT int watch_begin(const char *notes) {
     _Atomic uint64_t *table = atomic_load(&noted);
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     hook_python(1);
-    atomic_store(&scans, 0);
     in_stage = 1;
     atomic_store(&here, p);
     look_at_libraries(1);
@@ -2134,6 +2154,15 @@ OUT void watch_note(char kind, const char *text) {
     if (!seen_before(hash_of(seed ^ (unsigned char)kind, text, size))) put(kind, &(struct part){text, size}, 1);
     forget_the_other_side(seed, kind, text, size);
     errno = before;
+}
+
+/// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
+/// Python's audit hooks: a directory that it lists with os.scandir does not make a look there a read, and what Python had
+/// announced before is kept aside for the call that it announced.
+OUT void watch_own_listing(int on) {
+    if (on && !own_listing) announced_before = announced;
+    if (!on && own_listing) announced = announced_before;
+    own_listing = on;
 }
 
 /// Where the answers about programs and libraries are kept from one run to the next. 0, or errno.

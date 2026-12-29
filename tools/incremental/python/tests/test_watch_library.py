@@ -1115,6 +1115,74 @@ def test_a_look_at_a_file_that_os_scandir_listed_is_a_read(library: str, tmp_pat
     assert [n for n in notes if n[0] == "r"] == []
 
 
+@pytest.mark.parametrize("count", [100, 1100])
+@uses("stat", "opendir")
+def test_a_look_through_os_scandir_is_a_read_in_each_of_many_directories(
+    count: int, library: str, tmp_path: pathlib.Path
+):
+    """More directories than the set of listed ones holds (1100): each look counts."""
+    for i in range(count):
+        (tmp_path / f"d{i}").mkdir()
+        (tmp_path / f"d{i}/f").write_text("f")
+    stage = f"""
+        entries = [e for i in range({count}) for e in os.scandir(f"d{{i}}")]
+        [e.stat() for e in entries]
+        """
+    (notes, _), _ = host(library, tmp_path, stage)
+    read = {text for kind, text in notes if kind == "r"}
+    assert [i for i in range(count) if str(tmp_path / f"d{i}/f") not in read] == []
+
+
+@uses("stat", "opendir")
+def test_an_entry_of_os_scandir_that_a_later_stage_looks_at_is_a_read_there(library: str, tmp_path: pathlib.Path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/kept.txt").write_text("kept")
+    stage = f"""
+        entries = list(os.scandir("d"))
+        lib.watch_end()
+        assert lib.watch_begin({os.fsencode(tmp_path / "later.notes")!r}) == 0
+        [e.stat() for e in entries]
+        """
+    host(library, tmp_path, stage)
+    assert ("r", str(tmp_path / "d/kept.txt")) in read(tmp_path / "later.notes")[0]
+
+
+@uses("lstat", "opendir", "watch_own_listing")
+def test_what_the_watch_lists_itself_leaves_a_look_a_look(library: str, tmp_path: pathlib.Path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/there").write_text("there")
+    stage = """
+        lib.watch_own_listing.argtypes = [ctypes.c_int]
+        lib.watch_own_listing(1)
+        list(os.scandir("d"))
+        lib.watch_own_listing(0)
+        os.lstat("d/there")
+        """
+    (notes, _), _ = host(library, tmp_path, stage)
+    assert ("r", str(tmp_path / "d/there")) not in notes
+    (notes, _), _ = host(library, tmp_path, stage.replace("lib.watch_own_listing(1)", "pass"))
+    assert ("r", str(tmp_path / "d/there")) in notes
+
+
+@uses("mkdir", "opendir", "watch_own_listing")
+def test_what_the_watch_lists_in_an_audit_hook_leaves_the_call_that_python_announced_out(
+    library: str, tmp_path: pathlib.Path
+):
+    (tmp_path / "d").mkdir()
+    stage = """
+        lib.watch_own_listing.argtypes = [ctypes.c_int]
+        def names(event, args):
+            if event == "os.mkdir":
+                lib.watch_own_listing(1)
+                list(os.scandir("d"))
+                lib.watch_own_listing(0)
+        sys.addaudithook(names)
+        os.mkdir("new")
+        """
+    (notes, _), _ = host(library, tmp_path, stage)
+    assert [text for kind, text in notes if kind == "m"] == []
+
+
 POOL = (
     "import multiprocessing, sys\nsys.path.insert(0, '.')\nimport {module}\n"
     "if __name__ == '__main__':\n"
