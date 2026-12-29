@@ -1,0 +1,70 @@
+{
+  "get": {
+    "description": "The number of open asks of one project waiting on the caller (the person scope), by the rule of /me/asks/waiting-count over the asks GET /api/v1/inbox?project={key} lists: an ask whose issue, or whose project document, is the project's, whose turn is a person's, that the caller has not snoozed past now, and whose person is the caller. {count}, and no ask row. The project page's Blocked on you reads it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+    "operationId": "getApiV1ProjectsByKeyAsksWaitingCount",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AsksWaitingCount"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "deployed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "program": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "program",
+    "commit",
+    "deployed_at"
+  ],
+  "type": "object"
+}

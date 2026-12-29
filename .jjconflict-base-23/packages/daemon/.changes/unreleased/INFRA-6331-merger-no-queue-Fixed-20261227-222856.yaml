@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A merger merges directly where its repository's guidance names a merge queue that GitHub no
+  longer has for the base branch, unless a repository's train route, a merge bot route or another
+  restriction forbids a direct merge. The merger reads the active rules of the exact base branch.
+  It enqueues while a queue exists, and follows the direct merge procedure once the operator has
+  removed the queue and GitHub confirms that the branch has none. When that read fails or is
+  incomplete, the merger waits: a failed enqueue, a missing permission or a stale read does not
+  show that the queue is gone. Every other restriction stays. The line before a repository's role
+  guidance now says that a direction to use a merge queue applies only while the base branch has
+  that queue.
+time: 2026-12-27T22:28:56Z
+custom:
+  Issue: INFRA-6331-merger-no-queue

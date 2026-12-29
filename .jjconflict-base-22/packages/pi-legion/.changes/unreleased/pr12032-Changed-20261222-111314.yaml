@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+    The architect's close_root tool explains the refusal when an issue's checks have not passed
+    and tells the architect how to resolve it before trying again.
+time: 2026-12-22T11:13:14Z
+custom:
+    Issue: pr12032

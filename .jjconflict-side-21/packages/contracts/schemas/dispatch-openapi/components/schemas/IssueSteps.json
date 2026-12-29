@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/StepTask"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "tasks"
+  ],
+  "type": "object"
+}

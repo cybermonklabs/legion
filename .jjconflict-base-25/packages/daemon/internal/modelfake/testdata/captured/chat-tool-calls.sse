@@ -1,0 +1,44 @@
+data: {"id":"chatcmpl-07955381","object":"chat.completion.chunk","created":1797576433,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"I need respond"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" to user request"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" read note NOTES.md using"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" tool. Should call read"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"_note path NOTES.md. Then"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" likely provide contents? User"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" says Read the"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" note NOTES.md. I should"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" tool"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" read"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" and then perhaps"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" summarize or output"}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":". Should inspect."}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_db91f5a617834a4590c4b00d","function":{"arguments":"","name":"read_note"},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"{"},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\"path\": \"NOTES"},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":".md\""},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"}"},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-07955381","object":"chat.completion.chunk","created":1797576433,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-07955381","created":1797576433,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{}}],"usage":{"completion_tokens":99,"prompt_tokens":172,"total_tokens":271,"completion_tokens_details":{"reasoning_tokens":48},"prompt_tokens_details":{"cached_tokens":0},"cost":0.0016675000000000001}}
+
+data: [DONE]
+

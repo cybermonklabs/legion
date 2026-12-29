@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The broker's `UNKNOWN_SECRET` refusal of a request now names the name no secret carries
+  (`run: no agent secret has this name`), so a session that asked for several names, or put a
+  word of a command where a name goes, is told which name the broker refused.
+time: 2026-12-25T02:39:26Z
+custom:
+  Issue: INFRA-9191

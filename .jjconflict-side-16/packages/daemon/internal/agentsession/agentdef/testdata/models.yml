@@ -1,0 +1,33 @@
+# A deployment's model table, in the form the harness configuration (harness.models) or
+# --models-file gives it. The prices are test values, not a provider's prices. gpt-6.1-sol's window
+# is the input limit OpenAI takes for it, as the dev box writes it; claude-opus-5 names no window,
+# so the harness does not know one, and it takes tool changes on Anthropic's own API.
+providers:
+  anthropic:
+    api: anthropic-messages
+    base_url: http://127.0.0.1:1
+    token_file: /run/legion/anthropic-token
+    account: legion
+    api_version: "2023-06-01"
+    models:
+      claude-opus-5:
+        price: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}
+        vision: true
+        image_limit: 20
+        tool_changes: true
+  openai-codex:
+    api: openai-responses
+    base_url: http://127.0.0.1:2
+    token_file: /run/legion/openai-token
+    account: legion
+    models:
+      gpt-6.1-sol:
+        price: {input: 1.25, output: 10, cache_write: 1.5, cache_read: 0.125}
+        vision: true
+        image_limit: 50
+        remote_compaction: true
+        context_window: 922000
+roles:
+  default: [anthropic/claude-opus-5:high]
+  review: [openai-codex/gpt-6.1-sol:xhigh]
+  plan: ["anthropic/claude-opus-5:max, openai-codex/gpt-6.1-sol:xhigh"]

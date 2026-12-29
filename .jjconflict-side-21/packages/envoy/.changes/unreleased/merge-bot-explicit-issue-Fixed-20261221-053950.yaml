@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge bot and its merge window use the Dispatch issue that links the pull
+  request, or the issue named on a standalone `Dispatch: KEY` line in its body.
+  A mention in the title or body no longer sets its rank or makes it wait for
+  another issue's checks.
+  A declaration of an issue that does not exist leaves only that pull request
+  out, with `dispatch_claim_unknown_issue`. A fork's declaration counts for the
+  fork alone, and its branch never stands for a branch of the target
+  repository.

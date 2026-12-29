@@ -1,0 +1,23 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addValues": {
+        "intakeGiveUps.newest.*.reason": [
+          "gone"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "intakeGiveUps.newest.*.reason",
+      "values": [
+        "gone"
+      ]
+    }
+  ]
+}

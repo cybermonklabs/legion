@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch keeps a check’s recorded results when only its branch list changes, at heads where the check still applies.
+time: 2026-12-21T07:02:16.073960965Z
+custom:
+    Issue: pr11499

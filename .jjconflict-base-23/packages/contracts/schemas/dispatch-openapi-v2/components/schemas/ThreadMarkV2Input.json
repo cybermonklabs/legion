@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "dismissed": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "read_through": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "type": "object"
+}

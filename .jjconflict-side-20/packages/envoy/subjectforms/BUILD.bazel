@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "subjectforms",
+    srcs = ["subjectforms.go"],
+    importpath = "github.com/sjawhar/envoy/subjectforms",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/contracts"],
+)

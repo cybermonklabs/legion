@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "type": "string"
+    },
+    "validated_at_ms": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

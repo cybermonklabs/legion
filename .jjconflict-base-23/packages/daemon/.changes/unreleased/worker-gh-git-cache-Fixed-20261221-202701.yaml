@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The worker image’s GitHub CLI can identify the repository when Git cache routing rewrites the checkout’s remote. Legion’s GitHub CLI wrapper stays first on PATH.'
+time: 2026-12-21T20:27:01Z
+custom:
+    Issue: worker-gh-git-cache

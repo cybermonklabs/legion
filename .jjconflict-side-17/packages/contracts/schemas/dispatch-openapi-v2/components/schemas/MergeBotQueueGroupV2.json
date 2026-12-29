@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "entries": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotQueueEntryV2"
+      },
+      "type": "array"
+    },
+    "group_sha": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "group_sha",
+    "entries"
+  ],
+  "type": "object"
+}
