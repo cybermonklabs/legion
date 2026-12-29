@@ -481,7 +481,7 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 	}](t, sent).ID
 	// The answers list a direct message once the session's listener took its delivery.
 	awaitIntentsSettled(t, p.rig.database, message)
-	seedExec(t, p.rig.database, "the listener took the direct message", `update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, message, brokerTestSession)
+	seedExec(t, p.rig.database, "the listener took the direct message", `update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1`, message, brokerTestSession)
 	answers := "/api/v1/agents/" + brokerTestSession + "/answers"
 	listed := wantStatus(t, "alice's token reads her own session's answers", agentRequest(t, handler, http.MethodGet, answers, nil, alice.Token), http.StatusOK)
 	if !strings.Contains(listed.Body.String(), note) {

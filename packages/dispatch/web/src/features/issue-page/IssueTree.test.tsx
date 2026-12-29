@@ -9709,7 +9709,7 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
   const { control } = controlOutside();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS] as never);
   let frames: ReturnType<typeof framesByHand> | undefined;
   try {
     frames = framesByHand();
@@ -9738,7 +9738,7 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
   } finally {
     frames?.restore();
     asks.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
     names.mockRestore();
   }
 });

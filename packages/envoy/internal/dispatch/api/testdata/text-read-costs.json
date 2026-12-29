@@ -377,22 +377,22 @@
   },
   "GET /api/v1/broadcasts/{id}": {
     "cold": {
-      "statements": 6,
-      "round_trips": 12
+      "statements": 7,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 6,
-      "round_trips": 6
+      "statements": 7,
+      "round_trips": 7
     }
   },
   "GET /api/v1/broadcasts/{id} trees": {
     "cold": {
-      "statements": 6,
-      "round_trips": 12
+      "statements": 7,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 6,
-      "round_trips": 6
+      "statements": 7,
+      "round_trips": 7
     }
   },
   "GET /api/v1/comments/{id} [a reply to a block of the reserved comment]": {
@@ -2553,22 +2553,22 @@
   },
   "GET /api/v2/broadcasts/{id}": {
     "cold": {
-      "statements": 6,
-      "round_trips": 12
+      "statements": 7,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 6,
-      "round_trips": 6
+      "statements": 7,
+      "round_trips": 7
     }
   },
   "GET /api/v2/broadcasts/{id} trees": {
     "cold": {
-      "statements": 6,
-      "round_trips": 12
+      "statements": 7,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 6,
-      "round_trips": 6
+      "statements": 7,
+      "round_trips": 7
     }
   },
   "GET /api/v2/comments/{id} [a reply to an ask with its blocks]": {

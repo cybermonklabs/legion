@@ -100,7 +100,6 @@ func (rig *servedRig) age(t *testing.T, by time.Duration) {
 	rig.exec(t, `update events set created_at = created_at - $1::interval`, by)
 	rig.exec(t, `update delivery_intents set created_at = created_at - $1::interval, first_tried_at = first_tried_at - $1::interval`, by)
 	rig.exec(t, `update comment_deliveries set created_at = created_at - $1::interval`, by)
-	rig.exec(t, `update message_deliveries set created_at = created_at - $1::interval`, by)
 }
 
 type sentPost struct{ kind, id string }
@@ -113,7 +112,7 @@ func (rig *servedRig) comment(t *testing.T) sentPost {
 
 func (rig *servedRig) message(t *testing.T) sentPost {
 	t.Helper()
-	return sentPost{"message", createdID(t, "the message", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+	return sentPost{"comment", createdID(t, "the message", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
 		map[string]any{"body": "For the role.", "target": "role:" + rig.mention, "delivery": "steer"}))}
 }
 

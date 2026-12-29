@@ -1547,6 +1547,7 @@ function admissionRig(
         },
       }) as unknown as DispatchClient,
     reply,
+    tell: () => undefined,
     warn: () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
