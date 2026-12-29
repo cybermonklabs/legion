@@ -201,3 +201,84 @@ func TestCurrentAcceptanceWrongCommitIsInputButLateWrongCommitIsStale(t *testing
 		t.Fatalf("late acceptance was not retained as exact history: %+v", history)
 	}
 }
+
+func TestAnAppliedAttestationReceiptReplaysWithoutReopeningItsRun(t *testing.T) {
+	t.Parallel()
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	seedExec(t, f.database, "complete attribution of the fixture pull",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, settlementRepo, settlementPull)
+	firstJoin := f.take(t, "join", f.team)
+	joiner := f.worker(t, "session-joiner")
+	pull := &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull}
+	f.reportFor(t, firstJoin, f.confirmAt(t, firstJoin, joiner, taskWorkflowHead), joiner,
+		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead, PullRequest: pull})
+	attempt := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-first-reviewer")
+	binding := f.confirmAt(t, attempt, reviewer, taskWorkflowHead)
+	key := uuid.NewString()
+	submission := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
+		Summary: "Return the original joined work", Verdict: "fail", Commit: taskWorkflowHead, Body: "{}",
+	}}
+	original := wantStatus(t, "record the first reviewer's failure",
+		f.serve(f.reportRequest(t, attempt, reviewer, submission, key)), http.StatusOK)
+	receipt := decodeBody[report.Receipt](t, original)
+	wantStatus(t, "apply the first reviewer's receipt",
+		f.call(t, http.MethodPut, "/runs/"+attempt+"/report-applications/"+receipt.ID, f.daemon, nil), http.StatusOK)
+
+	nextJoin := taskSlotIn(t, f.workflow(t), "join").Attempt
+	if nextJoin == "" || nextJoin == firstJoin {
+		t.Fatalf("the failure did not open an independent join attempt: %q", nextJoin)
+	}
+	nextBinding := f.confirmAt(t, nextJoin, joiner, taskWorkflowHead)
+	writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	f.reportFor(t, nextJoin, nextBinding, joiner,
+		report.Facts{Summary: "Joined the corrected work", Verdict: "pass", Commit: lifecycleNextHead, PullRequest: pull})
+	next := f.take(t, "review", f.team)
+	if next == attempt {
+		t.Fatalf("the next review reused attempt %s", attempt)
+	}
+	nextReviewer := f.worker(t, "session-next-reviewer")
+	f.confirmAt(t, next, nextReviewer, lifecycleNextHead)
+	before := f.workflow(t)
+	beforeNext, beforeSlot := taskAttemptIn(t, before, next), taskSlotIn(t, before, "review")
+	if !beforeNext.Current || beforeNext.Report != nil || beforeSlot.Attempt != next {
+		t.Fatalf("the successor is not an open and unreported review: %+v", beforeNext)
+	}
+	launch := beforeNext.LatestLaunch()
+	if len(beforeNext.Launches) != 1 || launch.Number != 1 || launch.Session != nextReviewer.Token ||
+		launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil ||
+		launch.Placement == nil || launch.Placement.Repository != settlementRepo ||
+		launch.Placement.PullRequest != settlementPull || launch.Placement.Revision != lifecycleNextHead {
+		t.Fatalf("the successor has launches %+v, want its confirmed review of %s#%d at %s",
+			beforeNext.Launches, settlementRepo, settlementPull, lifecycleNextHead)
+	}
+	older := taskAttemptIn(t, before, attempt)
+	if older.Current || older.Report == nil || older.Report.ID != receipt.ID || older.Report.Status != report.Applied ||
+		!older.Report.ForLaunch(f.issue.Key, attempt, 1, reviewer.Token) || !older.Report.Facts.SameAs(receipt.Facts) {
+		t.Fatalf("the older review has %+v, want the original applied receipt %+v", older, receipt)
+	}
+
+	replayedAnswer := wantStatus(t, "replay the first receipt under its original key",
+		f.serve(f.reportRequest(t, attempt, reviewer, submission, key)), http.StatusOK)
+	if !replayed(replayedAnswer) || replayedAnswer.Body.String() != original.Body.String() {
+		t.Fatalf("replay returned %s, want the original answer %s", replayedAnswer.Body.String(), original.Body.String())
+	}
+	wantStatus(t, "refuse a different reviewer using the first binding",
+		f.serve(f.reportRequest(t, attempt, nextReviewer, submission, key)), http.StatusForbidden)
+	changed := submission
+	changed.Commit = lifecycleNextHead
+	wantStatus(t, "refuse a different report for the same submission",
+		f.serve(f.reportRequest(t, attempt, reviewer, changed, uuid.NewString())), http.StatusConflict)
+	after := f.workflow(t)
+	if got := taskAttemptIn(t, after, next); !reflect.DeepEqual(got, beforeNext) || !reflect.DeepEqual(taskSlotIn(t, after, "review"), beforeSlot) {
+		t.Fatalf("an older report changed the successor review: %+v, want %+v", got, beforeNext)
+	}
+	if got := taskAttemptIn(t, after, attempt); got.Current || !reflect.DeepEqual(got.Report, older.Report) {
+		t.Fatalf("the older review changed its standing receipt or became current: %+v, want the same applied receipt %+v", got, older.Report)
+	}
+	if count := countRows(t, f.database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`, f.issue.Key, attempt); count != 1 {
+		t.Fatalf("the older attempt has %d reports, want its one applied receipt", count)
+	}
+}
