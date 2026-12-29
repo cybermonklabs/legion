@@ -134,7 +134,7 @@ test("an answer is not written that its decoder refuses", () => {
     refusalOf(() =>
       lists.encodeSessionListAnswer({
         request_id: "0123456789abcdef0123456789abcdef",
-        result: { status: "changed", list: { ...list, ...other } },
+        result: { status: "changed", list: { ...list, ...other }, context_id: "5e".repeat(32) },
       })
     );
   expect(refused({})).toBeUndefined();

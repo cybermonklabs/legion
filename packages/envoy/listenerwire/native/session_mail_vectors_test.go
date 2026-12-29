@@ -116,15 +116,11 @@ func plainPlaces(places map[string]native.SessionPlace) map[string]any {
 	return fields
 }
 
-func plainGaps(gaps []native.SessionMailGap) []any {
-	list := []any{}
-	for _, g := range gaps {
-		fields := map[string]any{"kind": g.Kind, "session": g.Session, "mailbox_id": g.MailboxID, "since": g.Since}
-		set(fields, "last_lost", g.LastLost)
-		set(fields, "to", g.To)
-		list = append(list, fields)
-	}
-	return list
+func plainGap(g native.SessionMailGap) map[string]any {
+	fields := map[string]any{"kind": g.Kind, "session": g.Session, "mailbox_id": g.MailboxID, "since": g.Since}
+	set(fields, "last_lost", g.LastLost)
+	set(fields, "to", g.To)
+	return fields
 }
 
 func plainSessionCopies(copies []native.SessionMailCopy) []any {
@@ -234,9 +230,17 @@ func plainMailAnswer(a native.SessionCallAnswer[native.SessionMailPage]) map[str
 		return plainSessionAnswer(a.RequestID, a.Refusal, nil)
 	}
 	p := a.Result
+	gaps := []any{}
+	for _, g := range p.Gaps {
+		gap := plainGap(g.SessionMailGap)
+		if g.OpenStart {
+			gap["open_start"] = true
+		}
+		gaps = append(gaps, gap)
+	}
 	fields := map[string]any{
 		"mailbox_id": p.MailboxID, "log_id": p.LogID, "through": plainPlaces(p.Through), "more": p.More,
-		"gaps": plainGaps(p.Gaps), "given_again": plainGivenCopies(p.GivenAgain), "copies": plainSessionCopies(p.Copies),
+		"gaps": gaps, "given_again": plainGivenCopies(p.GivenAgain), "copies": plainSessionCopies(p.Copies),
 	}
 	set(fields, "more_mailboxes", p.MoreMailboxes)
 	set(fields, "retry_after_ms", p.RetryAfterMs)
@@ -247,13 +251,16 @@ func plainMailAnswer(a native.SessionCallAnswer[native.SessionMailPage]) map[str
 }
 
 func plainSessionReceipt(c native.SessionReceiptRequest) map[string]any {
-	given := []any{}
+	given, gaps := []any{}, []any{}
+	for _, g := range c.Gaps {
+		gaps = append(gaps, plainGap(g))
+	}
 	for _, id := range c.GivenAgain {
 		given = append(given, map[string]any{"given_at": id.GivenAt, "session": id.Session, "seq": id.Seq})
 	}
 	fields := map[string]any{
 		"request_id": c.RequestID, "mailbox_id": c.MailboxID, "log_id": c.LogID, "places": plainPlaces(c.Places),
-		"handled": nil, "gaps": plainGaps(c.Gaps), "given_again": given,
+		"handled": nil, "gaps": gaps, "given_again": given,
 	}
 	if h := c.Handled; h != nil {
 		fields["handled"] = map[string]any{"log_id": h.LogID, "log_seq": h.LogSeq, "message_id": h.MessageID}
@@ -343,6 +350,22 @@ func TestASessionReadWithoutANumberNamesNoMailbox(t *testing.T) {
 	}
 }
 
+func TestASessionReceiptNamesAPagesGapWithoutItsOpenStart(t *testing.T) {
+	const name = `{"kind":"lost","session":"ses_a","mailbox_id":"m","last_lost":7,"since":1}`
+	page := `{"request_id":"` + sessionCallID + `","result":{"mailbox_id":"m","log_id":"l","through":{"ses_a":{"seq":1,"log_seq":1}},"more":false,"gaps":[` +
+		strings.TrimSuffix(name, "}") + `,"open_start":true}],"given_again":[],"copies":[]}}`
+	read, err := native.DecodeSessionMailAnswer([]byte(page))
+	if err != nil || len(read.Result.Gaps) != 1 || !read.Result.Gaps[0].OpenStart {
+		t.Fatalf("the page is read as %+v (%v)", read, err)
+	}
+	raw, err := native.EncodeSessionReceiptRequest(native.SessionReceiptRequest{
+		RequestID: sessionCallID, MailboxID: "m", LogID: "l", Gaps: []native.SessionMailGap{read.Result.Gaps[0].SessionMailGap},
+	})
+	if err != nil || !strings.Contains(string(raw), `"gaps":[`+name+`]`) {
+		t.Errorf("the receipt is %s (%v), want its gap as %s", raw, err, name)
+	}
+}
+
 func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	receipt := func(change func(*native.SessionReceiptRequest)) error {
 		c := native.SessionReceiptRequest{
@@ -416,7 +439,10 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		change(&c.SessionMailCopy)
 		return answer(native.SessionMailPage{GivenAgain: []native.SessionGivenCopy{c}})
 	}
-	if err := answer(native.SessionMailPage{Gaps: []native.SessionMailGap{wentTo}}); err != nil {
+	paged := func(g native.SessionMailGap, open bool) error {
+		return answer(native.SessionMailPage{Gaps: []native.SessionMailPageGap{{SessionMailGap: g, OpenStart: open}}})
+	}
+	if err := errors.Join(paged(wentTo, false), paged(later, true)); err != nil {
 		t.Fatal(err)
 	}
 	given := func(change func(*native.SessionMailCopy)) error { return givenAt(1, change) }
@@ -444,12 +470,14 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"a receipt of no number":          again(native.SessionGivenID{GivenAt: 1, Session: "ses_a"}),
 		"a gap that went nowhere":         told(nowhere),
 		"a lost gap that went somewhere":  told(lost),
-		"a page's gap that went nowhere":  answer(native.SessionMailPage{Gaps: []native.SessionMailGap{nowhere}}),
-		"a page's lost gap that went":     answer(native.SessionMailPage{Gaps: []native.SessionMailGap{lost}}),
+		"a page's gap that went nowhere":  paged(nowhere, false),
+		"a page's lost gap that went":     paged(lost, false),
 		"a number lost where mail went":   told(numberedTo),
 		"a number lost where one is back": told(numberedBack),
-		"a page's number where mail went": answer(native.SessionMailPage{Gaps: []native.SessionMailGap{numberedTo}}),
-		"a page's number where one is":    answer(native.SessionMailPage{Gaps: []native.SessionMailGap{numberedBack}}),
+		"a page's number where mail went": paged(numberedTo, false),
+		"a page's number where one is":    paged(numberedBack, false),
+		"an open start where mail went":   paged(wentTo, true),
+		"an open start where one is back": paged(wentBack, true),
 		"more mailboxes than 2^53 - 1":    answer(native.SessionMailPage{MoreMailboxes: 1 << 53}),
 		"a wait beside no_list":           refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, RetryAfterMs: 1}),
 		"a mailbox beside no_list":        refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, MailboxID: "m"}),
