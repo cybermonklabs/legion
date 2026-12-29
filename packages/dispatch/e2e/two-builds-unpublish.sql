@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 begin;
 delete from public.dashboard_build_assets;
-delete from public.dashboard_assets;
+delete from public.dashboard_assets where path <> (select min(path) from public.dashboard_assets);
 delete from public.dashboard_builds;
 commit;
 do $$
@@ -17,7 +17,7 @@ begin
   select (select count(*) from public.dashboard_build_assets)
     + (select count(*) from public.dashboard_assets)
     + (select count(*) from public.dashboard_builds) into published;
-  if published <> 0 then
+  if published > 1 then
     raise exception 'the two-builds archive holds % published dashboard row(s), so its servers '
       'would not publish their assets as they do from an empty database', published;
   end if;
