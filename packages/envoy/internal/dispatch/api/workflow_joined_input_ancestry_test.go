@@ -31,7 +31,12 @@ type joinedInputRig struct {
 
 func newJoinedInputRig(t *testing.T) joinedInputRig {
 	t.Helper()
-	f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
+	return newJoinedInputRigOn(t, newTaskWorkflowRig(t))
+}
+
+func newJoinedInputRigOn(t *testing.T, rig taskWorkflowRig) joinedInputRig {
+	t.Helper()
+	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	f.serveRepositoryRead(mergewindowtest.Repo)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), mergewindowtest.Repo)
 	h := mergewindowtest.NewHarness(t, f.database)
