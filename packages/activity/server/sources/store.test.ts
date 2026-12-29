@@ -8,13 +8,16 @@ import {
   createReader,
   isRecoveryReadFailure,
   operatorCause,
+  type Params,
   recoveryFailureSummary,
+  StoreAnswerError,
   StoreIncompleteError,
   type StoreReader,
   StoreResponseError,
   StoreUnavailableError,
   UnreadSessionsError,
 } from "./store";
+import { storeAnswer } from "./store.fixture";
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
@@ -43,7 +46,7 @@ test("a second query uses the original deadline after a slow identity response",
         cap: Number(url.searchParams.get("max_execution_time")),
         authorization: request.headers.get("Authorization"),
       });
-      return new Response('{"value":1}\n');
+      return storeAnswer('{"value":1}\n');
     },
   });
   const clock = spyOn(performance, "now").mockImplementation(() => elapsedMs);
@@ -103,7 +106,7 @@ test.each([9_000, 9_999, 10_001])(
           return new Response("test-token");
         }
         queries++;
-        return new Response('{"value":1}\n');
+        return storeAnswer('{"value":1}\n');
       },
     });
     // Advance the monotonic clock without firing the timer. Both fetches still use loopback.
@@ -150,7 +153,7 @@ test("reads outside an HTTP request use 30 seconds unless the caller sets a tigh
     port: 0,
     fetch(request) {
       caps.push(new URL(request.url).searchParams.get("max_execution_time"));
-      return new Response('{"value":1}\n');
+      return storeAnswer('{"value":1}\n');
     },
   });
   try {
@@ -178,14 +181,17 @@ test("a reader with retry repeats a read the store's door refused before any row
     fetch() {
       requests++;
       const answer = answers.shift() ?? "rows";
-      if (answer === "rows") return new Response('{"value":1}\n{"value":2}\n');
+      if (answer === "rows") return storeAnswer('{"value":1}\n{"value":2}\n');
       if (answer === "clickhouse")
         return new Response("Code: 241", {
           status: 500,
           headers: { "X-ClickHouse-Exception-Code": "241" },
         });
       // One row, then a body the reader cannot parse: a failure after a returned row.
-      if (answer === "partial") return new Response('{"value":1}\n{"value":');
+      if (answer === "partial")
+        return new Response('{"value":1}\n{"value":', {
+          headers: { "X-ClickHouse-Summary": '{"result_rows":"2"}' },
+        });
       return new Response("", { status: answer });
     },
   });
@@ -239,7 +245,7 @@ test("a read sends its query ID and each retry sends its own", async () => {
     port: 0,
     fetch(request) {
       ids.push(new URL(request.url).searchParams.get("query_id"));
-      return ids.length === 1 ? new Response("", { status: 503 }) : new Response('{"value":1}\n');
+      return ids.length === 1 ? new Response("", { status: 503 }) : storeAnswer('{"value":1}\n');
     },
   });
   const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href }, { retry: { delaysMs: [1] } });
@@ -253,6 +259,160 @@ test("a read sends its query ID and each retry sends its own", async () => {
     await store.stop(true);
   }
 });
+
+async function withRecordingStore(
+  run: (read: StoreReader, queries: string[]) => Promise<void>
+): Promise<void> {
+  const queries: string[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      queries.push(String((await request.formData()).get("query")));
+      return storeAnswer('{"value":1}\n');
+    },
+  });
+  try {
+    await run(createReader({ TRANSCRIPT_STORE_URL: store.url.href }), queries);
+  } finally {
+    await store.stop(true);
+  }
+}
+
+type StatementCase = { name: string; sql: string; params?: Params };
+
+test.each<StatementCase>([
+  { name: "events.graded_runs FINAL", sql: "SELECT 1 AS value FROM events.graded_runs FINAL" },
+  { name: "the name in upper case", sql: "select 1 as value from EVENTS.GRADED_RUNS" },
+  { name: "backtick quoting", sql: "SELECT 1 AS value FROM `events`.`graded_runs`" },
+  { name: "double-quote quoting", sql: 'SELECT 1 AS value FROM "events"."graded_runs"' },
+  {
+    name: "a backtick-quoted name right before FINAL",
+    sql: "SELECT 1 AS value FROM events.`graded_runs`FINAL",
+  },
+  {
+    name: "a block comment between the dot and the name",
+    sql: "SELECT 1 AS value FROM events./* x */graded_runs",
+  },
+  {
+    name: "a nested block comment between the dot and the name",
+    sql: "SELECT 1 AS value FROM events./* a /* b */ c */graded_runs",
+  },
+  {
+    name: "a line comment between the dot and the name",
+    sql: "SELECT 1 AS value FROM events.-- x\ngraded_runs",
+  },
+  {
+    name: "a block comment right between the name and FINAL",
+    sql: "SELECT 1 AS value FROM events.graded_runs/**/FINAL",
+  },
+  {
+    name: "a merge() table pattern",
+    sql: "SELECT 1 AS value FROM merge('events', '^graded_runs$')",
+  },
+  { name: "a '--' string before the name", sql: "SELECT '--' AS x, * FROM events.graded_runs" },
+  { name: 'a "--" identifier before the name', sql: 'SELECT 1 AS "--", * FROM events.graded_runs' },
+  { name: "a `--` identifier before the name", sql: "SELECT 1 AS `--`, * FROM events.graded_runs" },
+  {
+    name: "a string with an escaped quote and -- before the name",
+    sql: "SELECT 'it\\'s -- ' AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "a $$ heredoc holding -- before the name",
+    sql: "SELECT $$ -- $$ AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "a $q$ heredoc holding -- before the name",
+    sql: "SELECT $q$ -- $q$ AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "a heredoc right after a number before the name",
+    sql: "SELECT 1$$ -- $$ AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "an alias ending in $$ before a string holding $$ and --",
+    sql: "SELECT 1 AS a$$, '$$ -- ' AS x, * FROM events.graded_runs",
+  },
+  { name: "a ‘--’ string before the name", sql: "SELECT ‘ -- ’ AS x, * FROM events.graded_runs" },
+  {
+    name: "a “--” identifier before the name",
+    sql: "SELECT 1 AS “ -- ”, * FROM events.graded_runs",
+  },
+  {
+    name: "a \\x67 escape inside backticks",
+    sql: "SELECT 1 AS value FROM events.`\\x67raded_runs`",
+  },
+  {
+    name: "a \\x6Z escape inside backticks, which ClickHouse 26.8 reads as _",
+    sql: "SELECT 1 AS value FROM events.`graded\\x6Zruns`",
+  },
+  {
+    name: "a \\N escape inside backticks, which ClickHouse reads as nothing",
+    sql: "SELECT 1 AS value FROM events.`graded_runs\\N`",
+  },
+  {
+    name: "a query parameter",
+    sql: "SELECT 1 AS value FROM events.{table:Identifier}",
+    params: { table: "graded_runs" },
+  },
+  {
+    name: "a nested array query parameter",
+    sql: "SELECT 1 AS value FROM merge('events', arrayStringConcat({tables:Array(Array(String))}[2], '|'))",
+    params: { tables: [["sessions"], ["loads", "graded_runs"]] },
+  },
+])(
+  "a statement that names graded_runs through $name is refused before it reaches the store, with an error that names the scoped grade read and no issue key",
+  async ({ sql, params = {} }) => {
+    await withRecordingStore(async (read, queries) => {
+      const refusal = await Array.fromAsync(
+        read(sql, params, decode, new AbortController().signal)
+      ).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal).toBeInstanceOf(Error);
+      expect((refusal as Error).message).toContain(
+        "events.experiment_grade_facts_scoped(project, experiment_id, since, until)"
+      );
+      expect((refusal as Error).message).not.toMatch(/\b[A-Z][A-Z\d]*-\d+\b/);
+      expect(queries).toEqual([]);
+    });
+  }
+);
+
+test.each<StatementCase>([
+  { name: "events.graded_runs_public", sql: "SELECT 1 AS value FROM events.graded_runs_public" },
+  { name: "main_graded_runs", sql: "SELECT 1 AS value FROM events.main_graded_runs" },
+  { name: "graded_run_records", sql: "SELECT 1 AS value FROM events.graded_run_records" },
+  {
+    name: "events.graded_runs_accepted",
+    sql: "SELECT 1 AS value FROM events.graded_runs_accepted",
+  },
+  { name: "events.graded_run_states", sql: "SELECT 1 AS value FROM events.graded_run_states" },
+  {
+    name: "a query parameter naming graded_runs_public",
+    sql: "SELECT 1 AS value FROM events.{table:Identifier}",
+    params: { table: "graded_runs_public" },
+  },
+  { name: "graded_runs only inside a -- comment", sql: "SELECT 1 AS value -- graded_runs" },
+  { name: "graded_runs only inside a // comment", sql: "SELECT 1 AS value // graded_runs" },
+  { name: "graded_runs only inside a # comment", sql: "SELECT 1 AS value # graded_runs" },
+  { name: "graded_runs only inside a #! comment", sql: "SELECT 1 AS value #!graded_runs" },
+  {
+    name: "graded_runs only inside a nested block comment",
+    sql: "SELECT 1 AS value /* a /* b */ graded_runs */",
+  },
+])(
+  "a statement that does not read graded_runs ($name) reaches the store once and returns its row",
+  async ({ sql, params = {} }) => {
+    await withRecordingStore(async (read, queries) => {
+      expect(
+        await Array.fromAsync(read(sql, params, decode, new AbortController().signal))
+      ).toEqual([{ value: 1 }]);
+      expect(queries).toEqual([sql]);
+    });
+  }
+);
 
 test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
   const refusal =
@@ -341,7 +501,7 @@ test("a reader with retry repeats a read whose connection the store closed, and 
           return;
         }
         socket.end(
-          'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{"value":1}\n'
+          'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"1"}\r\n\r\n{"value":1}\n'
         );
       },
       data() {},
@@ -379,7 +539,7 @@ test("a store failure after the first row is not tried again, even one a retry c
       data(socket) {
         connections++;
         socket.write(
-          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nc\r\n{"value":1}\n\r\n'
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\nc\r\n{"value":1}\n\r\n'
         );
         setTimeout(() => socket.terminate(), 50);
       },
@@ -470,7 +630,7 @@ test("a read cancelled after its retry was chosen does not wait for the delay", 
 
 test("a retry whose wait ends on its timer leaves no abort listener on the caller's signal", async () => {
   const store = refusingStore((request) =>
-    request === 1 ? new Response("", { status: 503 }) : new Response('{"value":1}\n')
+    request === 1 ? new Response("", { status: 503 }) : storeAnswer('{"value":1}\n')
   );
   try {
     const read = createReader({ TRANSCRIPT_STORE_URL: store.url }, { retry: { delaysMs: [1] } });
@@ -545,7 +705,7 @@ test("a request whose store read fails after rows came back answers 500, not a p
     socket: {
       data(socket) {
         socket.write(
-          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nc\r\n{"value":1}\n\r\n'
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\nc\r\n{"value":1}\n\r\n'
         );
         setTimeout(() => socket.terminate(), 50);
       },
@@ -619,10 +779,143 @@ test("an answer that ends cleanly before the server's row count fails, and a com
   expect(short.rows).toBe(500);
   expect(short.error).toBeInstanceOf(StoreIncompleteError);
   expect(String(short.error)).toContain("ended after 500 of 1000 rows");
-  // A store that sends no count, as a test fixture does, is read as before.
-  expect(await answering(lines(3))).toEqual({ rows: 3, error: null });
+  const uncounted = await answering(lines(3));
+  expect(uncounted.rows).toBe(0);
+  expect(uncounted.error).toBeInstanceOf(StoreIncompleteError);
   // An empty answer that the server counted as empty is complete.
   expect(await answering("", summary(0))).toEqual({ rows: 0, error: null });
+});
+
+type Framing = "length" | "chunked" | "close";
+
+async function framedAnswer<T>(
+  framing: Framing,
+  rows: number,
+  header: string | null,
+  decodeRow: (raw: unknown) => T = decode as (raw: unknown) => T
+) {
+  const body = lines(rows);
+  const head = [
+    "HTTP/1.1 200 OK",
+    "Content-Type: application/x-ndjson; charset=UTF-8",
+    "Connection: close",
+    ...(header === null ? [] : [`X-ClickHouse-Summary: ${header}`]),
+    ...(framing === "length" ? [`Content-Length: ${Buffer.byteLength(body)}`] : []),
+    ...(framing === "chunked" ? ["Transfer-Encoding: chunked"] : []),
+  ].join("\r\n");
+  const framed =
+    framing === "chunked"
+      ? `${body ? `${Buffer.byteLength(body).toString(16)}\r\n${body}\r\n` : ""}0\r\n\r\n`
+      : body;
+  let requests = 0;
+  const answered = new WeakSet<object>();
+  const door = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket) {
+        if (answered.has(socket)) return;
+        answered.add(socket);
+        requests++;
+        socket.end(`${head}\r\n\r\n${framed}`);
+      },
+    },
+  });
+  const read = createReader(
+    { TRANSCRIPT_STORE_URL: `http://127.0.0.1:${door.port}/` },
+    { retry: { delaysMs: [1, 1] } }
+  );
+  const received: T[] = [];
+  try {
+    for await (const row of read("SELECT value", {}, decodeRow, new AbortController().signal))
+      received.push(row);
+    return { received, error: null as unknown, requests };
+  } catch (error) {
+    return { received, error, requests };
+  } finally {
+    door.stop(true);
+  }
+}
+
+const proofs: { name: string; rows: number; summary: string | null; stated: number | null }[] = [
+  { name: "one row and no summary", rows: 1, summary: null, stated: null },
+  { name: "no row and no summary", rows: 0, summary: null, stated: null },
+  { name: "a summary without result_rows", rows: 1, summary: '{"read_rows":"1"}', stated: null },
+  { name: "a result_rows that is a word", rows: 1, summary: '{"result_rows":"one"}', stated: null },
+  { name: "a negative result_rows", rows: 1, summary: '{"result_rows":"-1"}', stated: null },
+  { name: "a fractional result_rows", rows: 1, summary: '{"result_rows":"1.5"}', stated: null },
+  { name: "a summary that is not JSON", rows: 1, summary: "result_rows=1", stated: null },
+  { name: "two counted and one sent", rows: 1, summary: '{"result_rows":"2"}', stated: 2 },
+  { name: "one counted and two sent", rows: 2, summary: '{"result_rows":"1"}', stated: 1 },
+  { name: "one counted and one sent", rows: 1, summary: '{"result_rows":"1"}', stated: 1 },
+  { name: "none counted and none sent", rows: 0, summary: '{"result_rows":"0"}', stated: 0 },
+  { name: "three counted and three sent", rows: 3, summary: summary(3), stated: 3 },
+];
+
+test.each(
+  (["length", "chunked", "close"] as const).flatMap((framing) =>
+    proofs.map((proof) => ({ framing, ...proof }))
+  )
+)(
+  "a $framing-framed answer with $name that ends cleanly is read only when the count proves it whole",
+  async ({ framing, rows, summary: header, stated }) => {
+    const answer = await framedAnswer(framing, rows, header);
+    expect(answer.requests).toBe(1);
+    if (stated === rows) {
+      expect(answer.error).toBeNull();
+      expect(answer.received).toEqual(Array.from({ length: rows }, (_, value) => ({ value })));
+      return;
+    }
+    expect(answer.error).toBeInstanceOf(StoreIncompleteError);
+    if (stated === null) expect(answer.received).toEqual([]);
+  }
+);
+
+test("the count is checked against the rows the answer holds, not the rows a decoder keeps", async () => {
+  const keepEven = (raw: unknown) => {
+    const { value } = valueSchema.parse(raw);
+    return value % 2 === 0 ? value : undefined;
+  };
+  const whole = await framedAnswer("chunked", 3, summary(3), keepEven);
+  expect([whole.error, whole.received]).toEqual([null, [0, undefined, 2]]);
+  const kept = await framedAnswer("chunked", 3, summary(2), keepEven);
+  expect(kept.error).toBeInstanceOf(StoreIncompleteError);
+  const uncounted = await framedAnswer("chunked", 3, null, keepEven);
+  expect([uncounted.error instanceof StoreIncompleteError, uncounted.received]).toEqual([true, []]);
+});
+
+test("store read hides a row decoder's raw JSON error", async () => {
+  const payload = "fixture data held by the decoder";
+  const answer = await framedAnswer("chunked", 1, summary(1), () => {
+    throw new SyntaxError(payload);
+  });
+  expect(answer.received).toEqual([]);
+  expect(answer.error).toBeInstanceOf(StoreAnswerError);
+  expect(String(answer.error)).not.toContain(payload);
+});
+
+test("recovery defers refused reads with missing, short and surplus row counts", async () => {
+  const uncounted = (await framedAnswer("length", 1, null)).error;
+  const short = (await framedAnswer("length", 1, summary(2))).error;
+  const surplus = (await framedAnswer("length", 2, summary(1))).error;
+  for (const [error, expected, received, rowCountFailure] of [
+    [uncounted, null, 0, "missing"],
+    [short, 2, 1, "short"],
+    [surplus, 1, 2, "surplus"],
+  ] as const) {
+    expect(error).toBeInstanceOf(StoreIncompleteError);
+    expect(error).toMatchObject({ expected, received, rowCountFailure });
+    expect(isRecoveryReadFailure(error)).toBe(true);
+  }
+  expect(operatorCause(uncounted)).toContain("StoreIncompleteError");
+  expect(operatorCause(uncounted)).not.toBe(operatorCause(short));
+  expect(String(uncounted)).not.toBe(String(short));
+  for (const text of [
+    operatorCause(uncounted),
+    recoveryFailureSummary(uncounted),
+    String(uncounted),
+  ])
+    expect(text).not.toContain('"value"');
 });
 
 test("an answer whose body ends in the server's exception text fails as invalid", async () => {
@@ -672,7 +965,7 @@ test("an answer whose connection closes before its last chunk fails, after the r
 test("a recovery read that ended early defers its sessions, as other transport failures do", () => {
   const short = new StoreIncompleteError(2, 1);
   expect(isRecoveryReadFailure(short)).toBe(true);
-  expect(recoveryFailureSummary(short)).toBe("answer ended early");
+  expect(isRecoveryReadFailure(new StoreUnavailableError(short))).toBe(true);
   // Invalid SQL is still no recovery failure.
   expect(isRecoveryReadFailure(new Error("The activity store returned invalid JSON."))).toBe(false);
 });
@@ -697,9 +990,6 @@ test("the operator's cause names the error's class and its code, and no query or
       )
     )
   ).toBe("UnreadSessionsError (ClickHouse 159, 2 sessions)");
-  expect(operatorCause(new StoreUnavailableError(new StoreIncompleteError(2, 1)))).toBe(
-    "StoreUnavailableError (answer ended early)"
-  );
   // A real SQLite error: its class is in `name`, not in the constructor Bun builds it from.
   let sqlite: unknown = null;
   try {
@@ -728,4 +1018,31 @@ test("the operator's cause names the error's class and its code, and no query or
     expect(text).not.toContain("DB::Exception");
     expect(text).not.toContain("gateway");
   }
+});
+
+test("wrapped row count errors retain their cause and give distinct operator summaries", () => {
+  const standalone = (n: number) => new RegExp(`(?<![\\w.,:-])${n}(?![\\w.,:-])`);
+  const shortError = new StoreIncompleteError(2, 1);
+  const short = new StoreUnavailableError(shortError);
+  const longer = new StoreUnavailableError(new StoreIncompleteError(3, 1));
+  expect(short.cause).toBe(shortError);
+  expect(short.cause).toMatchObject({ expected: 2, received: 1, rowCountFailure: "short" });
+  expect(longer.cause).toMatchObject({ expected: 3, received: 1, rowCountFailure: "short" });
+
+  const inner = operatorCause(short.cause);
+  expect(inner).toContain("StoreIncompleteError");
+  expect(inner).toMatch(standalone(1));
+  expect(inner).toMatch(standalone(2));
+  const longerInner = operatorCause(longer.cause);
+  expect(longerInner).toMatch(standalone(3));
+  expect(longerInner).not.toMatch(standalone(2));
+
+  expect(operatorCause(short)).toStartWith("StoreUnavailableError");
+  const wrappedCauses = [
+    new StoreUnavailableError(new StoreIncompleteError(null, 0)),
+    short,
+    new StoreUnavailableError(new StoreIncompleteError(1, 2)),
+    new StoreUnavailableError(new Error("synthetic failure")),
+  ].map(operatorCause);
+  expect(new Set(wrappedCauses).size).toBe(4);
 });

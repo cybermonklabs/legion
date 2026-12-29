@@ -129,8 +129,13 @@ async function answer(url: URL): Promise<Response> {
     });
     return Response.json(result.body, { status: result.status });
   }
+  // The Experiment list read carries the paging parameters its route declares.
   const readSelection =
-    readAddress(timelineFirstRead.path, url.search).selection ?? expect.unreachable();
+    readAddress(timelineFirstRead.path, url.search, [
+      { name: "limit" },
+      { name: "offset" },
+      { name: "generation" },
+    ]).selection ?? expect.unreachable();
   const count = "hours" in readSelection.window ? readSelection.window.hours : 2;
   const window = pageReceipt(readSelection);
   if (url.pathname === timelinePath) return Response.json(timelineAnswer(window, count, false));

@@ -22,7 +22,7 @@ import {
   type WindowView,
   windowPage,
 } from "../../../test/window-change";
-import { experimentFirstRead } from "./first-read";
+import { experimentFirstRead, experimentListLimit } from "./first-read";
 
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
@@ -52,8 +52,9 @@ function receipt(scope: Scope, hours: number): Receipt {
 
 /** The chosen experiment over `hours`, with `hours` sessions and nothing else known. */
 function chosen(id: string, hours: number): Experiment {
+  const answered = receipt({ kind: "experiments", ids: [id] }, hours);
   return {
-    receipt: receipt({ kind: "experiments", ids: [id] }, hours),
+    receipt: answered,
     graded: {
       repositories: [],
       functionsAdded: null,
@@ -64,30 +65,56 @@ function chosen(id: string, hours: number): Experiment {
     delivered: {
       rule: "By title.",
       repositories: [],
-      counts: { proof: 0, link: 0, other: 0 },
+      merges: 0,
+      proofs: 0,
+      proofChanges: 0,
+      unknown: 0,
+      reason: null,
       days: [],
       pulls: [],
+      commits: [],
     },
     roles: [],
-    total: { sessions: hours, parts: null },
-    workPerFunctionMs: null,
-    tools: null,
+    total: { sessions: hours, parts: null, unmeasured: 0 },
+    perProof: {
+      workMs: null,
+      workMsReason: "no delivered proof in the window",
+      usd: null,
+      usdReason: "no delivered proof in the window",
+      proofs: 0,
+    },
+    tools: { state: "notRead", hosts: [], reason: "this fixture reads no calls" },
     cost: null,
     others: null,
+    sources: {
+      sessions: { observedAt: answered.publishedAt, reason: null },
+      calls: { observedAt: null, reason: null },
+      merges: { observedAt: null, reason: null },
+      grades: { observedAt: null, reason: null },
+    },
     notes: [`Fixture result ${hours}`],
   };
 }
 
-/** The list of experiments over `hours`: one, named after the window. */
+/** The list of experiments over `hours`: one page holding one, named after the window. */
 function list(hours: number): ExperimentList {
+  const answered = receipt({ kind: "all" }, hours);
   return {
-    receipt: receipt({ kind: "all" }, hours),
-    experiments: [{ id: `listed-${hours}`, sessions: hours, repository: true }],
+    items: [{ id: `listed-${hours}`, sessions: hours, sessionsReason: null }],
+    total: 1,
+    limit: experimentListLimit,
+    offset: 0,
+    window: answered.window,
+    generation: answered.generation,
   };
 }
 
+/** The parameters `/api/experiment/list` declares (server/surfaces/experiment/index.ts). */
+const listParameters = [{ name: "limit" }, { name: "offset" }, { name: "generation" }];
+
 const page = windowPage(render, experiment, (url) => {
-  const { window } = selectionFrom(url.searchParams);
+  // The list read carries the paging parameters the server declares for its route.
+  const { window } = selectionFrom(url.searchParams, listParameters);
   const hours =
     "hours" in window
       ? window.hours

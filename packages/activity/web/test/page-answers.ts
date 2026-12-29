@@ -1,6 +1,7 @@
 import type { Experiment, ExperimentList } from "../../server/surfaces/experiment/contract";
 import type { Receipt, Selection, Window } from "../../shared/contract";
 import type { Timeline } from "../../shared/timeline";
+import { experimentListLimit } from "../src/surfaces/experiment/first-read";
 
 const end = Date.parse("2026-12-23T21:00:00.000Z");
 const hour = 3_600_000;
@@ -42,23 +43,57 @@ export function experimentAnswer(receipt: Receipt, count: number): Experiment {
     delivered: {
       rule: "By title.",
       repositories: [],
-      counts: { proof: 0, link: 0, other: 0 },
+      merges: 0,
+      proofs: 0,
+      proofChanges: 0,
+      unknown: 0,
+      reason: null,
       days: [],
       pulls: [],
+      commits: [],
     },
-    roles: [{ role: "builder", sessions: count, parts: null, states: {}, top: [], usd: null }],
-    total: { sessions: count, parts: null },
-    workPerFunctionMs: null,
-    tools: null,
+    roles: [
+      {
+        role: "builder",
+        sessions: count,
+        parts: null,
+        states: null,
+        top: [],
+        usd: null,
+        unmeasured: 0,
+      },
+    ],
+    total: { sessions: count, parts: null, unmeasured: 0 },
+    perProof: {
+      workMs: null,
+      workMsReason: "no delivered proof in the window",
+      usd: null,
+      usdReason: "no delivered proof in the window",
+      proofs: 0,
+    },
+    tools: { state: "notRead", hosts: [], reason: "this fixture reads no calls" },
     cost: null,
     others: null,
+    sources: {
+      sessions: { observedAt: receipt.publishedAt, reason: null },
+      calls: { observedAt: receipt.publishedAt, reason: null },
+      merges: { observedAt: receipt.publishedAt, reason: null },
+      grades: { observedAt: receipt.publishedAt, reason: null },
+    },
     notes: [`Window sample ${count}`],
   };
 }
 
-/** The experiment chooser with one fixture experiment. */
+/** The experiment chooser with one fixture experiment, as one page of the list. */
 export function experimentListAnswer(receipt: Receipt, count: number): ExperimentList {
-  return { receipt, experiments: [{ id: `sample-${count}`, sessions: count, repository: true }] };
+  return {
+    items: [{ id: `sample-${count}`, sessions: count, sessionsReason: null }],
+    total: 1,
+    limit: experimentListLimit,
+    offset: 0,
+    window: receipt.window,
+    generation: receipt.generation,
+  };
 }
 
 /** A complete Timeline first page with an optional group for expand and inspect actions. */

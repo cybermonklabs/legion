@@ -6,6 +6,7 @@ import { healthPath } from "./http";
 import { start } from "./index";
 import { refreshOperations } from "./model";
 import { serviceEntry, serviceSettings } from "./service.fixture";
+import { storeAnswer } from "./sources/store.fixture";
 
 // One real service, with its read workers and writer, on an empty read model. Its store holds the
 // writer's first query until `failFirst`, then refuses it, so the first refresh fails; the next
@@ -26,7 +27,7 @@ const store = Bun.serve({
       return new Response("refused", { status: 400 });
     }
     await answerRest.promise;
-    return new Response("");
+    return storeAnswer("");
   },
 });
 let service: { url: URL; stop(): Promise<void> } | undefined;

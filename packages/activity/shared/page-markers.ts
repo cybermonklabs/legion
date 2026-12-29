@@ -140,8 +140,10 @@ const groupRow = `${timelineResult} .${timelineRowLabelClass}[${rowGroupAttribut
 const roleRow = `${timelineResult} .${timelineRowLabelClass}[${rowLevelAttribute}="role"][${rowGroupAttribute}]`;
 const sessionRow = `${timelineResult} .${timelineRowLabelClass}[${rowLevelAttribute}="session"]`;
 const closedFold = ` > button.${timelineFoldClass}[aria-expanded="false"]`;
+// The roles section lists each role as a table row whose header holds the control that opens its
+// sessions.
 const experimentDisclosure = [
-  `main section[aria-labelledby="${experimentRolesId}"] li > details:not([open]) > summary`,
+  `main section[aria-labelledby="${experimentRolesId}"] tbody th button[aria-expanded="false"]`,
 ];
 
 function bothScopes(selector: string) {

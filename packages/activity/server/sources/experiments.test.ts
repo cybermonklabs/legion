@@ -6,6 +6,7 @@ import {
   readExperimentMemberships,
 } from "./experiments";
 import { createReader } from "./store";
+import { storeAnswer } from "./store.fixture";
 
 const cut = {
   from: 1_900_000_000_000,
@@ -41,7 +42,7 @@ async function* collectHttp(raw: unknown[], requests: FormData[]) {
     port: 0,
     async fetch(request) {
       requests.push(await request.formData());
-      return new Response(raw.map((row) => JSON.stringify(row)).join("\n"));
+      return storeAnswer(raw.map((row) => JSON.stringify(row)).join("\n"));
     },
   });
   try {
@@ -95,7 +96,8 @@ test("returns the first membership before the HTTP response ends", async () => {
           start(stream) {
             stream.enqueue(new TextEncoder().encode(`${JSON.stringify(modernRow)}\n`));
           },
-        })
+        }),
+        { headers: { "X-ClickHouse-Summary": '{"result_rows":"2"}' } }
       );
     },
   });

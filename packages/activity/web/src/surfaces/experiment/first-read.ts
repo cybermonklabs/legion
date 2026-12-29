@@ -1,19 +1,25 @@
-import type { FirstRead } from "../../surface";
+import type { ActivityRead, FirstRead } from "../../surface";
 
 /**
- * Experiment's first read: the chosen experiments when the scope names them, otherwise the list
- * of experiments with sessions in the window, which the page offers to choose from. The page's
- * two queries and the server's HTML answer all build it here.
+ * The experiments one page of the chooser's list holds. The page's own paging and this first
+ * read take the same limit, so the address below is the address the page asks for.
+ */
+export const experimentListLimit = 50;
+
+/**
+ * Experiment's first read: the chosen experiments when the scope names them, otherwise the first
+ * page of the list of experiments with sessions in the window, which the page offers to choose
+ * from. The page's two queries and the server's HTML answer all build it here.
  */
 export const experimentFirstRead = {
   path: "/experiment",
-  read(selection) {
+  read(selection): ActivityRead {
     return selection.scope.kind === "experiments"
       ? { path: "/api/experiment", selection, query: {} }
       : {
           path: "/api/experiment/list",
           selection: { scope: { kind: "all" }, window: selection.window },
-          query: {},
+          query: { limit: String(experimentListLimit), offset: "0" },
         };
   },
 } satisfies FirstRead;

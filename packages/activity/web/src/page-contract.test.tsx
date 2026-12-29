@@ -460,20 +460,23 @@ test("choosing an experiment through the real App starts a press read", async ()
     )
   );
   fireEvent.click(button);
+  // The chooser opens the experiment for the exact window its list answered, so the item read is
+  // for those bounds: the fixture names a window read without `hours` "Window sample 12".
+  const answered = pageReceipt({ scope: { kind: "all" }, window: short.window }, 24).window;
   await until(
     "the chosen experiment data to draw",
-    () => view.container.textContent?.includes("Window sample 24") === true
+    () => view.container.textContent?.includes("Window sample 12") === true
   );
   const sent = reads.find(
     ({ address }) =>
       new URL(address, location.origin).searchParams.get("experiment") === "sample-24"
   );
-  expect(sent?.tag).toEqual({ role: "press", attempt: 1, window: windowKey(short.window) });
+  expect(sent?.tag).toEqual({ role: "press", attempt: 1, window: windowKey(answered) });
   view.unmount();
 });
 
 test.each([
-  { scope: "experiments", selection: short, control: "SUMMARY" },
+  { scope: "experiments", selection: short, control: "BUTTON" },
   { scope: "other", selection: issue, control: "BUTTON" },
 ] as const)(
   "the Experiment press target resolves for $scope",
