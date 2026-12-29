@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -60,6 +61,8 @@ type privateRigOptions struct {
 	url          string
 	operatorMade bool
 	logs         io.Writer
+	relay        *relayRig
+	clock        clock.Clock
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -83,11 +86,17 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}
+		if options.clock != nil {
+			relays.clock = options.clock
+		}
 	}
 	var rig *edgeRig
-	if options.url == "" {
+	switch {
+	case options.relay != nil:
+		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
+	case options.url == "":
 		rig = newEdgeRigServing(t, nil, configure)
-	} else {
+	default:
 		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
