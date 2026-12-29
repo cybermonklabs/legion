@@ -298,7 +298,7 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 }
 
 func plantConsumerUnconfirmed(t *testing.T) {
-	sessions := &causeReadFault{}
+	sessions := &causeLeaderReadFault{}
 	c := newCauseCase(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(sessions.wrap)}})
 	s := newCauseSession(t, "unconfirmed", "notifications.team.causes")
 	c.keep(t, s)
@@ -320,7 +320,7 @@ func plantConsumerUnconfirmed(t *testing.T) {
 	requireCauseLogged(t, c.a, s, causeRepairReadFailed, failed)
 	c.fullThenUnchanged(t, s, "a registration whose consumer its repair left unconfirmed")
 
-	secondSessions := &causeReadFault{}
+	secondSessions := &causeLeaderReadFault{}
 	b := c.second(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(secondSessions.wrap)}})
 	var armed atomic.Bool
 	b.hooks.beforeRepairPlan.set(func(string) {

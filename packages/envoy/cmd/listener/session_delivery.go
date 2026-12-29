@@ -492,12 +492,12 @@ const (
 // that builds no target, and tells them apart in what it leaves the fence driving it
 // (repairRegistered).
 //
-// A record the bucket does not hold is session.SessionRegistry.Refresh's nats.ErrKeyNotFound,
+// A record the bucket does not hold is session.SessionRegistry.RefreshFromLeader's nats.ErrKeyNotFound,
 // which is also its answer for a delete or purge marker, for a record past its TTL and for a
 // value this build cannot decode; every other failure of that read is a read that did not
 // answer, ctx's end among them.
 //
-// Both reads are of the bucket and not of the cache (session.SessionRegistry.Refresh,
+// Both reads are of the bucket and not of the cache (session.SessionRegistry.RefreshFromLeader,
 // store.Registry.RefreshAt), since the watch that fills the cache may not have delivered the
 // registration this repair answers for yet, and a cache that has not is exactly the reader that
 // would leave the session with no consumer, or with one filtered on topics a registration has
@@ -506,17 +506,14 @@ const (
 // write built from it is fenced on (fenceFilterWrite), since the bucket orders the writers this
 // listener's lock does not.
 //
-// After a delete the record is read at the bucket's leader
-// (session.SessionRegistry.RefreshFromLeader), since the record that decides the start is one
-// another listener may just have written. The other reads are direct gets, which is where that
-// limit costs this repair (bus.KeyValue.Get states it and why this build leaves it standing):
-// with ENVOY_NATS_REPLICAS above 1 a copy one write behind the bucket's leader answers a
-// registration's repair no record, and the session is left without a consumer, or answers the
-// interest row the registration this repair answers for replaced, and the consumer is filtered
-// on the older row's topics. The session's next heartbeat registers
-// again, writing both and asking for the consumer its own answer promises, so the cost is the
-// messages published until that heartbeat. No test here reads a lagging copy: that takes a
-// cluster, and these tests run one server.
+// The record is read at the bucket's leader, since it decides the start: a copy behind the leader
+// can answer the record of an earlier registration, whose later start would skip messages that the
+// newest registration asked for again. The interest row's read is a direct get, whose limit
+// bus.KeyValue.Get states: with ENVOY_NATS_REPLICAS above 1 a copy one write behind the bucket's
+// leader answers the row that the registration this repair answers for replaced, and the consumer
+// is filtered on the older row's topics. The session's next heartbeat registers again, writing both
+// and asking for the consumer its own answer promises, so the cost is the messages published until
+// that heartbeat.
 //
 // The start is the later of the start the record names (session.SessionEntry.ConsumerStart) and
 // the sequence after floor, which the caller read of the consumer that is gone: the
@@ -546,11 +543,7 @@ const (
 // after: a target built from it would filter the consumer on the agent subject alone, or create it
 // so.
 func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, after string) (registeredConsumer, registeredFinding, error) {
-	readRecord := d.sessions.Refresh
-	if after == repairAfterDelete {
-		readRecord = d.sessions.RefreshFromLeader
-	}
-	entry, err := readRecord(ctx, sessionID)
+	entry, err := d.sessions.RefreshFromLeader(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return registeredConsumer{}, registeredRecordGone, nil

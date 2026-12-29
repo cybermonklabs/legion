@@ -59,6 +59,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 	m := r.deps.consumers
 	m.rewrites.stopping()
 	var w *counterWindow
+	var targetReadTaken atomic.Bool
 	prepare := func() {
 		if _, err := r.sessions.Put(id, entry.Value()); err != nil {
 			t.Errorf("write the registration the delete races: %v", err)
@@ -67,9 +68,8 @@ func runRepairCounterSite(t *testing.T, site string) {
 		w = startCounterWindowInHook(t, r)
 		switch site {
 		case "delete target read fails", "delete target finds no record":
-			var once atomic.Bool
-			r.sessionWrites.read = func(key string) error {
-				if key == id && once.CompareAndSwap(false, true) {
+			r.sessionWrites.readLeader = func(key string) error {
+				if key == id && targetReadTaken.CompareAndSwap(false, true) {
 					if site == "delete target finds no record" {
 						return nats.ErrKeyNotFound
 					}
@@ -131,6 +131,13 @@ func runRepairCounterSite(t *testing.T, site string) {
 					}
 					return nats.ErrTimeout
 				})
+			}
+		}
+		if strings.HasPrefix(site, "delete target ") {
+			m.afterDeleteRepairFence = func(string) {
+				if !targetReadTaken.Load() {
+					t.Error("the repair did not meet the planted read of its target")
+				}
 			}
 		}
 	}
