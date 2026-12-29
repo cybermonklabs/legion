@@ -13,6 +13,7 @@ go_library(
         "build_result.go",
         "build_target_reports.go",
         "build_tester.go",
+        "build_watch.go",
         "cause.go",
         "cause_projection.go",
         "cause_staging.go",

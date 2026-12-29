@@ -25,6 +25,7 @@ func buildTesterFile(t *testing.T) string {
 	data, _ := json.Marshal(map[string]any{
 		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
+		"workers":      map[string]any{"dispatch": map[string]string{"server": "https://worker.example.invalid"}},
 		"remote_cache": "grpcs://cache.example.invalid",
 	})
 	path := filepath.Join(dir, "tester.json")

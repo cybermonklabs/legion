@@ -641,5 +641,6 @@ func runPartFixture(t *testing.T, dir, name string, args ...string) string {
 
 func partFixtureGitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
-	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file")
+	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file",
+		"PROOF_POD_NAME=fixture-pod", "PROOF_POD_UID=fixture-pod-uid", "PROOF_JOB_UID=fixture-job-uid")
 }

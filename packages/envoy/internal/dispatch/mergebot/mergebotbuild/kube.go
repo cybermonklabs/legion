@@ -227,6 +227,19 @@ func (k *Kube) Workload(ctx context.Context, uid string) (mergebot.BuildWorkload
 	return w, true, nil
 }
 
+// Workers reads the workers' Jobs and pods, one client per worker.
+type Workers map[string]*Kube
+
+func (w Workers) Clusters() []string { return nil }
+
+func (w Workers) ListWatch(ctx context.Context, q mergebot.BuildWatchQuery) (mergebot.BuildWatchBatch, error) {
+	return mergebot.BuildWatchBatch{}, errors.New("worker list is not implemented")
+}
+
+func (w Workers) Watch(ctx context.Context, q mergebot.BuildWatchQuery, version string, consume func(mergebot.BuildWatchBatch) error) error {
+	return errors.New("worker watch is not implemented")
+}
+
 var (
 	_ mergebot.BuildManager = (*Kube)(nil)
 	_ mergebot.BuildBucket  = Bucket{}

@@ -31,6 +31,9 @@ const (
 type buildManifest struct {
 	Commit        string                `json:"commit"`
 	TargetsSHA256 string                `json:"targets_sha256"`
+	Pod           string                `json:"pod"`
+	PodUID        string                `json:"pod_uid"`
+	JobUID        string                `json:"job_uid"`
 	Objects       []buildManifestObject `json:"objects"`
 }
 

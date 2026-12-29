@@ -59,6 +59,7 @@ type EndpointFile struct {
 type Loaded struct {
 	Settings             mergebot.BuildSettings
 	Manager              Endpoint
+	Workers              map[string]Endpoint
 	GoogleServiceAccount string
 	WorkloadAPIVersion   string
 }

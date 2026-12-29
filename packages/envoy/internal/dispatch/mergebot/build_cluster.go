@@ -18,6 +18,7 @@ type BuildJob struct {
 	Name, UID        string
 	Labels           map[string]string
 	CreatedAt        time.Time
+	CompletedAt      time.Time
 	Complete, Failed bool
 	FailedReason     string
 }
@@ -26,6 +27,7 @@ type BuildJob struct {
 type BuildWorkload struct {
 	Admitted   bool
 	AdmittedAt time.Time
+	Cluster    string
 }
 
 // BuildContainerEnd is one container's terminated state.
@@ -43,6 +45,41 @@ type BuildPod struct {
 	Phase    string              `json:"phase"`
 	Ended    []BuildContainerEnd `json:"ended"`
 }
+
+// BuildWatchJobs and BuildWatchPods name the resources observed on a worker.
+const (
+	BuildWatchJobs = "jobs"
+	BuildWatchPods = "pods"
+)
+
+// BuildWatchQuery selects the resources carrying one run token on one worker.
+type BuildWatchQuery struct {
+	Cluster, Resource, Label, Token string
+}
+
+// BuildWatchObject is a version of a worker Job or pod.
+type BuildWatchObject struct {
+	Version, Token string
+	Job            *BuildJob
+	Pod            *BuildPod
+}
+
+// BuildWatchBatch carries observations and the cursor after them.
+type BuildWatchBatch struct {
+	Version  string
+	Snapshot bool
+	Objects  []BuildWatchObject
+}
+
+// BuildWatchSource lists and watches the configured workers.
+type BuildWatchSource interface {
+	Clusters() []string
+	ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error)
+	Watch(ctx context.Context, q BuildWatchQuery, version string, consume func(BuildWatchBatch) error) error
+}
+
+// ErrBuildWatchExpired means that the worker can no longer resume the watch from its cursor.
+var ErrBuildWatchExpired = errors.New("build service: worker watch cursor expired")
 
 // BuildManager is the manager cluster's Jobs and Workloads in the tester's namespace.
 type BuildManager interface {

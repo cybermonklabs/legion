@@ -327,7 +327,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		tester := r.b.BuildTester
 		requireSubmittedMainPlan(t, r, main)
 		r.b.BuildTester = &mergebot.BuildTester{
-			Settings: tester.Settings, Manager: tester.Manager, Bucket: tester.Bucket,
+			Settings: tester.Settings, Manager: tester.Manager, Workers: tester.Workers, Bucket: tester.Bucket,
 			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
 			PublishTargetReports: tester.PublishTargetReports,
 		}

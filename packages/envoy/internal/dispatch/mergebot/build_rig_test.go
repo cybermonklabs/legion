@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -251,6 +252,149 @@ func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UU
 	return out, nil
 }
 
+type fakeWorkerEvent struct {
+	object  BuildWatchObject
+	deleted bool
+}
+
+type fakeWorkerStream struct {
+	events []fakeWorkerEvent
+	starts []int
+	ack    int
+	lists  int
+	expire bool
+	active int
+}
+
+type fakeWorkers struct {
+	mu      sync.Mutex
+	done    <-chan struct{}
+	changed chan struct{}
+	streams map[BuildWatchQuery]*fakeWorkerStream
+}
+
+func (w *fakeWorkers) Clusters() []string { return []string{"dispatch", "other-worker"} }
+
+func (w *fakeWorkers) stream(q BuildWatchQuery) *fakeWorkerStream {
+	if w.streams[q] == nil {
+		w.streams[q] = &fakeWorkerStream{}
+	}
+	return w.streams[q]
+}
+
+func (w *fakeWorkers) notify() {
+	close(w.changed)
+	w.changed = make(chan struct{})
+}
+
+func (w *fakeWorkers) ListWatch(_ context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.stream(q)
+	s.lists++
+	latest := map[string]BuildWatchObject{}
+	for _, e := range s.events {
+		var uid string
+		if e.object.Pod != nil {
+			uid = e.object.Pod.UID
+		} else {
+			uid = e.object.Job.UID
+		}
+		if e.deleted {
+			delete(latest, uid)
+		} else {
+			latest[uid] = e.object
+		}
+	}
+	batch := BuildWatchBatch{Version: strconv.Itoa(len(s.events)), Snapshot: true}
+	for _, uid := range slices.Sorted(maps.Keys(latest)) {
+		batch.Objects = append(batch.Objects, latest[uid])
+	}
+	return batch, nil
+}
+
+func (w *fakeWorkers) Watch(ctx context.Context, q BuildWatchQuery, version string, consume func(BuildWatchBatch) error) error {
+	cursor, err := strconv.Atoi(version)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	s := w.stream(q)
+	s.starts = append(s.starts, cursor)
+	s.ack = max(s.ack, cursor)
+	s.active++
+	w.notify()
+	w.mu.Unlock()
+	defer func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		s.active--
+		w.notify()
+	}()
+	for ctx.Err() == nil {
+		w.mu.Lock()
+		if s.expire {
+			s.expire = false
+			w.mu.Unlock()
+			return ErrBuildWatchExpired
+		}
+		changed := w.changed
+		if cursor >= len(s.events) {
+			w.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-w.done:
+				return context.Canceled
+			case <-changed:
+			}
+			continue
+		}
+		o := s.events[cursor].object
+		w.mu.Unlock()
+		if err := consume(BuildWatchBatch{Version: o.Version, Objects: []BuildWatchObject{o}}); err != nil {
+			return err
+		}
+		cursor++
+		w.mu.Lock()
+		s.ack = max(s.ack, cursor)
+		w.notify()
+		w.mu.Unlock()
+	}
+	return ctx.Err()
+}
+
+func (w *fakeWorkers) emit(q BuildWatchQuery, o BuildWatchObject, deleted bool) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.stream(q)
+	version := len(s.events) + 1
+	o.Version = strconv.Itoa(version)
+	s.events = append(s.events, fakeWorkerEvent{o, deleted})
+	w.notify()
+	return version
+}
+
+func (w *fakeWorkers) await(t *testing.T, q BuildWatchQuery, done func(*fakeWorkerStream) bool) {
+	t.Helper()
+	timeout := time.NewTimer(10 * time.Second)
+	defer timeout.Stop()
+	for {
+		w.mu.Lock()
+		s := w.stream(q)
+		ok, changed := done(s), w.changed
+		w.mu.Unlock()
+		if ok {
+			return
+		}
+		select {
+		case <-changed:
+		case <-timeout.C:
+			t.Fatalf("worker watch did not reach the expected state for %+v", q)
+		}
+	}
+}
+
 func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]BuildEvent, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -304,7 +448,11 @@ var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metad
 "annotations":{"theorem.dev/run":"legion-rt-template-run"}},
 "spec":{"template":{"metadata":{"labels":{"legion-remote-test/run":"legion-rt-template-run"}},"spec":{"initContainers":[{"name":"claim","env":[{"name":"RT_RUN","value":"legion-rt-template-run"},
 {"name":"RT_CLAIM","value":"out/legion/legion-rt-template-run/one-shot-claim"}]}],
-"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
+"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"},{"name":"RT_ONE_SHOT","value":"1"}]}]}}}}`)
+
+var rigArmJob = json.RawMessage(strings.Replace(string(rigNativeJob), `,{"name":"RT_ONE_SHOT","value":"1"}`, "", 1))
+
+const rigWorker = "dispatch"
 
 type buildReportPublication struct {
 	batch  BuildTargetReportBatch
@@ -315,6 +463,7 @@ type buildRig struct {
 	t          *testing.T
 	tester     *BuildTester
 	mgr        *fakeManager
+	workers    *fakeWorkers
 	bkt        *fakeBucket
 	jr         *memJournal
 	s          Staging
@@ -333,6 +482,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	id := uuid.MustParse("01940000-0000-7000-8000-000000000001")
 	r := &buildRig{
 		t: t, mgr: newFakeManager(), bkt: newFakeBucket(), jr: &memJournal{},
+		workers: &fakeWorkers{done: t.Context().Done(), changed: make(chan struct{}), streams: map[BuildWatchQuery]*fakeWorkerStream{}},
 		s: Staging{Repo: "acme/widgets", ID: id, BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40), Tester: TesterBuild,
 			Members: []Member{{Number: 1, Head: strings.Repeat("1", 40)}, {Number: 2, Head: strings.Repeat("2", 40)}}},
 		push:      StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
@@ -342,10 +492,9 @@ func newBuildRig(t *testing.T) *buildRig {
 	}
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond,
+			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2, Interval: time.Nanosecond,
 			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
-		Manager: r.mgr, Bucket: r.bkt, Journal: r.jr,
-
+		Manager: r.mgr, Workers: r.workers, Bucket: r.bkt, Journal: r.jr,
 		PublishTargetReports: r.publishTargetReports,
 	}
 	return r
@@ -546,30 +695,50 @@ func (r *buildRig) armPart() int {
 }
 
 type jobRun struct {
-	objects       map[string][]byte
-	upload        func() []byte
-	manifest      func(*buildManifest)
-	manifestBytes func(buildManifest) []byte
-	end           string
-	afterPublish  func(r *buildRig, job string, m buildManifest)
+	objects        map[string][]byte
+	upload         func() []byte
+	manifest       func(*buildManifest)
+	manifestBytes  func(buildManifest) []byte
+	end            string
+	afterPublish   func(r *buildRig, job string, m buildManifest)
+	pods           []runPod
+	claim          string
+	workerToken    string
+	workerCluster  string
+	foreign        func(buildManifest) []byte
+	message        func(string) string
+	otherContainer bool
+}
+
+type runPod struct {
+	name, owner                         string
+	hidden, endHidden, fails, publishes bool
 }
 
 func (r *buildRig) admit(name string) {
 	r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) {
-		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
+		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
 	})
 }
 
 func (r *buildRig) run(name string, run jobRun) {
 	r.t.Helper()
 	r.publish(name, run)
+	r.finishJob(name, run)
+}
+
+func (r *buildRig) finishJob(name string, run jobRun) {
 	r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) {
 		switch {
 		case run.end == "":
 			if j.workload == (BuildWorkload{}) {
-				j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
+				cluster := run.workerCluster
+				if cluster == "" {
+					cluster = rigWorker
+				}
+				j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: cluster}
 			}
-			j.job.Complete = true
+			j.job.Complete, j.job.CompletedAt = true, r.now
 		case strings.HasPrefix(run.end, "failed:"):
 			j.job.Failed, j.job.FailedReason = true, strings.TrimPrefix(run.end, "failed:")
 		default:
@@ -580,7 +749,68 @@ func (r *buildRig) run(name string, run jobRun) {
 
 func (r *buildRig) publish(name string, run jobRun) {
 	r.t.Helper()
-	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
+	r.publishForJob(name, r.jobName(name), run)
+}
+
+func (r *buildRig) emitWorker(q BuildWatchQuery, run string, o BuildWatchObject, deleted bool) {
+	r.t.Helper()
+	version := r.workers.emit(q, o, deleted)
+	r.tester.mu.Lock()
+	active := r.tester.followers[buildFollowerKey{r.s.Repo, r.s.ID, r.push.N, run, q.Cluster}] != nil
+	r.tester.mu.Unlock()
+	if active {
+		r.workers.await(r.t, q, func(s *fakeWorkerStream) bool { return s.ack >= version })
+	}
+}
+
+func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
+	r.t.Helper()
+	cluster := run.workerCluster
+	if cluster == "" {
+		cluster = rigWorker
+	}
+	token := r.token(name)
+	jobQuery := BuildWatchQuery{Cluster: cluster, Resource: BuildWatchJobs, Label: rigLabel, Token: token}
+	workerToken := run.workerToken
+	if workerToken == "" {
+		workerToken = token
+	}
+	workerUID := "uid-worker-" + name
+	r.emitWorker(jobQuery, name, BuildWatchObject{Token: workerToken, Job: &BuildJob{Name: jobName, UID: workerUID, Labels: map[string]string{rigLabel: workerToken}}}, false)
+	podQuery := jobQuery
+	podQuery.Resource = BuildWatchPods
+	pods := run.pods
+	if len(pods) == 0 {
+		pods = []runPod{{publishes: true}}
+	}
+	observed := make([]BuildPod, len(pods))
+	var publisher BuildPod
+	for i, pod := range pods {
+		p := BuildPod{Name: pod.name, OwnerUID: pod.owner, Phase: "Running"}
+		if p.Name == "" {
+			p.Name = fmt.Sprintf("%s-pod-%d", name, i+1)
+		}
+		p.UID = "uid-" + p.Name
+		if p.OwnerUID == "" {
+			p.OwnerUID = workerUID
+		}
+		if pod.publishes {
+			publisher = p
+		}
+		observed[i] = p
+		if !pod.hidden {
+			r.emitWorker(podQuery, name, BuildWatchObject{Token: token, Pod: &p}, false)
+		}
+	}
+	arch := r.jobEvent(name, BuildJobIntent).Arch
+	if claim := run.claim; claim != "-" && arch != BuildArchArm {
+		if claim == "" {
+			claim = publisher.Name
+		}
+		r.bkt.write(r.tester.Settings.object(name, "one-shot-claim"), []byte(claim+" 2026-12-25T12:00:00Z"))
+	}
+	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256,
+		Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID}
 	var data []byte
 	if run.upload != nil {
 		data = run.upload()
@@ -598,9 +828,51 @@ func (r *buildRig) publish(name string, run jobRun) {
 			data = run.manifestBytes(m)
 		}
 	}
+	digest := sha256Hex(data)
+	if run.foreign != nil {
+		data = run.foreign(m)
+	}
 	r.bkt.write(r.tester.Settings.object(name, BuildManifestObject), data)
 	if run.afterPublish != nil {
 		run.afterPublish(r, name, m)
+	}
+	for i, pod := range pods {
+		if pod.hidden || pod.endHidden || (!pod.publishes && !pod.fails) {
+			continue
+		}
+		p := observed[i]
+		if pod.fails {
+			p.Phase = "Failed"
+			p.Ended = []BuildContainerEnd{{Name: "test", ExitCode: 137}}
+		} else {
+			p.Phase = "Succeeded"
+			message := "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + digest + "\nLEGION_REMOTE_TEST_DISPATCHED=1\n"
+			if run.otherContainer {
+				p.Ended = append(p.Ended, BuildContainerEnd{Name: "sidecar", Message: message})
+			}
+			if run.message != nil {
+				message = run.message(message)
+			}
+			p.Ended = append(p.Ended, BuildContainerEnd{Name: "test", Message: message})
+		}
+		r.emitWorker(podQuery, name, BuildWatchObject{Token: token, Pod: &p}, false)
+	}
+}
+
+func (r *buildRig) requireWorkerWitness(run string) {
+	r.t.Helper()
+	job := r.jobEvent(run, BuildJobWorker)
+	seen := r.jobEvent(run, BuildPodSeen)
+	end := r.jobEvent(run, BuildPodEnd)
+	if job.Worker != rigWorker || job.Name != r.jobName(run) || job.UID != "uid-worker-"+run {
+		r.t.Fatalf("worker copy of %s: %+v", run, job)
+	}
+	if seen.Worker != rigWorker || end.Worker != rigWorker || seen.Pod == nil || end.Pod == nil ||
+		seen.Pod.Name != run+"-pod-1" || seen.Pod.UID != "uid-"+seen.Pod.Name || seen.Pod.OwnerUID != job.UID ||
+		seen.Pod.Phase != "Running" || seen.Pod.UID != end.Pod.UID || end.Pod.OwnerUID != job.UID ||
+		end.Pod.Phase != "Succeeded" || len(end.Pod.Ended) != 1 || end.Pod.Ended[0].Name != "test" ||
+		!strings.Contains(end.Pod.Ended[0].Message, "LEGION_REMOTE_TEST_MANIFEST_SHA256=") {
+		r.t.Fatalf("worker pod of %s: seen %+v, end %+v", run, seen.Pod, end.Pod)
 	}
 }
 
@@ -766,4 +1038,69 @@ func mustJSON(v any) []byte {
 		panic(err)
 	}
 	return data
+}
+
+type failWorkerJournal struct {
+	*memJournal
+	failed bool
+}
+
+func (j *failWorkerJournal) AppendBuildEvent(ctx context.Context, e BuildEvent) error {
+	if e.Kind == BuildPodEnd && !j.failed {
+		j.failed = true
+		return errors.New("the journal's first pod end write failed")
+	}
+	return j.memJournal.AppendBuildEvent(ctx, e)
+}
+
+func TestBuildFollowerReplaysAndKeepsThePodEnd(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	journal := &failWorkerJournal{memJournal: r.jr}
+	r.tester.Journal = journal
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	token := r.token(plan)
+	q := BuildWatchQuery{Cluster: rigWorker, Resource: BuildWatchPods, Label: rigLabel, Token: token}
+	r.workers.await(t, q, func(s *fakeWorkerStream) bool { return len(s.starts) == 1 })
+	r.workers.mu.Lock()
+	r.workers.stream(q).expire = true
+	r.workers.notify()
+	r.workers.mu.Unlock()
+	r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.lists == 2 && len(s.starts) == 2 })
+
+	pod := BuildPod{Name: "pod", UID: "pod-uid", OwnerUID: "worker-job-uid", Phase: "Running"}
+	r.emitWorker(q, plan, BuildWatchObject{Token: token, Pod: &pod}, false)
+	end := pod
+	end.Phase, end.Ended = "Succeeded", []BuildContainerEnd{{Name: "test", Message: "termination evidence"}}
+	r.emitWorker(q, plan, BuildWatchObject{Token: token, Pod: &end}, false)
+	r.workers.await(t, q, func(s *fakeWorkerStream) bool { return slices.Equal(s.starts, []int{0, 0, 1}) && s.ack == 2 })
+	r.emitWorker(q, plan, BuildWatchObject{Token: token, Pod: &end}, true)
+	r.emitWorker(q, plan, BuildWatchObject{Token: token, Pod: &pod}, false)
+	seen, ends := r.jr.kinds(BuildPodSeen), r.jr.kinds(BuildPodEnd)
+	if !journal.failed || len(seen) != 1 || len(ends) != 1 || ends[0].Pod == nil ||
+		ends[0].Pod.UID != pod.UID || !slices.Equal(ends[0].Pod.Ended, end.Ended) {
+		t.Fatalf("pod observations after retry, deletion and a non-terminal state = %v, %+v", seen, ends)
+	}
+}
+
+func TestBuildFollowsOnlyTheAdmittedWorkerAfterAdmission(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
+		for _, cluster := range r.workers.Clusters() {
+			q := BuildWatchQuery{Cluster: cluster, Resource: resource, Label: rigLabel, Token: r.token(plan)}
+			r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.active == 1 })
+		}
+	}
+	r.admit(plan)
+	r.read()
+	for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
+		q := BuildWatchQuery{Cluster: "other-worker", Resource: resource, Label: rigLabel, Token: r.token(plan)}
+		r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.active == 0 })
+		q.Cluster = rigWorker
+		r.workers.await(t, q, func(s *fakeWorkerStream) bool { return s.active == 1 })
+	}
 }
