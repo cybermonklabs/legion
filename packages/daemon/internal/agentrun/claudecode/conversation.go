@@ -3,11 +3,13 @@ package claudecode
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ type conversation struct {
 
 type row struct {
 	Type      string    `json:"type"`
+	Subtype   string    `json:"subtype"`
 	ID        string    `json:"uuid"`
 	Timestamp time.Time `json:"timestamp"`
 	Hidden    bool      `json:"isMeta"`
@@ -40,9 +43,10 @@ type origin struct {
 }
 
 type queued struct {
-	Type   string `json:"type"`
-	Prompt string `json:"source_uuid"`
-	Origin origin `json:"origin"`
+	Type    string          `json:"type"`
+	Content json.RawMessage `json:"prompt"`
+	Prompt  string          `json:"source_uuid"`
+	Origin  origin          `json:"origin"`
 }
 
 // Shows reads the file in which Claude Code keeps the conversation. The ID that Claude Code gave to
@@ -55,20 +59,33 @@ func (c *Claude) Shows(id string, sought agentrun.Sought) (bool, error) {
 	if sought.ID != "" {
 		return c.took(path, sought.ID)
 	}
-	since := sought.Since.Truncate(time.Millisecond)
 	found := false
 	_, err = readRows(path, 0, func(line row) bool {
-		if line.Timestamp.Before(since) {
-			return true
-		}
-		if len(sought.Blocks) > 0 {
-			found = line.holds(sought.Blocks)
-		} else {
-			found = line.prompt() != ""
-		}
+		found = line.prompt() != "" && line.is(sought)
 		return !found
 	})
 	return found, err
+}
+
+// Place looks for the newest such row after the last compaction, because the model sees no older one.
+func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error) {
+	path, err := c.path(id)
+	if err != nil || path == "" {
+		return agentrun.Place{}, err
+	}
+	var place agentrun.Place
+	_, err = readRows(path, 0, func(line row) bool {
+		switch {
+		case line.Subtype == "compact_boundary":
+			place = agentrun.Place{}
+		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID), sought.ID == "" && line.is(sought):
+			place = agentrun.Place{Row: line.ID}
+		case line.prompt() != "" && place.Row != "":
+			place.Later++
+		}
+		return true
+	})
+	return place, err
 }
 
 func (c *Claude) path(id string) (string, error) {
@@ -80,6 +97,8 @@ func (c *Claude) path(id string) (string, error) {
 }
 
 func (c *Claude) took(path, id string) (bool, error) {
+	c.reading.Lock()
+	defer c.reading.Unlock()
 	if c.kept.path != path {
 		c.kept = conversation{path: path, prompts: make(map[string]bool)}
 	}
@@ -93,7 +112,7 @@ func (c *Claude) took(path, id string) (bool, error) {
 	return c.kept.prompts[id], err
 }
 
-func (c *Claude) spent(id string) (float64, error) {
+func (c *Claude) cost(id string) (float64, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
 		return 0, err
@@ -123,56 +142,76 @@ func (r row) prompt() string {
 	return ""
 }
 
-func (r row) holds(blocks []acp.ContentBlock) bool {
-	var held strings.Builder
-	switch r.Type {
-	case "user":
-		texts(r.Message.Content, &held)
-	case "attachment":
-		texts(r.Attachment, &held)
-	default:
+func (r row) is(sought agentrun.Sought) bool {
+	at := r.Timestamp.Truncate(time.Millisecond)
+	if !at.After(sought.Since.Truncate(time.Millisecond)) || !sought.Until.IsZero() && !at.Before(sought.Until.Truncate(time.Millisecond)) {
 		return false
 	}
-	any := false
-	for _, block := range blocks {
-		if block.Text == nil || strings.TrimSpace(block.Text.Text) == "" {
-			continue
-		}
-		if !strings.Contains(held.String(), strings.TrimSpace(block.Text.Text)) {
-			return false
-		}
-		any = true
+	want, whole := written(sought.Blocks)
+	held := r.content()
+	if !whole || len(held) < len(want) || len(held) > len(want) && !sought.More {
+		return false
 	}
-	return any
+	return reflect.DeepEqual(held[:len(want)], want)
 }
 
-func texts(raw json.RawMessage, held *strings.Builder) {
-	var value any
-	if json.Unmarshal(raw, &value) == nil {
-		collect(value, held)
+func (r row) content() []any {
+	raw := r.Message.Content
+	if r.Type == "attachment" {
+		var command queued
+		if json.Unmarshal(r.Attachment, &command) != nil || command.Type != "queued_command" {
+			return nil
+		}
+		raw = command.Content
 	}
-}
-
-func collect(value any, held *strings.Builder) {
-	switch value := value.(type) {
+	var content any
+	if json.Unmarshal(raw, &content) != nil {
+		return nil
+	}
+	switch content := content.(type) {
 	case string:
-		held.WriteString(value)
-		held.WriteByte('\n')
+		return []any{text(content)}
 	case []any:
-		for _, item := range value {
-			collect(item, held)
-		}
-	case map[string]any:
-		if value["type"] == "tool_result" {
-			return
-		}
-		for _, item := range value {
-			collect(item, held)
-		}
+		return content
+	default:
+		return nil
 	}
 }
 
-var kinds = [][]byte{[]byte(`"type":"user"`), []byte(`"type":"attachment"`), []byte(`"type":"cost-state"`)}
+func text(text string) any { return map[string]any{"type": "text", "text": text} }
+
+func written(blocks []acp.ContentBlock) (content []any, whole bool) {
+	var files []any
+	for _, block := range blocks {
+		switch {
+		case block.Text != nil:
+			content = append(content, text(block.Text.Text))
+		case block.ResourceLink != nil:
+			content = append(content, text(link(block.ResourceLink.Uri)))
+		case block.Image != nil && block.Image.Data != "":
+			content = append(content, map[string]any{"type": "image", "source": map[string]any{
+				"type": "base64", "data": block.Image.Data, "media_type": block.Image.MimeType,
+			}})
+		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
+			file := block.Resource.Resource.TextResourceContents
+			content = append(content, text(link(file.Uri)))
+			files = append(files, text("\n<context ref=\""+file.Uri+"\">\n"+file.Text+"\n</context>"))
+		default:
+			return nil, false
+		}
+	}
+	return append(content, files...), len(content) > 0
+}
+
+func link(uri string) string {
+	if !strings.HasPrefix(uri, "file://") && !strings.HasPrefix(uri, "zed://") {
+		return uri
+	}
+	path := strings.TrimPrefix(uri, "file://")
+	return "[@" + cmp.Or(path[strings.LastIndexByte(path, '/')+1:], path) + "](" + uri + ")"
+}
+
+var kinds = [][]byte{[]byte(`"type":"user"`), []byte(`"type":"attachment"`), []byte(`"type":"cost-state"`), []byte(`"subtype":"compact_boundary"`)}
 
 func readRows(path string, from int64, visit func(row) bool) (int64, error) {
 	file, err := os.Open(path)

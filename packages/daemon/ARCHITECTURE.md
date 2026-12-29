@@ -38,6 +38,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`). No launcher calls it yet.
+  One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
+  The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
+  The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
+  The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered wait is deleted only after that.
+  One process at a time has the journal open, and a second launcher of the same agent ends at once.
+  When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 

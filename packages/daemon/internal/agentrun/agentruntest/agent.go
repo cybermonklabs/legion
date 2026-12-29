@@ -1,6 +1,6 @@
 // Package agentruntest is a scripted agent program for tests. On the wire and on the disk it does
 // what Claude Code 2.1.355 did behind @agentclientprotocol/claude-agent-acp 0.120.1. A test says
-// what the model does in each turn.
+// what the model does in each turn. A prompt that comes during a turn waits for its end.
 package agentruntest
 
 import (
@@ -50,13 +50,15 @@ func (r Request) Text() string {
 
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
-// Code's own result, as when it died. CostUSD is what this turn cost.
+// Code's own result, as when it died. CostUSD is what this turn cost. Then is a turn that the agent
+// starts itself right after this one, before it takes another prompt.
 type Outcome struct {
 	Stop    acp.StopReason
 	Error   *acp.RequestError
 	Status  int
 	Silent  bool
 	CostUSD float64
+	Then    func(*Turn) Outcome
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -92,8 +94,9 @@ func (a *Agent) Work(play func(*Turn) Outcome) {
 	a.mu.Lock()
 	served := a.live
 	a.mu.Unlock()
-	turn := served.begin("task-notification", nil)
-	turn.end(play(turn))
+	if turn := served.take("task-notification", nil); turn != nil {
+		turn.run(play)
+	}
 }
 
 // Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
@@ -145,6 +148,7 @@ type live struct {
 	store store
 	total float64
 	turn  *Turn
+	idle  chan struct{}
 }
 
 func (l *live) send(message map[string]any) {
@@ -224,22 +228,17 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodSessionSetConfigOption:
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
-		turn := l.begin("human", asked.Prompt)
-		if turn == nil {
-			l.refuse(id, &acp.RequestError{Code: -32603, Message: "Internal error: a turn is running"})
-			return
-		}
 		l.turns.Go(func() {
+			turn := l.take("human", asked.Prompt)
+			if turn == nil {
+				return
+			}
+			turn.answer = id
 			play := l.agent.Play
 			if play == nil {
 				play = func(turn *Turn) Outcome { return turn.Reply("OK") }
 			}
-			outcome := play(turn)
-			if l.ctx.Err() != nil {
-				return
-			}
-			turn.answer = id
-			turn.end(outcome)
+			turn.run(play)
 		})
 	case acp.AgentMethodSessionCancel:
 		l.mu.Lock()
@@ -274,23 +273,57 @@ func (l *live) replay(row row) {
 	}
 }
 
-func (l *live) begin(origin string, prompt []acp.ContentBlock) *Turn {
+func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
 	l.mu.Lock()
-	if l.turn != nil {
+	defer l.mu.Unlock()
+	for l.turn != nil {
+		idle := l.idle
 		l.mu.Unlock()
-		return nil
+		select {
+		case <-idle:
+		case <-l.ctx.Done():
+		}
+		l.mu.Lock()
+		if l.ctx.Err() != nil {
+			return nil
+		}
 	}
-	ctx, cancel := context.WithCancel(l.ctx)
-	turn := &Turn{Prompt: prompt, live: l, id: uuid.NewString(), origin: origin, ctx: ctx, cancel: cancel}
-	l.turn = turn
-	l.mu.Unlock()
+	l.idle = make(chan struct{})
+	l.turn = l.newTurn(origin, prompt)
+	return l.turn
+}
 
-	l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
-	if prompt != nil {
-		l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": turn.id, "state": "queued"})
-		l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": turn.id, "state": "started"})
+func (l *live) newTurn(origin string, prompt []acp.ContentBlock) *Turn {
+	ctx, cancel := context.WithCancel(l.ctx)
+	return &Turn{Prompt: prompt, live: l, id: uuid.NewString(), origin: origin, ctx: ctx, cancel: cancel}
+}
+
+func (t *Turn) run(play func(*Turn) Outcome) {
+	for play != nil {
+		t.live.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
+		if t.Prompt != nil {
+			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
+			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
+		}
+		outcome := play(t)
+		if t.live.ctx.Err() != nil {
+			return
+		}
+		t.end(outcome)
+		t, play = t.live.next(outcome.Then != nil), outcome.Then
 	}
-	return turn
+}
+
+func (l *live) next(own bool) *Turn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if own {
+		l.turn = l.newTurn("task-notification", nil)
+	} else {
+		l.turn = nil
+		close(l.idle)
+	}
+	return l.turn
 }
 
 // Turn is one turn of the agent. Prompt is empty for a turn that the agent started itself.
@@ -312,7 +345,7 @@ func (t *Turn) Text() string { return textOf(t.Prompt) }
 func (t *Turn) Show() {
 	t.live.store.write(map[string]any{
 		"type": "user", "uuid": t.id, "origin": map[string]any{"kind": "human"},
-		"message": map[string]any{"role": "user", "content": t.Prompt},
+		"message": map[string]any{"role": "user", "content": written(t.Prompt)},
 	})
 }
 
@@ -328,16 +361,31 @@ func (t *Turn) Say(text string) {
 
 // Call starts a tool call with this command, and gives its ID.
 func (t *Turn) Call(command string) string {
-	id := "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	id := callID()
 	t.live.store.write(map[string]any{
 		"type": "assistant", "uuid": uuid.NewString(),
 		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{
 			"type": "tool_use", "id": id, "name": "Bash", "input": map[string]any{"command": command},
 		}}},
 	})
+	t.announce(id, command)
+	return id
+}
+
+// Announce starts a tool call with this command and tells the client of it, as Call does, but writes
+// nothing into the conversation: so it is when Claude Code ends before it has written the call. It
+// gives the ID of the call.
+func (t *Turn) Announce(command string) string {
+	id := callID()
+	t.announce(id, command)
+	return id
+}
+
+func callID() string { return "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+func (t *Turn) announce(id, command string) {
 	t.live.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "kind": "execute", "title": "Terminal"})
 	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "title": command})
-	return id
 }
 
 // Answer ends a tool call.
@@ -388,6 +436,9 @@ func (t *Turn) end(outcome Outcome) {
 			"type": "result", "subtype": "success", "is_error": outcome.Error != nil, "total_cost_usd": l.total,
 			"origin": map[string]any{"kind": t.origin},
 		}
+		if t.Prompt != nil {
+			result["user_message_uuids"] = []string{t.id}
+		}
 		if outcome.Status != 0 {
 			result["api_error_status"] = outcome.Status
 		}
@@ -395,9 +446,6 @@ func (t *Turn) end(outcome Outcome) {
 		l.store.write(map[string]any{"type": "cost-state", "totalCostUSD": l.total})
 	}
 
-	l.mu.Lock()
-	l.turn = nil
-	l.mu.Unlock()
 	switch {
 	case t.answer == nil:
 	case outcome.Error != nil:

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,29 +27,40 @@ type savedRequest struct {
 	answered bool
 }
 
-func (r *runner) savedRequests() []savedRequest {
+func (r *runner) savedKeys() (keys []string, err error) {
 	files, err := os.ReadDir(r.settings.Saved)
 	if err != nil {
-		r.log.Error("read the saved requests", "error", err)
-		return nil
+		return nil, fmt.Errorf("read the saved requests: %w", err)
 	}
-	var requests []savedRequest
 	for _, file := range files {
 		key, found := strings.CutSuffix(file.Name(), launcherwire.SavedRequestSuffix)
-		if !found || strings.HasSuffix(file.Name(), launcherwire.SavedAnswerSuffix) {
-			continue
+		if found && !strings.HasSuffix(file.Name(), launcherwire.SavedAnswerSuffix) {
+			keys = append(keys, key)
 		}
+	}
+	return keys, nil
+}
+
+func (r *runner) savedRequests() (requests []savedRequest, all bool) {
+	keys, err := r.savedKeys()
+	if err != nil {
+		r.log.Error("nobody knows which requests are saved", "error", err)
+		return nil, false
+	}
+	all = true
+	for _, key := range keys {
 		request, err := r.savedRequest(key)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			r.log.Error("a saved request cannot be read", "key", key, "error", err)
+			all = false
 			continue
 		}
 		requests = append(requests, request)
 	}
-	return requests
+	return requests, all
 }
 
 func (r *runner) savedRequest(key string) (savedRequest, error) {
@@ -82,18 +94,47 @@ func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
 	return answer, json.Unmarshal(data, &answer)
 }
 
-func (r *runner) savedSince(started time.Time) []string {
-	var keys []string
-	for _, request := range r.savedRequests() {
-		if !request.savedAt.Before(started.Truncate(time.Second)) {
-			keys = append(keys, request.key)
+func (r *runner) count(t *turn) error {
+	if t.counted {
+		return nil
+	}
+	keys, err := r.savedKeys()
+	for _, before := range append(slices.Clone(r.queue), r.turn) {
+		if before != nil && before.counted {
+			keys = slices.DeleteFunc(keys, func(key string) bool { return slices.Contains(before.keys, key) && !r.journal.Given(key) })
 		}
 	}
-	return keys
+	t.keys, t.counted = keys, err == nil
+	return err
+}
+
+func (r *runner) countEarly(t *turn) {
+	if err := r.count(t); err != nil {
+		r.log.Error("the saved requests of the turn are not known yet", "turn", t.id, "error", err)
+	}
+}
+
+func (r *runner) holdsBack(key string) bool {
+	if _, err := r.savedAnswer(key); err == nil {
+		return false
+	}
+	request, err := r.savedRequest(key)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			r.log.Error("the end of a turn does not wait for a saved request that cannot be read", "key", key, "error", err)
+		}
+		return false
+	}
+	_, wait := request.request.(launcherwire.SavedWait)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !wait || !r.untaken[key]
 }
 
 func (r *runner) sendReports(ctx context.Context) (left bool) {
-	for _, request := range r.savedRequests() {
+	requests, all := r.savedRequests()
+	left = !all
+	for _, request := range requests {
 		if _, report := request.request.(launcherwire.SavedReport); !report || request.answered {
 			continue
 		}
@@ -112,7 +153,9 @@ func (r *runner) sendReports(ctx context.Context) (left bool) {
 }
 
 func (r *runner) sendWaits(ctx context.Context) (left bool) {
-	for _, request := range r.savedRequests() {
+	requests, all := r.savedRequests()
+	left = !all
+	for _, request := range requests {
 		if _, wait := request.request.(launcherwire.SavedWait); !wait || request.answered {
 			continue
 		}
@@ -157,6 +200,11 @@ func (r *runner) sendWait(ctx context.Context, key string) (launcherwire.SavedAn
 		return answer, errLeftAlone
 	}
 	status, body, err := r.daemon.DeclareWait(ctx, wait)
+	if untaken := errors.Is(err, ErrWaitNotTaken); untaken || ctx.Err() == nil {
+		r.mu.Lock()
+		r.untaken[key] = untaken
+		r.mu.Unlock()
+	}
 	if err != nil {
 		return answer, err
 	}
@@ -189,8 +237,9 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) error {
 }
 
 func (r *runner) dropWaits() {
-	for _, request := range r.savedRequests() {
-		if _, wait := request.request.(launcherwire.SavedWait); !wait || !request.answered {
+	requests, _ := r.savedRequests()
+	for _, request := range requests {
+		if _, wait := request.request.(launcherwire.SavedWait); !wait || !request.answered || !r.journal.Given(request.key) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

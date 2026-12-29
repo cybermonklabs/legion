@@ -58,7 +58,7 @@ func (c *camera) learn(message string) {
 	c.known[message] = true
 }
 
-var messages = []string{"complete", "overload", "hold", "busy", "report"}
+var messages = []string{"complete", "chain", "overload", "hold", "busy", "report"}
 
 func TestNoWorkIsLostOrDoneTwiceWhereverTheLauncherDies(t *testing.T) {
 	t.Parallel()
@@ -80,23 +80,35 @@ func scenario(t *testing.T, into string) []image {
 	r := newRig(t)
 	c := &camera{t: t, r: r, into: into, known: make(map[string]bool)}
 	r.watch = c.take
-	overloaded := false
+	turns, overloaded := 0.0, false
+	costs := func(outcome agentruntest.Outcome) agentruntest.Outcome {
+		turns++
+		outcome.CostUSD = turns
+		return outcome
+	}
 	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
 		switch turn.Text() {
+		case "chain":
+			return costs(agentruntest.Outcome{Then: func(*agentruntest.Turn) agentruntest.Outcome {
+				return costs(agentruntest.Outcome{Then: func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Say("The job is done.")
+					return costs(agentruntest.Outcome{})
+				}})
+			}})
 		case "overload":
 			if !overloaded {
 				overloaded = true
-				return agentruntest.Overloaded()
+				return costs(agentruntest.Overloaded())
 			}
 		case "hold":
 			turn.Call("sleep 600")
-			return turn.Hold()
+			return costs(turn.Hold())
 		case "report":
 			r.save(report())
 		}
 		turn.Say("OK")
-		return agentruntest.Outcome{}
+		return costs(agentruntest.Outcome{})
 	}
 	give := func(message string) {
 		t.Helper()
@@ -108,12 +120,15 @@ func scenario(t *testing.T, into string) []image {
 	r.launch()
 	give("complete")
 	pass(time.Second)
+	give("chain")
+	pass(time.Second)
 	give("overload")
 	pass(time.Minute)
 	give("hold")
 	r.turn("busy", "busy").next()
 	wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
 	wantRefused(t, r.turn("busy", "busy").next(), launcherwire.RefusalStopped)
+	pass(time.Second)
 	r.host.refuse("all", true)
 	r.daemon.set(func(d *daemon) { d.down = true })
 	give("report")
@@ -123,14 +138,33 @@ func scenario(t *testing.T, into string) []image {
 	r.host.refuse("all", false)
 	r.daemon.set(func(d *daemon) { d.down = false })
 	pass(10 * time.Minute)
-	wantReasons(t, r, launcherwire.EndReasonCompleted, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted,
+	wantReasons(t, r, launcherwire.EndReasonCompleted,
+		launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted,
+		launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted,
 		launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
+	wantOrder(t, r)
 	c.take()
 	return c.images
 }
 
+func wantOrder(t *testing.T, r *rig) {
+	t.Helper()
+	var before float64
+	var told string
+	for _, end := range r.daemon.ends() {
+		if end.CostUSD == 0 || end.Turn == told {
+			continue
+		}
+		told = end.Turn
+		if end.CostUSD != before+1 {
+			t.Errorf("the turn %v of the program ended after its turn %v, and the daemon got the ends in another order or lacks one", end.CostUSD, before)
+		}
+		before = end.CostUSD
+	}
+}
+
 func recovers(t *testing.T, picture image) {
-	time.Sleep(time.Until(picture.at))
+	time.Sleep(time.Until(picture.at) + time.Millisecond)
 	r := newRig(t)
 	for _, name := range []string{"config", "journal", "saved"} {
 		from := filepath.Join(picture.dir, name)
@@ -200,6 +234,7 @@ func recovers(t *testing.T, picture image) {
 			t.Errorf("the daemon got the end %d where %d is next", end.Number, next)
 		}
 	}
+	wantOrder(t, r)
 	if turn := r.running(); turn != "" {
 		t.Errorf("the turn %s is still open", turn)
 	}

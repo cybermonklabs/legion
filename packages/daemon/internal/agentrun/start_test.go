@@ -2,7 +2,11 @@ package agentrun_test
 
 import (
 	"errors"
+	"log/slog"
+	"net"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -12,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 func TestSocketSaysNotOpenUntilTheConversationIsOpen(t *testing.T) {
@@ -152,5 +158,100 @@ func TestEndOfTheProgramEndsTheRunner(t *testing.T) {
 		r.crash()
 		wantReasons(t, r, launcherwire.EndReasonInterrupted)
 		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestSecondLauncherLeavesTheFirstOneAlone(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.settings.Run = "g1"
+	r.settings.Socket = testtmp.Socket(t, "agent.sock")
+	first, err := net.Listen("unix", r.settings.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	kept, err := journal.Open(r.settings.Journal, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = kept.Close() }()
+
+	if err := agentrun.Run(t.Context(), r.settings, r.program(), r.host, r.daemon); !errors.Is(err, journal.ErrInUse) {
+		t.Fatalf("a second launcher of the agent returned %v, want ErrInUse", err)
+	}
+	if len(r.host.commands) != 0 || len(r.daemon.states) != 0 {
+		t.Fatalf("a second launcher ran %+v and told the daemon %+v", r.host.commands, r.daemon.states)
+	}
+	conn, err := net.Dial("unix", r.settings.Socket)
+	if err != nil {
+		t.Fatalf("a second launcher took the socket of the first one, so the agent reaches nobody: %v", err)
+	}
+	_ = conn.Close()
+}
+
+func TestJournalIsFreeAfterAFailedStart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.host.fail = errors.New("no skills")
+		r.launch()
+		if err := r.over(); err == nil {
+			t.Fatal("the runner returned no error without its skills")
+		}
+		r.host.fail = nil
+		r.launch()
+		if r.opened == "" {
+			t.Fatalf("the agent does not start again after a failed start: %v", r.over())
+		}
+	})
+}
+
+func TestChangeWithoutTheSyncOfItsDirectoryIsDoneOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var log logged
+		r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
+		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "m1" {
+				return turn.Hold()
+			}
+			return agentruntest.Outcome{}
+		}
+		r.watch = func() { _ = os.Chmod(r.settings.Journal, 0o300) }
+		t.Cleanup(func() { _ = os.Chmod(r.settings.Journal, 0o700) })
+		r.launch()
+		if directory, err := os.Open(r.settings.Journal); err == nil {
+			_ = directory.Close()
+			t.Skip("this user can read each directory, so the sync of the journal's directory cannot fail here")
+		}
+		if r.opened == "" {
+			t.Fatalf("the runner took a change that is on the disk for a failed one, and the agent does not start: %v", r.over())
+		}
+		if answer, may := r.startTask().(launcherwire.MayStart); !may {
+			t.Fatalf("the launch is on the disk, and the agent got the answer %+v", answer)
+		}
+		r.turn("m1", "m1").next()
+		if answer, busy := r.turn("m2", "m2").next().(launcherwire.TurnBusy); !busy {
+			t.Fatalf("the answer busy is on the disk, and the plugin got %+v", answer)
+		}
+		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+		r.turn("m3", "m3").next()
+		pass(time.Second)
+		r.turn("m2", "m2").next()
+		pass(time.Hour)
+		if prompts := r.prompts(); !slices.Equal(prompts, []string{"m1", "m3", "m2"}) {
+			t.Fatalf("each turn is on the disk once, and the program got the prompts %q", prompts)
+		}
+		wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(log.String(), "only the sync of its directory failed") {
+			t.Fatalf("the log does not say that a sync failed:\n%s", log.String())
+		}
 	})
 }
