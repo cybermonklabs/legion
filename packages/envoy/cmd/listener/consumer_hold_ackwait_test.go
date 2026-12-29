@@ -1,0 +1,84 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// TestAHoldNAKOutlastsTheDurablesAckWait pins what the consumer-copy hold rests on now that the
+// listener's durable acknowledges within 6 s and the hold is 9 s (consumerCopyHold,
+// TestUnplaceableRetryWindowFitsTheBoundsItDependsOn): a NAK whose delay is longer than the
+// consumer's AckWait has the server redeliver the message at that delay, not at the AckWait. A
+// push durable with explicit acks, as the listener's is, and a 1 s AckWait is NAKed for 3 s, and
+// nothing comes back inside 2 s of the NAK, then the message does. Its control is the NAK lost on
+// the wire: a delivery no answer reaches is redelivered at the AckWait, inside the same 2 s.
+func TestAHoldNAKOutlastsTheDurablesAckWait(t *testing.T) {
+	t.Parallel()
+	const ackWait, hold = time.Second, 3 * time.Second
+	nc := testnats.Connect(t, testnats.URL(t))
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stream := "HOLD_" + strings.ToUpper(id.New())
+	subject := "hold-ackwait." + id.New()
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: natsgo.MemoryStorage}); err != nil {
+		t.Fatalf("create the stream: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteStream(stream) })
+	if _, err := js.Publish(subject, []byte("copy")); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	for _, c := range []struct {
+		name   string
+		answer func(*natsgo.Msg) error
+		back   bool
+	}{
+		{"a NAK whose delay outlasts the AckWait", func(m *natsgo.Msg) error { return m.NakWithDelay(hold) }, false},
+		{"control: a NAK lost on the wire", func(*natsgo.Msg) error { return nil }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			durable := "hold-" + id.New()
+			sub, err := js.SubscribeSync(subject, natsgo.Durable(durable), natsgo.ManualAck(), natsgo.AckExplicit(), natsgo.AckWait(ackWait), natsgo.DeliverAll())
+			if err != nil {
+				t.Fatalf("create the push durable: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe(); _ = js.DeleteConsumer(stream, durable) })
+			first, err := sub.NextMsg(5 * time.Second)
+			if err != nil {
+				t.Fatalf("take the first delivery: %v", err)
+			}
+			if err := c.answer(first); err != nil {
+				t.Fatalf("answer the first delivery: %v", err)
+			}
+			if err := nc.Flush(); err != nil {
+				t.Fatalf("flush the answer: %v", err)
+			}
+			answered := time.Now()
+			early, err := sub.NextMsg(2 * time.Second)
+			came := err == nil
+			if came != c.back {
+				t.Fatalf("the message came back %v inside 2 s of the answer (after %s), want %v: %s",
+					came, time.Since(answered).Round(time.Millisecond), c.back, map[bool]string{true: "it came back before the NAK's 3 s delay ended", false: "a delivery no answer reached was not redelivered at the 1 s AckWait"}[came])
+			}
+			if !came {
+				late, err := sub.NextMsg(5 * time.Second)
+				if err != nil {
+					t.Fatalf("the message held %s did not come back: %v", hold, err)
+				}
+				if took := time.Since(answered); took < hold-200*time.Millisecond {
+					t.Fatalf("the message held %s came back after %s", hold, took)
+				}
+				_ = late.Ack()
+				return
+			}
+			_ = early.Ack()
+		})
+	}
+}

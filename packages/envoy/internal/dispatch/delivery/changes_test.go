@@ -809,7 +809,7 @@ func TestDeletingAPullRequestLogsItsOldMergeTime(t *testing.T) {
 		t.Fatalf("UpsertPullRequest: %v", err)
 	}
 	before := latestChange(t, ctx, pool)
-	if err := DeletePullRequest(ctx, pool, "acme/widgets", 13); err != nil {
+	if _, err := DeletePullRequest(ctx, pool, DeliverySettings{}, "acme/widgets", 13, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("DeletePullRequest: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)
