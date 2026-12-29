@@ -31,6 +31,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentWriterKeyCase(),
 		contentConversationFileKeyCase(),
 		contentCopiedSourceKeyCase(),
+		contentSearchRecordKeyCase(),
 		contentIndexedVersionKeyCase(),
 		contentNearCopyCheckKeyCase(),
 		relatedChecks,
