@@ -1,7 +1,9 @@
-import { type ReactNode, type Ref, useId } from "react";
+import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { TextRewrite } from "../../api/types";
+import { dsGhostControl, dsPageGhostControl } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
+import { PanelPopover } from "../../components/PanelPopover";
 import { StripMeasure } from "../../components/strip-text";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
@@ -16,8 +18,15 @@ import {
   pageHairBorder,
   pageLabelChip,
   pagePaperBg,
+  textPrimaryOnSurface,
 } from "../../theme/classes";
-import { badgeBlocking, borderTransparent } from "../../theme/shell-classes";
+import {
+  badgeBlocking,
+  borderTransparent,
+  pageInkText,
+  pageMutedText,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 
 const PILL =
   "inline-flex shrink-0 items-center rounded-full border px-2 py-px text-xs leading-4 font-medium whitespace-nowrap";
@@ -28,6 +37,7 @@ const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";
 const TRY_AGAIN = "Try again (r)";
 const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
+const REASON_PANEL = "w-64 p-3";
 
 const ON_PAGE = {
   failed: `${pageHairBorder} ${pagePaperBg} ${pageFailedText} hover:border-page-failed`,
@@ -37,9 +47,76 @@ const ON_PAGE = {
     "border-page-question-tint bg-page-question-tint text-page-question hover:border-page-question",
 } as const;
 
+function ReasonBadge({
+  action,
+  look,
+  mark,
+  reason,
+  tip,
+  words,
+}: {
+  action: { onPress: () => void; pressed?: boolean; words: string } | undefined;
+  look: string;
+  mark: string;
+  reason: string;
+  tip: { description: ReactNode; props: { "aria-describedby"?: string; title?: string } };
+  words: string;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const act = (press: () => void) => () => {
+    setOpen(false);
+    press();
+  };
+  return (
+    <>
+      <button
+        {...tip.props}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className={HIT}
+        data-ask-rewrite={mark}
+        onClick={() => setOpen((was) => !was)}
+        ref={trigger}
+        type="button"
+      >
+        <span className={`${PILL} ${groupFocusVisibleRing} ${look}`}>{words}</span>
+      </button>
+      {tip.description}
+      <PanelPopover
+        anchorRef={trigger}
+        className={REASON_PANEL}
+        label={words}
+        onOpenChange={setOpen}
+        open={open}
+      >
+        <p
+          className={`text-xs ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+          data-ask-rewrite-reason=""
+        >
+          {reason}
+        </p>
+        {action === undefined ? null : (
+          <button
+            {...heldPress(false, act(action.onPress))}
+            aria-pressed={action.pressed}
+            className={`mt-2 w-full justify-start text-left ${tooltips ? dsGhostControl : dsPageGhostControl} ${tooltips ? textPrimaryOnSurface : pageInkText}`}
+            data-ask-rewrite-act=""
+            type="button"
+          >
+            {action.words}
+          </button>
+        )}
+      </PanelPopover>
+    </>
+  );
+}
+
 export function RewriteBadge({
   onRetry,
   onToggle,
+  reasonPanel = false,
   rewrite,
   running = false,
   showingOriginal,
@@ -47,6 +124,7 @@ export function RewriteBadge({
 }: {
   onRetry?: () => void;
   onToggle: () => void;
+  reasonPanel?: boolean;
   rewrite: Pick<TextRewrite, "instructions" | "reason" | "state"> | undefined;
   running?: boolean;
   showingOriginal: boolean;
@@ -79,11 +157,23 @@ export function RewriteBadge({
   }
   if (rewrite?.state === "failed") {
     const reason = rewrite.reason ?? "Dispatch did not apply the rewrite.";
-    const tip = told(
-      onRetry === undefined
-        ? reason
-        : `${reason} ${rewrite.instructions === undefined ? TRY_AGAIN : CHANGE_INSTRUCTIONS}`
-    );
+    const press = rewrite.instructions === undefined ? TRY_AGAIN : CHANGE_INSTRUCTIONS;
+    const tip = told(onRetry === undefined ? reason : `${reason} ${press}`);
+    const look = tooltips
+      ? `${borderTransparent} ${badgeBlocking.bg} ${badgeBlocking.text} ${badgeBlockingHoverBg}`
+      : ON_PAGE.failed;
+    if (reasonPanel && rewrite.reason !== undefined) {
+      return (
+        <ReasonBadge
+          action={onRetry === undefined ? undefined : { onPress: onRetry, words: press }}
+          look={look}
+          mark="failed"
+          reason={rewrite.reason}
+          tip={tip}
+          words={FAILED}
+        />
+      );
+    }
     return (
       <>
         <button
@@ -93,11 +183,7 @@ export function RewriteBadge({
           {...(onRetry === undefined ? {} : heldPress(false, onRetry))}
           type="button"
         >
-          <span
-            className={`${PILL} ${groupFocusVisibleRing} ${tooltips ? `${borderTransparent} ${badgeBlocking.bg} ${badgeBlocking.text} ${badgeBlockingHoverBg}` : ON_PAGE.failed}`}
-          >
-            {FAILED}
-          </span>
+          <span className={`${PILL} ${groupFocusVisibleRing} ${look}`}>{FAILED}</span>
         </button>
         {tip.description}
       </>
@@ -114,9 +200,20 @@ export function RewriteBadge({
       : ON_PAGE.rewritten;
   const reason = rewrite.reason;
   const kept = reason === undefined ? "" : `${reason} `;
-  const tip = told(
-    `${kept}${showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`}`
-  );
+  const press = showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`;
+  const tip = told(`${kept}${press}`);
+  if (reasonPanel && reason !== undefined) {
+    return (
+      <ReasonBadge
+        action={{ onPress: onToggle, pressed: showingOriginal, words: press }}
+        look={tone}
+        mark={showingOriginal ? "original" : "rewritten"}
+        reason={reason}
+        tip={tip}
+        words={showingOriginal ? ORIGINAL : REWRITTEN}
+      />
+    );
+  }
   return (
     <>
       <button
