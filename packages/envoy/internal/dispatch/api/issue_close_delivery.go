@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -21,7 +22,7 @@ func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	var workflow *workflowstore.TaskWorkflow
 	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+		workflow, err = workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read merge inclusion owed by %s: %w", issue, err)
