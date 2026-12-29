@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The v2 OpenAPI document names the upload limit component `DispatchLimitSet`. Update imports from `@legion/contracts/dispatch-api-v2` to use that name. The v1 endpoint and the `DispatchLimits` export from `@legion/contracts` continue to work.
+time: 2026-12-29T06:34:19Z
+custom:
+  Issue: pr15670
