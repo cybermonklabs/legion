@@ -254,15 +254,22 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   writes failed, so discovery still finds a repository of the topic that has no record yet
   (`TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository`). The topic record holds each
   record still owed its return read until a scan writes it, also when its write failed or its
-  lookup of sessions found none, and the record keeps the incarnation of the topic record whose
-  return it was owed, so the next scans owe it its return read once, also after a scan could not
-  drop it from the topic record, and repeat no read of another record
+  lookup of sessions found none, and the record keeps, for each spelling of the topic, the
+  incarnation of the topic record whose return it was owed, so the next scans owe it its return
+  read once, also after a scan could not drop it from the topic record and the topic record of
+  another spelling owed the record its return, and repeat no read of another record
   (`TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord`,
   `TestDiscoveryCannotHideASessionThatJoinedOrReturned`,
-  `TestAReturnTheTopicRecordCouldNotDropIsReadOnce`). While the bucket refuses to make a
-  missing topic record, no scan owes a return read; the scan that makes it does
+  `TestAReturnTheTopicRecordCouldNotDropIsReadOnce`,
+  `TestTwoSpellingsOfATopicRepeatNoReturnReadThatOneTopicRecordCouldNotDrop`). While the bucket
+  refuses to make a missing topic record, no scan owes a return read; the scan that makes it does
   (`TestASecondReturnIsReadAfterTheTopicRecordCouldNotBeMade`,
-  `TestATopicLookupGapRepeatsNoReturnReadWhileTheTopicRecordCannotBeMade`). A scan removes no topic record
+  `TestATopicLookupGapRepeatsNoReturnReadWhileTheTopicRecordCannotBeMade`). Such a scan owes a
+  clean record that the start's listing did not hold and no scan of the listener wrote, such as
+  one discovery made after the start, the read main's first scan of it owes, so a session that
+  came back to it is read while the bucket refuses the topic record, and once more when the topic
+  record is made, as on main
+  (`TestAReturnWhileTheTopicRecordCannotBeMadeReadsARecordNoScanWrote`). A scan removes no topic record
   while the interest cache reports a session for it. Discovery sets sessions and lease only on a
   record it creates, so it cannot hide a join or a return. A listener start aims at one read of each
   record: no subscriber goes without a read, and a race adds at most one more read or lookup of a
@@ -272,14 +279,16 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   owed at the listing does not cover the start, since its query may predate a push the listener
   acknowledged with no debt (`TestAStartRefreshOwesAReadThatAQueryInFlightCannotSettle`). The
   start renews the lease of each subscribed canonical record. Its scans owe no second read of a
-  record the start wrote, nor of a record discovery made after the start. The first scan sends
+  record the start wrote, nor of a record discovery made after the start, except at a scan that
+  cannot make the topic record. The first scan sends
   each topic to discovery once more, also one whose discovery was pending at the listing, since
   its catalog can predate the start. The races that add one read or lookup: a read owed at the
   listing whose query was in flight across the start; a join while an older discovery is in
   flight; a topic whose discovery was pending at the start; a start with no topic record whose
   first scan runs after the lease of the record it read
-  (`TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain`), or could not make the topic
-  record (`TestATopicRecordTheFirstScanCouldNotMakeCostsOneMoreRead`); a conflict confirmation in
+  (`TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain`), could not make the topic
+  record, or listed the bucket before the interest cache held the topic
+  (`TestATopicRecordTheFirstScanCouldNotMakeCostsOneMoreRead`); a conflict confirmation in
   flight at the start. A NATS reconnect adds no debt of its own. Confirmation of a returning conflict restores
   `Standing` even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its

@@ -15,15 +15,18 @@ body: |-
   record of the topic one return read, also while the record's lease is live, as discovery did
   before; the start's first scan owes it only to a record whose lease lapsed or that the start has
   not yet read. The topic record keeps that read owed until a scan writes the record, also after a
-  failed write or a lookup of sessions that found none, and a refused topic record owes no return
-  read until a scan makes it. A retained record the start missed, because the listener did not yet
+  failed write or a lookup of sessions that found none, and the record keeps the incarnation of
+  each spelling's topic record whose return it was owed, so no failed update of a topic record
+  repeats the read. A refused topic record owes no return read until a scan makes it, but a record
+  that the start did not list and no scan wrote, such as one discovery made, gets the read a first
+  scan owed before. A retained record the start missed, because the listener did not yet
   see its subscriber, gets one read at the first scan that sees it, also when it holds a confirmed
   conflict. A read that found the pull request closed no longer makes the next scan read it again,
   and a NATS reconnect adds no debt of its own. Races that add one read or lookup: a read owed at
   the start whose query was in flight across it, a join while an older discovery is in flight, a
   topic whose discovery was pending at the start, a start with no topic record whose first scan
-  runs after the 90-second lease or could not make the topic record, and a conflict confirmation in
-  flight at the start. The listener now groups a topic's records and finds a record's
+  runs after the 90-second lease, could not make the topic record, or did not yet list the topic,
+  and a conflict confirmation in flight at the start. The listener now groups a topic's records and finds a record's
   sessions without regard to letter case, as discovery matches them, so a session whose topic
   spells the owner or name in another case gets its reads. A discovery that outlived its topic
   record no longer settles or delays the record a new session made again. A new session, a
