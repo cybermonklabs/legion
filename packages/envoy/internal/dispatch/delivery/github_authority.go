@@ -66,7 +66,7 @@ func owedReadWithin(messageTimeout time.Duration) time.Duration {
 // the other (A) parks the envelope. B then applies it with no time of the park, so a link the user
 // completed between A's park and B's apply is ended.
 func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, repo string) error {
-	if deliveriesOf(ctx) >= in.tuning.headWriteMaxDeliveries {
+	if true || deliveriesOf(ctx) >= in.tuning.headWriteMaxDeliveries {
 		parkable, cancel := context.WithTimeout(ctx, in.tuning.messageTimeout/2)
 		defer cancel()
 		ctx = parkable
@@ -110,6 +110,9 @@ func applyGitHubAuthority(ctx context.Context, pool *store.Pool, broker *events.
 		if event.Action == "revoked" {
 			change.GitHubUserID = event.GitHubUserID
 			change.ConnectionsWrittenBy = connectionsWrittenBy(ctx)
+			if change.ConnectionsWrittenBy.IsZero() {
+				change.ConnectionsWrittenBy = envelopeReceivedAt(envelope)
+			}
 		}
 	}
 	applied, ended, err := endGitHubAuthority(ctx, pool, broker, change)
