@@ -11,7 +11,7 @@ var (
 )
 
 var (
-	InvalidReference = both("INVALID_REFERENCE", http.StatusBadRequest, "A reference is missing, both to and from are given, a reference is not a dispatch:// reference of a kind the route takes, names a kind the reference graph holds no node for, or pins a block of a message.")
+	InvalidReference = both("INVALID_REFERENCE", http.StatusBadRequest, "A reference is invalid: for example it is missing, both to and from are given, it is not a dispatch:// reference of a kind the route takes, it names a kind the reference graph holds no node for, or it pins a block of a message.")
 )
 
 var (
@@ -37,16 +37,16 @@ var (
 )
 
 var (
-	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict, "The node is an ask block, and its ask holds the question's state, not the block; write the state on the ask. Nothing was written.")
-	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest, "The constraint's input does not have the shape a constraint takes.")
-	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest, "A finding names no text.")
+	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
+	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
+	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
 	LensInput            = both("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
 	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest, "A lens names no kind; it carries exactly one, the id of a lens_kind node.")
 	NodeGone             = both("NODE_GONE", http.StatusConflict, "The node is gone, and no write writes on it.")
-	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict, "Only a proposed node is settled, and this node is not proposed.")
-	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict, "The node takes no state of the kind asked: for example its state is live and the store keeps no node of it, it is a recorded result, or the store holds no row of it yet.")
-	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest, "The pointer write is malformed: its kind is no pointer this route writes, its action is not append, retract or retarget, it names no far end, a retarget names no from, or an append or retract names one.")
-	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest, "A risk names no lens, heading, early_warning or prevention.")
-	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden, "This credential may not settle the proposal: a person settles any proposal, and another caller only one whose author the credential proves.")
-	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden, "This credential may not make that move of the node's state: only a person moves a node to gone; into or out of proposed or settled, a person moves any node and another caller only a node whose author the credential proves.")
+	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
+	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
+	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)
+	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
+	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
+	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
 )

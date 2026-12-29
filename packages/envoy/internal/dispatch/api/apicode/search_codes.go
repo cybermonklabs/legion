@@ -41,5 +41,5 @@ var (
 )
 
 var (
-	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict, "A search at a past time reads the keyword index of past text, and that index is not filled up to the time yet. Search at or before the time it has reached, where it names one, or search again later.")
+	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 )

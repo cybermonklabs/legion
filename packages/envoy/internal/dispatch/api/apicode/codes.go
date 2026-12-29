@@ -1,13 +1,14 @@
 // Package apicode is the declared list of the codes Dispatch's API refuses a request with.
-// Each code's meaning is the last argument of its declaration (Meaning): the text ProblemTypes
-// gives a client under the code's name.
+// A code /api/v2 answers carries its meaning as the last argument of its declaration (Meaning):
+// the text of its name's entry in ProblemTypes.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
 // literal does not convert to one: the API's error writers take a Code.
 // Each code carries the name and status it answers under /api/v2
 // and the name and status it answers under /api/v1, which TestV1CodesAreTheCodesOfC8a44f97 holds to
-// a pair c8a44f97 or a later merge on main wrote, a file of testdata/v1-codes/ lists, or
-// v1CodeExceptions names. Most codes answer alike in both versions.
+// a pair c8a44f97 or a later merge on main wrote, a file of the api package's testdata/v1-codes/
+// lists, or v1CodeExceptions or a file of its testdata/v1-code-exceptions/ names. Most codes answer
+// alike in both versions.
 //
 // Three kinds of code belong to no API version, so InV1 and InV2 are false for each. A server code
 // is answered off the API (the sign-in routes, the dashboard, the GitHub proxy, a test hook) under
@@ -18,10 +19,10 @@
 // (IsValidCodeShape) before it writes it.
 //
 // To add a code, declare it in a file of its own named for its name in lower case, as
-// signin_failed_code.go declares SigninFailed, with its meaning and each condition the change adds
-// for it. All sorts the codes and the BUILD file lists no file, so the code takes no line
-// beside another's. A code /api/v1 answers lists its pair in a file of the api package's
-// testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
+// signin_failed_code.go declares SigninFailed, with its meaning where /api/v2 answers it and each
+// condition the change adds for it. All sorts the codes and the BUILD file lists no file, so the
+// code takes no line beside another's. A code /api/v1 answers lists its pair in a file of the api
+// package's testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
 // v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Two changes that each
 // add a code then share no line.
 package apicode
@@ -153,7 +154,7 @@ var (
 	//carry:part posts_codes.go
 	//carry:part asks_codes.go
 
-	NotAuthor = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way when it does not match the session's recorded owner or registration, when the session or its Sandbox already holds a reservation, or when no move consumer is configured.")
+	NotAuthor = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: for example only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way, for example when the caller is not the session's own box sign-in token, the session is not live, the move does not match the session's recorded owner, registration or reservation, the session or its Sandbox already holds a reservation, or no move consumer is configured.")
 	//carry:part documents_codes.go
 
 	NotFound = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers a method and path that no route serves.")
@@ -255,7 +256,7 @@ var (
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
 	//carry:part legion_codes.go
 
-	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept", "A repeat of a keyed write whose first answer is not replayed: it was too large to keep, or a delete has since ended what it names. It answers with the status that first answer had.")
+	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept", "A repeat of a keyed write whose first answer is not replayed, for example because it was too large to keep or a delete has since ended what it names. It answers with the status that first answer had.")
 )
 
 //carry:part identity_codes.go
@@ -291,7 +292,7 @@ var (
 var (
 	CapExceeded = both("CAP_EXCEEDED", http.StatusBadRequest, "A field, a block or a count of the request is past its cap; the error names it and the cap.")
 
-	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "An upload, a document, a handoff, a multipart body or a Markdown round-trip body is larger than its size limit.")
+	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "A body or document is larger than its size limit: for example an upload, a document, a handoff, a multipart body or a Markdown round-trip body.")
 
 	//carry:part documents_codes.go
 
@@ -348,7 +349,7 @@ var (
 //carry:part identity_codes.go
 
 var (
-	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone, "/api/v1 has ended on this server, at the time DISPATCH_API_V1_END sets; GET /api/v2 lists every route.")
+	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
 
 	//carry:part documents_codes.go
 

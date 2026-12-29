@@ -30,7 +30,7 @@ var (
 
 var (
 	CommentIDInput  = both("COMMENT_ID_INPUT", http.StatusBadRequest, "The comment id in the path is not a whole UUID.")
-	CommentNotFound = both("COMMENT_NOT_FOUND", http.StatusNotFound, "No comment has the id the request names, the comment has no mentions to deliver, or it has no delivery of the named target and attempt.")
+	CommentNotFound = both("COMMENT_NOT_FOUND", http.StatusNotFound, "The comment or its delivery was not found: for example no comment the caller can see has the id the request names, the comment has no mentions to deliver, or it has no delivery of the named target and attempt.")
 )
 
 var (
@@ -54,10 +54,10 @@ var (
 )
 
 var (
-	MentionInput         = both("MENTION_INPUT", http.StatusBadRequest, "The mentions or their delivery are invalid: for example a target is malformed, repeats or names a person who has not signed in or cannot be mentioned here, there are more than the cap, the delivery is not btw, aside or steer or comes without mentions, or a delivery's target is not one of the comment's mentions.")
+	MentionInput         = both("MENTION_INPUT", http.StatusBadRequest, "The mentions, their delivery or a reply to it are invalid: for example a target is malformed, repeats or names a person who has not signed in or cannot be mentioned here, there are more than the cap, the delivery is not btw, aside or steer or comes without mentions, a delivery's target is not one of the comment's mentions, or a reply's body is blank.")
 	MessageIDInput       = both("MESSAGE_ID_INPUT", http.StatusBadRequest, "The message id in the path is not a whole UUID.")
 	MessageInput         = both("MESSAGE_INPUT", http.StatusBadRequest, "The message's target or delivery is refused: for example its delivery is not btw, aside or steer, its body is empty, or follow_up is not true or false.")
-	MessageNotFound      = both("MESSAGE_NOT_FOUND", http.StatusNotFound, "No message the caller can see has the id, the message has no target to deliver to, or it has no delivery attempt of the number the request names.")
+	MessageNotFound      = both("MESSAGE_NOT_FOUND", http.StatusNotFound, "The message or its delivery was not found: for example no message the caller can see has the id, the message has no target to deliver to, or it has no delivery attempt of the number the request names.")
 	MessageTargetChanged = both("MESSAGE_TARGET_CHANGED", http.StatusConflict, "The message's target changed while its delivery was being recorded. No handler of this build answers it.")
 )
 
@@ -82,7 +82,7 @@ var (
 )
 
 var (
-	ReplyForbidden = both("REPLY_FORBIDDEN", http.StatusForbidden, "The caller may not answer the delivery attempt: it is not an agent session the attempt or its role names, a reply carries neither or both of body and error, a command_outcome answers no accepted command of its own session, or it answers a definition's side question that did not go to it.")
+	ReplyForbidden = both("REPLY_FORBIDDEN", http.StatusForbidden, "The caller may not answer the delivery attempt: for example it is not an agent session the attempt or its role names, a reply carries neither or both of body and error, a command_outcome answers no accepted command of its own session, or it answers a definition's side question that did not go to it.")
 )
 
 var (

@@ -14,7 +14,7 @@ var (
 )
 
 var (
-	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: holders is missing, or a holder names no role of an issue, a claim not of the issue, works_step without a claim, or an empty or malformed session, or names a role, claim or session twice.")
+	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: for example holders is missing, or a holder names no role of an issue, a claim not of the issue, works_step without a claim, or an empty or malformed session, or names a role, claim or session twice.")
 )
 
 var (
@@ -23,11 +23,11 @@ var (
 )
 
 var (
-	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable, "The pod view cannot read the pods' bindings or their series in Cloud Monitoring, or this deployment names no cluster and namespace to read pods in.")
+	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable, "The pod view cannot serve: for example it cannot read the pods' bindings or their series in Cloud Monitoring, or this deployment names no cluster and namespace to read pods in.")
 )
 
 var (
-	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "Only a Legion daemon publishes an issue's role holders; only the project's own daemon publishes its controller or writes its Legion outages; only that daemon or a person clears the controller.")
+	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "The caller may not make this Legion write: for example only a Legion daemon publishes an issue's role holders, only the project's own daemon publishes its controller or writes its Legion outages, and only that daemon or a person clears the controller.")
 	RoleHolderNotProven = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden, "The project records proven sessions, and the credential does not prove the session the daemon publishes as.")
 )
 
@@ -39,7 +39,7 @@ var (
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable, "A stored answer of a release whose test handoff waited for its issue's check states and found them unsettled: no handler of this build makes it, but a repeat under the same Idempotency-Key replays it. Retry under a new key.")
 
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest, "The input of the step record or attestation is invalid; the error names the member.")
-	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden, "The writer may not write this step record, plan or attestation: only a Legion daemon writes them, a run only its own writer changes, and a person writes only an acceptance run of an issue it is the assignee of.")
+	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden, "The writer may not write this step record, plan or attestation: only a Legion daemon writes them, except that a person writes an acceptance run of an issue it is the assignee of, and changes only a run it made.")
 	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict, "The step record belongs to another issue.")
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest, "The plan's input is invalid; the error names the member.")
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict, "The plan belongs to another issue.")

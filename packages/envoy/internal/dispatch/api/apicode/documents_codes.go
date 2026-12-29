@@ -22,14 +22,14 @@ var (
 	// without an explicit cache header.
 	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone, "The document was deleted. The answer names who deleted it and when, in deleted_by and deleted_at, and carries Cache-Control: no-store.")
 
-	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest, "The input of an artifact upload or of a v1 pre-mortem conversion is invalid: for example the upload is neither JSON nor multipart, its multipart syntax is malformed, it sets primary, or it uploads a document to an agent's conversation, which holds files and images only.")
-	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest, "The artifact is not of the kind the request needs: an upload of another kind than the artifact its name names, or a restore, a rename or the delete-mark test hook on an artifact that is not a document of an issue or a project.")
+	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest, "The input of an artifact write is invalid: for example an upload is neither JSON nor multipart, its multipart syntax is malformed, it sets primary, or it uploads a document to an agent's conversation, which holds files and images only, or a v1 pre-mortem conversion's input is refused.")
+	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest, "The artifact is not of the kind the request needs: for example an upload is of another kind than the artifact its name names, or a restore, a rename or the delete-mark test hook names an artifact that is not a document of an issue or a project.")
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest, "The artifact belongs to an issue; reach it through that issue's paths.")
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict, "Another document of this owner already has that name; give it another name.")
 
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound, "The document the request names was not found, or the caller cannot see its project.")
 
-	ArtifactNotUntouched = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict, "The artifact is not untouched: it is no document, it holds something, something names it, it is the issue's spec, or it plays a role. A document is removed only while it holds nothing.")
+	ArtifactNotUntouched = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict, "The artifact is not untouched: for example it is no document, it holds something, something names it, a person has read it, it is the issue's spec, or it plays a role. A document is removed only while it holds nothing.")
 	ArtifactPrimary      = both("ARTIFACT_PRIMARY", http.StatusBadRequest, "The document is the issue's spec, and the spec's name does not change.")
 
 	ArtifactProjectDocument    = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest, "The document belongs to a project, and a project's document is not removed.")
@@ -82,7 +82,7 @@ var (
 	// and title in find because another writer may have changed them. Replace a bare address whole
 	// so its text cannot disagree with its target. Move boundary spaces out of bold or italic spans
 	// when Markdown cannot represent the remainder.
-	FindCrossesSpan = both("FIND_CROSSES_SPAN", http.StatusBadRequest, "A replace or delete's find would lose a marked span's formatting, cut part of a link written as its own address, or remove a link whose URL or title differs from what find gives.")
+	FindCrossesSpan = both("FIND_CROSSES_SPAN", http.StatusBadRequest, "A replace or delete's find would change more than it names: for example it would lose a marked span's formatting, cut part of a link written as its own address, or remove a link whose URL or title differs from what find gives.")
 )
 
 var (
@@ -92,7 +92,7 @@ var (
 )
 
 var (
-	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest, "An anchor names no document, names another document than the project document it is written on, or does not name exactly one non-empty quote or mark_id; only a quote may carry occurrence.")
+	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest, "An anchor is invalid: for example it names no document, names another document than the project document it is written on, or does not name exactly one non-empty quote or mark_id; only a quote may carry occurrence.")
 )
 
 var (
@@ -112,8 +112,8 @@ var (
 )
 
 var (
-	InvalidOp           = both("INVALID_OP", http.StatusBadRequest, "A document edit operation is malformed, such as an invalid replacement or a pointer to a target type it does not take, or accepting or rejecting a suggestion would leave a document Dispatch cannot hold or that reads back otherwise.")
-	InvalidPrecondition = both("INVALID_PRECONDITION", http.StatusBadRequest, "An edit's or an upload's precondition is malformed, or an edit's block precondition does not name every block the edit touches or cannot guard the edit, which then needs the document token.")
+	InvalidOp           = both("INVALID_OP", http.StatusBadRequest, "A document edit operation is malformed, such as an invalid replacement or a pointer to a target type it does not take, or a suggestion is refused, for example because accepting or rejecting it would leave a document Dispatch cannot hold or that reads back otherwise, or accepting it would cut part of a link written as its own address.")
+	InvalidPrecondition = both("INVALID_PRECONDITION", http.StatusBadRequest, "An edit's or an upload's precondition is malformed or cannot guard the edit: for example an edit's block precondition leaves out a block an operation names or finds its text in, or names no block that can guard an operation, which then needs the document token.")
 )
 
 var (
@@ -179,7 +179,7 @@ var (
 	// block gives the reply's writer no useful address.
 	TargetAmbiguous = both("TARGET_AMBIGUOUS", http.StatusConflict, "An anchor, edit or reply quote matches several places and names no occurrence. An edit's answer lists the candidate ranges; a reply's names none.")
 
-	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound, "A quote, heading or block that an edit or anchor names is not in the document; a reply's quote is not in its block, or its occurrence is past the last match; or a block ask's block is no longer in its document.")
+	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound, "A target the request names is not there: for example a quote, heading or block that an edit or anchor names is not in the document, a reply's quote is not in its block or its occurrence is past the last match, or a block ask's block is no longer in its document.")
 
 	TargetSpansBlocks = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest, "Every match of an edit quote crosses the boundary between blocks of text.")
 	TestHookFailed    = both("TEST_HOOK_FAILED", http.StatusInternalServerError, "A test hook failed: a document test hook's failure, or a call to every process of the server that one of them could not read or answer.")
@@ -196,7 +196,7 @@ var (
 )
 
 var (
-	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest, "No definition can be made of the Define: it names no words, too many or too long selections, neither or both of an ask and a document, an ask or document id that is not a UUID, a version that is not a whole number from 1 up, a document with no words, or a version with an ask that is no decision block's.")
+	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest, "No definition can be made of the Define: for example it names no words, too many or too long selections, neither or both of an ask and a document, an ask or document id that is not a UUID, a version that is not a whole number from 1 up, a document with no words, or a version with an ask that is no decision block's.")
 	// DefinitionNotFound means that the definition asked for is none of the caller's that they can
 	// still see: another person's answers it too, so an id tells nobody whose it is.
 	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound, "The caller has no definition with that id. Another person's definition answers the same, so an id tells nobody whose it is.")
@@ -228,9 +228,9 @@ var (
 	// Dispatch does not hold. It is not ARTIFACT_NOT_FOUND because a page of the release before the
 	// delete mark deletes every edit its browser kept of a document whose text read answers that
 	// code, and those edits may be the only copy of what a person typed.
-	ArtifactTextNotFound = v1Only("ARTIFACT_TEXT_NOT_FOUND", http.StatusNotFound, "Dispatch does not hold the document whose text the read by id names. The edits a browser saved of it are kept.")
+	ArtifactTextNotFound = v1Only("ARTIFACT_TEXT_NOT_FOUND", http.StatusNotFound)
 )
 
 var (
-	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized, "The request presents the deployment's shared token or a service-account token, which the document socket does not take: it takes a sign-in, a personal token with the person scope, or a broker-issued DPoP token. Nothing ran.")
+	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
 )

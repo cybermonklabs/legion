@@ -68,8 +68,8 @@ func (c Code) Title() string {
 	return http.StatusText(c.status)
 }
 
-// Meaning is what a refusal under the code means, as its declaration states it: the text
-// ProblemTypes gives a client under the code's name. A Relayed code has none.
+// Meaning is what a refusal under a code /api/v2 answers means, as its declaration states it: the
+// text of its name's entry in ProblemTypes. It is "" for a code /api/v2 does not answer.
 func (c Code) Meaning() string { return c.meaning }
 
 // IsServer reports whether the code is a server code: one answered off the API under one name
@@ -204,20 +204,20 @@ func v2Only(name string, status int, meaning string) Code {
 	return declare(Code{name: name, status: status, meaning: meaning})
 }
 
-func v1Only(name string, status int, meaning string) Code {
-	return declare(Code{v1Name: name, v1Status: status, meaning: meaning})
+func v1Only(name string, status int) Code {
+	return declare(Code{v1Name: name, v1Status: status})
 }
 
 func statusFromCall(name, title, meaning string) Code {
 	return declare(Code{name: name, v1Name: name, fromCall: true, title: title, meaning: meaning})
 }
 
-func server(name string, status int, meaning string) Code {
-	return declare(Code{kind: serverKind, otherName: name, otherStatus: status, meaning: meaning})
+func server(name string, status int) Code {
+	return declare(Code{kind: serverKind, otherName: name, otherStatus: status})
 }
 
-func frame(name, meaning string) Code {
-	return declare(Code{kind: frameKind, otherName: name, meaning: meaning})
+func frame(name string) Code {
+	return declare(Code{kind: frameKind, otherName: name})
 }
 
 // Relayed is the code named name that another system answered with status and Dispatch passes

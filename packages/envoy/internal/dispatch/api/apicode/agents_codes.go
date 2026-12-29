@@ -10,7 +10,7 @@ var (
 )
 
 var (
-	FrameInput = both("FRAME_INPUT", http.StatusBadRequest, "The agent stream test hook's frame cannot be read or is not UTF-8 text, or a responder body is not JSON that decodes as an object with a boolean responding.")
+	FrameInput = both("FRAME_INPUT", http.StatusBadRequest, "The agent stream test hook's frame or responder body is refused: for example the frame cannot be read or is not UTF-8 text, or the responder body is not JSON that decodes as an object with a boolean responding.")
 )
 
 var (
@@ -37,5 +37,5 @@ var (
 
 var (
 	// AnswersCursorStale requires reading the whole list again to obtain a current cursor.
-	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict, "The after cursor of a read of a session's answers is stale or too far behind the event log. Read the whole list again, with no after, for a new cursor.")
+	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
 )

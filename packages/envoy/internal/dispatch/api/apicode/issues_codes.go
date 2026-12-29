@@ -19,7 +19,7 @@ var (
 )
 
 var (
-	BlockedByInput = both("BLOCKED_BY_INPUT", http.StatusBadRequest, "The blocked_by, needs_add or needs_remove input is invalid: an issue is in both lists, blocked_by is sent beside the other two, a key names the issue itself or no issue the caller sees, or the issue would have more blockers than its cap.")
+	BlockedByInput = both("BLOCKED_BY_INPUT", http.StatusBadRequest, "The blocked_by, needs_add or needs_remove input is invalid: for example an issue is in both lists, blocked_by or needs is sent beside the other two, a list holds more keys than the cap, a key names the issue itself or no issue the caller sees, or the issue would have more blockers than its cap.")
 )
 
 var (
@@ -27,7 +27,7 @@ var (
 )
 
 var (
-	ComponentsInput = both("COMPONENTS_INPUT", http.StatusBadRequest, "The components input is not null or an object with mode inherit, explicit or none; mode explicit names no ids, too many, one that is not a component id, or one the project's architecture model lacks or marks external; or mode none gives no reason.")
+	ComponentsInput = both("COMPONENTS_INPUT", http.StatusBadRequest, "The components input is invalid: for example it is not null or an object with mode inherit, explicit or none; mode explicit names no ids, too many, one that is not a component id, or one the project's architecture model lacks or marks external; or mode none gives no reason.")
 )
 
 var (
@@ -94,7 +94,7 @@ var (
 var (
 	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest, "The near-copy check id in the path is not a whole UUID.")
 	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
-	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest, "The needs list is invalid: it is not an array of issue keys, holds more keys than the cap, or names the issue itself or an issue that does not exist.")
+	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest, "The needs list is invalid: for example it is not an array of issue keys, holds more keys than the cap, or names the issue itself or no issue the caller sees.")
 )
 
 var (
@@ -103,8 +103,8 @@ var (
 	// than dropping it (packages/daemon/internal/dispatch/types.go, ParentContended, which
 	// PermanentRefusal reads), so the two spellings change together: each Go module holds its own.
 	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict, "The issue's parent, or the issues the write must lock, changed at every attempt to lock them, so nothing was applied. Read the issue and retry.")
-	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict, "The write would leave a done parent above an open issue: it closes an issue with open issues below it, or creates or moves an open issue under a done parent; the answer lists the issues.")
-	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest, "The status change's options are invalid: it names no status, sets include_children and unlink_children together, previews a close's basis without dry_run or with a status other than done, or, on /api/v2, sends status-change options beside other fields.")
+	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict, "The write would leave a done parent above an open issue: for example it closes an issue with open issues below it, or creates or moves an open issue under a done parent; the answer lists the issues.")
+	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest, "The status change's options are invalid: for example it names no status, sets include_children and unlink_children together, previews a close's basis without dry_run or with a status other than done, or, on /api/v2, sends status-change options beside other fields.")
 	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest, "A marked status write names no status, no expected_sequence, or a write_id that is not a UUID.")
 	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden, "The issue's management rule does not let this writer write its status or parent; the error says why.")
 )

@@ -39,7 +39,7 @@ var (
 	ResultContradicts   = both("RESULT_CONTRADICTS", http.StatusBadRequest, "A pass counts failed, skipped or excluded cases, and a pass counts none.")
 	ResultIDInput       = both("RESULT_ID_INPUT", http.StatusBadRequest, "The result id in the path is not a whole UUID.")
 	ResultInput         = both("RESULT_INPUT", http.StatusBadRequest, "The result's input is invalid: for example it names no check, its verdict is neither pass nor fail, its commit is not a commit id, or its role is not at most 32 characters of a-z, 0-9 and -.")
-	ResultNotFound      = both("RESULT_NOT_FOUND", http.StatusNotFound, "No check result has the id the request names.")
+	ResultNotFound      = both("RESULT_NOT_FOUND", http.StatusNotFound, "No check result that the caller can see has the id the request names.")
 	ResultRetracted     = both("RESULT_RETRACTED", http.StatusConflict, "The result was retracted already. Read the retraction that stands, and record a new result for the check.")
 )
 
@@ -53,42 +53,42 @@ var (
 )
 
 var (
-	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden, "Only a CI job's results token writes the result of a spec check, and this request's credential is not one.")
+	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
 
-	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden, "The result is for another commit than the one the token's run tested.")
+	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
 
-	RepositoryNotTheProjects = v1Only("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden, "The run's repository is not the default repository of the project, or is the default repository of more than one project.")
+	RepositoryNotTheProjects = v1Only("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
 
-	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden, "GitHub names the check run of the token or of a job for another commit than the run's.")
+	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
 
-	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden, "GitHub refuses Dispatch the token's check run for good, with 403 or 404: the App cannot see the run, or no such run exists, so the run is not proven.")
-	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict, "The spec files at the run's commit break the spec graph's rules, so they hold no check to write a result for.")
+	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
+	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)
 
-	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict, "The spec files at the run's commit hold no check with that id, or none for a test the job's report ran.")
+	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
 
-	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict, "The check names another job than the run's, or the run's jobs do not say which job wrote the report.")
-	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict, "GitHub refuses Dispatch for good, with 403 or 404, the workflow file that says which job ran the check, so the result is not judged.")
+	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
+	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of
 	// the check run, the spec files or the workflow file: the result was not judged, and the job
 	// writes it again.
-	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, "GitHub did not answer the read of the check run, so the result was not judged, and the job writes it again.")
-	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable, "GitHub did not answer the read of the spec files, so the result was not judged, and the job writes it again.")
-	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable, "GitHub did not answer the read of the workflow file, so the result was not judged, and the job writes it again.")
+	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
+	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
+	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
 	// No route answers RunNotThePairs or the seven codes after it: a refused run is a record
 	// (spec_check_run_reads.reason_code).
-	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden, "The run is neither a push run of .github/workflows/ci-results-push.yaml nor a scheduled run of .github/workflows/ci-results.yaml on main, the two kinds of run whose results Dispatch records.")
+	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
 
-	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden, "The push run's referenced workflows name no call of its repository's .github/workflows/ci-results.yaml at refs/heads/main at a commit.")
+	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
 
-	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden, "The push run's .github/workflows/ci-results-push.yaml at its commit is not one job with read access to contents that calls the main branch's ci-results workflow, with at most a depth input and no other keys.")
+	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
 
-	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict, "GitHub lists no artifact spec-report--<job id>--<attempt> for the run's report job.")
+	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
 
-	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict, "GitHub names the listed artifact of a job's report as an artifact of another run.")
+	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
 
-	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict, "GitHub lists the artifact of a job's report as expired, or answers it as gone.")
+	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
 
-	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict, "The bytes of the artifact of a job's report do not match its digest.")
-	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict, "The artifact of a job's report is not a zip of the one file report.jsonl within the size limit, or that file is not a go test -json report.")
+	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
+	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 )

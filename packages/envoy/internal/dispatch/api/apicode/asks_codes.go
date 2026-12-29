@@ -14,7 +14,7 @@ var (
 	AskApprovalReview   = both("ASK_APPROVAL_REVIEW", http.StatusConflict, "An approval request's answer is not changed: an approval is a review of a document version, so record a new review on the document.")
 	AskBlockText        = both("ASK_BLOCK_TEXT", http.StatusBadRequest, "The ask's question or options cannot be written as the text of its ask block.")
 	AskEdited           = both("ASK_EDITED", http.StatusConflict, "The ask's question changed after the caller read it. Review the latest wording and confirm the answer.")
-	AskIDInput          = both("ASK_ID_INPUT", http.StatusBadRequest, "An ask id, in the path or in a comment's ask_id, is not a full UUID.")
+	AskIDInput          = both("ASK_ID_INPUT", http.StatusBadRequest, "An ask id is malformed: for example an ask id in the path is neither a whole UUID nor a prefix of one of 8 characters or more, or a comment's ask_id is not a full UUID.")
 	AskKindFixed        = both("ASK_KIND_FIXED", http.StatusConflict, "An approval request's question and options are Dispatch's own, so they are not edited or rewritten.")
 	AskKindInput        = both("ASK_KIND_INPUT", http.StatusBadRequest, "The ask's kind is not question: only the server opens an approval request, and the action kind was removed.")
 	AskNotDeclinable    = both("ASK_NOT_DECLINABLE", http.StatusConflict, "An approval request is answered with one of its options; it is not declined.")
@@ -44,7 +44,7 @@ var (
 )
 
 var (
-	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid, for example its question is empty, an option label is empty or repeated, or asked_of is not a person's email; or a session move's sandbox_uid, session_id, person or generation is invalid.")
+	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid, for example its question is empty, an option label is empty or repeated, or asked_of is not a person's email; or a session move's input is invalid, for example its sandbox_uid, session_id, person or generation.")
 
 	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest, "The document's ask content breaks the rules for ask blocks.")
 	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest, "An ask list's state is not all, open or answered.")
@@ -76,12 +76,12 @@ var (
 )
 
 var (
-	AskNotFound = v2Only("ASK_NOT_FOUND", http.StatusNotFound, "No ask has the id the request names.")
+	AskNotFound = v2Only("ASK_NOT_FOUND", http.StatusNotFound, "No ask the caller can see has the id the request names.")
 )
 
 var (
-	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict, "The event the mark names records no answer of the ask.")
+	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
-	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict, "The mark names an answer the ask no longer holds: a person agrees with the answer that stands, and a changed answer marks their disagreement.")
+	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
 )

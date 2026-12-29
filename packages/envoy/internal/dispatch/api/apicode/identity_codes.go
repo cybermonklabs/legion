@@ -53,7 +53,7 @@ var (
 )
 
 var (
-	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route is served to full members only: it would answer rows of projects the caller may not see, such as the GitHub proxy, or it changes a project's settings.")
+	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route is served to full members only, such as the GitHub proxy, a route that would answer rows of projects the caller may not see, creating an issue or a project, or a change of a project's or the deployment's settings.")
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never
 	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
@@ -74,11 +74,11 @@ var (
 	TokenIDInput     = both("TOKEN_ID_INPUT", http.StatusBadRequest, "The agent token id in the path is not a whole UUID.")
 	TokenExpired     = both("TOKEN_EXPIRED", http.StatusUnauthorized, "The personal agent token is past its expiry; its owner mints a new one in Settings.")
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized, "The personal agent token has been revoked.")
-	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: a change gives none, one is no scope this deployment knows, approve is named without person, read is named beside a scope that writes, or the change would add or remove read, which no token's scopes change to or from.")
+	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: for example a change gives none, names read, or changes a read-only token, whose scopes never change; one is no scope this deployment knows; approve is named without person; or read is named beside a scope that writes.")
 )
 
 var (
-	Unauthorized = both("UNAUTHORIZED", http.StatusUnauthorized, "Dispatch does not take the credential: a bearer that names no token Dispatch holds, a DPoP token on a Dispatch with no secrets broker, a service-account token on a route its list does not admit, or a credential with no person scope where a page needs one.")
+	Unauthorized = both("UNAUTHORIZED", http.StatusUnauthorized, "Dispatch does not take the credential: for example a bearer that names no token Dispatch holds, a DPoP token on a Dispatch with no secrets broker, the Dispatch judge's token off the reads it is admitted to, a service-account token on a route its list does not admit, or a credential with no person scope where a page needs one.")
 )
 
 var (
@@ -102,8 +102,8 @@ var (
 
 // The codes of the identity layer.
 var (
-	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized, "The request proves no person: no valid sign-in cookie or header, a session that has ended, or a person whose membership has ended or was never recorded.")
-	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable, "The sign-in issuer could not be reached when the request needed it: to start or finish a sign-in, or to confirm a lapsed membership. A sign-in the person already holds is kept, and a request after the issuer answers is served.")
+	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized, "The request proves no person: for example no valid sign-in cookie or header, a session that has ended, or a person whose membership has ended or was never recorded.")
+	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable, "The sign-in issuer could not be reached when the request needed it, for example to start or finish a sign-in, to confirm a lapsed membership, or, under IAP, to read the keys that verify the request's assertion. A sign-in the person already holds is kept, and a request after the issuer answers is served.")
 	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError, "Dispatch failed to resolve the person the request comes from for another reason, such as a server with no identity service.")
 )
 
@@ -136,7 +136,7 @@ var (
 var (
 	CredentialRequestNotFound = v2Only("CREDENTIAL_REQUEST_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no credential request with the id the path names that the caller may see.")
 	CredentialGrantNotFound   = v2Only("CREDENTIAL_GRANT_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no credential grant with the id the path names that the caller may see.")
-	MachineLoginNotFound      = v2Only("MACHINE_LOGIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no machine login with the id the path names that the caller may revoke.")
+	MachineLoginNotFound      = v2Only("MACHINE_LOGIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no machine login with the id the path names, or hides it from the caller: a Dispatch sign-in's login, or a service's while the caller is a restricted member or Dispatch cannot say what kind of member they are.")
 	SigninNotFound            = v2Only("SIGNIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no sign-in of the caller with the id the path names.")
 )
 
