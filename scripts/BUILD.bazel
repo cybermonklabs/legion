@@ -870,3 +870,279 @@ exports_files(
         "//packages/envoy:__pkg__",
     ],
 )
+
+tool_harness_test(
+    name = "variant_m_1",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-m-1.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/m/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_m_2",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-m-2.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/m/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_m_3",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-m-3.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/m/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_u_1",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-u-1.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/u/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_u_2",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-u-2.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/u/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_u_3",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-u-3.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/u/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_y_1",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-y-1.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/y/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_y_2",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-y-2.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/y/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_y_3",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-y-3.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/y/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_z_1",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-z-1.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/z/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_z_2",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-z-2.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/z/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "variant_z_3",
+    size = "small",
+    timeout = "short",
+    src = "e2e/variant-z-3.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ] + glob(["e2e/variants/z/**"]),
+    tags = ["x86_64", "manual"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
