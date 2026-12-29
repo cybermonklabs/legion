@@ -1824,7 +1824,7 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
 });
 
 // SLOW(>=2s): a change refused on the issues table, then the live view at two sizes.
-test("the Open agents sheet and its backdrop lie over the status corner below xl", async ({
+test("the status corner lies over the Open agents sheet and its backdrop below xl, so a refused write can be answered", async ({
   page,
 }) => {
   const refused = await seedRefusedMove();
@@ -1852,8 +1852,8 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
           (box.top + box.bottom) / 2
         );
         return top !== null && corner.contains(top)
-          ? "Pending changes is drawn over the sheet"
-          : null;
+          ? null
+          : `Pending changes is covered by ${top?.outerHTML.slice(0, 80)}`;
       })
     );
     if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
