@@ -54,6 +54,7 @@ export interface RetainedUserTurnRequest {
         readonly plugin_receipt_to_accept_ms: number;
       }
     | undefined;
+  readonly writeReceipt?: "required" | undefined;
 }
 
 export interface UserTurnAcceptance {
@@ -191,7 +192,16 @@ export async function acceptUserTurn(
             requestIsNew = true;
             const timing = acceptanceTiming(options.frame);
             const proof = options.frame?.claimFirstHandling?.();
-            return { key: proof?.key ?? crypto.randomUUID(), proof: proof?.token, timing };
+            const promise =
+              options.writeReceipt === undefined || delivery.resource !== "message"
+                ? {}
+                : { writeReceipt: options.writeReceipt };
+            return {
+              key: proof?.key ?? crypto.randomUUID(),
+              proof: proof?.token,
+              timing,
+              ...promise,
+            };
           }
     );
   }
@@ -233,8 +243,8 @@ export async function acceptUserTurn(
       const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
       accepted = { id, ...answer };
     } else {
-      const promise =
-        options.writeReceipt === undefined ? {} : { writeReceipt: options.writeReceipt };
+      const asked = request === undefined ? options.writeReceipt : request.writeReceipt;
+      const promise = asked === undefined ? {} : { writeReceipt: asked };
       const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(
         delivery.id,
         delivery.attempt,

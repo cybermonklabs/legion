@@ -208,6 +208,52 @@ test("an accept a Dispatch without receipts answers holds no receipt to send", a
   expect(taken(accepted)?.writeReceipt).toBeUndefined();
 });
 
+test("a kept accept asks again for the receipt its first send asked, so one kept before receipts is sent unchanged", async () => {
+  const actor = { id: SESSION, kind: "session" };
+  const sent: unknown[] = [];
+  const session = host({
+    accept: (id, attempt, input) => {
+      sent.push(input);
+      return {
+        accepted_as: "user_turn",
+        accepted_at: "2026-12-03T04:05:06Z",
+        attempt,
+        body: "Ship it.",
+        delivery: "steer",
+        message_id: id,
+        session_id: SESSION,
+      };
+    },
+  });
+  const accept = async (kept: { request?: RetainedUserTurnRequest }) =>
+    await acceptUserTurn({
+      rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+      ...session,
+      handled: () => false,
+      retained: {
+        forget: async () => undefined,
+        request: async (_delivery, create) => {
+          kept.request ??= create?.();
+          return kept.request;
+        },
+      },
+      writeReceipt: "required",
+    });
+
+  const keptBefore = { request: { key: crypto.randomUUID() } };
+  await accept(keptBefore);
+  const keptNow: { request?: RetainedUserTurnRequest } = {};
+  await accept(keptNow);
+  await accept(keptNow);
+
+  expect(sent).toEqual([
+    { actor },
+    { actor, writeReceipt: "required" },
+    { actor, writeReceipt: "required" },
+  ]);
+  expect(keptNow.request?.writeReceipt).toBe("required");
+});
+
 test("measures receipt to accept after the handled write and Dispatch setup", async () => {
   const storedAt = "2026-12-03T04:05:06.123456789Z";
   const session = host({
