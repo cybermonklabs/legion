@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -57,45 +58,19 @@ func LaneMessageRefusal(stored StoredMessage) string {
 		return LaneRefusedMessageID
 	}
 	msgIDName := []byte(nats.MsgIdHdr)
-	if bytes.Count(stored.HeaderBlock, msgIDName) > 1 {
+	lines, whole := headerLines(stored.HeaderBlock)
+	if !whole || bytes.Count(stored.HeaderBlock, msgIDName) > 1 {
 		return LaneRefusedHeaderBlock
 	}
 	var msgID []byte
 	directGet := false
-	rest := stored.HeaderBlock
-	for status := true; ; status = false {
-		end := bytes.IndexByte(rest, '\n')
-		if end <= 0 || rest[end-1] != '\r' || bytes.IndexByte(rest[:end-1], '\r') >= 0 {
+	for _, line := range lines {
+		if bytes.Equal(line.name, msgIDName) {
+			msgID = bytes.TrimLeft(line.value, " ")
+		} else if bytes.Contains(line.name, msgIDName) || bytes.Contains(line.value, msgIDName) {
 			return LaneRefusedHeaderBlock
 		}
-		line := rest[:end-1]
-		rest = rest[end+1:]
-		if status {
-			if !bytes.Equal(line, []byte("NATS/1.0")) {
-				return LaneRefusedHeaderBlock
-			}
-			continue
-		}
-		if len(line) == 0 {
-			if len(rest) != 0 {
-				return LaneRefusedHeaderBlock
-			}
-			break
-		}
-		name, value, ok := bytes.Cut(line, []byte(":"))
-		if !ok {
-			return LaneRefusedHeaderBlock
-		}
-		if bytes.Equal(name, msgIDName) {
-			msgID = bytes.TrimLeft(value, " ")
-		} else if bytes.Contains(line, msgIDName) {
-			return LaneRefusedHeaderBlock
-		}
-		for _, header := range directGetHeaders {
-			if bytes.Equal(name, []byte(header)) {
-				directGet = true
-			}
-		}
+		directGet = directGet || slices.Contains(directGetHeaders[:], string(line.name))
 	}
 	if directGet {
 		return LaneRefusedDirectGet
