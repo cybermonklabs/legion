@@ -13,7 +13,7 @@
     },
     {
       "id": "G2",
-      "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read, and changesRequestedSince, which reads a given review's artifact_id, created_at, id and event_seq to ask whether a request for changes followed it and answers no review, so it drops no member; no non-test code calls it",
+      "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read, and changesRequestedSince, which reads a given review's artifact_id, created_at, id and event_seq to ask whether a request for changes followed it and answers no review, so it drops no member; no non-test code calls it. The shared review SQL fragments check current parent authority and order verdicts by their recorded sequence",
       "anchors": [],
       "mode": "go typed",
       "held": [
@@ -335,6 +335,40 @@
         [
           "envoy/internal/dispatch/api/parent_approval_test.go",
           "TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G25",
+      "reads": "the issue workflow snapshot projects the newest review with current authority for each visible issue document, with its event sequence and published gate bindings. A former parent review cannot stand. The snapshot exposes only the public review actor fields.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/workflow_people_test.go",
+          "TestWorkflowPeopleKeepsApprovalAndStatusAtTheirStandingRevisions"
+        ],
+        [
+          "envoy/internal/dispatch/api/workflow_people_test.go",
+          "TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G26",
+      "reads": "task readiness and take and confirmation read the version and verdict of a source approval. They check the exact pinned version when given and otherwise choose the latest deciding version. Both reads require an authorized person or current parent verdict.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/task_approval_basis_test.go",
+          "TestTaskDraftKeepsStandingSourceApproval"
+        ],
+        [
+          "envoy/internal/dispatch/api/task_take_authority_test.go",
+          "TestTaskTakeAndConfirmRequireCurrentSourceApproval"
         ]
       ],
       "later": []
