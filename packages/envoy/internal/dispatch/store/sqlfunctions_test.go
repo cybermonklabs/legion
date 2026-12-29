@@ -90,11 +90,13 @@ func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
 		"row_setter":             Read,
 		"variable_setter":        Read,
 		"table_maker":            Write,
+		"analyzing_writer":       Write,
+		"control_flow_reader":    Read,
 		"renamed_writer":         Write,
 		"renamed":                Read,
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("fixture functions: got %v, want %v (including the $body$ writer tagged_writer, the writes through EXECUTE, EXPLAIN ANALYZE and a cursor's query, OPEN or bound, FOR or IS, and the trigger that only sets its own row)", got, want)
+		t.Errorf("fixture functions: got %v, want %v (including the $body$ writer tagged_writer, the writes through EXECUTE, EXPLAIN ANALYZE and a cursor's query, OPEN or bound, FOR or IS, a command that the reader does not know, and the trigger that only sets its own row)", got, want)
 	}
 	for _, sql := range []string{"select overloaded(1)", "select public.overloaded('one'::text)"} {
 		if class := sqlclass.Inspect(sql, func(name string) Class { return got[name] }).Class; class != Write {

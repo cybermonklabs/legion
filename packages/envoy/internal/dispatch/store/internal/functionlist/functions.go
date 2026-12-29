@@ -453,8 +453,12 @@ func readBody(body, language string) (effects, error) {
 		if err != nil {
 			return effects{}, err
 		}
+		declaring := false
 		for i := range t.list {
 			name := t.name(i)
+			if t.word(i, "declare") || t.word(i, "begin") {
+				declaring = name == "declare"
+			}
 			if name != "" && t.raw(i+1) == "(" && (i == 0 || !t.word(i-1, "as")) {
 				join(sqlclass.Call(name, call))
 			}
@@ -467,9 +471,9 @@ func readBody(body, language string) (effects, error) {
 				}
 				continue
 			}
-			if i > 0 && !(t.raw(i-1) == ";" || t.word(i-1, "begin") ||
-				t.word(i-1, "then") || t.word(i-1, "else") || t.word(i-1, "loop") ||
-				t.word(i-1, "query") || t.word(i-1, "in")) {
+			starts := i == 0 || t.raw(i-1) == ";" || t.word(i-1, "begin") ||
+				t.word(i-1, "then") || t.word(i-1, "else") || t.word(i-1, "loop")
+			if !starts && !t.word(i-1, "query") && !t.word(i-1, "in") {
 				continue
 			}
 			switch name {
@@ -478,12 +482,34 @@ func readBody(body, language string) (effects, error) {
 			case "select", "with", "insert", "update", "delete", "merge", "truncate", "copy", "lock",
 				"call", "do", "create", "alter", "drop", "execute", "explain", "reindex", "refresh", "grant", "revoke":
 				join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call).Class)
+			default:
+				if starts && !declaring && t.command(i) {
+					join(sqlclass.Inspect(t.between(i, t.statementEnd(i)), call).Class)
+				}
 			}
 		}
 	default:
 		fx.class = sqlclass.Write
 	}
 	return fx, nil
+}
+
+func (t tokens) command(i int) bool {
+	switch t.name(i) {
+	case "if", "elsif", "elseif", "else", "end", "case", "when", "loop", "while", "for", "foreach", "exit", "continue",
+		"return", "raise", "assert", "declare", "begin", "exception", "get", "open", "fetch", "move", "close", "null", "not":
+		return false
+	}
+	if t.word(i-2, "end") {
+		return false
+	}
+	switch t.name(i + 1) {
+	case "":
+		return t.raw(i+1) == ";"
+	case "when", "else", "end", "and", "or", "is", "in", "not", "like", "ilike", "similar", "between", "collate", "at":
+		return false
+	}
+	return true
 }
 
 func (t tokens) cursorFor(j int) bool {

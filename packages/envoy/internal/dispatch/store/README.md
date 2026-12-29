@@ -407,7 +407,8 @@ A function that a migration makes in any other way, such as an `EXECUTE` of a bu
 
 A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes, and no delete or update of its rows cascades to another table: such a write would not show in the statement's class.
 
-`testdata/classof_sent.tsv.zst` holds the statements that the server sent while its tests ran, each with its class, and a test holds `ClassOf` to the class and to libpg_query's parse of each one.
+`testdata/classof_sent.tsv.zst` holds the statements that the server sent while its tests ran, each with its class, but none that differs from a shorter one only in a constant or a repeated clause.
+A test holds `ClassOf` to the class and to libpg_query's parse of each one.
 Where that test and `ClassOf` disagree, change the reader and not the record.
 `cmd/classcorpus` writes the file from a list of statements and names the statements that it lacks.
 

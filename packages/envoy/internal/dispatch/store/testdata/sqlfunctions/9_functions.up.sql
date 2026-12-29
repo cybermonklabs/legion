@@ -128,3 +128,26 @@ create function table_maker() returns void language sql as $$
 $$;
 
 create function renamed(n int) returns int language sql as $$delete from things returning id$$;
+
+create function analyzing_writer() returns void language plpgsql as $$
+begin
+  if true then
+    analyze things;
+  end if;
+end;
+$$;
+
+create function control_flow_reader() returns int language plpgsql as $$
+declare
+  n int;
+  other int := 0;
+begin
+  set local lock_timeout = '1s';
+  <<walk>>
+  loop
+    n := case when other > 0 then other else n end;
+    exit walk when n is null;
+  end loop walk;
+  return n;
+end;
+$$;
