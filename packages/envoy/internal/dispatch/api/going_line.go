@@ -62,7 +62,9 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 	}
 	decider := s.deps.Decider
 	if decider == nil {
-		return goingLine{Line: question.LineAsk}
+		// The setting that turns the planning off (R15): the bar only searches, so the first hit
+		// stays on top and no line offers to answer, to change or to file.
+		return goingLine{Line: question.LineSearch, Decided: true}
 	}
 	ctx, cancel := context.WithTimeout(ctx, goingLineTime)
 	defer cancel()
@@ -80,25 +82,6 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 	if chip != nil {
 		request.Issue, request.Project = chip.Issue, chip.Project
 	}
-	writes, asks := make(chan *question.Writes, 1), make(chan *bool, 1)
-	go func() {
-		wants, err := changeplan.ReadWants(ctx, decide, request)
-		if err != nil {
-			writes <- nil
-			return
-		}
-		writes <- &question.Writes{Create: wants.Create, Change: wants.Change}
-	}()
-	go func() {
-		state, _ := json.Marshal(map[string]string{"request": words})
-		found, err := decide(ctx, state, question.AsksQuestions())
-		if err != nil {
-			asks <- nil
-			return
-		}
-		asked := question.Asks(found)
-		asks <- &asked
-	}()
-	line, decided := question.FirstLine(question.Reading{Writes: <-writes, Asks: <-asks})
+	line, decided := question.FirstLine(ReadLine(ctx, decide, request))
 	return goingLine{Line: line, Decided: decided}
 }

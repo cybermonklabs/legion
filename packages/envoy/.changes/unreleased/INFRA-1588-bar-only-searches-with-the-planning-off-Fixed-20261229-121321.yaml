@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_DECISION_MODEL` unset, the setting that turns the planning off, the command bar now only searches.
+  The line route (`POST /api/v2/going-lines`) answers `search` for every set of words, so the first hit stays on top. It answered `ask` before, which offered an answer the server could not give.
+  A card request (`POST /api/v2/going-requests`) ends with `NO_MODEL_CONFIGURED` and calls no model, as it already did when the chat model alone was unset. The card needs the chat model, the decision model and the answer's reads, which is what `GET /api/v1/going/capability` reports as `can_answer`.
+  A change of the setting takes a restart of the server, as before.
+time: 2026-12-29T12:13:21Z
+custom:
+  Issue: INFRA-1588

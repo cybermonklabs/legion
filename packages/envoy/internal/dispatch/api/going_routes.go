@@ -156,7 +156,9 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 func (s *server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
-	if s.deps.Answerer == nil {
+	// answersQuestions is the chat model, the decision model and the answer's own reads. With the
+	// setting that turns the planning off (R15), the card answers nothing and calls no model.
+	if s.deps.Answerer == nil || !s.answersQuestions() {
 		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
