@@ -250,7 +250,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if architect && claim.IsTreeRoot(issue.Key, issue.Tree) {
-			err = store.TransactKept(r.Context(), s.pool, what, queue)
+			err = store.TransactScoped(r.Context(), s.pool, what, treelock.Exclusive(), queue)
 		} else {
 			err = store.TransactScoped(r.Context(), s.pool, what, treelock.ForTrees(issue.Tree), queue)
 		}
