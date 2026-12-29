@@ -1,8 +1,5 @@
 # @legion/contracts
 
-This package has no release of its own, so it takes no changelog entries.
-`CHANGELOG.md` is history.
-
 ## Commands
 
 Run each from this directory.

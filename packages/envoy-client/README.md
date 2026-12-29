@@ -1,11 +1,5 @@
 # Envoy client
 
-Shared HTTP transport, tool contract, inbound delivery renderer, and consumer delivery for Envoy
-hosts. pi-envoy and claude-envoy consume these modules rather than maintaining host-specific
-envelope parsers.
-
-This package has no release of its own, so it takes no changelog entries. `CHANGELOG.md` is history.
-
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload (which
@@ -25,21 +19,7 @@ API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
 `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
 config subprocess file under its own 60-second limit, so neither file's process starts
 count against the other's deadline or against `:bun_test_dispatch_io`'s.
-These three targets start the declared `dispatch_cli_bundle` (`test/dispatch-entry.ts`),
-which Bazel builds once from `bin/dispatch.ts`, with the same Bun executable in each child.
-One case of `dispatch-delivery-rank.test.ts` starts the source entry, as
-`bun packages/envoy-client/bin/dispatch.ts` runs from a checkout. Apart from that case,
-no child transpiles the client's sources again.
-Other targets start `bin/dispatch.ts`: `:bun_test_dispatch_proxy`
-(`dispatch-job-result.test.ts`), `:bun_test_dispatch_subcommands`
-(`results-reading-one-line.test.ts`), the three `entry_` parts of
-`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, and
-15 stack lanes: the three `:bun_test_ci_report*` targets,
-the three `:bun_test_ci_results*` targets, `:bun_test_ci_result_refusal_log`, and the
-eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
-(`comment_mention`, `design_gate_advice`, `followers`, `issue_blocker`,
-`moved_approval_advice`, `result_role`, `retired_document_read` and
-`typed_block_insert`). In `BUILD.bazel`, the `bin/dispatch.ts` entry of
+In `BUILD.bazel`, the `bin/dispatch.ts` entry of
 `_RUNTIME_READS` names each test file and test helper in this package that starts
 it under Bazel. Targets in other packages take the CLI through the public
 `:dispatch_cli` filegroup.
@@ -76,6 +56,27 @@ listener calls. Each retains the same tests and the small target's 60 s limit.
 Run `bazel test //packages/envoy-client:bun_test_delivery` for the delivery and
 card-rendering tests, including the deeply nested payload cases.
 
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
+start, each built from this checkout as a regular file named as `go build` names it, but
+`./cmd/cipher`, which is `agent-secrets`: `natsd`, `fixturebuckets` and `listener` for the Envoy
+stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
+`agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
+suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
+that lacks what it starts or holds it as no regular file. Build them from this checkout in
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`. The first build has
+`-tags testhooks`, which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings they
+start it with; that one `go build` gives the tag to every command it builds:
+
+```bash
+go build -tags testhooks -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+  ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
+  ./cmd/spec-check ./internal/testnats/cmd/calloutd
+go build -o <dir>/agent-secrets ./cmd/cipher
+```
+
+The Bazel targets start their own `//packages/envoy:envoy_stack_binaries` runfile.
+They do not inherit a path from the CI job or build binaries during the test.
+
 ## The listener's relay socket
 
 A session whose settings say `ENVOY_INBOUND=listener` takes its inbound messages through the
@@ -90,6 +91,10 @@ The socket carries neither the connection probe nor the agent stream, so a host 
 Agents reach Dispatch through one command, `dispatch <command> [flags]`, which each host plugin
 bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agents' shell `PATH`
 through a `bin/dispatch` shim.
+
+`dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine
+in at the secrets broker (`dispatch-commands/login.ts`; its help is
+`src/dispatch-login-command.ts`'s).
 
 ### `dispatch proxy`
 
