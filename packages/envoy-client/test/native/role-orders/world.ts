@@ -108,6 +108,7 @@ export class OrderWorld {
       name: ROLE,
       me: ME,
       read: () => KNOWN,
+      shows: () => true,
       random: () => 0,
       end: () => this.#until,
       clock: {

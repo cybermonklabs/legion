@@ -155,10 +155,10 @@ export function takePage(
   readonly state: HandOver;
   readonly refusals: readonly Extract<Ending, { kind: "refuse" }>[];
   readonly newer: readonly NewerCopy[];
-  readonly unreadable: number;
+  readonly unreadable: readonly string[];
 } {
   if (state.owed && after !== 0n) {
-    return { state: { ...state, reading: false }, refusals: [], newer: [], unreadable: 0 };
+    return { state: { ...state, reading: false }, refusals: [], newer: [], unreadable: [] };
   }
   const end = page.more ? page.next : undefined;
   const brought = new Set(page.copies.map((mail) => mail.copy));
@@ -174,17 +174,21 @@ export function takePage(
   const refusals: Extract<Ending, { kind: "refuse" }>[] = [];
   const newer: NewerCopy[] = [];
   const unreadable: string[] = [];
+  const toldNewer = new Set(state.toldNewer);
+  const toldUnreadable = new Set(state.toldUnreadable);
   for (const mail of page.copies) {
     if (inWork.has(mail.copy)) continue;
     const reading = read(mail);
     if ("newer" in reading) {
-      if (!state.toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
+      if (!toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
+      toldNewer.add(mail.copy);
     } else if ("known" in reading) {
       put(row, { kind: "copy", mail, envelope: reading.known }, state.paused);
     } else {
       refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
-      if (reading.never.kind === "unreadable" && !state.toldUnreadable.has(mail.copy)) {
-        unreadable.push(mail.copy);
+      if (reading.never.kind === "unreadable") {
+        if (!toldUnreadable.has(mail.copy)) unreadable.push(mail.copy);
+        toldUnreadable.add(mail.copy);
       }
     }
   }
@@ -194,8 +198,8 @@ export function takePage(
       ...state,
       row,
       endings: [...state.endings, ...refusals],
-      toldNewer: new Set([...state.toldNewer, ...newer.map(({ mail }) => mail.copy)]),
-      toldUnreadable: new Set([...state.toldUnreadable, ...unreadable]),
+      toldNewer,
+      toldUnreadable,
       reading: false,
       next: end,
       owed: false,
@@ -203,7 +207,7 @@ export function takePage(
     },
     refusals,
     newer,
-    unreadable: unreadable.length,
+    unreadable,
   };
 }
 
@@ -224,7 +228,12 @@ function put(row: Entry[], item: Extract<RoleItem, { kind: "copy" }>, paused: bo
 function putGap(row: Entry[], at: number | null, saved: number): void {
   if (at === null || at <= saved) return;
   if (row.some(({ item }) => item.kind === "gap" && item.at === at)) return;
-  const before = row.findIndex(({ place }) => place.kind === "waiting" || place.kind === "gone");
+  let older = -1;
+  for (let index = 0; index < row.length; index += 1)
+    if (row[index]?.item.kind === "gap") older = index;
+  const before = row.findIndex(
+    ({ place }, index) => index > older && (place.kind === "waiting" || place.kind === "gone")
+  );
   row.splice(before === -1 ? row.length : before, 0, {
     item: { kind: "gap", at },
     place: WAITING,

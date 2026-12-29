@@ -102,8 +102,8 @@ describe("reading", () => {
     await bench.run(1);
     expect(bench.hears()).toEqual(["reviewer unreadable", "reviewer unreadable", "m3"]);
     expect(bench.notices.slice(-2)).toEqual([
-      { role: REVIEWER, notice: { kind: "unreadable" } },
-      { role: REVIEWER, notice: { kind: "unreadable" } },
+      { role: REVIEWER, notice: { kind: "unreadable", copy: "1".padStart(64, "0") } },
+      { role: REVIEWER, notice: { kind: "unreadable", copy: "2".padStart(64, "0") } },
     ]);
     expect(JSON.stringify(bench.notices)).not.toContain("secret");
     await bench.run(10);

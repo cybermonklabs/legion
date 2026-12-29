@@ -10,7 +10,7 @@ import {
 } from "./heartbeat";
 import type { RoleHost, RoleName, SessionNotice } from "./host";
 import type { Definite } from "./lease";
-import { readRoleCopy } from "./read-copy";
+import { readRoleCopy, showsDelivery } from "./read-copy";
 import { END_MS, type EndTimes, endTimes, hasEnded, type RoleEvent } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
@@ -206,7 +206,8 @@ export class RoleMail {
     const actor = new RoleActor({
       name: { role: name.role, project: name.project },
       me: { session, process },
-      read: (mail) => readRoleCopy(name, mail, this.#options.capabilities()),
+      read: (mail) => readRoleCopy(name, mail),
+      shows: (envelope) => showsDelivery(envelope, this.#options.capabilities()),
       random: this.#random,
       end: () => this.#end,
       clock: this.#clock,
