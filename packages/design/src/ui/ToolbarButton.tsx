@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
-import { CONTROL_TARGET } from "./control-size";
+import { BAR_FACE, type BarSize, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
@@ -27,7 +27,6 @@ export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | un
   );
 }
 
-export type ToolbarButtonSize = "comfortable" | "compact" | "toolbar";
 export type ToolbarButtonTone = "filled" | "pressed" | "quiet" | "tint";
 
 const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
@@ -39,13 +38,7 @@ const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
   tint: "font-medium bg-badge-info-raised text-filter-active-ink",
 };
 
-const WORDS: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: "min-h-11 px-3 py-2",
-  compact: "min-h-11 px-2 py-1 md:min-h-8",
-  toolbar: "min-h-11 px-2 py-1 xl:h-8.5 xl:min-h-0",
-};
-
-const GLYPH_ONLY: Readonly<Record<ToolbarButtonSize, string>> = {
+const GLYPH_ONLY: Readonly<Record<BarSize, string>> = {
   comfortable: "min-h-11 min-w-11 p-2",
   compact: "min-h-11 min-w-11 p-1 md:min-h-8 md:min-w-8",
   toolbar: "min-h-11 min-w-11 p-1 xl:h-8.5 xl:min-h-0 xl:min-w-8.5",
@@ -62,7 +55,7 @@ export type ToolbarButtonProps = Omit<
   readonly glyphOnly?: boolean;
   readonly count?: number;
   readonly joined?: "left" | "right";
-  readonly size?: ToolbarButtonSize;
+  readonly size?: BarSize;
   readonly tone?: ToolbarButtonTone;
 };
 
@@ -85,7 +78,7 @@ export function ToolbarButton({
     <button
       {...props}
       aria-label={name}
-      className={`${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
+      className={`${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : BAR_FACE[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
       data-design-focus=""
       title={title ?? name}
       type="button"

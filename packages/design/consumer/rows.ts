@@ -70,6 +70,48 @@ export const pointers = (page: Page) =>
     fine: matchMedia("(pointer: fine)").matches,
   }));
 
+export async function expectOwnTouchTargets(page: Page, count: number): Promise<void> {
+  const { anyCoarse } = await pointers(page);
+  expect(anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+  const targets = await page.evaluate(() =>
+    [...document.querySelectorAll("main button")].map((button) => {
+      const face = button.getBoundingClientRect();
+      const before = getComputedStyle(button, "::before");
+      let [across, down] = [face.width, face.height];
+      if (before.position === "absolute") {
+        across = Math.max(across, Number.parseFloat(before.width));
+        down = Math.max(down, Number.parseFloat(before.height));
+      }
+      const x = face.left + face.width / 2;
+      const y = face.top + face.height / 2;
+      return {
+        name: `${button.closest("section")?.ariaLabel} ${button.ariaLabel ?? button.textContent}`,
+        left: x - across / 2,
+        right: x + across / 2,
+        top: y - down / 2,
+        bottom: y + down / 2,
+      };
+    })
+  );
+  expect(targets.length).toBe(count);
+  expect(
+    targets
+      .filter(({ left, right, top, bottom }) => right - left < 44 || bottom - top < 44)
+      .map(({ name }) => name)
+  ).toEqual([]);
+  const shared = targets.flatMap((one, index) =>
+    targets
+      .slice(index + 1)
+      .filter(
+        (other) =>
+          Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
+          Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0.5
+      )
+      .map((other) => `${one.name} and ${other.name}`)
+  );
+  expect(shared).toEqual([]);
+}
+
 export async function measureTargets(page: Page): Promise<void> {
   const targets = await page.evaluate((rows) => {
     const read = (face: Element, holder: Element) => {
