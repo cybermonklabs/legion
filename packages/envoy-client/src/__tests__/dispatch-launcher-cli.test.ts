@@ -23,7 +23,7 @@ import {
 } from "@legion/contracts/launcher";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
-import { type DispatchCliIo, runDispatchCli } from "../dispatch-cli";
+import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
   isAgentCommand,
   isDeclareWaitCommand,
@@ -36,8 +36,6 @@ import {
   runFirstSendCommand,
   runResendCommand,
   runStartTaskCommand,
-  startTask,
-  type StartTaskResult,
 } from "../dispatch-launcher-cli";
 import {
   newIdempotencyKey,
@@ -1528,6 +1526,92 @@ describe("startTask typed public API", () => {
     expect(result.state).toBe("refused");
     if (result.state !== "refused") throw new Error("narrowing");
     expect(result.reason).toContain("gone");
+  });
+
+  test("wait reason containing credential is redacted", async () => {
+    const dir = tempDir();
+    const secretToken = "xdp_live_wait_leak";
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return { id: "", state: "wait", reason: secretToken };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: secretToken,
+    });
+
+    expect(result.state).toBe("wait");
+    if (result.state !== "wait") throw new Error("narrowing");
+    expect(result.reason).not.toContain(secretToken);
+    expect(result.reason).toContain("[REDACTED]");
+  });
+
+  test("thrown error containing credential is redacted in refused", async () => {
+    const dir = tempDir();
+    const secretToken = "xdp_live_throw_leak";
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        throw new Error(`start-task refused: error (${secretToken})`);
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: secretToken,
+    });
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).not.toContain(secretToken);
+    expect(result.reason).toContain("[REDACTED]");
+  });
+
+  test("malformed wait reason (non-string) is refused", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return { id: "", state: "wait", reason: 23 };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: "tok",
+    });
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("non-string reason");
+  });
+
+  test("saved text unchanged even when equal to credential", async () => {
+    const dir = tempDir();
+    const secretToken = "xdp_live_saved_text_token";
+    const { socketPath } = mayStartSocket(dir);
+
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ text: secretToken, read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 },
+      );
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("saved");
+    if (result.state !== "saved") throw new Error("narrowing");
+    expect(result.text).toBe(secretToken);
   });
 });
 

@@ -83,12 +83,10 @@ function sleep(ms: number): Promise<void> {
 
 async function authenticatedTaskRead(
   issue: string,
-  _task: string,
   attempt: string,
   launch: number,
-  _bindingId: string,
   env: Readonly<Record<string, string | undefined>>,
-  io: LauncherCliIo
+  fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>
 ): Promise<TaskReadResult> {
   const dispatchUrl = env.DISPATCH_URL;
   const credential = env.DISPATCH_TOKEN;
@@ -103,7 +101,7 @@ async function authenticatedTaskRead(
   const refused = (reason: string): TaskReadResult => ({ ok: false, reason: redact(reason) });
 
   const url = `${dispatchUrl}${taskTextPath(issue, attempt, launch)}`;
-  const fetchFn = io.fetchImpl ?? fetch;
+  const fetchFn = fetchImpl ?? fetch;
 
   for (let attempt_i = 0; attempt_i <= TASK_TEXT_MAX_RETRIES; attempt_i++) {
     if (attempt_i > 0) {
@@ -163,7 +161,7 @@ async function authenticatedTaskRead(
       if (typeof obj.read_at !== "string" || Number.isNaN(Date.parse(obj.read_at))) {
         return refused("task-text: 200 response has invalid read_at");
       }
-      return { ok: true, text: obj.text, readAt: obj.read_at as string };
+      return { ok: true, text: obj.text, readAt: obj.read_at };
     }
 
     const v2 = parseV2Error(responseBody);
@@ -221,6 +219,12 @@ export async function startTask(
   env: Readonly<Record<string, string | undefined>>,
   options?: StartTaskOptions
 ): Promise<StartTaskResult> {
+  const credential = env.DISPATCH_TOKEN;
+  const redact =
+    credential !== undefined && credential !== ""
+      ? (text: string): string => text.replaceAll(credential, "[REDACTED]")
+      : (text: string): string => text;
+
   const socket = connectSocket(env);
   if (socket === undefined) {
     return {
@@ -240,19 +244,12 @@ export async function startTask(
           launch: answer.launch,
           bindingId: answer.binding_id,
         };
-        const io: LauncherCliIo = {
-          stdout() {},
-          stderr() {},
-          fetchImpl: options?.fetchImpl,
-        };
         const read = await authenticatedTaskRead(
           answer.issue,
-          answer.task,
           answer.attempt,
           answer.launch,
-          answer.binding_id,
           env,
-          io
+          options?.fetchImpl
         );
         if (!read.ok) {
           return { state: "refused", reason: read.reason };
@@ -268,14 +265,20 @@ export async function startTask(
         };
       }
       case "wait":
-        return { state: "wait", reason: answer.reason };
+        if (typeof answer.reason !== "string") {
+          return {
+            state: "refused",
+            reason: "wait: launcher returned a non-string reason",
+          };
+        }
+        return { state: "wait", reason: redact(answer.reason) };
       case "none":
         return { state: "none" };
     }
   } catch (error) {
     return {
       state: "refused",
-      reason: error instanceof Error ? error.message : String(error),
+      reason: redact(error instanceof Error ? error.message : String(error)),
     };
   } finally {
     socket.destroy();
