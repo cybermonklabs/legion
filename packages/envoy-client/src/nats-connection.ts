@@ -101,7 +101,7 @@ export function natsConnectionOptions(input: {
     ...natsAuthOptions(input.credential),
     timeout: NATS_DIAL_TIMEOUT_MS,
     reconnect: true,
-    maxReconnectAttempts: -1,
+    maxReconnectAttempts: 1,
     pingInterval: NATS_PING_INTERVAL_MS,
     maxPingOut: NATS_MAX_PINGS_OUT,
     ...(input.credential.kind === "broker"

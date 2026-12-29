@@ -3479,6 +3479,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   }
 
   function reopenConnection(): void {
+    if (vars.connectionLost !== undefined) return
     const lost = vars.connectionLost
     const reopen = options.reopen
     if (lost === undefined || reopen === undefined || reopening || vars.shuttingDown) return
