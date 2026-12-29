@@ -30,6 +30,7 @@ const (
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
+	jobPrivateProjects
 	jobDatabaseSampler
 	jobSignIn
 	jobServiceTokens
@@ -37,6 +38,7 @@ const (
 	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
+	jobRecipientsCatchUp
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
@@ -90,7 +92,6 @@ const (
 	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
-	jobPrivateProjects
 )
 
 const (
@@ -114,6 +115,7 @@ var jobs = [...]struct {
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
+	jobPrivateProjects:                {"private projects", roles.All, nil, nil},
 	jobDatabaseSampler:                {"database sampler", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
@@ -121,6 +123,7 @@ var jobs = [...]struct {
 	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
+	jobRecipientsCatchUp:              {"recipients' catch-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
@@ -174,7 +177,6 @@ var jobs = [...]struct {
 	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
-	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
