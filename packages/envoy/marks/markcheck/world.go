@@ -79,11 +79,11 @@ func newID() string {
 	return hex.EncodeToString(id)
 }
 
-type startCluster func(t testing.TB, n int, users ...testnats.GrantedUser) (*testnats.Cluster, string)
+type startCluster func(t testing.TB, n int, authorization, seed string) *testnats.Cluster
 
 func startWorld(t *testing.T) *world {
 	t.Helper()
-	return startWorldOn(t, testnats.StartGrantedCluster)
+	return startWorldOn(t, testnats.StartClusterConfigWithSeed)
 }
 
 // startWorldOnDisk keeps the stores of its servers on the disk. testnats keeps those of a cluster in memory, and
@@ -101,21 +101,8 @@ func startWorldOnDisk(t *testing.T) *world {
 	return w
 }
 
-func startClusterOnDisk(t testing.TB, n int, users ...testnats.GrantedUser) (*testnats.Cluster, string) {
+func startClusterOnDisk(t testing.TB, n int, authorization, seed string) *testnats.Cluster {
 	t.Helper()
-	type user struct {
-		Nkey        string          `json:"nkey"`
-		Permissions *testnats.Grant `json:"permissions,omitempty"`
-	}
-	seed, public := testnats.User(t)
-	admitted := []user{{Nkey: public}}
-	for _, granted := range users {
-		admitted = append(admitted, user{granted.Public, &granted.Grant})
-	}
-	var authorization strings.Builder
-	encoder := json.NewEncoder(&authorization)
-	encoder.SetEscapeHTML(false)
-	require.NoError(t, encoder.Encode(admitted))
 	host, ports, err := testport.LoopbackPorts(n)
 	require.NoError(t, err)
 	var routes []string
@@ -124,24 +111,34 @@ func startClusterOnDisk(t testing.TB, n int, users ...testnats.GrantedUser) (*te
 	}
 	cluster := &testnats.Cluster{}
 	for i, port := range ports {
-		config := fmt.Sprintf("server_name: \"n%d\"\njetstream {}\ncluster { name: \"markcheck\", listen: \"%s:%d\", routes: [ %s ] }\nauthorization { users: %s }\n",
-			i+1, host, port, strings.Join(routes, ", "), authorization.String())
+		config := fmt.Sprintf("server_name: \"n%d\"\njetstream {}\ncluster { name: \"markcheck\", listen: \"%s:%d\", routes: [ %s ] }\n%s",
+			i+1, host, port, strings.Join(routes, ", "), authorization)
 		server, _ := testnats.StartConfig(t, config, []string{"-js"}, false, testnats.AwaitSeed(seed))
 		cluster.Servers = append(cluster.Servers, server)
 	}
-	return cluster, seed
+	return cluster
 }
 
 func startWorldOn(t *testing.T, start startCluster) *world {
 	t.Helper()
 	w := &world{t: t, seeds: map[string]string{}, ages: short, holds: &holds{at: map[string]*hold{}}}
-	var users []testnats.GrantedUser
-	for owner := range bothOwners {
-		seed, public := testnats.User(t)
-		w.seeds[owner] = seed
-		users = append(users, testnats.GrantedUser{Public: public, Grant: ownerGrant(owner)})
+	type user struct {
+		Nkey        string          `json:"nkey"`
+		Permissions *testnats.Grant `json:"permissions,omitempty"`
 	}
-	w.cluster, w.seeds[adminName] = start(t, 3, users...)
+	seed, public := testnats.User(t)
+	w.seeds[adminName] = seed
+	users := []user{{Nkey: public}}
+	for owner := range bothOwners {
+		grant := ownerGrant(owner)
+		w.seeds[owner], public = testnats.User(t)
+		users = append(users, user{public, &grant})
+	}
+	var admitted strings.Builder
+	encoder := json.NewEncoder(&admitted)
+	encoder.SetEscapeHTML(false)
+	require.NoError(t, encoder.Encode(users))
+	w.cluster = start(t, 3, "authorization { users: "+admitted.String()+" }\n", seed)
 	w.admin = w.connect(adminName)
 	w.api = bus.JetStreamAPI{Requests: w.admin}
 	js, err := jetstream.New(w.admin)

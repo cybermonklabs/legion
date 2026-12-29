@@ -1,9 +1,9 @@
 --- a/packages/envoy/marks/markstore/since.go
 +++ b/packages/envoy/marks/markstore/since.go
-@@ -110,7 +110,10 @@
- 		if entry.Value, err = s.value(ctx, strings.TrimPrefix(subject, keySubject)); err != nil {
+@@ -108,7 +108,10 @@ func (s *Store) readAll(ctx context.Context, filter string, last uint64) ([]Entr
  			return nil, 0, err
  		}
+ 		s.countUndecodable(entry.Value)
 -		if entry.IsUnreadable || entry.Data != nil {
 +		if entry.IsUnreadable {
 +			return nil, at, nil
