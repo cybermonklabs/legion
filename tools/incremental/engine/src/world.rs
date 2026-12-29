@@ -679,7 +679,15 @@ impl World {
                 Err(error) if error.kind() == ErrorKind::NotFound && !self.place(path).is_symlink() => Ok(digest(&[])),
                 found => found,
             },
-            Question::Tree(path) => content(&self.place(path), &mut |object| self.object(object)),
+            Question::Tree(path) => {
+                let place = self.place(path);
+                // `content` reads a link in a tree as a link and follows none, so each file of it is on a made-up file
+                // system where the tree is. The time comes before each look at a file of it.
+                let is_made_up = place.canonicalize().is_ok_and(|real| is_made_up(&real));
+                let looked = SystemTime::now();
+                content_where(&place, &mut |object, there| self.member(object, there, looked, is_made_up))
+                    .map_err(|unread| unread.error)
+            }
             Question::Variable(name) => {
                 return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
             }
@@ -1056,7 +1064,7 @@ impl World {
         }
         // The answer keeps no error: it is read again, to name the part and say why.
         let at = self.places.at(output).unwrap_or_default();
-        match content_where(&at, &mut |object| object.digest()) {
+        match content_where(&at, &mut |object, _| object.digest()) {
             Ok(found) => Ok(found == content),
             Err(unread) if matches!(unread.error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
             Err(unread) => Err(unread),
@@ -1068,13 +1076,26 @@ impl World {
         if !there.is_file() {
             return Ok(kind(there.file_type()).to_owned());
         }
-        let stamp = Stamp::of(&there);
+        let read = || content(path, &mut |object| object.digest());
+        self.known(path, &there, looked, read, || path.canonicalize().is_ok_and(|path| is_made_up(&path)))
+    }
+
+    /// The content of the file at this path, which a look at the time `looked` found `there`: what was seen of it where its
+    /// stamp is the same, else what `read` gives, which is kept for later looks where it is of that same stamp.
+    fn known(
+        &self,
+        path: &Path,
+        there: &Metadata,
+        looked: SystemTime,
+        read: impl FnOnce() -> io::Result<String>,
+        is_made_up: impl FnOnce() -> bool,
+    ) -> io::Result<String> {
+        let stamp = Stamp::of(there);
         self.see_first(&stamp, there.nlink());
         if let Some((_, content)) = self.seen.borrow().get(path).filter(|(seen, _)| *seen == stamp) {
             return Ok(content.clone());
         }
-        let content = content(path, &mut |object| object.digest())?;
-        let is_made_up = || path.canonicalize().is_ok_and(|path| is_made_up(&path));
+        let content = read()?;
         // The stamp and the content are of the same look, and the time that counts is that look's: a file that changed
         // within a tick of it can change again and keep its stamp.
         if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(looked - TICK) && !is_made_up() {
@@ -1107,16 +1128,14 @@ impl World {
     }
 
     /// The digest of one object of a directory: a file's as for a question about that file alone, from what was seen of it
-    /// where its stamp is the same, so that a look without a run keeps the digests of a directory's files too. Whether the
-    /// file is a program the directory's digest says itself.
-    fn object(&self, object: Object) -> io::Result<String> {
-        match object {
-            Object::File(path) => {
-                let found = self.file(path)?;
-                Ok(found.strip_suffix(" x").map(str::to_owned).unwrap_or(found))
-            }
-            list @ Object::List(_) => list.digest(),
-        }
+    /// where its stamp is the same, so that a look without a run keeps the digests of a directory's files too. `there` is
+    /// what the look at the directory found of the file, at a time after `looked`; whether it is on a made-up file system
+    /// the directory says. Whether the file is a program the directory's digest says itself.
+    fn member(&self, object: Object, there: &Metadata, looked: SystemTime, is_made_up: bool) -> io::Result<String> {
+        let Object::File(path) = object else { return object.digest() };
+        let read = || Ok(Object::File(path).digest()? + if runs(there) { " x" } else { "" });
+        let found = self.known(path, there, looked, read, || is_made_up)?;
+        Ok(found.strip_suffix(" x").map(str::to_owned).unwrap_or(found))
     }
 
     /// A variable as the plug-in has it: `PWD` names the root by its real path ([`environment`]).
@@ -1347,7 +1366,7 @@ impl Object<'_> {
 
 /// The content of the file or directory at a path. `digest` gives the digest of each part.
 pub fn content(path: &Path, digest: &mut dyn FnMut(Object) -> io::Result<String>) -> io::Result<String> {
-    content_where(path, digest).map_err(|unread| unread.error)
+    content_where(path, &mut |object, _| digest(object)).map_err(|unread| unread.error)
 }
 
 /// A part of a file or directory that can't be read, and why.
@@ -1359,14 +1378,15 @@ pub struct Unread {
     pub error: io::Error,
 }
 
-/// [`content`], and where it fails, the part at which it does.
+/// [`content`], and where it fails, the part at which it does. `digest` gets with each object what the look at it found:
+/// a file's own, and a list's that of its directory.
 fn content_where(
     path: &Path,
-    digest: &mut dyn FnMut(Object) -> io::Result<String>,
+    digest: &mut dyn FnMut(Object, &Metadata) -> io::Result<String>,
 ) -> std::result::Result<String, Unread> {
     let there = fs::metadata(path).map_err(unread(path))?;
     if there.is_file() {
-        return Ok(digest(Object::File(path)).map_err(unread(path))? + if runs(&there) { " x" } else { "" });
+        return Ok(digest(Object::File(path), &there).map_err(unread(path))? + if runs(&there) { " x" } else { "" });
     }
     if !there.is_dir() {
         return Err(unread(path)(io::Error::other(format!("{} is no file and no directory", path.display()))));
@@ -1382,7 +1402,7 @@ fn content_where(
         add(&mut list, &entry.file_name().into_vec());
         add(&mut list, &content);
     }
-    Ok(format!("tree {}", digest(Object::List(&list)).map_err(unread(path))?))
+    Ok(format!("tree {}", digest(Object::List(&list), &there).map_err(unread(path))?))
 }
 
 /// Names the part where an error is.
