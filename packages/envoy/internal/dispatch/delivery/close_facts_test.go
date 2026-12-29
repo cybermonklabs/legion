@@ -490,3 +490,62 @@ func TestTheSnapshotWalksALandingExactlyWhereLandingHoldsAnswersHolds(t *testing
 		})
 	}
 }
+
+// A merge that merged through a joiner lands as the joiner's merge (MergedPullRequest.LandedMerge),
+// so the snapshot reads each merged row with its joiner, as the one-key reads do, asks the ancestry
+// of a result commit against the landed merge commit, and walks a landing to the branch the
+// landed merge commit reached.
+// If this test fails because it is brittle, delete it.
+func TestTheSnapshotFollowsAMergeThroughItsJoinerAsLandedMergeDoes(t *testing.T) {
+	t.Parallel()
+	const (
+		ownHead      = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+		ownMerge     = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+		joinerMerge  = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+		walked       = "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+		landingMerge = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+		stageMerge   = "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6"
+		mainMerge    = "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
+		result       = "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8"
+	)
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 83)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 30, ownHead, "legion/"+issue, "main", "merged", issue, ownMerge, true)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 31, ownMerge, "legion/joiner", "main", "merged", "", joinerMerge, true)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 32, walked, "legion/walk", "stage", "merged", "", landingMerge, true)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 33, landingMerge, "legion/stage-joiner", "stage", "merged", "", stageMerge, true)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 34, stageMerge, "stage", "main", "merged", "", mainMerge, true)
+	queries := CloseFactQueries{
+		Landings: []CloseLandingQuery{{Repo: deliveryRepo, Branch: "legion/walk", Merge: walked}},
+		Merged:   []CloseMergedQuery{{Repo: deliveryRepo, Number: 30}, {Repo: deliveryRepo, Number: 32}},
+		Commits:  []string{result},
+		Depth:    3,
+	}
+
+	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries)
+	if err != nil {
+		t.Fatalf("ReadCloseFacts: %v", err)
+	}
+	closeFactsMatchOneKeyReads(t, ctx, pool, issue, "the stored view", snapshot.Stored, queries)
+	if own := snapshot.Stored.Merges; len(own) != 1 {
+		t.Fatalf("the snapshot's own merges %v, want #30", describeCloseMerges(own))
+	} else if landed, known := own[0].LandedMerge(); !known || landed.Number != 31 || landed.MergeCommitSHA != joinerMerge {
+		t.Errorf("the snapshot's own merge lands as %+v (known %t), want #31's merge %s", landed, known, joinerMerge)
+	}
+	read := describeCloseLandings(snapshot.Stored.Landings)
+	for _, set := range []string{deliveryRepo + " legion/walk [#32]", deliveryRepo + " stage [#34]", deliveryRepo + " main []"} {
+		if !slices.Contains(read, set) {
+			t.Errorf("the snapshot reads no landing set %s; it reads\n\t%s", set, strings.Join(read, "\n\t"))
+		}
+	}
+	for _, pair := range []struct {
+		commit, merge string
+		looked        bool
+	}{
+		{result, joinerMerge, true}, {result, ownMerge, false}, {stageMerge, landingMerge, false},
+	} {
+		if _, looked := closeFactHold(snapshot.Stored, deliveryRepo, pair.commit, pair.merge); looked != pair.looked {
+			t.Errorf("the snapshot looks up whether %s holds %s: %t, want %t", pair.commit, pair.merge, looked, pair.looked)
+		}
+	}
+}
