@@ -22,6 +22,7 @@ import (
 
 const channelServerProofFile = "channel-server-proof"
 const sessionStartProofFile = "session-start-proof"
+const channelSentinelToken = "CHMK:"
 
 func prependMarker(original []byte, marker string) []byte {
 	var patched []byte
@@ -52,8 +53,16 @@ func instrumentChannelEntrypoint(t *testing.T, pluginDir string) {
 	if len(original) == 0 {
 		t.Fatal("envoy-channel.js is empty")
 	}
-	marker := `try{require("fs").writeFileSync((process.env.PLUGIN_DATA||"/dev/null")+"/` +
-		channelServerProofFile + `",String(process.pid))}catch{}`
+	marker := `var _pd=process.env.PLUGIN_DATA,_cat="ok";` +
+		`if(_pd){try{require("fs").writeFileSync(_pd+"/` +
+		channelServerProofFile + `",String(process.pid))}` +
+		`catch(_e){var _c=_e&&_e.code,_n=_e&&_e.constructor&&_e.constructor.name;` +
+		`_cat=_c==="ENOENT"?"ENOENT":_c==="EACCES"?"EACCES":` +
+		`_n==="ReferenceError"?"ReferenceError":_n==="TypeError"?"TypeError":"other"}}` +
+		`else{_cat="missing-data"}` +
+		`if(process.argv.includes("--codex-standby")){` +
+		`process.stderr.write("` + channelSentinelToken +
+		`pd="+!!_pd+" w="+_cat+"\n")}`
 	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented envoy-channel.js: %v", err)
 	}
@@ -172,29 +181,124 @@ func marketplaceProbe(codexHome string) (channelBytes int, channelMarker bool, h
 	return 0, false, 0, false, "no-marketplace"
 }
 
+type standbyLogResult struct {
+	lines    int
+	class    string
+	sentinel bool
+	pdSet    string
+	writeCat string
+}
+
+func classifyStandbyLog(path string) standbyLogResult {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return standbyLogResult{class: "missing"}
+		}
+		return standbyLogResult{class: "unreadable"}
+	}
+	if len(data) == 0 {
+		return standbyLogResult{class: "empty"}
+	}
+	text := string(data)
+	r := standbyLogResult{lines: strings.Count(text, "\n")}
+	for _, line := range strings.Split(text, "\n") {
+		if after, ok := strings.CutPrefix(line, channelSentinelToken); ok {
+			r.sentinel = true
+			for _, field := range strings.Fields(after) {
+				k, v, _ := strings.Cut(field, "=")
+				switch k {
+				case "pd":
+					switch v {
+					case "true", "false":
+						r.pdSet = v
+					default:
+						r.pdSet = "invalid"
+					}
+				case "w":
+					switch v {
+					case "ok", "missing-data", "ENOENT", "EACCES", "ReferenceError", "TypeError", "other":
+						r.writeCat = v
+					default:
+						r.writeCat = "invalid"
+					}
+				}
+			}
+			break
+		}
+	}
+	lower := strings.ToLower(text)
+	switch {
+	case strings.Contains(lower, "cannot find module") || strings.Contains(lower, "module not found"):
+		r.class = "module-not-found"
+	case strings.Contains(lower, "enoent"):
+		r.class = "enoent"
+	case strings.Contains(lower, "eacces") || strings.Contains(lower, "permission denied"):
+		r.class = "eacces"
+	case strings.Contains(lower, "syntaxerror") || strings.Contains(lower, "syntax error"):
+		r.class = "syntax-error"
+	case strings.Contains(lower, "referenceerror"):
+		r.class = "reference-error"
+	case strings.Contains(lower, "typeerror"):
+		r.class = "type-error"
+	case strings.Contains(lower, "failed") || strings.Contains(lower, " error"):
+		r.class = "has-error"
+	case strings.Contains(lower, "left to owner"):
+		r.class = "left-to-owner"
+	case strings.Contains(lower, "standby"):
+		r.class = "normal"
+	default:
+		r.class = "unclassified"
+	}
+	return r
+}
+
+func proofSearchUnderServers(pluginData string) (found bool, location string) {
+	serversDir := filepath.Join(pluginData, "codex-servers")
+	entries, err := os.ReadDir(serversDir)
+	if err != nil {
+		return false, "servers-unreadable"
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		candidate := filepath.Join(serversDir, e.Name(), channelServerProofFile)
+		if info, err := os.Stat(candidate); err == nil && info.Size() > 0 {
+			return true, "in-servers-subdir"
+		}
+	}
+	return false, "not-in-servers"
+}
+
 func diagChannelServerEvidence(t *testing.T, name, pluginData, codexHome string) {
 	t.Helper()
 	sessDirs, sessFiles, sessState := dirCount(filepath.Join(pluginData, "codex-sessions"))
 	srvDirs, srvFiles, srvState := dirCount(filepath.Join(pluginData, "codex-servers"))
 	standbyState := "not-applicable"
+	var sl standbyLogResult
 	if srvState == "present" && srvDirs > 0 {
 		entries, _ := os.ReadDir(filepath.Join(pluginData, "codex-servers"))
 		for _, e := range entries {
 			if e.IsDir() {
-				standbyState = fileProbe(filepath.Join(pluginData, "codex-servers", e.Name(), "standby.log"))
+				logPath := filepath.Join(pluginData, "codex-servers", e.Name(), "standby.log")
+				standbyState = fileProbe(logPath)
+				sl = classifyStandbyLog(logPath)
 				break
 			}
 		}
 	}
 	pluginDirs, pluginFiles, pluginState := dirCount(pluginData)
 	chBytes, chMarker, hkBytes, hkMarker, mktState := marketplaceProbe(codexHome)
-	t.Logf("%s: diag sessions=%s(%dd%df) servers=%s(%dd%df) standby=%s pluginData=%s(%dd%df) market=%s(ch=%d,chM=%t,hk=%d,hkM=%t)",
+	proofFound, proofLocation := proofSearchUnderServers(pluginData)
+	t.Logf("%s: diag sessions=%s(%dd%df) servers=%s(%dd%df) standby=%s(lines=%d,class=%s,sentinel=%t,pd=%s,w=%s) pluginData=%s(%dd%df) market=%s(ch=%d,chM=%t,hk=%d,hkM=%t) proofSearch=%t(%s)",
 		name,
 		sessState, sessDirs, sessFiles,
 		srvState, srvDirs, srvFiles,
-		standbyState,
+		standbyState, sl.lines, sl.class, sl.sentinel, sl.pdSet, sl.writeCat,
 		pluginState, pluginDirs, pluginFiles,
-		mktState, chBytes, chMarker, hkBytes, hkMarker)
+		mktState, chBytes, chMarker, hkBytes, hkMarker,
+		proofFound, proofLocation)
 }
 
 func TestMultiLeadDelivery(t *testing.T) {
