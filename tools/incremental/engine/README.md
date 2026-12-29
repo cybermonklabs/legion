@@ -480,6 +480,9 @@ Without a plug-in, the host has to see to it that its own known questions have t
 
 The store is a directory.
 `records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+An engine also reads the `records` of the version before its own, so nothing runs because the engine is newer.
+Each question of such a record keeps the meaning that it had there, and one that means something else now counts as changed.
+A unit that is kept by such a record gets one in this version, and records that are older still are not read.
 `objects` holds outputs under the SHA-256 of their content, and the keys that runs used.
 `views` holds the lists of what units saw, each once.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.

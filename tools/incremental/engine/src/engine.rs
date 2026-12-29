@@ -1293,7 +1293,10 @@ impl<'a> Engine<'a> {
                     let why = format!("it rests on the load of the project, which does not hold in this run: {why}");
                     (verdict, record) = (Verdict::Run(Why::Excluded(why)), None);
                 }
-                let again = record.as_ref().and_then(|record| self.again(&candidate, record, &looks, &mut lists, at));
+                let again = record.as_ref().and_then(|record| {
+                    let again = self.again(&candidate, record, &looks, &mut lists, at);
+                    again.or_else(|| self.in_this_version(record))
+                });
                 let kept = match &verdict {
                     Verdict::Keep { observed_by, outputs } | Verdict::Restore { observed_by, outputs } => {
                         Some((*observed_by, outputs.clone()))
@@ -1812,6 +1815,13 @@ impl<'a> Engine<'a> {
         let is_new = !same || notes != record.notes;
         let (id, of) = (String::new(), Some(record.first().to_owned()));
         is_new.then(|| Record { id, of, standpoint: candidate.standpoint, notes, ..record.clone() })
+    }
+
+    /// The same record for this version of the engine to write, where the version before wrote it. The next version reads this
+    /// one, and not that before.
+    fn in_this_version(&self, record: &Record) -> Option<Record> {
+        let again = || Record { id: String::new(), of: Some(record.first().to_owned()), ..record.clone() };
+        self.store.is_of_before(record).then(again)
     }
 
     /// The verdict, and the record that holds.

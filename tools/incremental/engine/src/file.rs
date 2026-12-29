@@ -18,15 +18,21 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-// Two lines of this engine came together at version 8, so each older one has only a part of it. What version 8 writes that
-// they do not, for whoever wants to read their files:
+// Two lines of this engine came together at version 8, so each older one has only a part of it:
 // - Version 7 has nothing where a record says after its outputs what it saw through a view (`Record::sees`), and it knows no
-//   `Question::View`: there 21 is `Question::OnPath` and 22 is `Question::May`, which are 22 and 23 now.
+//   `Question::View`: there 21 is `Question::OnPath` and 22 is `Question::May`, which are 22 and 23 now. It is read
+//   ([`Form::Before`]).
 // - Version 6 has the views and these numbers. It has nothing of the answers that a record keeps from older runs
 //   (`Record::carried`), whose list is there where bit 1 of the byte before it is set, and none of its outputs is a link by
-//   its content.
-// Of the layers, version 6 is the one beside records 7, and version 5 the one beside records 6.
+//   its content. It is not read.
+// Of the layers, version 6 is the one beside records 7, and version 5 the one beside records 6. They only save time, so no older
+// one is read.
 const RECORDS: &str = "incremental records 8";
+/// The version before. An engine reads the records of that too, so that nothing runs because the engine is a newer one.
+///
+/// Whoever raises the version says at [`Form::Before`] what each question of the one before meant. One whose meaning is another
+/// now, or that nobody asks any more, gets the answer [`Answer::Unknown`], and its unit runs.
+const BEFORE: &str = "incremental records 7";
 const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
@@ -39,6 +45,20 @@ pub const SHARED: u64 = 1;
 
 /// The versions whose records this one takes. A file of any other is refused.
 const GOOD: [u64; 1] = [SHARED];
+
+/// Which version wrote a file of records that this one reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// [`RECORDS`].
+    This,
+    /// [`BEFORE`].
+    Before,
+}
+
+/// Whether the version before wrote this file of records.
+pub fn is_of_before(bytes: &[u8]) -> bool {
+    bytes.strip_prefix(BEFORE.as_bytes()).is_some_and(|rest| rest.starts_with(b" "))
+}
 
 /// Bytes in the making.
 #[derive(Default)]
@@ -310,8 +330,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn question(&mut self) -> Option<Question> {
-        let (kind, first) = (self.byte()?, self.string()?);
+    fn question(&mut self, form: Form) -> Option<Question> {
+        let kind = match (form, self.byte()?) {
+            // It had no `Question::View`, and those after it had a number less.
+            (Form::Before, kind @ 21..) => kind.checked_add(1)?,
+            (_, kind) => kind,
+        };
+        let first = self.string()?;
         if kind == 12 || kind == 16 {
             let names = self.all(Reader::string)?;
             return Some(if kind == 12 {
@@ -422,9 +447,9 @@ impl<'a> Table<'a> {
         }
     }
 
-    fn read(from: &mut Reader, facts: &mut Facts) -> Option<(Vec<QuestionNo>, Vec<NoteNo>)> {
+    fn read(from: &mut Reader, facts: &mut Facts, form: Form) -> Option<(Vec<QuestionNo>, Vec<NoteNo>)> {
         facts.questions.reserve(from.ahead()?);
-        let questions = from.all(|from| from.question().map(|one| facts.questions.number(one)))?;
+        let questions = from.all(|from| from.question(form).map(|one| facts.questions.number(one)))?;
         facts.notes.reserve(from.ahead()?);
         let notes = from.all(|from| {
             let question = from.one_of(&questions)?;
@@ -521,18 +546,21 @@ pub fn is_whole(name: &str, bytes: &[u8]) -> bool {
 
 /// Reads a file of records with this name.
 pub fn read_records(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<Record>> {
-    let mut from = Reader::open(RECORDS, Some(name), bytes)?;
-    let shared = from.number().filter(|shared| !GOOD.contains(shared));
+    let form = if is_of_before(bytes) { Form::Before } else { Form::This };
+    let mut from = Reader::open(if form == Form::Before { BEFORE } else { RECORDS }, Some(name), bytes)?;
+    // The version before says nothing of the rules. They were the same: `SHARED` did not go up since.
+    let shared = if form == Form::Before { None } else { from.number() };
+    let shared = shared.filter(|shared| !GOOD.contains(shared));
     if let Some(shared) = shared {
         return Err(Error::new(format!("version {shared} of the engine's rules made it, and this is {SHARED}")));
     }
-    let records = records(&mut from, facts, name).filter(|_| from.0.is_empty());
+    let records = records(&mut from, facts, name, form).filter(|_| from.0.is_empty());
     records.ok_or_else(|| Error::new("it is not written as this version says"))
 }
 
-fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Record>> {
+fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Option<Vec<Record>> {
     let (maker, at_ms) = (Rc::new(from.maker()?), from.number()?);
-    let (_, notes) = Table::read(from, facts)?;
+    let (_, notes) = Table::read(from, facts, form)?;
     let lists = from.all(|from| from.list(&notes))?;
     let mut place = 0;
     from.all(|from| {
@@ -562,7 +590,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(read(&path), content))))
         })?;
         let outputs = outputs.into_iter().collect();
-        let sees = from.maybe(|from| {
+        let sees = |from: &mut Reader| {
             let (view, keys) = (from.digest()?, from.maybe(Reader::string)?);
             let list = match from.byte()? {
                 0 => false,
@@ -570,7 +598,8 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
                 _ => return None,
             };
             Some(Sees { view, keys, list })
-        })?;
+        };
+        let sees = if form == Form::Before { None } else { from.maybe(sees)? };
         let notes = from.all(|from| from.one_of(&lists))?;
         if carried.len() >= notes.len() {
             return None;
@@ -645,7 +674,7 @@ pub fn write_views(facts: &Facts, views: &Views, which: &[ViewNo]) -> (String, V
 pub fn read_views(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<Written>> {
     let mut from = Reader::open(VIEWS, Some(name), bytes)?;
     let mut read = || {
-        let (_, notes) = Table::read(&mut from, facts)?;
+        let (_, notes) = Table::read(&mut from, facts, Form::This)?;
         let mut digests: Vec<Digest> = Vec::new();
         let all = from.all(|from| {
             let digest = from.digest()?;
@@ -763,7 +792,7 @@ pub fn read_differs(facts: &mut Facts, maker: &Maker, bytes: &[u8]) -> Result<Di
         if !is_only_for(&mut from, maker)? {
             return Some(Differs::new());
         }
-        let (_, notes) = Table::read(&mut from, facts)?;
+        let (_, notes) = Table::read(&mut from, facts, Form::This)?;
         let all = from.all(|from| {
             let mut side = || from.maybe(|from| from.one_of(&notes));
             let pair = (side()?, side()?);
@@ -841,7 +870,7 @@ pub fn values_of_layers(facts: &mut Facts, bytes: &[u8]) -> Result<Vec<String>> 
 }
 
 fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String) -> u32) -> Option<Map<Key, Layer>> {
-    let (questions, notes) = Table::read(from, facts)?;
+    let (questions, notes) = Table::read(from, facts, Form::This)?;
     let layers = from.all(|from| {
         let asker = from.maybe(Reader::string)?.map(&mut asker_no);
         let question = from.one_of(&questions)?;

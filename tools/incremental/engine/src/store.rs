@@ -208,6 +208,8 @@ pub struct Store {
     newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
+    /// Those that the version before wrote, here or in another store.
+    of_before: HashSet<String>,
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
@@ -255,6 +257,7 @@ impl Store {
             newest: 0,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
+            of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
@@ -365,6 +368,9 @@ impl Store {
             let mut is_damaged = bytes.is_err();
             let records = bytes.and_then(|bytes| {
                 let records = file::read_records(&mut self.facts, &name, &bytes).on(path.display());
+                if file::is_of_before(&bytes) {
+                    self.of_before.insert(name.clone());
+                }
                 is_damaged = records.is_err() && !file::is_whole(&name, &bytes);
                 records
             });
@@ -699,6 +705,13 @@ impl Store {
     /// The record with this name, or one that states it anew.
     pub fn record(&self, id: &str) -> Option<&Record> {
         self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
+    }
+
+    /// Whether the version before wrote this record into this store. That of another store is only read: what somebody withdraws
+    /// there later would not reach a copy.
+    pub fn is_of_before(&self, record: &Record) -> bool {
+        let file = file_of(record);
+        self.of_before.contains(file) && self.files.contains(file)
     }
 
     /// Notes that the result of this record was used. A file of records goes only a while after its last use.
