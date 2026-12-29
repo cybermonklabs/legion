@@ -167,7 +167,7 @@ func askedBeforeResends(req *http.Request, take func() error) *http.Request {
 	asked := *req
 	if empty {
 		asked.Body = emptyRequestBody{}
-		if m := req.Method; m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch {
+		if m := req.Method; m != "" {
 			asked.TransferEncoding = []string{"identity"}
 		}
 	}
