@@ -44,8 +44,9 @@ type turnCall struct {
 }
 
 type turnTransaction struct {
-	locks, locked bool
-	rolledBack    bool
+	locks, locked        bool
+	asked                bool
+	readOnly, rolledBack bool
 }
 
 type turnRequest struct {
@@ -76,7 +77,6 @@ func (o *turnObserver) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 	if call := turnCallOf(ctx); call != nil {
 		o.mu.Lock()
 		call.acquiring++
-		call.gaveBack = false
 		o.mu.Unlock()
 	}
 	return ctx
@@ -105,8 +105,11 @@ func (o *turnObserver) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseDa
 	if call == nil {
 		return
 	}
-	if transaction := call.conns[pid]; transaction.rolledBack {
+	switch transaction := call.conns[pid]; {
+	case transaction.rolledBack && !transaction.readOnly:
 		call.gaveBack = true
+	case transaction.asked:
+		call.gaveBack = false
 	}
 	delete(call.conns, pid)
 	delete(o.byPID, pid)
@@ -142,10 +145,13 @@ func (o *turnObserver) sent(conn *pgx.Conn, sql string) {
 	o.mu.Lock()
 	if call := o.byPID[conn.PgConn().PID()]; call != nil {
 		transaction := call.conns[conn.PgConn().PID()]
+		transaction.asked = transaction.asked || strings.Contains(statement, "owner_lock('") || strings.Contains(statement, "advisory_xact_lock")
 		switch {
 		case strings.HasPrefix(statement, "commit"):
 			hold = call.holds
-		case strings.HasPrefix(statement, "rollback"):
+		case strings.HasPrefix(statement, "begin"):
+			transaction.readOnly = strings.Contains(statement, "read only")
+		case statement == "rollback":
 			transaction.rolledBack = true
 		case strings.Contains(statement, "owner_lock('exclusive'"), strings.Contains(statement, "pg_advisory_xact_lock"):
 			transaction.locks = true
@@ -351,7 +357,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 			count.Answered++
 		case atLock:
 			count.AtLock++
-		case call.gaveBack:
+		case call.gaveBack && len(call.conns) == 0 && call.acquiring == 0:
 			count.InMemory++
 		case call.acquiring > 0 && exhausted:
 			count.ForConnection++
