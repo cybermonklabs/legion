@@ -213,9 +213,17 @@ function differences(
     ...state.saved,
     ...state.news.flatMap(({ news }) => news.takenOff.map(({ topic }) => topic)),
   ]);
+  const again = new Set(
+    !isStored && call.whole && call.base === null
+      ? [...before].filter((topic) => !now.has(topic) && asksTo("follow", state.changes.get(topic)))
+      : []
+  );
   const gone = [...before].filter(
     (topic) =>
-      !now.has(topic) && !explained.has(topic) && !asksTo("unfollow", state.changes.get(topic))
+      !now.has(topic) &&
+      !explained.has(topic) &&
+      !again.has(topic) &&
+      !asksTo("unfollow", state.changes.get(topic))
   );
   const moved = new Set(isStored ? answer.added : []);
   const toldMoves = state.news.flatMap(({ news }) =>
@@ -229,7 +237,7 @@ function differences(
   );
   return {
     takenOff: [...removals, ...gone.map((topic) => ({ topic, reason: "changed_elsewhere" }))],
-    takenOn: come.map((topic) => ({
+    takenOn: [...come, ...again].map((topic) => ({
       topic,
       reason: moved.has(topic) ? "move" : "changed_elsewhere",
     })),
