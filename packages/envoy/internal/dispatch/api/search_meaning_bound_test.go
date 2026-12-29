@@ -479,7 +479,9 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 // statement and touch no table, so functions of the test's own stand before Postgres's on the
 // server's search_path and end them as a statement timeout does: ts_debug, which the read of a
 // query with operators calls, and numnode, in the count of a query's words at a past time. The read
-// of the asks' states runs after the statement, and a hook of the server ends it.
+// of the asks' states runs after the statement, and a hook of the server ends it. The record of a
+// search says that it timed out, and not that it failed. A route reads the query, and how far the
+// keyword table is filled, before the search and its record begin.
 func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	t.Parallel()
 	base := storetest.Open(t)
@@ -530,6 +532,17 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, errSearchTimedOut) {
 		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
+	}
+	awaitBackgroundWrites(t, served)
+	records := searchRecordsWhere(t, base, "words like '%quillmotor gearbox%'")
+	if len(records) != 5 {
+		t.Errorf("%d searches whose small read the server ended are on record, want 5: of each route the one at a past time and the one whose asks' states were read, and the answerer's", len(records))
+	}
+	for _, record := range records {
+		if record.Status != searchOutcomeTimedOut {
+			t.Errorf("the record of the search of %s from %s, with the steps %v, says %s, want %s: the server ended a small read of it",
+				record.Words, record.Source, searchStepNames(record.Steps), record.Status, searchOutcomeTimedOut)
+		}
 	}
 	seedExec(t, base, "end the read of how far the keyword table is filled", `
 		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
