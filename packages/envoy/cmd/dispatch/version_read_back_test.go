@@ -65,6 +65,8 @@ var unreadHeaders = []struct {
 
 const addedCallerHeader = "Dispatch-Caller"
 
+var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
+
 type readingBuilds int
 
 const (
@@ -81,7 +83,7 @@ func versionCallerCacheDifference(previous, current http.Header, status int) str
 		}
 	}
 	wantVary := slices.Clone(previous.Values("Vary"))
-	for _, name := range []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
+	for _, name := range callerVaryFields {
 		found := false
 		for _, line := range wantVary {
 			for member := range strings.SplitSeq(line, ",") {
@@ -670,6 +672,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		reads[6].key(): func() versionAnswer {
 			refusal := answer("application/json", `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session","key":"as_of","declared":["download","include","session"]}`)
 			refusal.status = http.StatusBadRequest
+			refusal.header["Vary"] = slices.Clone(callerVaryFields)
 			return refusal
 		}(),
 	}
@@ -782,7 +785,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 	callerRead := reads[0]
 	withoutCaller := manifest.withAnswer(callerRead, func(answer *versionAnswer) {
 		answer.header.Set("Cache-Control", "private, no-cache")
-		answer.header["Vary"] = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
+		answer.header["Vary"] = slices.Clone(callerVaryFields)
 	})
 	withCaller := withoutCaller.withAnswer(callerRead, func(answer *versionAnswer) {
 		answer.header.Set("Dispatch-Caller", `kind="user", person="alice"`)
