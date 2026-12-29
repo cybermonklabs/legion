@@ -365,9 +365,8 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	if access.SeesEveryRow(viewer) {
 		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
 	}
-	// The events' policy shows a child's event to a reader of the child whose parent, the event's own issue, is hidden.
 	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id from events e where e.id = any($1::bigint[])
-		and (e.issue_key is null or `+access.IssueProjectClause("e.issue_key", "$2")+`) order by e.id`, ids, access.VisibilityArgument(viewer))
+		and `+access.EventIssueClause("e", "$2")+` order by e.id`, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return unread(err)
 	}

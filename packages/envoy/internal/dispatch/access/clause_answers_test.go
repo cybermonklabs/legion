@@ -40,6 +40,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"MessageClause over a message on no issue and of no node": MessageClause("message_row", "$1"),
 		"MessageClause over a message to an agent of a project":   MessageClause("agent_message_row", "$1"),
 		"MessageClause over a message on a missing issue":         MessageClause("missing_issue_row", "$1"),
+		"EventIssueClause over an event on no issue":              EventIssueClause("message_row", "$1"),
+		"EventIssueClause over an event of a missing issue":       EventIssueClause("missing_issue_row", "$1"),
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"ResultClause over a result on missing issues":            ResultClause("result_row", "$1"),
 		"StoreNodeClause over a hidden project":                   StoreNodeClause("'OTHER'", "null::text[]", "$1"),

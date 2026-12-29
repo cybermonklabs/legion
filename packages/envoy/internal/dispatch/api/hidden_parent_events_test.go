@@ -8,6 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // concealsAHiddenParent is the reads that show the event of a visible child's move or status without the hidden parent
@@ -94,4 +98,65 @@ func TestNoReadShowsTheEventOfAHiddenParentByThePolicyAlone(t *testing.T) {
 		t.Errorf("only %d of %d answers are the same when they are read twice, so the test compares too few", compared, len(first))
 	}
 	t.Logf("compared %d of %d answers; these reads answer otherwise each time: %v", compared, len(first), slices.Sorted(maps.Keys(unsteady)))
+}
+
+// TestNoPositionCountsTheEventOfAHiddenParent: the newest event is one that a parent logged of its child. A cursor, the
+// one after it and a refusal that names the last position tell its id to a reader of the parent alone, and the parent's
+// events bring nobody else's cursor closer to the limit of an after read.
+func TestNoPositionCountsTheEventOfAHiddenParent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PRIV-1", "", "in_progress", "A", nil)
+	seedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	requireTaken(t, "change the child's status", mounted.serve(t, withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/PUB-1",
+		map[string]any{"status": "todo"}, "", ""), "bob")), http.StatusOK)
+	var own, parents, newest int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select max(id) filter (where issue_key = 'PUB-1'), max(id) filter (where issue_key = 'PRIV-1' and type = 'child.status'), max(id) from events
+	`).Scan(&own, &parents, &newest); err != nil || own >= parents || parents != newest {
+		t.Fatalf("the child's event is %d, its parent's %d and the newest %d, %v; want the parent's last", own, parents, newest, err)
+	}
+
+	const answers = "/api/v1/agents/session-of-nobody/answers"
+	type answer struct {
+		Cursor string `json:"cursor"`
+	}
+	read := func(reader, path string) (int, string) {
+		t.Helper()
+		response := mounted.serve(t, withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), reader))
+		return response.Code, response.Body.String()
+	}
+	cursorOf := func(reader, path string) string {
+		t.Helper()
+		response := mounted.serve(t, withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), reader))
+		requireTaken(t, reader+" reads "+path, response, http.StatusOK)
+		return decodeBody[answer](t, response).Cursor
+	}
+	requireAt := func(reader, path string, want int64) {
+		t.Helper()
+		cursor := cursorOf(reader, path)
+		if position, err := sessionanswers.ParseCursor(cursor); err != nil || position.ID != want {
+			t.Errorf("%s reads %s and gets the cursor %q (%v), want one at event %d", reader, path, cursor, err, want)
+		}
+	}
+	for reader, last := range map[string]int64{"bob": own, brokerTestPerson: parents} {
+		requireAt(reader, answers, last)
+		requireAt(reader, answers+"?after=0.0", last)
+		code, body := read(reader, fmt.Sprintf("/api/v2/references?to=dispatch://PUB-1&after=%d", newest+1))
+		if want := fmt.Sprintf("last source_seq, %d:", last); code != apicode.PositionInvalid.Status() || !strings.Contains(body, want) {
+			t.Errorf("%s asks for the references after event %d and gets %d %s, want a refusal that says %q", reader, newest+1, code, body, want)
+		}
+	}
+
+	before := map[string]string{"bob": cursorOf("bob", answers), brokerTestPerson: cursorOf(brokerTestPerson, answers)}
+	seedExec(t, database, "have the parent log more events than an after read walks", `
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select issue_key, seq + n, type, actor, payload, notify, now() from events, generate_series(1, 300) n where id = $1`, parents)
+	requireAt("bob", answers+"?after="+before["bob"], own)
+	if code, body := read(brokerTestPerson, answers+"?after="+before[brokerTestPerson]); code != apicode.AnswersCursorStale.V1Status() {
+		t.Errorf("control: a reader of the parent gets %d %s after %s, want a stale cursor", code, body, before[brokerTestPerson])
+	}
 }

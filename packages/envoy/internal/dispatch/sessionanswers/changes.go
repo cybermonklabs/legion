@@ -103,16 +103,17 @@ func fromMicroseconds(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
-// positionQuery reads the position at the horizon $1 (Position): the newest event at or below it,
+// positionOf reads the position at the horizon $1 (Position): the newest event at or below it that holds seen,
 // read backward along the primary key, and the oldest created_at of the destination arm's events
 // at or below it whose publication is not settled, read through the outbox's own indexes of the
 // events it has not published (events_outbox_owner, which holds every unpublished event that is no
 // pending subscription command, migration 20261101143203), a handful where the outbox keeps up.
-const positionQuery = `
+func positionOf(seen string) string {
+	return `
 	select coalesce(p.id, 0), p.created_at, u.unsettled
 	from (select 1) one
 	left join lateral (
-		select e.id, e.created_at from events e where e.id <= $1 order by e.id desc limit 1
+		select e.id, e.created_at from events e where e.id <= $1` + seen + ` order by e.id desc limit 1
 	) p on true
 	cross join lateral (
 		select min(e.created_at) as unsettled
@@ -121,15 +122,25 @@ const positionQuery = `
 		  and ` + personWords + `
 		  and e.id <= $1
 	) u`
+}
 
-// PositionAt is the position at horizon, an event id at or below which every event is final (api's
+var (
+	positionQuery        = positionOf("")
+	positionOnReadIssues = positionOf(` and ` + access.EventIssueClause("e", "$2"))
+)
+
+// PositionAt is viewer's position at horizon, an event id at or below which every event is final (api's
 // sinceHorizon), as a read of the present takes it before it reads the list: a publication the
 // outbox settles after this read reached the list's read, or is the position's Unsettled. An after
 // read takes its next position in its own snapshot (Changes).
-func PositionAt(ctx context.Context, db queryRower, horizon int64) (Position, error) {
+func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64) (Position, error) {
+	query, args := positionQuery, []any{horizon}
+	if !access.SeesEveryRow(viewer) {
+		query, args = positionOnReadIssues, append(args, access.VisibilityArgument(viewer))
+	}
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, positionQuery, horizon).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	if err := db.QueryRow(ctx, query, args...).Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -146,13 +157,20 @@ type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// cursorCheckQuery reads what the event log holds at the cursor's event $1: that event's
-// created_at, the created_at of the first event after it, and how many events follow it up to the
+// cursorCheckOf reads what the event log holds at the cursor's event $1: that event's created_at, and of
+// the events that hold seen the created_at of the first after it, and how many follow it up to the
 // horizon $2, counted along the primary key to at most $3 (maxAfterEvents + 1).
-const cursorCheckQuery = `
+func cursorCheckOf(seen string) string {
+	return `
 	select (select e.created_at from events e where e.id = $1),
-	       (select e.created_at from events e where e.id > $1 order by e.id limit 1),
-	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2 limit $3) walked)`
+	       (select e.created_at from events e where e.id > $1` + seen + ` order by e.id limit 1),
+	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2` + seen + ` limit $3) walked)`
+}
+
+var (
+	cursorCheckQuery        = cursorCheckOf("")
+	cursorCheckOnReadIssues = cursorCheckOf(` and ` + access.EventIssueClause("e", "$4"))
+)
 
 // touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
 // and decline, 'comment' and 'message'. It reads two sources.
@@ -361,15 +379,14 @@ func Changes(ctx context.Context, pool *store.Pool, reader Reader, session strin
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
-			return err
-		}
-		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
-			return err
-		}
 		viewer, judge, read, err := reader(ctx, tx, session)
 		if err != nil {
+			return err
+		}
+		if err = checkCursor(ctx, tx, viewer, after, upTo, since); err != nil {
+			return err
+		}
+		if change.Next, err = PositionAt(ctx, tx, viewer, upTo); err != nil {
 			return err
 		}
 		forms, err := readDispatchForms(ctx, tx, read)
@@ -412,10 +429,14 @@ const maxAfterEvents = 250
 
 // checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
 // events follow it up to upTo (ErrCursorStale).
-func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
+func checkCursor(ctx context.Context, tx pgx.Tx, viewer model.Viewer, after Position, upTo int64, since time.Time) error {
 	var createdAt, next *time.Time
 	var following int64
-	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterEvents+1).Scan(&createdAt, &next, &following); err != nil {
+	query, args := cursorCheckQuery, []any{after.ID, upTo, maxAfterEvents + 1}
+	if !access.SeesEveryRow(viewer) {
+		query, args = cursorCheckOnReadIssues, append(args, access.VisibilityArgument(viewer))
+	}
+	if err := tx.QueryRow(ctx, query, args...).Scan(&createdAt, &next, &following); err != nil {
 		return fmt.Errorf("read the cursor's event: %w", err)
 	}
 	if after.ID > 0 && createdAt == nil {

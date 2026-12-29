@@ -77,6 +77,11 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	viewer, err := s.viewerAt(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var cursor string
 	if !atCut && !limited {
 		horizon, err := s.sinceHorizon(r.Context(), referencesSinceWait)
@@ -84,7 +89,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, horizon)
+		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, viewer, horizon)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -93,11 +98,6 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) {
-		viewer, err := s.viewerAt(r.Context(), caller)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		read, err := s.sessionToRead(r.Context(), session)
 		if err != nil {
 			s.writeHandlerError(w, r, err)

@@ -60,6 +60,13 @@ func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
 		else true end)`)
 }
 
+// EventIssueClause passes the events row alias on no issue, and one whose own issue the viewer sees. The policy of events
+// also shows a child's event that a hidden parent logged to a reader of the child. A read that shows the event conceals
+// the parent (api's projectChildEventParent); one that tells no more than its id, its time or a count asks this clause.
+func EventIssueClause(alias, viewerParam string) string {
+	return clause("EventIssueClause", `(`+alias+`.issue_key is null or `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`)`)
+}
+
 func issueProjectSQL(keyExpr string) string {
 	return `(select clause_issue.project_key from issues clause_issue where clause_issue.key = ` + keyExpr + `)`
 }
