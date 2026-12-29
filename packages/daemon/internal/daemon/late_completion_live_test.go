@@ -79,26 +79,26 @@ type lateCompletionLive struct {
 	retainedTurns   map[claim.Token]int
 	unrelatedKey    string
 	liveAgentProof
-	dispatch                        *handoffDispatch
-	tokens                          *workflowTokenRecorder
-	key, title, head                string
-	number                          int
-	github                          *liveGitHub
-	panes                           map[claim.Token]*completionStandin
-	spare                           *paneStandin
-	home, profile                   string
-	overlays                        map[claim.Token][]string
-	spareOverlays                   []string
-	workspace, testerCommit         string
-	run                             fixturegit.Runner
-	implementerCall                 *paneCall
-	testerCall, testerReportCall, testerRepeatCall    *paneCall
-	taskClient                      *dispatch.HTTPClient
-	retained, testerRetained        retainedLaunch
-	implementRecord, testRecord     handoffRecord
-	implementReceipt, testReceipt   report.Receipt
-	testerRefusal                   lateAnswer
-	implementerRepeat, testerRepeat lateAnswer
+	dispatch                                       *handoffDispatch
+	tokens                                         *workflowTokenRecorder
+	key, title, head                               string
+	number                                         int
+	github                                         *liveGitHub
+	panes                                          map[claim.Token]*completionStandin
+	spare                                          *paneStandin
+	home, profile                                  string
+	overlays                                       map[claim.Token][]string
+	spareOverlays                                  []string
+	workspace, testerCommit                        string
+	run                                            fixturegit.Runner
+	implementerCall                                *paneCall
+	testerCall, testerReportCall, testerRepeatCall *paneCall
+	taskClient                                     *dispatch.HTTPClient
+	retained, testerRetained                       retainedLaunch
+	implementRecord, testRecord                    handoffRecord
+	implementReceipt, testReceipt                  report.Receipt
+	testerRefusal                                  lateAnswer
+	implementerRepeat, testerRepeat                lateAnswer
 }
 
 type lateAnswer struct {

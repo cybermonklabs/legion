@@ -115,11 +115,15 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 		string(implementer), r.project, key, session, file, string(supervise.StateLaunching), string(held),
 		supervise.HashBootToken(boot), api.DaemonAPIVersion())
 	control := r.token(claim.RoleTester)
+	standing, err := json.Marshal(runtime.Locator{Runtime: locator.Runtime, Claim: control, Incarnation: locator.Incarnation})
+	if err != nil {
+		t.Fatal(err)
+	}
 	write("the tester's own claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
-		session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
+		session_file, state, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
 		serving_generation, tree_epoch, plugin_contract, failure)
-		values ($1, $2, $3, $3, 'tester', 1, '', '', $4, 0, 0, 0, 0, $5, 1, 1, $6, '')`,
-		string(control), r.project, key, string(supervise.StateQueued),
+		values ($1, $2, $3, $3, 'tester', 1, '', '', $4, $5::jsonb, 0, 0, 0, 0, $6, 1, 1, $7, '')`,
+		string(control), r.project, key, string(supervise.StateLaunching), string(standing),
 		supervise.HashBootToken(lateControlBoot(control)), api.DaemonAPIVersion())
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
