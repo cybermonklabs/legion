@@ -66,6 +66,18 @@ func ghAPIWords(t *testing.T, body string) string {
 	return "gh: " + strings.Join(messages, "\n")
 }
 
+// ghRESTWords answers what gh api prints on stderr for a REST answer's body: "gh: ", its top-level
+// message and "(HTTP <status>)", none of its errors beside the message (cli/cli pkg/cmd/api,
+// parseErrorResponse).
+func ghRESTWords(t *testing.T, body, status string) string {
+	t.Helper()
+	var answer struct{ Message string }
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || answer.Message == "" {
+		t.Fatalf("the REST answer %q holds no message for gh api to print (%v)", body, err)
+	}
+	return "gh: " + answer.Message + " (HTTP " + status + ")"
+}
+
 // producerRun is one job's run of gh-read.sh's gh_wait_reset over a stand-in gh, then of the job's
 // refusal count (the step main-cache.yaml's select job runs, the same in each job that runs
 // gh-read.sh: cievents' TestEachProducerJobsReceiptCountsItsMarksForOwesLog), and the job's log as
@@ -96,8 +108,12 @@ func runProducer(t *testing.T, c refusalCase, temp string, requests ...string) p
 		// GraphQL answers its errors with a 200; gh api prints the answer on stdout and its errors'
 		// messages on stderr.
 		route, status, words, answer = "graphql", "200 OK", ghAPIWords(t, c.line), c.line
-	case "403":
-		status = "403 Forbidden"
+	case "403", "422":
+		status = map[string]string{"403": "403 Forbidden", "422": "422 Unprocessable Entity"}[c.status]
+		if strings.HasPrefix(c.line, "{") {
+			// A REST answer's body: gh api prints it on stdout and its top-level message on stderr.
+			words, answer = ghRESTWords(t, c.line, c.status), c.line
+		}
 	case "429":
 		status = "429 Too Many Requests"
 	case "500":
