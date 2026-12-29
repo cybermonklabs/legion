@@ -42,7 +42,7 @@ WITH
     -- of the batch, computed once.
     (SELECT arrayMap(x -> (toString(tupleElement(x, 1)), tupleElement(x, 2)), batch)) AS batch_issues,
     if(length(stale) > 250, stale[251].3, (now64(3, 'UTC') - INTERVAL 10 SECOND, '', '')) AS through
-SELECT project, issue_key, groupArrayArray(visit_rows) AS visits, arraySort(x -> x.2, groupArrayArray(segment_rows)) AS segments,
+SELECT project, issue_key, groupArrayArray(visit_rows) AS visits, arrayPopBack(arraySort(x -> x.2, groupArrayArray(segment_rows))) AS segments,
     groupArrayArray(lives)[1] AS life, groupArrayArray(span_rows) AS spans, groupArrayArray(pull_request_rows) AS pull_requests,
     groupArrayArray(claim_rows) AS segment_claims, through, now64(3, 'UTC') AS computed_at
 FROM (
