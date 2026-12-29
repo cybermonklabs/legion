@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const compactTail = 2 * time.Minute
@@ -155,8 +156,22 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 	})
 }
 
+// compactionReadTimeout is the longest that one compaction reads and folds a document's history. It holds no lock that a
+// write waits for.
+const compactionReadTimeout = 5 * time.Minute
+
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	var folded compactFold
+	var outcome compactOutcome
+	err := store.Within(ctx, p.log(), compactionReadTimeout, "a compaction's read", func(ctx context.Context) (err error) {
+		folded, outcome, err = p.readCompactionWithin(ctx, pool, room, rule)
+		return err
+	})
+	return folded, outcome, err
+}
+
+func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(compactionReadTimeout)})
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
 	}

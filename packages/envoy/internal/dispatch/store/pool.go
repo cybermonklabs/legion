@@ -188,10 +188,11 @@ const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*github
 
 const githubGraphQLLanePoolSize = 4
 
-// RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
-// finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
-// concurrently. Measured on the real server, eight cold rooms loading at once are no faster at
-// eight connections than at one, so this is small on purpose.
+// RoomsPoolSize bounds document loads and catch-up reads. A load takes no lock; a catch-up
+// releases its connection when the room's catch-up mutex is busy, so one connection is enough
+// for this pool to be deadlock-free. A few let cold rooms load concurrently. Measured on the
+// real server, eight cold rooms loading at once are no faster at eight connections than at one,
+// so this is small on purpose.
 const RoomsPoolSize = 4
 
 const roomsApplicationName = "dispatch-rooms"

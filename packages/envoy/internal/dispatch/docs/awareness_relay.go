@@ -36,6 +36,7 @@ const (
 const (
 	awarenessOutageRenewal  = 15 * time.Second
 	awarenessOutageAnswered = 25 * time.Second
+	awarenessBusyRoomRetry  = 100 * time.Millisecond
 )
 
 type awarenessMessage struct {
@@ -114,6 +115,7 @@ type awarenessHost interface {
 	relayClock() clock.Clock
 	relaySender() string
 	hasLocalConnection(room string) bool
+	tryLocalConnection(room string) (connected, free bool)
 	coalesceAwareness(flush func())
 	awarenessWindows() awarenessWindows
 	log() *slog.Logger
@@ -136,6 +138,7 @@ type awarenessRelay struct {
 	unknown     awarenessRoom
 	heardSwept  time.Time
 	postgres    chan struct{}
+	closing     chan struct{}
 	order       atomic.Uint64
 	busChanges  atomic.Uint64
 	sends       duty.Work
@@ -148,6 +151,7 @@ func newAwarenessRelay(host awarenessHost) *awarenessRelay {
 		host:     host,
 		rooms:    make(map[string]*awarenessRoom),
 		postgres: make(chan struct{}, 1),
+		closing:  make(chan struct{}),
 	}
 }
 
@@ -187,6 +191,7 @@ func (r *awarenessRelay) Close() error {
 		return nil
 	}
 	r.sends.Stop()
+	close(r.closing)
 	rooms := slices.Collect(maps.Keys(r.rooms))
 	r.mu.Unlock()
 	for _, room := range rooms {
@@ -521,23 +526,50 @@ func (r *awarenessRelay) busConnectionChanged() {
 	if r.busChanges.Add(1) > 1 {
 		return
 	}
-	r.sends.Go(func() {
-		for {
-			seen := r.busChanges.Load()
-			for _, room := range r.host.roomsWithReaders() {
-				if r.sends.Stopped() {
-					return
-				}
-				if !r.host.hasLocalConnection(room) {
-					continue
-				}
-				r.ask(room)
-			}
-			if r.busChanges.CompareAndSwap(seen, 0) {
+	r.sends.Go(r.askOpenRooms)
+}
+
+func (r *awarenessRelay) askOpenRooms() {
+	for {
+		seen := r.busChanges.Load()
+		busy := r.askFreeRooms(r.host.roomsWithReaders())
+		for len(busy) > 0 && r.busChanges.Load() == seen {
+			if !r.awaitBusyRooms() {
 				return
 			}
+			busy = r.askFreeRooms(busy)
 		}
-	})
+		if r.busChanges.CompareAndSwap(seen, 0) {
+			return
+		}
+	}
+}
+
+func (r *awarenessRelay) askFreeRooms(rooms []string) (busy []string) {
+	for _, room := range rooms {
+		if r.sends.Stopped() {
+			return nil
+		}
+		connected, free := r.host.tryLocalConnection(room)
+		switch {
+		case !free:
+			busy = append(busy, room)
+		case connected:
+			r.ask(room)
+		}
+	}
+	return busy
+}
+
+func (r *awarenessRelay) awaitBusyRooms() (open bool) {
+	retry := r.host.relayClock().NewTimer(awarenessBusyRoomRetry)
+	defer retry.Stop()
+	select {
+	case <-retry.C():
+		return true
+	case <-r.closing:
+		return false
+	}
 }
 
 func (r *awarenessRelay) localClients(room string, aw *awareness.Awareness) map[uint64]uint64 {
@@ -902,6 +934,19 @@ func (s *Service) hasLocalConnection(room string) bool {
 	return len(state.connected) > 0
 }
 
+func (s *Service) tryLocalConnection(room string) (connected, free bool) {
+	value, held := s.rooms.Load(room)
+	if !held {
+		return false, true
+	}
+	state := value.(*roomState)
+	if !state.mu.TryLock() {
+		return false, false
+	}
+	defer state.mu.Unlock()
+	return len(state.connected) > 0, !state.released
+}
+
 var _ awarenessHost = (*Service)(nil)
 
 func (s *Service) roomAwareness(room string) (*awareness.Awareness, bool) {
@@ -932,7 +977,8 @@ func (s *Service) roomBusDown() bool {
 func (s *Service) roomsWithReaders() []string {
 	var rooms []string
 	s.rooms.Range(func(key, _ any) bool {
-		if room := key.(string); s.hasLocalConnection(room) {
+		room := key.(string)
+		if connected, free := s.tryLocalConnection(room); connected || !free {
 			rooms = append(rooms, room)
 		}
 		return true

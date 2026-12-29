@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -551,6 +552,30 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the corruption: %v", err)
+	}
+}
+
+func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatalf("load task B's room: %v", err)
+	}
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	corruptStoredHistory(t, pair.database, pair.artifactID)
+	head := storedHead(t, pair.database, pair.artifactID)
+	takeQueryOwner(t, pair.taskB, pair.artifactID)
+	if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindOwner}}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := rebuildDocument(t, pair.taskA, pair.artifactID, nil)
+	requireLiveRebuildRefusal(t, err, savedVersion(t, pair.database, pair.artifactID), roomOwnerUnanswered, askAfterTwoMinutes)
+	if after := storedHead(t, pair.database, pair.artifactID); after != head {
+		t.Errorf("the refused rebuild moved the head from %d to %d", head, after)
+	}
+	var update []byte
+	if err := pair.database.Pool.QueryRow(context.Background(), `select update from doc_updates where artifact_id = $1`, pair.artifactID).Scan(&update); err != nil || !bytes.Equal(update, []byte{0xde, 0xad, 0xbe, 0xef}) {
+		t.Errorf("the refused rebuild left the stored history %x (%v), want it as it stood", update, err)
 	}
 }
 

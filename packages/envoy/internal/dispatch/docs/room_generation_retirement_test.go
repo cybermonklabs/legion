@@ -44,6 +44,9 @@ func TestAnOwnHistoryReplacementEndsTheResidentSocket(t *testing.T) {
 			}
 			runCatchUps(t, service)
 			awaitCatchUpLane(t, service)
+			testwait.Eventually(t, "the resident room's ownership to settle before pruning", func() bool {
+				return service.roomOwners.Owns(artifactID)
+			})
 
 			want := base
 			switch operation {

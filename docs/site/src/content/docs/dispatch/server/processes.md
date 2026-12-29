@@ -154,10 +154,11 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
+During the outage it asks again for each open room every 15 seconds, including rooms whose pages send no awareness, to renew the mark before a connected process's 25-second answer window ends.
 A connected process that hears a mark for a room sends that room's states and awareness queries on both paths, without `o`, for 25 seconds after the last marked message.
 Those replies include subsequent local cursor and presence changes and do not extend the outage window.
 Each process sends its Postgres awareness one message at a time, using at most one shared-pool connection for it.
-Browsers renew their states every 15 seconds, so an outage keeps its mark fresh and Postgres awareness falls silent within 30 seconds after recovery.
+Browsers renew their states every 15 seconds, and Postgres awareness falls silent within 30 seconds after recovery.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
 A process marks with `c` the browsers that have just come to one of its sockets.
 The others then ignore a removal from the process that such a browser left, unless it names a newer state than the last one they heard from where the browser came to.
@@ -232,7 +233,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
-  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
+  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them;

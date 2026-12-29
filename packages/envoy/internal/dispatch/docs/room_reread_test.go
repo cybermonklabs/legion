@@ -841,6 +841,9 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 				t.Fatalf("begin the settlements' transaction: %v", err)
 			}
 			testcleanup.Add(t, func() { _ = settlement.Rollback(ctx) })
+			if err := storetest.LetSitIdle(ctx, settlement); err != nil {
+				t.Fatal(err)
+			}
 			waiting := test.hold(t, service, settlement, held)
 			for _, room := range held {
 				service.roomReread.put(roomWorkKey{room: room}, waiting)
@@ -1035,6 +1038,9 @@ func TestAnIssueCloseIsRereadWhileMoreRemovalsThanTheLeastQueueWaitForOneLock(t 
 		t.Fatalf("begin the transaction that holds the deleted documents' issue: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.LockOwner(ctx, holder, store.IssueOwner("DOC-1")); err != nil {
 		t.Fatalf("hold the deleted documents' issue: %v", err)
 	}

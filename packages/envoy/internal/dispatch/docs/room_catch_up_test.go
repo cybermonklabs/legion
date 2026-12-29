@@ -674,17 +674,13 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 		case <-ctx.Done():
 		}
 	}
-	var releases sync.Once
-	release := func() {
-		releases.Do(func() {
-			close(proceed)
-			close(barrier.release)
-		})
-	}
+	releaseCatchUps := sync.OnceFunc(func() { close(barrier.release) })
+	releaseSettlements := sync.OnceFunc(func() { close(proceed) })
 	var workers sync.WaitGroup
 	testcleanup.Add(t, func() {
 		cancel()
-		release()
+		releaseCatchUps()
+		releaseSettlements()
 		workers.Wait()
 		service.afterSettleLock = nil
 	})
@@ -716,11 +712,14 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 		})
 	}
 	for range rooms {
-		testwait.Receive(t, "both catch-ups to hold their room lock and ask for a read connection", barrier.entered)
+		testwait.Receive(t, "both catch-ups to ask for a read connection", barrier.entered)
 	}
-	release()
+	releaseCatchUps()
 	for range rooms {
 		testwait.Receive(t, "a catch-up to finish while the settlements hold the shared connections", caught)
+	}
+	releaseSettlements()
+	for range rooms {
 		result := testwait.Receive(t, "a settlement to finish after the catch-up", settled)
 		if result.outcome.err != nil {
 			t.Fatalf("settle room %s: %v", result.room, result.outcome.err)

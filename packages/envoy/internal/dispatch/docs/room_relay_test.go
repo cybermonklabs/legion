@@ -346,6 +346,7 @@ func TestARelayedEditAfterADroppedPruneLoadsTheNewGeneration(t *testing.T) {
 		t.Fatalf("the old room holds version %d, want the one appended version after %d", through, base)
 	}
 	read := len(pair.traceB.Statements())
+	takeQueryOwner(t, pair.taskA, pair.artifactID)
 	if err := pair.taskA.persistence.pgVersioned().PruneAfter(testwait.Context(t), pair.artifactID, persistence.Version(base), nil); err != nil {
 		t.Fatalf("prune the obsolete branch: %v", err)
 	}

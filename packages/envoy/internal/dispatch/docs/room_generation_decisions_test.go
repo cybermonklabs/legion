@@ -391,11 +391,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if staleLost, err := check.lost(live); err != nil || len(staleLost) != 0 {
 			t.Fatalf("lossCheck on A's stale room itself = (%v, %v), want empty", staleLost, err)
 		}
-		rooms, err := pair.database.Pool.Rooms()
-		if err != nil {
-			t.Fatalf("open rooms pool: %v", err)
-		}
-		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: genOld, loss: check})
+		lost, err := pair.taskA.lostAtStoredHead(ctx, &liveWrite{artifactID: pair.artifactID, generation: genOld, loss: check})
 		if err != nil {
 			t.Fatalf("lostAtStoredHead: %v", err)
 		}

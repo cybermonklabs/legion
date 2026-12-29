@@ -230,6 +230,11 @@ func TestAFrozenServerHoldsNoPublishAndNoAsk(t *testing.T) {
 	require.Positive(t, counted(t, a.registry, drops("relay")))
 
 	require.ErrorIs(t, a.bus.Probe(t.Context(), "process-b"), context.DeadlineExceeded)
+	ctx, cancelAsk := context.WithTimeout(t.Context(), askWait)
+	defer cancelAsk()
+	require.ErrorIs(t, a.bus.Ask(ctx, "process-b", roombus.Query{Room: document, Kind: roombus.QueryHolds}, func(answer roombus.Answer) {
+		t.Errorf("the query on the frozen socket received an answer from %q", answer.Process)
+	}), context.DeadlineExceeded)
 
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()

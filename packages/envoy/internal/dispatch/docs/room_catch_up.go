@@ -27,6 +27,7 @@ const (
 	catchUpApplied
 	catchUpReplaced
 	catchUpGone
+	catchUpBusy
 )
 
 const catchUpBounds = `
@@ -115,6 +116,30 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 	return bounds, rows, nil
 }
 
+func (s *Service) catchUpRoomFromPool(ctx context.Context, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return catchUpGone, nil
+	}
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		return 0, err
+	}
+	conn, err := rooms.Acquire(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
+	}
+	defer conn.Release()
+	if !instance.catchUp.TryLock() {
+		return catchUpBusy, nil
+	}
+	defer instance.catchUp.Unlock()
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		defer conn.Release()
+		return readCatchUp(ctx, conn, room, through)
+	})
+}
+
 func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
@@ -122,11 +147,17 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	instance.catchUp.Lock()
 	defer instance.catchUp.Unlock()
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		return readCatchUp(ctx, q, room, through)
+	})
+}
+
+func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
-	bounds, rows, err := readCatchUp(ctx, q, room, through)
+	bounds, rows, err := read(through)
 	if s.catchUps.afterRead != nil {
 		s.catchUps.afterRead(room)
 	}
@@ -265,6 +296,7 @@ var catchUpRetryBackoff = retry.Backoff{Base: catchUpRetryInterval, Cap: catchUp
 const (
 	catchUpLoadingWait    = 10 * time.Millisecond
 	catchUpLoadingTimeout = 5 * time.Second
+	catchUpBusyWait       = 100 * time.Millisecond
 )
 
 type roomCatchUps struct {
@@ -376,17 +408,15 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 		service.hooks.keepForLoadingRoom(service, room, cause)
 		return
 	}
-	rooms, err := service.store.Pool.Rooms()
-	var outcome catchUpOutcome
-	if err == nil {
-		outcome, err = service.catchUpRoom(ctx, rooms, room, live)
-	}
+	outcome, err := service.catchUpRoomFromPool(ctx, room, live)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
 			c.service.log().Warn("dispatch: catch up a document room to the stored head", "room", room, "error", err)
 		}
 		c.armRetry(room, cause)
+	case outcome == catchUpBusy:
+		c.waitForBusyRoom(room, cause)
 	case outcome == catchUpReplaced:
 		c.closeReplaced(ctx, room, live, cause)
 	default:
@@ -483,6 +513,13 @@ func (c *roomCatchUps) armRetry(room string, cause catchUpCause) {
 	defer c.mu.Unlock()
 	c.attempts[room]++
 	c.deferLocked(room, now.Add(catchUpRetryBackoff.Ceiling(c.attempts[room])), cause)
+}
+
+func (c *roomCatchUps) waitForBusyRoom(room string, cause catchUpCause) {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deferLocked(room, now.Add(catchUpBusyWait), cause)
 }
 
 func (c *roomCatchUps) deferLocked(room string, until time.Time, cause catchUpCause) {
