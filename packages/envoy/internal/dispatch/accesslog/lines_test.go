@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -88,7 +89,7 @@ func (r *linesRig) outcomes(t *testing.T) outcomeCounts {
 	t.Helper()
 	var counts outcomeCounts
 	served := 0
-	prefix := LinesMetric + `{outcome="`
+	prefix := LinesMetric + `{kind="request",outcome="`
 	text := string(r.registry.Text(LinesMetric))
 	for line := range strings.SplitSeq(text, "\n") {
 		name, value, ok := strings.Cut(line, " ")
@@ -135,12 +136,13 @@ func numbered(n int) string { return fmt.Sprintf("{\"n\":%d}\n", n) }
 
 func (r *linesRig) offer(from, to int) {
 	for n := from; n <= to; n++ {
-		_, _ = r.lines.Write([]byte(numbered(n)))
+		_, _ = r.lines.Writer(RequestLine).Write([]byte(numbered(n)))
 	}
 }
 
 func wantLines(t *testing.T, got []string, from, to int) {
 	t.Helper()
+	got = withoutDropWarnings(got)
 	var want []string
 	for n := from; n <= to; n++ {
 		want = append(want, numbered(n))
@@ -150,14 +152,12 @@ func wantLines(t *testing.T, got []string, from, to int) {
 	}
 }
 
-// Each line is written to the output whole and in one Write, as its caller gave it, though the
-// caller reuses its buffer at once, as slog's handler does.
 func TestLinesWritesEachLineWhole(t *testing.T) {
 	rig := newLinesRig(t, false, 16, 1<<20)
 	buffer := make([]byte, 0, 64)
 	for n := 1; n <= 3; n++ {
 		buffer = append(buffer[:0], numbered(n)...)
-		if written, err := rig.lines.Write(buffer); written != len(buffer) || err != nil {
+		if written, err := rig.lines.Writer(RequestLine).Write(buffer); written != len(buffer) || err != nil {
 			t.Fatalf("Write = %d, %v, want %d, nil", written, err, len(buffer))
 		}
 		clear(buffer)
@@ -167,17 +167,14 @@ func TestLinesWritesEachLineWhole(t *testing.T) {
 	rig.want(t, outcomeCounts{written: 3})
 }
 
-// A line offered while the output is blocked is taken at once and counts nothing yet: its outcome
-// is not known.
 func TestLinesNeverBlocksItsCaller(t *testing.T) {
 	rig := newLinesRig(t, true, 8, 1<<20)
-	testwait.Returns(t, "Write to return with the output blocked", func() { _, _ = rig.lines.Write([]byte(numbered(1))) })
+	testwait.Returns(t, "Write to return with the output blocked", func() { _, _ = rig.lines.Writer(RequestLine).Write([]byte(numbered(1))) })
 	rig.output.held(t)
-	testwait.Returns(t, "Write to return with a line in the blocked output", func() { _, _ = rig.lines.Write([]byte(numbered(2))) })
+	testwait.Returns(t, "Write to return with a line in the blocked output", func() { _, _ = rig.lines.Writer(RequestLine).Write([]byte(numbered(2))) })
 	rig.want(t, outcomeCounts{})
 }
 
-// With the output blocked and the queue full by lines, the next line is dropped, counted at once.
 func TestLinesDropsALineWhenTheQueueIsFull(t *testing.T) {
 	rig := newLinesRig(t, true, 3, 1<<20)
 	rig.offer(1, 1)
@@ -192,39 +189,34 @@ func TestLinesDropsALineWhenTheQueueIsFull(t *testing.T) {
 	rig.want(t, outcomeCounts{written: 4, dropped: 1})
 }
 
-// The byte bound counts the queued lines' bytes, and a line that fills it exactly is queued; a
-// line past it, and a line longer than the whole bound, are dropped.
 func TestLinesDropsALinePastItsByteBound(t *testing.T) {
 	rig := newLinesRig(t, true, 100, 8)
 	for _, queued := range []string{"aaa\n", "bbb\n", "ccc\n"} {
-		_, _ = rig.lines.Write([]byte(queued))
+		_, _ = rig.lines.Writer(RequestLine).Write([]byte(queued))
 		if queued == "aaa\n" {
 			rig.output.held(t)
 		}
 	}
 	rig.want(t, outcomeCounts{})
-	_, _ = rig.lines.Write([]byte("ddd\n"))
+	_, _ = rig.lines.Writer(RequestLine).Write([]byte("ddd\n"))
 	rig.want(t, outcomeCounts{dropped: 1})
 	rig.output.open()
 	rig.close(t)
-	if got := rig.output.got(); !slices.Equal(got, []string{"aaa\n", "bbb\n", "ccc\n"}) {
+	if got := withoutDropWarnings(rig.output.got()); !slices.Equal(got, []string{"aaa\n", "bbb\n", "ccc\n"}) {
 		t.Fatalf("the output was given %q, want the three lines that fit", got)
 	}
 	rig.want(t, outcomeCounts{written: 3, dropped: 1})
 
 	whole := newLinesRig(t, false, 100, 8)
-	_, _ = whole.lines.Write([]byte("123456789\n"))
+	_, _ = whole.lines.Writer(RequestLine).Write([]byte("123456789\n"))
 	whole.want(t, outcomeCounts{dropped: 1})
-	_, _ = whole.lines.Write([]byte("1234567\n"))
+	_, _ = whole.lines.Writer(RequestLine).Write([]byte("1234567\n"))
 	whole.close(t)
-	if got := whole.output.got(); !slices.Equal(got, []string{"1234567\n"}) {
+	if got := withoutDropWarnings(whole.output.got()); !slices.Equal(got, []string{"1234567\n"}) {
 		t.Fatalf("the output was given %q, want the line of 8 bytes alone", got)
 	}
 }
 
-// Every line offered has one outcome: each of the four is served at 0 before the first line, and
-// after drops and a release, written and dropped add up to the lines offered, exactly, and the
-// output holds each queued line.
 func TestLinesCountsEveryLineOffered(t *testing.T) {
 	rig := newLinesRig(t, true, 4, 1<<20)
 	rig.want(t, outcomeCounts{})
@@ -241,7 +233,6 @@ func TestLinesCountsEveryLineOffered(t *testing.T) {
 	wantLines(t, rig.output.got(), 1, 5)
 }
 
-// A write that fails counts failed, and the next line is still written.
 func TestLinesCountsAFailedWrite(t *testing.T) {
 	rig := newLinesRig(t, false, 8, 1<<20)
 	rig.output.fails = 1
@@ -251,8 +242,6 @@ func TestLinesCountsAFailedWrite(t *testing.T) {
 	rig.want(t, outcomeCounts{written: 1, failed: 1})
 }
 
-// Close with a healthy output writes every queued line before it returns, and a line offered
-// after it is dropped and never written.
 func TestLinesDrainsOnClose(t *testing.T) {
 	rig := newLinesRig(t, true, 8, 1<<20)
 	rig.offer(1, 1)
@@ -267,11 +256,6 @@ func TestLinesDrainsOnClose(t *testing.T) {
 	wantLines(t, rig.output.got(), 1, 5)
 }
 
-// Close with the output blocked past its bound returns at the bound and counts abandoned each line
-// still queued and the one the blocked Write holds. It hands the WARN line that names them to a
-// goroutine of its own, which writes it on the default logger. A line it abandoned is never
-// written, though the Write in the output goes on once released: that one line reaches the output
-// and counts nothing more.
 func TestLinesAbandonsWhatItCannotDrain(t *testing.T) {
 	warned := &lockedBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(warned, nil))
@@ -288,10 +272,6 @@ func TestLinesAbandonsWhatItCannotDrain(t *testing.T) {
 	wantLines(t, rig.output.got(), 1, 1)
 }
 
-// The line writer and the default logger share one blocked output, as stderr is both. Close still
-// returns within its bound, with abandoned equal to the lines left, though the default logger
-// stays blocked: its WARN write is in a goroutine Close does not wait for, which has reached the
-// blocked output by the time the test looks.
 func TestLinesCloseReturnsWhileTheDefaultLoggerIsBlocked(t *testing.T) {
 	rig := newLinesRig(t, true, 8, 1<<20)
 	logtest.SetDefault(t, slog.NewTextHandler(rig.output, nil))
@@ -306,8 +286,6 @@ func TestLinesCloseReturnsWhileTheDefaultLoggerIsBlocked(t *testing.T) {
 	rig.want(t, outcomeCounts{abandoned: 3})
 }
 
-// Close at its bound with one line in a blocked Write and an empty queue abandons that line. The
-// Write then returns, and the line it wrote is not counted written: its outcome was set once.
 func TestLinesAbandonsTheLineInWrite(t *testing.T) {
 	rig := newLinesRig(t, true, 8, 1<<20)
 	rig.offer(1, 1)
@@ -347,8 +325,6 @@ func TestLinesAccountsForCompletionAtTheDrainBoundary(t *testing.T) {
 	}
 }
 
-// Two goroutines offering lines at once each get their lines to the output whole: every Write the
-// output sees is one line some goroutine offered, and every line is seen once.
 func TestLinesKeepsEachLineWhole(t *testing.T) {
 	const each = 500
 	rig := newLinesRig(t, false, 2*each, 8<<20)
@@ -362,7 +338,7 @@ func TestLinesKeepsEachLineWhole(t *testing.T) {
 		}
 		group.Go(func() {
 			for _, line := range lines {
-				_, _ = rig.lines.Write([]byte(line))
+				_, _ = rig.lines.Writer(RequestLine).Write([]byte(line))
 			}
 		})
 	}
@@ -385,9 +361,6 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// Queueing a line allocates nothing once the first has: the slot and its buffer come back to the
-// writer's free list when its line is written, so a line costs the request no buffer. The writer
-// counts into no registry here, since a counter's series key is a string made at each count.
 func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	written := make(chan struct{}, 1)
 	lines := NewLines(writerFunc(func(p []byte) (int, error) {
@@ -397,7 +370,7 @@ func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	t.Cleanup(func() { lines.Close(time.Minute) })
 	line := []byte(strings.Repeat("x", 512) + "\n")
 	allocs := testing.AllocsPerRun(200, func() {
-		_, _ = lines.Write(line)
+		_, _ = lines.Writer(RequestLine).Write(line)
 		<-written
 	})
 	if allocs != 0 {
@@ -405,18 +378,10 @@ func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	}
 }
 
-// A request answers while the log pipe is blocked, and no request's answer waits on it: 1,000
-// requests through Handler, over a Lines of 64 lines on a writer blocked until the test releases
-// it, each answer within a second (a request that waited on the writer would wait until the
-// release, which comes after the last answer, so the span only bounds a loaded machine's answer
-// from above, as the base's control bounds its first answer).
-// The release then writes the line the writer held and the 64 queued: 65 written and 935 dropped
-// of the 1,000. The base's access logger fails the same requests
-// (testdata/base_blocked_pipe_test.go).
 func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 	const requests, queue = 1000, 64
 	rig := newLinesRig(t, true, queue, 8<<20)
-	t.Cleanup(SetOutput(rig.lines))
+	t.Cleanup(SetOutput(rig.lines.Writer(RequestLine)))
 	server := httptest.NewServer(Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	}), nil))
@@ -441,21 +406,15 @@ func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 	rig.output.open()
 	rig.close(t)
 	rig.want(t, outcomeCounts{written: queue + 1, dropped: requests - queue - 1})
-	if got := rig.output.got(); len(got) != queue+1 || len(accesslogtest.Lines(strings.Join(got, ""))) != queue+1 {
+	if got := withoutDropWarnings(rig.output.got()); len(got) != queue+1 || len(accesslogtest.Lines(strings.Join(got, ""))) != queue+1 {
 		t.Fatalf("the output was given %d writes, want the %d request lines of the held line and the queue", len(got), queue+1)
 	}
 }
 
-// The line of a member of a read of several (Member) is written as the request's own line is:
-// one JSON object of the Cloud Logging handler, through the writer SetOutput installed, which
-// counts it. The default logger is the server's text handler and shares the writer's output, as
-// stderr is both, and that output is blocked while the request runs: the request still ends, and
-// once the output takes lines, each write it was given is one JSON object, the member's line with
-// the members it names in their order.
 func TestAMemberLineIsOneJSONObjectThroughTheWriter(t *testing.T) {
 	rig := newLinesRig(t, true, 8, 1<<20)
 	logtest.SetDefault(t, slog.NewTextHandler(rig.output, nil))
-	t.Cleanup(SetOutput(rig.lines))
+	t.Cleanup(SetOutput(rig.lines.Writer(RequestLine)))
 	handler := Handler("/api/v2/reference-reads", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindToken, "alice@example.com")
 		Note(r.Context(), KindSession, "session-of-the-reads")
@@ -490,11 +449,9 @@ func TestAMemberLineIsOneJSONObjectThroughTheWriter(t *testing.T) {
 	carries(t, own, "route=/api/v2/reference-reads", "status=200", "member_of=")
 }
 
-// The line's time and elapsed_ms are the request's own, read when it ended: the writer writes the
-// line 200 ms later, and the line still names the moment the request ended and the 30 ms it took.
 func TestTheLineKeepsItsCompletionTime(t *testing.T) {
 	rig := newLinesRig(t, true, 8, 1<<20)
-	t.Cleanup(SetOutput(rig.lines))
+	t.Cleanup(SetOutput(rig.lines.Writer(RequestLine)))
 	requests := clocktest.New(time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC))
 	before := time.Now()
 	HandlerOn("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -521,4 +478,129 @@ func TestTheLineKeepsItsCompletionTime(t *testing.T) {
 		t.Errorf("the line's time is %s before the write, want at least 200ms: the request's end, not the write's", late)
 	}
 	carries(t, got[0], "elapsed_ms=30")
+}
+
+func withoutDropWarnings(lines []string) []string {
+	return slices.DeleteFunc(lines, func(line string) bool {
+		return accesslogtest.Field(strings.TrimSpace(line), "msg") == droppedMessage
+	})
+}
+
+func lineSamples(t *testing.T, registry *metrics.Registry, want map[string]int) {
+	t.Helper()
+	text := string(registry.Text(LinesMetric))
+	for labels, count := range want {
+		sample := LinesMetric + labels + " " + strconv.Itoa(count) + "\n"
+		if !strings.Contains(text, sample) {
+			t.Errorf("metrics has no %s; got:\n%s", strings.TrimSpace(sample), text)
+		}
+	}
+}
+
+func TestLinesDeclaresEveryKindAndOutcomeBeforeTheFirstLine(t *testing.T) {
+	rig := newLinesRig(t, true, 2, 4096)
+	lineSamples(t, rig.registry, map[string]int{
+		`{kind="request",outcome="written"}`:   0,
+		`{kind="request",outcome="dropped"}`:   0,
+		`{kind="request",outcome="failed"}`:    0,
+		`{kind="request",outcome="abandoned"}`: 0,
+		`{kind="error",outcome="written"}`:     0,
+		`{kind="error",outcome="dropped"}`:     0,
+		`{kind="error",outcome="failed"}`:      0,
+		`{kind="error",outcome="abandoned"}`:   0,
+	})
+}
+
+func TestLinesCountsDropsAndAbandonmentByTheKindOffered(t *testing.T) {
+	rig := newLinesRig(t, true, 2, 4096)
+	request, errors := rig.lines.Writer(RequestLine), rig.lines.Writer(ErrorLine)
+	_, _ = io.WriteString(request, "first\n")
+	rig.output.held(t)
+	_, _ = io.WriteString(errors, "queued error\n")
+	_, _ = io.WriteString(request, "queued request\n")
+	for range 3 {
+		_, _ = io.WriteString(errors, "dropped error\n")
+	}
+	_, _ = io.WriteString(request, "dropped request\n")
+	rig.lines.Close(10 * time.Millisecond)
+	lineSamples(t, rig.registry, map[string]int{
+		`{kind="request",outcome="dropped"}`:   1,
+		`{kind="error",outcome="dropped"}`:     3,
+		`{kind="request",outcome="abandoned"}`: 2,
+		`{kind="error",outcome="abandoned"}`:   1,
+	})
+	rig.output.open()
+	testwait.Receive(t, "the abandoned writer to stop", rig.lines.stopped)
+	_, _ = io.WriteString(errors, "after close\n")
+	lineSamples(t, rig.registry, map[string]int{`{kind="error",outcome="dropped"}`: 4})
+}
+
+func TestLinesWritesTheDropWarningBeforeAnyQueuedLine(t *testing.T) {
+	entered := make(chan string, 8)
+	release := make(chan struct{}, 8)
+	registry := metrics.New()
+	lines := NewLines(writerFunc(func(p []byte) (int, error) {
+		entered <- string(p)
+		<-release
+		return len(p), nil
+	}), registry, 2, 4096)
+	t.Cleanup(func() {
+		close(release)
+		lines.Close(time.Second)
+	})
+	requests, errors := lines.Writer(RequestLine), lines.Writer(ErrorLine)
+	_, _ = io.WriteString(requests, "first\n")
+	if got := testwait.Receive(t, "the first line to block", entered); got != "first\n" {
+		t.Fatal(got)
+	}
+	_, _ = io.WriteString(errors, "second\n")
+	_, _ = io.WriteString(requests, "third\n")
+	_, _ = io.WriteString(requests, "dropped request\n")
+	for range 2 {
+		_, _ = io.WriteString(errors, "dropped error\n")
+	}
+	release <- struct{}{}
+	warn := testwait.Receive(t, "the warning after the blocked line", entered)
+	if !strings.Contains(warn, `level=WARN msg="dispatch: access lines dropped" request=1 error=2`+"\n") {
+		t.Fatalf("the first line after output resumes = %q, want the text WARN with both drop counts", warn)
+	}
+	release <- struct{}{}
+	if got := testwait.Receive(t, "the first queued line", entered); got != "second\n" {
+		t.Fatalf("the first queued line = %q, want second", got)
+	}
+	_, _ = io.WriteString(errors, "fourth\n")
+	_, _ = io.WriteString(requests, "new dropped request\n")
+	release <- struct{}{}
+	warn = testwait.Receive(t, "the next warning", entered)
+	if !strings.Contains(warn, `level=WARN msg="dispatch: access lines dropped" request=1 error=0`+"\n") {
+		t.Fatalf("the next warning = %q, want only drops since the first warning", warn)
+	}
+	release <- struct{}{}
+	var queued []string
+	queued = append(queued, testwait.Receive(t, "third", entered))
+	release <- struct{}{}
+	queued = append(queued, testwait.Receive(t, "fourth", entered))
+	release <- struct{}{}
+	lines.Close(time.Second)
+	if !slices.Equal(queued, []string{"third\n", "fourth\n"}) {
+		t.Fatalf("the remaining queue = %q", queued)
+	}
+	lineSamples(t, registry, map[string]int{
+		`{kind="request",outcome="written"}`: 2,
+		`{kind="error",outcome="written"}`:   2,
+		`{kind="request",outcome="dropped"}`: 2,
+		`{kind="error",outcome="dropped"}`:   2,
+	})
+}
+
+func TestTheErrorWriterKeepsTheDefaultLoggersTextForm(t *testing.T) {
+	rig := newLinesRig(t, false, 8, 4096)
+	logger := slog.New(slog.NewTextHandler(rig.lines.Writer(ErrorLine), nil))
+	logger.Error("dispatch: failure", "error", "a quoted value", "n", 3)
+	rig.close(t)
+	got := rig.output.got()
+	if len(got) != 1 || !strings.Contains(got[0], ` level=ERROR msg="dispatch: failure" error="a quoted value" n=3`+"\n") {
+		t.Fatalf("the ERROR output = %q, want one unchanged text line", got)
+	}
+	lineSamples(t, rig.registry, map[string]int{`{kind="error",outcome="written"}`: 1})
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 type pastAnswerKey struct{}
@@ -21,6 +22,7 @@ type pastAnswer struct {
 	http.ResponseWriter
 	route    string
 	version  apiVersion
+	logger   *slog.Logger
 	absent   []asof.AbsentField
 	cut      asof.Cut
 	misnamed func(route, problem string)
@@ -36,11 +38,15 @@ type pastAnswer struct {
 
 func serveAtCut(w http.ResponseWriter, r *http.Request, route string, absent []asof.AbsentField, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
 	accesslog.NoteCut(r.Context(), source)
-	(&pastAnswer{ResponseWriter: w, route: route, absent: absent, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
+	(&pastAnswer{ResponseWriter: w, route: route, absent: absent, cut: cut}).serve(r, next)
 }
 
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
 	a.version = requestAPIVersion(r)
+	a.logger = requestErrorLines(r)
+	if a.misnamed == nil {
+		a.misnamed = func(route, problem string) { misnamedAbsent(a.logger, route, problem) }
+	}
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
 	noteReadShape(ctx, readShape{})
 	next(a, r.WithContext(ctx))
@@ -69,11 +75,11 @@ func (a *pastAnswer) leave(members []string) {
 	}
 }
 
-func misnamedAbsent(route, problem string) {
+func misnamedAbsent(logger *slog.Logger, route, problem string) {
 	if misnamedAbsentPanics {
 		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
 	}
-	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
+	errorlines.Logger(context.Background(), logger).Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
 		"route", route, "problem", problem)
 }
 
@@ -99,7 +105,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	writeVersionedError(a.ResponseWriter, a.version, apicode.InternalError, 0, "internal server error")
+	writeVersionedError(a.ResponseWriter, a.logger, a.version, apicode.InternalError, 0, "internal server error")
 }
 
 func (a *pastAnswer) isRefused() bool {

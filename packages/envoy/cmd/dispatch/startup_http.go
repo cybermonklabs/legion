@@ -36,7 +36,8 @@ import (
 func (state *startupState) startAccessLines() func() {
 	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
 	state.accessLines = lines
-	restore := accesslog.SetOutput(lines)
+	state.errorLines = slog.New(slog.NewTextHandler(lines.Writer(accesslog.ErrorLine), nil))
+	restore := accesslog.SetOutput(lines.Writer(accesslog.RequestLine))
 	return func() {
 		lines.Close(accessDrainBound)
 		restore()
@@ -60,7 +61,7 @@ func (state *startupState) listenWhileStarting() {
 }
 
 func (state *startupState) httpServer(handler http.Handler, observer *accesslog.Observer) *http.Server {
-	server := newHTTPServer(handler, observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met})
+	server := newHTTPServer(handler, observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met, Logger: state.errorLines})
 	if state.boot.TestHooksEnabled {
 		server.Handler = accesslog.RecordRequestStart(server.Handler)
 	}

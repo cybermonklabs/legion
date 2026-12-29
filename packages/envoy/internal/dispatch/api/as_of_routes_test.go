@@ -242,8 +242,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
 		if route.decoded() && !rowAnswersAsOf(route) {
-			unknownKey, _ := renderCode(route.Version, apicode.QueryKeyUnknown, 0)
-			invalidQuery, _ := renderCode(route.Version, apicode.InvalidQuery, 0)
+			unknownKey, _ := renderCode(nil, route.Version, apicode.QueryKeyUnknown, 0)
+			invalidQuery, _ := renderCode(nil, route.Version, apicode.InvalidQuery, 0)
 			if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.runs), unknownKey)

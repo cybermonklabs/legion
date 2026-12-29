@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -331,16 +332,9 @@ type Deps struct {
 	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
 	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
 	// not configured" where the numbers would be (telemetryStatusOf).
-	Telemetry *telemetry.Reader
-	// Logger is where the server writes the lines it writes through log: each request's access-log
-	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
-	// line of each route, loop and helper that calls
-	// log, since a function that writes one line there writes all of its lines there. Nil means
-	// each of them goes to the handler slog.Default() has when the line is written, as every
-	// deployment runs; a line of any other function of the package, which writes through slog
-	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
-	// own, so it runs beside the others.
-	Logger *slog.Logger
+	Telemetry  *telemetry.Reader
+	Logger     *slog.Logger
+	ErrorLines *slog.Logger
 	checksDeps
 	issuesDeps
 	deploysDeps
@@ -514,10 +508,9 @@ type DepsInput struct {
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
 	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
-	Telemetry *telemetry.Reader
-	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
-	// it is at each line.
-	Logger *slog.Logger
+	Telemetry  *telemetry.Reader
+	Logger     *slog.Logger
+	ErrorLines *slog.Logger
 	ChecksDepsInput
 	IssuesDepsInput
 	DeploysDepsInput
@@ -645,6 +638,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Clock:                    input.Clock,
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
+		ErrorLines:               input.ErrorLines,
 	}
 	deps.setMergeBot(input.Store)
 	return deps, nil
@@ -1355,7 +1349,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	return s.withErrorLines(withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -3267,22 +3261,22 @@ type errorBody struct {
 // helper both versions share must never return or write a v2-only code (one /api/v1 alone answers
 // likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only /api/v2 takes.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, 0, message)
+	writeVersionedError(w, requestErrorLines(r), requestAPIVersion(r), code, 0, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, status, message)
+	writeVersionedError(w, requestErrorLines(r), requestAPIVersion(r), code, status, message)
 }
 
 // writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
 // request, which the writer that refuses from inside a ResponseWriter needs: the drain holds
 // no request, and the mount builds it with the route's version (drainingWriter.begin). status is
 // the call's status for a code that takes one, and 0 for every other.
-func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode.Code, status int, message string) {
-	name, answered := renderCode(version, code, status)
+func writeVersionedError(w http.ResponseWriter, logger *slog.Logger, version apiVersion, code apicode.Code, status int, message string) {
+	name, answered := renderCode(logger, version, code, status)
 	WriteJSON(w, answered, errorBody{Code: name, Error: message})
 }
 
@@ -3291,7 +3285,7 @@ func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode
 // like): the handler writes that body with this name and status, as writeError would write its
 // own.
 func refusalPair(r *http.Request, code apicode.Code) (string, int) {
-	return renderCode(requestAPIVersion(r), code, 0)
+	return renderCode(requestErrorLines(r), requestAPIVersion(r), code, 0)
 }
 
 // codePair is the name and status code answers with under version, and whether that version
@@ -3308,13 +3302,13 @@ func codePair(version apiVersion, code apicode.Code) (string, int, bool) {
 // not answer, or one given a status it does not take (or not given the one it does), renders as
 // INTERNAL 500, and the site that wrote it - the first caller outside the writers - is logged,
 // since only the server's own code can be at fault.
-func renderCode(version apiVersion, code apicode.Code, callStatus int) (string, int) {
+func renderCode(logger *slog.Logger, version apiVersion, code apicode.Code, callStatus int) (string, int) {
 	name, status, answers := codePair(version, code)
 	if code.StatusFromCall() {
 		status = callStatus
 	}
 	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
+		errorlines.Logger(context.Background(), logger).Error("dispatch: a refusal was written with a code its API version does not answer",
 			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
 		name, status, _ = codePair(version, apicode.InternalError)
 	}
@@ -3409,6 +3403,29 @@ func (s *server) log() *slog.Logger {
 		return slog.Default()
 	}
 	return s.deps.Logger
+}
+
+func (s *server) withErrorLines(next http.HandlerFunc) http.HandlerFunc {
+	if s.deps.ErrorLines == nil {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		next(w, r.WithContext(errorlines.WithLogger(r.Context(), s.deps.ErrorLines)))
+	}
+}
+
+func (s *server) errorLines() *slog.Logger {
+	if s.deps.ErrorLines != nil {
+		return s.deps.ErrorLines
+	}
+	return s.log()
+}
+
+func requestErrorLines(r *http.Request) *slog.Logger {
+	if r == nil {
+		return slog.Default()
+	}
+	return errorlines.Logger(r.Context(), nil)
 }
 
 // pollClock is what the server's polls and the retries of its background reads wait on

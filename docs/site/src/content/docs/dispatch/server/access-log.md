@@ -36,11 +36,20 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 ## Access writer
 
-A log pipe that stops reading holds no request on its access line: the lines wait in a bounded queue, and a goroutine of their own writes them.
-A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each line under `written`, `dropped`, `failed` or `abandoned`.
-No scrape reads `abandoned`: it counts the lines still queued at the end of a shutdown, after the HTTP server has stopped, and one WARN line names their count.
+A log pipe that stops reading holds no request on its access line or on the ERROR lines of a 500: both kinds share one bounded FIFO, and a goroutine of their own writes them.
+The ERROR lines keep the default logger's text form; request lines remain JSON.
+A full queue drops new lines, so neither kind is guaranteed.
+`envoy_dispatch_access_lines_total` counts each line by `kind` (`request` or `error`) and `outcome` (`written`, `dropped`, `failed` or `abandoned`), with every pair present at zero from the first scrape.
+The old series had only `outcome`; a rolling update serves those series beside the new `kind` series until each old replica stops.
+Select `kind="request"` for request-line counts after the rollout, or `sum by (outcome)` to count both kinds.
+A query without a `kind` filter includes ERROR lines from updated replicas, so its meaning changes during the rollout.
+When output resumes, the first line after the one that was blocked is a text WARN, `dispatch: access lines dropped`, whose `request` and `error` fields count drops since the previous such WARN.
+Queued lines follow in the order they were offered, with no priority between kinds.
+Both kinds share the shutdown drain: a line offered after close is dropped, and a line still queued or in flight at its bound is abandoned.
+No scrape reads `abandoned`: it is counted after the HTTP server has stopped, and one WARN line names the total.
 A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
-Dispatch writes its other log lines synchronously, so a pipe that stops reading still stalls whatever writes one, the shutdown included, until Kubernetes ends the pod at its grace period.
+Boot, shutdown, background jobs and process-exit lines stay direct, as do log lines outside the 500 paths.
+A pipe that stops reading can still stall those direct writes until Kubernetes ends the pod at its grace period.
 
 ## Answer write deadlines
 

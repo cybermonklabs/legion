@@ -61,10 +61,12 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
 	metrics := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
-	for _, outcome := range []string{"written", "dropped", "failed", "abandoned"} {
-		sample := accesslog.LinesMetric + `{outcome="` + outcome + `"} 0`
-		if !strings.Contains(metrics, sample+"\n") {
-			t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", sample, metrics)
+	for _, kind := range []string{"request", "error"} {
+		for _, outcome := range []string{"written", "dropped", "failed", "abandoned"} {
+			sample := accesslog.LinesMetric + `{kind="` + kind + `",outcome="` + outcome + `"} 0`
+			if !strings.Contains(metrics, sample+"\n") {
+				t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", sample, metrics)
+			}
 		}
 	}
 	requireStartingRoutes(t, p)
