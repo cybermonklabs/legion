@@ -18,7 +18,7 @@ const json = JSON.stringify({
   bytes: 651,
 });
 
-test("A request line reads the same members in the JSON form the server writes and in slog's text form", () => {
+test("A request line reads the same members in the JSON form and in slog's text form", () => {
   for (const line of [text, json]) {
     const request = dispatchRequestLine(line);
     expect({

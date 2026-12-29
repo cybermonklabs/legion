@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -12,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type projectionSample struct{ event, projection string }
@@ -70,7 +73,8 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 // A webhook that stores a pull request's head row, and a settlement that marks its issues' check
 // states owed, each add one sample, from the stream's store of the webhook to the commit. A copy
 // older than the stored head writes no row and adds none, and neither does a message whose store
-// time the intake does not know.
+// time the intake does not know. A settlement handed back because its merged head's CI runs were
+// not kept marks again on its redelivery, and adds one sample in all.
 func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -121,6 +125,32 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 			t.Fatalf("%s added the samples %v, want %v", row.name, added, row.want)
 		}
 	}
+
+	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
+		t.Fatalf("merge the pull request: %v", err)
+	}
+	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{errors.New("the test refuses the first read")}, then: noHeadRecord{}, atFirst: func() {}}
+	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
+	marked := projectionSample{"checks", projectionCheckStatesOwed}
+	before, _ := projectionSeries(t, registry)
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(err, errMergedHeadCINotKept) {
+		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, errMergedHeadCINotKept)
+	}
+	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
+		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])
+	}
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); err != nil {
+		t.Fatalf("the settlement's redelivery: route = %v", err)
+	}
+	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked]+1 {
+		t.Fatalf("a settlement handed back once added %v samples, want one", counts[marked]-before[marked])
+	}
+}
+
+type noHeadRecord struct{ err error }
+
+func (r noHeadRecord) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
+	return cirecord.State{}, false, r.err
 }
 
 func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
@@ -145,9 +175,17 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	natsClient := intakeTestClient(t)
 	natsURL := testnats.URL(t)
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuningFor(t), func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), broker, nil, nil, NewAttributor(), nil, nil, nil, NewProjectionTimer(registry))
+	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+		},
+		Pool:        pool,
+		Leases:      deliveryTestIntakeLeases(t, pool),
+		GitHub:      fake.newTestClient(),
+		Broker:      broker,
+		Attributor:  NewAttributor(),
+		Projections: NewProjectionTimer(registry),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -165,7 +203,7 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 	after := time.Now()
 	before := testwait.Receive(t, "the commit-message read before the head commit", beforeCommit)
-	stored, err := natsClient.JS().GetMsg(bus.Stream, sequence)
+	stored, err := natsClient.JS().GetMsg(testnatsstream.NotificationsStream, sequence)
 	if err != nil {
 		t.Fatalf("read the stream's record of the webhook at sequence %d: %v", sequence, err)
 	}

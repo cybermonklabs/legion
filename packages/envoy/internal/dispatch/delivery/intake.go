@@ -16,9 +16,10 @@
 // expires. A failed GitHub authority transaction retries without a cap
 // (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
 // at ERROR past the head-write cap. The intake also hands a push of a branch to the architecture
-// importer (PushImports), so a component source's branch is imported when it moves, and the
-// importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
-// fails is handed back as well, under the head write's bound (errPushNotHandedOver).
+// importer (PushImports), which marks each component source on the branch for the importer's next
+// pass before it answers; that pass otherwise leaves a source unread for an hour, and one whose
+// notes its last sync refused unread until a push marks it, so a hand-off that fails is handed back
+// as well, under the head write's bound (errPushNotHandedOver).
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -74,8 +75,9 @@ const IntakeCaller = "webhook_intake"
 // without changing last_event_at or writing issue.deployed. A failed hand-off
 // (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
 // allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads the source once its latest successful sync is older than
-// architecture's syncCover.
+// architecture.Run's pass reads a source whose latest sync succeeded once that sync is older than
+// architecture's syncCover; a source whose latest sync refused its notes stays as it is until its
+// next push or a person's sync.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -102,14 +104,11 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
+	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
-	in.openHeads = openHeadMarks{pool: pool, log: tuning.log, durable: bus.DispatchDeliveryDurable}
-	in.bound = func() {
-		in.openHeads.start(in.records.ctx, in.hold)
-		in.records.start(in.hold)
-	}
+	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdAtTip = in.recordTipCreateGap
 	in.heldDurable.missed = in.recordMissedGap
 	return in
@@ -150,9 +149,11 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 //
 // Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
-// returns without waiting for the import it starts. ctx holds no connection of the pool (deliver),
-// so Pushed may read through the pool. A failure it answers is errPushNotHandedOver's, and deliver
-// hands the message back for redelivery, as it does one whose head row was not stored.
+// returns without waiting for the import it starts. It marks each source of the push for the
+// importer's next pass before it returns, so a push the intake acknowledges is imported even when
+// the process stops before the import. ctx holds no connection of the pool (deliver), so Pushed
+// may write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands
+// the message back for redelivery, as it does one whose head row was not stored.
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
 }
@@ -210,7 +211,10 @@ func (in *Intake) Run(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	in.records.ctx = ctx
+	in.bound = func() {
+		in.openHeads.start(ctx, in.hold)
+		in.records.start(ctx, in.hold)
+	}
 	in.run(ctx)
 	in.openHeads.running.Wait()
 	in.records.running.Wait()
@@ -259,8 +263,12 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		}
 		handled = settings != nil
 	}
+	if fencedOut(ctx) {
+		return handled, err
+	}
 	windowErr := in.applyWindow(ctx, envelope, payload, fields)
 	switch {
+	case fencedOut(ctx):
 	case kind == "merge_group" && len(in.cancels) != 0:
 		err = errors.Join(err, in.recordMergeGroupCancel(ctx, envelope, payload))
 	case kind == "workflow" && len(in.cancels) != 0:
@@ -293,13 +301,16 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 
 func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
 	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
-	if err != nil {
-		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
-	}
 	if written > 0 {
 		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
 	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil {
+	if fencedOut(ctx) {
+		return
+	}
+	if err != nil {
+		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
+	}
+	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil && !fencedOut(ctx) {
 		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
 	}
 }
@@ -482,9 +493,14 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if fencedOut(handling) {
+		return
+	}
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
-		return
+		if notStored {
+			return
+		}
 	}
 	switch {
 	case errors.Is(err, errMalformedPayload):
@@ -498,7 +514,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, the read-through a recorded result makes, or the merge window reconcile, where it reads the pull request while it is open, writes one",
-			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+			headRowHandBackLine)
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
 		notStored = in.notStoredHandBack(msg, err,
@@ -517,13 +533,15 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errPushNotHandedOver):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync",
+			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources no push marked: the importer's pass reads each once an hour has passed since its last successful sync, and one whose last sync refused its notes at its next push or a person's sync",
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
+		return
+	case errors.Is(err, errWindowNotRecorded):
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -586,8 +604,12 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
-	projectionCommitted(ctx, projectionCheckStatesOwed)
-	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
+	marked := time.Now()
+	if err := in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement); err != nil {
+		return err
+	}
+	projectionCommitted(ctx, projectionCheckStatesOwed, marked)
+	return nil
 }
 
 var settledPullRequestOwed = recordedPullRequestOwed("true")
@@ -640,6 +662,9 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
 	headStored := true
 	if headErr != nil {
+		if fencedOut(ctx) {
+			return false, headErr
+		}
 		w.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {
@@ -780,6 +805,9 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 
 	if fetched.CompletedAt == nil {
 		return true, nil
+	}
+	if superseded, err := runSuperseded(ctx, pool, repoFull, runID, fetched.RunAttempt); err != nil || superseded {
+		return true, err
 	}
 	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {

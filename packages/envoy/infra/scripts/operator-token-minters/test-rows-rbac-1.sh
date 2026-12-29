@@ -65,14 +65,56 @@ if row b; then
   passed "(b) each of the ${#rbac_rights[@]} rights of the RBAC list, allowed to an agent ServiceAccount that holds nothing else, is a finding naming it and the right; no finding of that ServiceAccount names another planted account's right or a right of another verb or resource, and no other principal has a finding"
 fi
 
-if row c; then
-  base_world
-  subject_grant operator-cluster "$(group_subject system:serviceaccounts:legion)" create "" serviceaccounts token envoy-operator envoy-operator
-  run
-  want_status 1 "a grant to the group system:serviceaccounts:legion"
-  want_line "FINDING group:system:serviceaccounts:legion: create serviceaccounts/token envoy-operator in envoy-operator" "a grant to the group"
-  want_line "FINDING system:serviceaccount:legion:default: create serviceaccounts/token envoy-operator in envoy-operator" "a grant to the group"
+holder_facts() {
+  local token="create||serviceaccounts|token"
+  case "$1" in
+    group)
+      subject_grant operator-cluster "$(group_subject system:serviceaccounts:legion)" create "" serviceaccounts token envoy-operator envoy-operator
+      wants "FINDING group:system:serviceaccounts:legion: create serviceaccounts/token envoy-operator in envoy-operator"
+      wants "FINDING system:serviceaccount:legion:default: create serviceaccounts/token envoy-operator in envoy-operator"
+      owns "FINDING system:serviceaccount:legion:"
+      ;;
+    google-account)
+      subject_grant operator-cluster "$(user_subject "$grade_ci")" create "" serviceaccounts token envoy-operator envoy-operator
+      wants "FINDING serviceAccount:$grade_ci: create serviceaccounts/token envoy-operator in envoy-operator"
+      ;;
+    broker-pods)
+      holds operator-cluster agent-sessions "create||pods||secrets-broker|"
+      finds "create pods in secrets-broker"
+      ;;
+    broker-token)
+      holds operator-cluster agent-sessions "$token|secrets-broker|secrets-broker"
+      finds "create serviceaccounts/token secrets-broker in secrets-broker"
+      ;;
+    broker-namespace)
+      need_cluster other-cluster
+      echo secrets-broker >>"$world/clusters/other-cluster/namespaces"
+      wants "FINDING cluster:$project/us-east1/other-cluster: namespace secrets-broker exists there, so its ServiceAccount secrets-broker/secrets-broker acts as the broker account $broker through the workload pool $project.svc.id.goog"
+      ;;
+    runner)
+      holds operator-cluster ci "create||pods||envoy-operator|"
+      finds "create pods in envoy-operator"
+      ;;
+    admin)
+      holds operator-cluster ci "*|*|*|*||"
+      finds "create serviceaccounts/token envoy-operator in envoy-operator"
+      owns "FINDING $holder: "
+      ;;
+  esac
+}
+if row c u ab ac; then
+  shared 1 "a right given to a group, a Google account or a ServiceAccount" holder_facts group google-account broker-pods broker-token runner
   passed "(c) a right allowed to the group system:serviceaccounts:legion exits 1 naming the group and each of its ServiceAccounts"
+  passed "(u) a Google service account bound on the operator's own cluster to create its token exits 1 naming it"
+  passed "(ab) an agent ServiceAccount that may create pods in the broker's namespace exits 1"
+  passed "(ab) an agent ServiceAccount that may create the broker ServiceAccount's token exits 1"
+  passed "(ac) ci/runner, outside the agent namespaces, with create pods in envoy-operator exits 1"
+fi
+
+if row ab ac; then
+  shared 1 "cluster-admin given to a ServiceAccount, or the broker's namespace on another cluster" holder_facts broker-namespace admin
+  passed "(ab) another cluster of the pool holding the broker's namespace exits 1"
+  passed "(ac) ci/runner, outside the agent namespaces, with cluster-admin exits 1"
 fi
 
 if row dc; then
@@ -84,60 +126,6 @@ if row dc; then
   want_line "FINDING group:system:serviceaccounts:legion: create serviceaccounts/token envoy-operator in envoy-operator" \
     "a grant to the group system:serviceaccounts:legion that no listed binding shows"
   passed "(dc) a right allowed to the group of a reviewed ServiceAccount's namespace, by no binding the list shows, is a finding naming the group"
-fi
-
-if row u; then
-  base_world
-  subject_grant operator-cluster "$(user_subject "$grade_ci")" create "" serviceaccounts token envoy-operator envoy-operator
-  run
-  want_status 1 "grade-ci bound to create the operator's token on its cluster"
-  want_line "FINDING serviceAccount:$grade_ci: create serviceaccounts/token envoy-operator in envoy-operator" \
-    "grade-ci bound to create the operator's token on its cluster"
-  passed "(u) a Google service account bound on the operator's own cluster to create its token exits 1 naming it"
-fi
-
-if row ab; then
-  base_world
-  subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" secrets-broker ""
-  run
-  want_status 1 "an agent ServiceAccount that may create pods in secrets-broker"
-  want_line "FINDING system:serviceaccount:legion:worker: create pods in secrets-broker" "an agent ServiceAccount that may create pods in secrets-broker"
-  passed "(ab) an agent ServiceAccount that may create pods in the broker's namespace exits 1"
-
-  base_world
-  add_cluster other-cluster us-east1
-  echo secrets-broker >>"$world/clusters/other-cluster/namespaces"
-  run
-  want_status 1 "another cluster of the pool holding secrets-broker"
-  want_line "FINDING cluster:$project/us-east1/other-cluster: namespace secrets-broker exists there, so its ServiceAccount secrets-broker/secrets-broker acts as the broker account $broker through the workload pool $project.svc.id.goog" \
-    "another cluster of the pool holding secrets-broker"
-  passed "(ab) another cluster of the pool holding the broker's namespace exits 1"
-
-  base_world
-  subject_grant operator-cluster "$(sa_subject legion worker)" create "" serviceaccounts token secrets-broker secrets-broker
-  run
-  want_status 1 "an agent ServiceAccount that may create the broker's token"
-  want_line "FINDING system:serviceaccount:legion:worker: create serviceaccounts/token secrets-broker in secrets-broker" \
-    "an agent ServiceAccount that may create the broker's token"
-  passed "(ab) an agent ServiceAccount that may create the broker ServiceAccount's token exits 1"
-fi
-
-if row ac; then
-  base_world
-  add_sa operator-cluster ci runner
-  subject_grant operator-cluster "$(sa_subject ci runner)" create "" pods "" envoy-operator ""
-  run
-  want_status 1 "ci/runner with create pods in envoy-operator"
-  want_line "FINDING system:serviceaccount:ci:runner: create pods in envoy-operator" "ci/runner with create pods in envoy-operator"
-  passed "(ac) ci/runner, outside the agent namespaces, with create pods in envoy-operator exits 1"
-
-  base_world
-  add_sa operator-cluster ci runner
-  cluster_admin operator-cluster "$(sa_subject ci runner)"
-  run
-  want_status 1 "ci/runner with cluster-admin"
-  want_line "FINDING system:serviceaccount:ci:runner: create serviceaccounts/token envoy-operator in envoy-operator" "ci/runner with cluster-admin"
-  passed "(ac) ci/runner, outside the agent namespaces, with cluster-admin exits 1"
 fi
 
 if row ai; then

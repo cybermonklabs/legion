@@ -1,76 +1,3 @@
-// Package accesslog writes Dispatch's one line per served request.
-//
-// The line names the callers behind the requests Dispatch serves, and what each request spent.
-// Handler wraps one route and logs, when the request ends, the method, the route pattern (never a
-// path's ids alone), the caller the authentication layer resolved and the credential behind it,
-// the Host the request was sent to, the address and user agent it came from, the status, the time
-// it took and the bytes of body it wrote, how much of that time went to the database, to waits for
-// a pooled connection and to reads of the listener's session list, and how many requests it sent
-// to GitHub (Timing). The Host is how an operator sees which of the server's addresses each caller
-// still uses before one is retired. [Refused] writes the same fields for a request whose forwarded
-// address the router rejects before routing. Each line's db_ms is charged to the request's caller
-// on the server's ledger ([Shares]), which counts it by caller kind on /metrics and logs, once a
-// minute, each caller that held more than a tenth of the database time the process charged.
-//
-// The access line is one JSON object at INFO, encoded through logging.NewCloudHandler. The server
-// installs a bounded Lines writer so a blocked stderr cannot hold a request on its access line.
-// Other log records remain synchronous. Match Message whole: the previous-shared-token
-// warning starts with the same words.
-//
-// The API routes in both versions, the document and live websockets, the sign-in routes and the
-// GitHub REST proxy write a line. So does a 404 for an unmatched server path, including a server
-// path called with a method no route serves. Dashboard pages and assets, load balancer checks
-// on /healthz, startup and liveness checks on /livez, and /metrics scrapes write none.
-//
-// Before a route runs, the 403 cookie-origin refusal (including a cookie write at a former
-// address), the 421 host refusal in local sign-in mode, and ServeMux's 307 for an unclean path or
-// a missing trailing slash write none. The 410 for a path under /api/v1 once DISPATCH_API_V1_END
-// takes effect writes one, under the route that would have served it or under "unmatched".
-// The 400 FORWARDED_FOR_INVALID refusal writes one under [RefusedRoute].
-//
-// The four timing fields and github_calls are on every line write emits, immediately after bytes
-// and before the optional fields, and read zero when nothing was counted; a member's line (Member)
-// carries none.
-// The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
-// reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
-// With Dispatch's test hooks enabled, a request's line also carries request_started_at: the UTC
-// wall-clock time at entry to the server's root handler, independent of the clock for elapsed_ms.
-//
-// A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
-// so the line names the caller the socket was admitted as.
-//
-// A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
-// query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
-// no cut carries no cut field. The line never carries the time of the cut.
-//
-// A signed-in person's successful Inbox request names what it did there: how many threads it
-// dismissed (NoteInboxDismissed), the state and the page of a replies read (NoteInboxState,
-// NoteInboxPage), and how many rows of an Inbox read carry an approval gate or quote document text
-// (NoteInboxGated, NoteInboxQuoted).
-//
-// The line never carries a token, a cookie, a query string's values, a request body or a response
-// body. An issue list's line names the parameters its query uses (query_keys), each once and sorted,
-// from the names the lists take. Any other name in a query can be text its caller wrote, as after
-// an & a search did not encode, so no line carries it. A search's line
-// carries the keyed hash of the search in place of its query string (NoteSearch): the key is one
-// the server makes when it starts and never writes out, so the hash tells repeats of one search
-// apart from other searches and gives a reader no way back to the text. A read of a route that
-// reads in more than one form carries the form it was read in (NoteReadShape), which the route
-// builds from what it parsed its query into, never from the query's text. An issue list's line
-// names the form of its advances filter and never the priority it names (NoteAdvancesForm). A
-// streamed answer's line names what the stream reported of itself (StartStream): when it took its
-// pooled connection and how long it held it, how many blocks it fetched, how long its first byte
-// took where it read a row after that byte, and the cause of an early end.
-// A dashboard page's line carries the build the page names (web_build): its request header, or the
-// one query parameter its live socket names it in, since a browser sets no header on a websocket.
-// A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
-// never the query's text. The text in the line a caller wrote - the method, the path, the Host, the
-// session id a bearer names, the address a proxy forwarded, the user agent and the page's build -
-// is each clipped to fieldBytes without keeping a partial rune (Clip). A
-// search's record names the caller noted on the request (Caller), which is the line's caller but
-// for a broker token whose proved session the line names, where the record keeps the token's
-// writer. It keeps the same cut of shared text a database column can store. Where it cannot, the
-// record replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -230,6 +157,9 @@ type recorder struct {
 	flushed                                          bool
 	cut                                              CutSource
 	timing                                           Timing
+	commit                                           string
+	priorities                                       prioritiesLabels
+	prioritiesLastWrite                              time.Time
 	clock                                            clock.Clock
 	start                                            time.Time
 	stream                                           streamFacts
@@ -546,8 +476,15 @@ func (rec *recorder) sending() {
 }
 
 func (rec *recorder) sent() {
-	if rec.observer != nil && !rec.observed {
-		rec.lastWrite = rec.clock.Now()
+	if rec.observer == nil || (rec.observed && rec.priorities.api == 0) {
+		return
+	}
+	now := rec.clock.Now()
+	if !rec.observed {
+		rec.lastWrite = now
+	}
+	if rec.priorities.api != 0 {
+		rec.prioritiesLastWrite = now
 	}
 }
 
@@ -637,6 +574,19 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 
 const bufferBeforeChunkingSize = 2048
 
+type commitKey struct{}
+
+// WithCommit sets the serving build on the server's base context, so carrying it costs no
+// per-request allocation. Unstamped builds use an empty commit.
+func WithCommit(ctx context.Context, commit string) context.Context {
+	return context.WithValue(ctx, commitKey{}, commit)
+}
+
+func commitOf(ctx context.Context) string {
+	commit, _ := ctx.Value(commitKey{}).(string)
+	return commit
+}
+
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	rec := &recorder{
@@ -649,6 +599,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		clock:          clk,
 		start:          start,
 		logger:         logger,
+		commit:         commitOf(r.Context()),
 	}
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.method = observer, r.Method
@@ -675,6 +626,15 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		rec.stream.end = StreamEndWrite
 	}
 	panic(http.ErrAbortHandler)
+}
+
+// NotePrioritiesForm labels a read before it can fail, so failures keep the form they tried.
+// Call it on the handler's goroutine before any response write.
+func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.priorities = prioritiesLabels{api, form}
+		rec.prioritiesLastWrite = time.Time{}
+	}
 }
 
 // Note records who the server took this request's sender for. The authentication layer calls it
@@ -1362,7 +1322,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	if status < http.StatusInternalServerError {
 		return
 	}
-	kind, id, credential, enclosing := KindAnonymous, "", "", ""
+	kind, id, credential, enclosing, commit := KindAnonymous, "", "", "", ""
 	var logger *slog.Logger
 	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
 		if errors.Is(rec.request.Err(), context.Canceled) {
@@ -1371,10 +1331,10 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		rec.mu.Lock()
 		kind, id, credential = rec.caller.lineFields()
 		rec.mu.Unlock()
-		enclosing = rec.route
+		enclosing, commit = rec.route, rec.commit
 		logger = rec.logger
 	}
-	attrs := make([]slog.Attr, 0, 14)
+	attrs := make([]slog.Attr, 0, 15)
 	attrs = append(attrs,
 		slog.String(fieldMethod, http.MethodGet),
 		slog.String(fieldRoute, route),
@@ -1388,6 +1348,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int(fieldBytesWritten, written),
+		slog.String(fieldCommit, commit),
 		slog.String(fieldMemberOf, enclosing),
 	)
 	if credential != "" {
@@ -1430,6 +1391,8 @@ const (
 	fieldRosterWaitMS = "roster_wait_ms"
 
 	fieldGitHubCalls = "github_calls"
+
+	fieldCommit = "commit"
 
 	fieldReadShape = "read_shape"
 
@@ -1536,9 +1499,16 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
 	}
+	if rec.observer != nil && rec.priorities.api != 0 {
+		observed := status
+		if aborted {
+			observed = http.StatusInternalServerError
+		}
+		rec.observer.observePriorities(observed, cmp.Or(rec.prioritiesLastWrite, returned).Sub(rec.start), rec.priorities)
+	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := make([]slog.Attr, 0, 24)
+	attrs := make([]slog.Attr, 0, 25)
 	attrs = append(attrs,
 		slog.String(fieldMethod, Clip(r.Method)),
 		slog.String(fieldRoute, rec.route),
@@ -1557,6 +1527,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds()),
 		slog.Int64(fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds()),
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
+		slog.String(fieldCommit, rec.commit),
 	)
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))

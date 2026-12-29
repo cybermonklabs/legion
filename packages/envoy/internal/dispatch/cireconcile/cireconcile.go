@@ -57,7 +57,8 @@
 //     listener's summary loop asks for a read of a record a webhook marked that waits on a check
 //     run or a suite that has not finished, once it has had no event for ten minutes and again on a
 //     doubling wait while it stays so (cistore's read requests), and the verify loop reads such a
-//     head whole.
+//     head whole. It asks as well, and at once, where a re-run ended with fewer runs known than
+//     GitHub counts, as one that keeps jobs of the attempt before does.
 //   - A head whose settlement the listener holds until a GitHub read (Verify, verify requests,
 //     ENVOY_CI_VERIFY on): the verify loop reads it whole and stamps the record's VerifiedRev.
 //
@@ -108,7 +109,9 @@
 // A test process can end it at its own give-up instead (Reconciler.PassDeadline).
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
 // It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
-// process's pass is what the App's budget pays for in a period however many processes run.
+// process's pass is what the App's budget pays for in a period however many processes run, and
+// the pass's give-ups and the ends of its whole-read requests commit only while that lease's
+// generation stands.
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
@@ -133,10 +136,12 @@ const (
 	// Interval is how often the running pass takes up heads (Pass).
 	Interval = 5 * time.Minute
 
-	// Lease names the lease one pass runs under. It is not what makes the pass safe to run twice
-	// -- every write it makes is a compare-and-swap that applies an observation GitHub already
-	// holds, and a head two passes stamp is stamped with the one commit -- it is the GitHub
-	// budget: two processes passing at once would each read the heads whose record carries nothing.
+	// Lease names the lease one pass runs under. Two processes passing at once would each spend the
+	// GitHub budget on the heads whose record carries nothing. Most of a pass's writes are safe to
+	// make twice: each is a compare-and-swap that applies an observation GitHub already holds, and a
+	// head two passes stamp is stamped with the one commit. A give-up and the end of a whole-read
+	// request are not, since a later holder's pass can have read the head since: they need the
+	// generation of this lease (duty.RunLeasedFenced), and a loop without it lets them land late.
 	Lease = "ci-reconcile"
 
 	// UnreadGrace is how long after the event that moved a head a pass waits before it takes the
@@ -244,6 +249,8 @@ type Reconciler struct {
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
+	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
+	headWriteLimit time.Duration
 	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
 	// it, and each pass starts it afresh.
 	recordAge recordAge
@@ -280,12 +287,6 @@ type Reconciler struct {
 	markCursor   cistore.MarksCursor
 	servedAt     time.Time
 	servingSince time.Time
-	// givenUp is the heads a pass gave up for good (giveUp) whose stamp and mark did not commit,
-	// each with when: the next pass that takes such a head up gives it up again with no read of
-	// GitHub, whose refusal no read mends. A head is forgotten once its give-up commits, and
-	// verifyForget after that time where no pass has taken it up since (forgetGivenUp). It is in
-	// memory alone, and only Pass touches it.
-	givenUp map[headKey]time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). startRead says

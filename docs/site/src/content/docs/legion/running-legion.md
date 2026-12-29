@@ -15,13 +15,23 @@ in your cluster, from one published worker image, and every agent of that issue 
 | Piece | What Legion needs from it |
 | --- | --- |
 | A Kubernetes cluster | Agent Sandbox installed, a gVisor runtime class, a namespace and a storage class ([below](#the-cluster)). |
-| A host for the daemon | Reachable from the pods on two ports: the API (`port`, 13370 by default) and the worker stream (`worker_stream_port`, the API port plus one). |
+| A host for the daemon | Agent Sandbox pods reach the API (`port`, 13370 by default) and the TCP worker stream (`worker_stream_port`, the API port plus one). |
 | Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
 | The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events and each repository's GitHub events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
 | Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of the type implementation that an issue's plan defines), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
 | The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
+
+To serve HTTPS and the secure WebSocket worker stream on the API port, set `tls_cert_file` and
+`tls_key_file` in `legion.yaml` to the PEM certificate chain and private key. Set `daemon_url` to
+the HTTPS address with the certificate's host name, and make the signing authority trusted by
+your API clients. Use HTTPS for the daemon's `/readyz` probe when TLS is enabled.
+A launcher connecting to `wss://<host>:<port>/stream` opens one connection for each of its roles
+and verifies the daemon's name and certificate with the PEM certificate bundle at
+`LEGION_WORKER_STREAM_CA_FILE` alone. The worker shim does not dial `wss://`.
+Do not terminate TLS before the daemon on this path. These settings do not change the TCP stream
+used by Agent Sandbox pods or the Unix socket used by tmux.
 
 ## The project's repositories
 
@@ -415,8 +425,12 @@ answers it counts. Their sum is the largest used count the daemon's answers name
 it bounds the points of every call of the daemon's that GitHub charged up to that answer. An error
 line carries neither field.
 
-The used count is the largest observed in the established window, not necessarily the latest
-answer. An answer with used zero is idle: it starts no window and moves none. A live window
+The used count is the largest that the daemon's answers named for the line's own exact reset, not
+necessarily the latest answer, and never a count of another reset, however near: GitHub can name
+one counter's reset a second apart across answers, and each such reset keeps its own count. The
+established window below decides only the conflict diagnostic, the own-call counts and the
+last-minute schedule.
+An answer with used zero is idle: it starts no window and moves none. A live window
 accepts non-idle resets within five minutes of its first reset, so its stored expiry cannot move
 beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
 non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
@@ -495,7 +509,8 @@ it for ClickHouse to read; no session reads it. The set is:
 
 An installation that leaves the set, one whose last release is more than 7 days old or that the
 App's list no longer holds, gets one last message with `leaving: true`. Each message carries the
-installation's live rate windows as the daemon's own answers from GitHub named them, the daemon's
+installation's live rate windows as the daemon's own answers from GitHub named them, one for each
+resource and reset with the largest used count those answers gave for that reset, the daemon's
 calls since that scope's last message by caller kind (each kind of the rate reading's list above,
 `other` among them, and `token_mint`, each with no calls where it made none), rate resource and
 status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary
@@ -512,9 +527,11 @@ minute that was not stored.
 
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
-NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. A message takes at most 65,536 bytes in the
+NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
+`daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
+whose grant the auth service narrows to the account's exchange projects, receives them on
+`_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
 stream, its subject, headers and checksum included: a minute whose one message would take more
 goes as parts, each a message of its own under the next `seq`, the first with the windows, then
 whole callers, then whole holds, every part with the minute's `read_at` and `leaving`. Each message
@@ -560,6 +577,8 @@ The `github_api_rate_limit_*` metrics come from real upstream replies to the dae
 GitHub traffic, including boot requests. Each reported reset keeps its highest observed
 utilization with the used, limit, and remaining values from the same reply. An absent series
 means no measurement for that installation and resource, not zero use or zero refusals.
+A `window_slot` is local to its process, so never join two processes by a slot;
+a `window_overflow` of 1 makes the observed peak a lower bound.
 Scraping sends no GitHub requests and does not change the periodic reading above. It does not
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
 
@@ -821,7 +840,7 @@ Dispatch read them, delete the files, then install every App from
 Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, Legion's two plugins
 (`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
-gcloud and bq, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
+gcloud, bq and gke-gcloud-auth-plugin, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
 the host libraries Playwright's WebKit needs), a `chromium` launcher with an exact Chrome for
 Testing download pin and `agent-browser` (the browser driver compound-engineering's `ce-dogfood`
 skill runs for the tester and the architect), and the client tools a role's own work needs (`psql`, `redis-cli`, `sqlite3`,
@@ -1344,9 +1363,10 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
-  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
-  `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
+- **`consumer_names`** (optional) is how the daemon names its durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake`, the five more that `scoped_nats_intake` opens
+  and the hand-off consumer `legion-go-<token>-answers`, `<token>` the project's letters and digits
+  in lower case: `fixed` (the default) keeps those names,
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
   `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
   empty string or any other value is refused. Set `fresh` once the operator's
@@ -1359,8 +1379,10 @@ What each part is for:
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
-  daemon reads the file again at each connect. The key outranks the variable
+  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
+  `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon still reads public Dispatch and GitHub events and the shared wake. It reads private intake only for its account's exchange projects.
+  The scoped grant does not let the daemon delete either name of its project wake consumer.
+  The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
@@ -1788,8 +1810,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
   pod identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
   identity for one of its own session, and a launch into a pod that carries that identity carries
-  no Dispatch token. A tmux daemon needs the setting beside `dispatch_token_file`, never
-  `dispatch_token_file` alone. The daemon's own calls present its traded token. Each Oh My Pi
+  no Dispatch token. A tmux daemon needs the setting too, never `dispatch_token_file` alone, and
+  it needs the file beside the setting unless `worker_backends` names Codex and no Claude Code.
+  The daemon's own calls present its traded token. Each Oh My Pi
   pane trades for a token of its own session, with a key the daemon makes for it and registers at
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
@@ -2745,7 +2768,7 @@ nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consume
 ```
 
 In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
-two filters per GitHub kind other than `ci` and `stream`: `notifications.github.<owner>.<repo>.<kind>` and
+two filters per GitHub kind other than `ci`, `stream`, `readiness` and `body`: `notifications.github.<owner>.<repo>.<kind>` and
 `notifications.github.<owner>.<repo>.<kind>.>`.
 Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`.
 Add the daemon's explicit Event Streams filter `notifications.github.<owner>.<repo>.stream.>`.

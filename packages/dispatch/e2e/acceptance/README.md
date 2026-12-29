@@ -1,6 +1,7 @@
 # e2e/acceptance
 
 In this file, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
+Where a driver starts an earlier server on a database that this tree has migrated, that server must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that this tree's migrations drop.
 
 ## Acceptance drivers
 
@@ -272,11 +273,11 @@ Through A it writes two projects, an issue in each whose `verification.md` holds
 It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
 It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
 Its header names each pull request, commit and row.
-Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `dispatchd-test` every process serves, default `$TMPDIR/bin/dispatchd-test`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
 From the repository root:
 
 ```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$TMPDIR/bin/dispatchd-test" ./cmd/dispatch
 createdb -h 127.0.0.1 -U postgres results_commit_pulls
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
   RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
@@ -829,10 +830,11 @@ run's session. Each row runs whatever the rows before it showed:
 
 Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
 drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
-`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
-`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
-server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
-it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`$TMPDIR/bin/dispatchd-test`, this head's build with `-tags testhooks`), `DEV_SIGNIN_LOGIN` (the
+project's owner, default `alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes
+its evidence to: the server's log (`server.log`), each answer of `GET /__fixture/requests` it read
+with the row that read it (`fixture-requests.jsonl`), each `psql` answer with its SQL
+(`psql-answers.txt`), the scrape of
 `/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
 a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
 exits 1 after the last row where any failed. Its negative control is a server built from
@@ -866,7 +868,7 @@ with its own stamped process, never moves the row, and fails row `control`. Its 
 `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
 
 ```bash
-(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
 # OLD: the same build of the release before, from its own checkout, stamped with its commit.
 createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
 DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
@@ -905,8 +907,8 @@ that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints on
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's entries, each holding its line as the JSON object the
-server writes or as the text line of a build before it; `access_fields`, the members a step names
+`gcloud logging read` of the access log's entries, each holding its line as a JSON object
+or as a text line; `access_fields`, the members a step names
 of each of those lines, read by name in either form; `request_numbers`, the status and the elapsed
 time of such a line as numbers; `announcement`, the server's newest announcement
 of a build in those logs; `fleet_since`, the start of a look's three hours;

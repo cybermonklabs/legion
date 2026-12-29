@@ -32,7 +32,7 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 	}
 	registry.NewGaugeFunc(roomsGauge, "Document rooms this process holds resident", s.residentRooms.Load)
 	registry.NewGaugeFunc(documentEditorsGauge,
-		"Document sockets that may write: answered writable and not revoked since, one for each socket, not for each person",
+		"Document sockets that may write: answered writable and not ended since, one for each socket, not for each person",
 		s.schemaAdmissions.editors)
 	registry.NewGaugeFunc(roomResidentBytesGauge,
 		"Encoded bytes of the document histories the resident rooms loaded and of the updates they committed since: the loaded state, not Go heap",

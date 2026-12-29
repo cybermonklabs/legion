@@ -98,6 +98,7 @@ type e2eRig struct {
 	issuer                string
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
+	binary                string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
@@ -199,7 +200,7 @@ func (r *e2eRig) start(t *testing.T, settings map[string]string) *e2eServer {
 	t.Helper()
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)
 	server := &e2eServer{rig: r, process: process, issues: map[string]string{}}
@@ -521,7 +522,7 @@ func (s *e2eServer) listedProofs(t *testing.T) []e2eObservation {
 func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, settings map[string]string, naming string) {
 	t.Helper()
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
 		if strings.Contains(process.Output.String(), `msg="dispatch: listening"`) {

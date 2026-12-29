@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -449,10 +449,13 @@ func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) {
 	t.Parallel()
 	connected := false
-	stop, err := startIntakes(t.Context(), tuningFor(t), func(string) (*bus.Client, error) {
-		connected = true
-		return nil, errors.New("an intake connected with no GitHub App client")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil, nil, nil)
+	stop, err := startIntakes(t.Context(), tuningFor(t), IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) {
+			connected = true
+			return nil, errors.New("an intake connected with no GitHub App client")
+		},
+		Attributor: NewAttributor(),
+	})
 	if err != nil || connected {
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}

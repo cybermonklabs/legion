@@ -72,7 +72,8 @@ func gauge(t *testing.T, registry *metrics.Registry, name string) int64 {
 // answered read-only, read 2 rooms, 3 document sockets (DocumentSockets, which the API serves as
 // envoy_dispatch_sockets{kind="document"}) and 2 editors; a re-check that revokes one writable
 // socket takes it out of the editors at once, and out of the sockets once it has closed; closing
-// the read-only one takes it out too. A socket held in admission past the connection cap's place
+// the read-only one takes it out too. A writable socket that its issue's close or its page ended is
+// no editor while the service still holds it. A socket held in admission past the connection cap's place
 // and a second one the cap refuses with 503 before any upgrade move no socket count, and add no
 // editor. A socket refused as outside the schema is upgraded only to be closed, and counts while it
 // waits for its page's close reply, and not once it has closed.
@@ -127,6 +128,29 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	testwait.Until(t, "the closed read-only socket to leave the count", func() (string, bool) {
 		sockets := service.DocumentSockets()
 		return fmt.Sprintf("document sockets %d", sockets), sockets == 1
+	})
+
+	t.Run("a socket ended by its issue's close or by its page is no editor while it is still held", func(t *testing.T) {
+		registry := metrics.New()
+		holding := newMeteredService(t, database, registry)
+		closed, closeSocket := context.WithCancelCause(context.Background())
+		left, leave := context.WithCancel(context.Background())
+		for _, end := range []*socketEnd{newSocketEnd(closed, context.Background()), newSocketEnd(context.Background(), left)} {
+			admission := &schemaAdmission{end: end}
+			holding.schemaAdmissions.admit(admission)
+			holding.schemaAdmissions.answered(admission, true)
+		}
+		if editors := gauge(t, registry, documentEditorsGauge); editors != 2 {
+			t.Fatalf("two writable sockets read as %d editors, want 2", editors)
+		}
+		closeSocket(storeHoldClose{cause: errIssueAdmissionRevoked})
+		if editors := gauge(t, registry, documentEditorsGauge); editors != 1 {
+			t.Fatalf("once an issue's close ended one of two writable sockets the gauge reads %d editors, want 1", editors)
+		}
+		leave()
+		if editors := gauge(t, registry, documentEditorsGauge); editors != 0 {
+			t.Fatalf("once the page of the other left the gauge reads %d editors, want 0", editors)
+		}
 	})
 
 	t.Run("a socket refused for capacity before its upgrade counts nowhere", func(t *testing.T) {

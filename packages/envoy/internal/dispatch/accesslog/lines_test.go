@@ -483,7 +483,7 @@ func TestAMemberLineIsOneJSONObjectThroughTheWriter(t *testing.T) {
 		"caller_kind=session", "caller=session-of-the-reads", "user_agent=reference-reads/1", "status=503",
 		"elapsed_ms=4", "bytes=10", "member_of=/api/v2/reference-reads", "credential=token:alice@example.com")
 	want := []string{"time", "severity", "message", "method", "route", "path", "caller_kind", "caller", "host",
-		"address", "peer", "user_agent", "status", "elapsed_ms", "bytes", "member_of", "credential"}
+		"address", "peer", "user_agent", "status", "elapsed_ms", "bytes", "commit", "member_of", "credential"}
 	if keys := memberOrder(t, member); !slices.Equal(keys, want) {
 		t.Errorf("the member's line has the members %v, want %v: %s", keys, want, member)
 	}
