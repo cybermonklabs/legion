@@ -251,7 +251,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // Each of these tests runs before the parallel tests of its shard: beside them its searches get too
 // little CPU to end within the cap on a busy machine.
 //
-// In each case it holds the search of the project searched (searchAsOfMeaningQueryComparing against
+// In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
@@ -679,7 +679,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	rawByProject map[string]map[string]map[string]int, parameters searchParameters) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
-	parameters.versions, parameters.wholeKinds = &versions, searchMeaningIndexedKinds&^parameters.kinds
+	parameters.versions = &versions
 	statement, _ := meaningStatementAtACut(parameters)
 	query, scope := url.Values{"q": {parameters.text}, "limit": {strconv.Itoa(parameters.limit)}}, meaningEveryProject
 	if parameters.project != "" {
@@ -1223,8 +1223,8 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
 	var answer displaymodel.SearchResponse
-	searchStatementSent(t, statements, handler, target, cut.String(), "statements that read embeddings, the count that the held table stops",
-		func(sql string) bool { return strings.Contains(sql, "from embeddings x") },
+	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
+		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
 		func(answered displaymodel.SearchResponse) string {
 			answer = answered
 			return ""
@@ -1237,6 +1237,7 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 		t.Fatalf("%s control routed page at offset 0: cutRoutedPageCheck = %q, want it to report %q", label, problem, contracts.SearchDegradedMeaningTimeout)
 	}
 	t.Logf("%s control routed page at offset 0: cutRoutedPageCheck found %s", label, problem)
+	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
 }
 
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, pageSize int, label string) []cutRoutedPage {

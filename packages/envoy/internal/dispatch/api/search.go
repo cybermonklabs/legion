@@ -582,7 +582,6 @@ func (k searchKinds) candidateKinds() searchKinds {
 }
 
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
-const searchMeaningIndexedKinds = searchNoKind &^ searchMeaningUnindexedKinds
 
 func (k searchKinds) hasMeaningArm() bool {
 	return k|searchMeaningUnindexedKinds != searchNoKind
@@ -2037,9 +2036,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	var statement, shape string
 	if parameters.versions != nil {
-		if parameters.wholeKinds, err = s.searchKindsWithFewTexts(ctx, tx, parameters); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-		}
 		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
@@ -2129,7 +2125,7 @@ func meaningStatementForSeveral(statements *searchStatements, filtered bool) (st
 func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
 	if parameters.project != "" {
-		return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningOneProject, parameters.wholeKinds, parameters.kinds), searchShapeMeaningAsOfScoped
+		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
 }
