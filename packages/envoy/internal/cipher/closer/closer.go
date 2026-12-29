@@ -72,6 +72,7 @@ type Closer struct {
 	held    map[string]*nats.Conn
 	kicks   map[connectionID]time.Time
 	dialErr error
+	replies []Reply
 	ended   bool
 }
 

@@ -669,7 +669,18 @@ list. A sign-in at the hub stores it, and the same list always gets in again. A 
 that brings another list is refused with `path_another_list` in
 `broker_nats_callout_decisions_total`, and the connection that runs goes on. The other list gets in
 once the last login with the first one is over, at most 12 minutes after that login began, with the
-token that the program holds. Until then the token's answer says `another_list` and which of
+token that the program holds.
+
+Where the cut is on (`BROKER_NATS_SERVER_NAMES`), it gets in sooner when no connection of the session is
+left, so an agent that is started again with another list is back within 20 seconds. The refused sign-in
+asks the auth service to look. That asks each server two times for the session's connections, at once
+and at least 5 seconds later, and ends none of them. The next try is let in if every server has said
+both times that it holds none, and if no sign-in took the first list meanwhile. A server that shows a
+connection, or such a sign-in, ends the look, and the next refused try starts a new one. A server that
+gives no answer is asked again, and until it answers the 12 minutes stay. Once the other list is in, a
+sign-in with the first one is refused.
+
+While a list is refused, the token's answer says `another_list` and which of
 `projects`, `access` and `identity` differ, and names no project. The token still works for Dispatch
 and for secrets.
 
