@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -2720,11 +2721,11 @@ func (r *workerAloneRig) checkBlockIndex() {
 
 func (r *workerAloneRig) seedDecisionStep() {
 	const spec = "# Spec\n\nThe corpus is written once.\n"
-	const ask = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
+	const block = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
 	const decisions = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	var issue textversionstest.WrittenIssue
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+ask, spec)
+		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+block, spec)
 	})
 	var document string
 	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
@@ -2734,10 +2735,18 @@ func (r *workerAloneRig) seedDecisionStep() {
 	r.seedUpdates(issue.Artifact, spec)
 	r.seedUpdates(document, decisions)
 	r.exec(`delete from doc_settlements_pending where artifact_id in ($1, $2)`, issue.Artifact, document)
-	r.exec(`insert into asks (issue_key, author, question, state, answer, block_id, block_artifact_id, created_at)
-		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'answered',
-			'{"user":"alice","selected":[],"text":"The base release.","at":"2026-11-01T01:00:00Z"}',
-			'q-alone', $1, '2026-11-01T00:00:00Z')`, issue.Artifact)
+	var ask string
+	r.scan(`insert into asks (issue_key, author, question, block_id, block_artifact_id, created_at)
+		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'q-alone', $1, '2026-11-01T00:00:00Z')
+		returning id::text`, []any{issue.Artifact}, &ask)
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		at, words := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC), "The base release."
+		answered := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &words, At: at})
+		answered.Who, answered.At = model.Actor{Kind: "user", ID: "alice"}, at
+		if _, err := asks.SettleAtOnce(r.ctx, tx, ask, answered); err != nil {
+			r.t.Fatalf("answer the ask that the step restores: %v", err)
+		}
+	})
 }
 
 func (r *workerAloneRig) checkDecisionStep() {
