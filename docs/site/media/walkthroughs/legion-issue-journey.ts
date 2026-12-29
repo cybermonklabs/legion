@@ -151,7 +151,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         cue("question");
         await linger(page, 1.2);
         await question.click();
-        const view = page.getByTestId("inbox-reading-view");
+        const view = page.getByTestId("inbox-pane");
         const carrier = view.getByRole("radio", { name: /^Carrier/ });
         await expect(carrier).toBeInViewport({ ratio: 1 });
         await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
@@ -175,7 +175,13 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await highlight(page, summary);
         await linger(page, 1.5);
         await summary.click();
-        const approve = view.getByRole("button", { exact: true, name: "Approve" });
+        const readingRow = page.locator(`[data-inbox-reading-row="${approval}"]`);
+        const more = readingRow.getByRole("button", { exact: true, name: "More" });
+        await pointTo(page, more);
+        await more.click();
+        const approve = readingRow
+          .locator("[data-inbox-more-menu]")
+          .getByRole("button", { exact: true, name: "Approve" });
         await highlight(page, approve);
         cue("approve");
         await approve.click();
