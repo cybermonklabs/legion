@@ -660,6 +660,7 @@ the auth service refuses a token that lives longer than an hour from its issue (
 With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
 For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
+Only a `daemon/-/-` entry gives the daemon its rights at the role service: for each of those projects, the send to a role, the question who holds one, and the replies.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
 Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
