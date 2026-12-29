@@ -3282,7 +3282,7 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

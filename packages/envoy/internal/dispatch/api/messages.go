@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
@@ -321,6 +322,25 @@ func (s *server) createStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
+) (model.Message, *writeAdvice, error) {
+	type stored struct {
+		message model.Message
+		advice  *writeAdvice
+	}
+	result, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (stored, error) {
+		copy := input
+		if err := blockBoundError(itemblocks.Check("body", copy.Body)); err != nil {
+			return stored{}, err
+		}
+		message, advice, err := s.createStoredMessageAttempt(ctx, chosenID, issueKey, copy, delivery, connectedOnly, actor)
+		return stored{message: message, advice: advice}, err
+	})
+	return result.message, result.advice, err
+}
+
+func (s *server) createStoredMessageAttempt(
+	ctx context.Context, chosenID string, issueKey *string, input createMessageInput,
+	delivery string, connectedOnly bool, actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {

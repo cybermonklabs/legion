@@ -141,12 +141,29 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+	return UnderTransactionSchema(ctx, func(ctx context.Context) (DecisionIssue, error) {
+		return s.restoreIssueAttempt(ctx, issue, convert, dryRun)
+	})
+}
+
+func (s *DecisionStep) restoreIssueAttempt(ctx context.Context, issue string, convert, dryRun bool) (DecisionIssue, error) {
 	began := time.Now()
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {
 		return DecisionIssue{Issue: issue}, fmt.Errorf("begin the restore of %s: %w", issue, err)
 	}
 	defer tx.Rollback(context.Background())
+	tx = FenceTransactionSchema(ctx, tx)
+	all, err := graphcensus.ReadRestoreWork(ctx, tx)
+	if err != nil {
+		return DecisionIssue{Issue: issue}, err
+	}
+	var work []graphcensus.RestoreWork
+	for _, candidate := range all {
+		if candidate.Issue == issue {
+			work = append(work, candidate)
+		}
+	}
 	if other, err := s.anotherBuildLive(ctx, tx); err != nil || other {
 		if err == nil {
 			err = ErrAnotherBuildLive

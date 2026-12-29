@@ -358,6 +358,10 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.rounds {
 			more, err := c.settleRound(ctx, issue)
+			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
+				owed = true
+				return
+			}
 			if err != nil {
 				failed = true
 				if ctx.Err() == nil {
@@ -375,6 +379,14 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 }
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+		var pending checkStateWrites
+		ctx = context.WithValue(ctx, checkStateWritesKey{}, &pending)
+		return c.settleRoundUnderSchema(ctx, issue)
+	})
+}
+
+func (c *checkStatesSettler) settleRoundUnderSchema(ctx context.Context, issue string) (more bool, err error) {
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err
@@ -422,12 +434,6 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		computed.legacySerialMoved = legacySerialMoved
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
-		}
-		if err := c.recordCIExpiry(ctx, &computed); err != nil {
-			return false, err
-		}
-		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
-			return false, err
 		}
 		heads = len(computed.heads)
 		settled, err = c.publish(ctx, issue, marks, failures, computed)
@@ -928,17 +934,21 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
-func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
+func (c *checkStatesSettler) recordCIExpiryTx(ctx context.Context, tx pgx.Tx, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
 		for row, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				answers, err := duty.CollectFenced(ctx, c.pool, pgx.RowTo[bool], `
+				rows, err := tx.Query(ctx, `
 					update pull_request_heads
 					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
 						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
 					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
+				var answers []bool
+				if err == nil {
+					answers, err = pgx.CollectRows(rows, pgx.RowTo[bool])
+				}
 				if err != nil {
 					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
 				}
@@ -955,19 +965,7 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	return nil
 }
 
-func (c *checkStatesSettler) writeFenced(ctx context.Context, write func(tx pgx.Tx) error) error {
-	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := write(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+func (c *checkStatesSettler) askWholeReadsTx(ctx context.Context, tx pgx.Tx, wholeReads []checkStateWholeReads) error {
 	var asks []delivery.CIWholeRead
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
@@ -975,15 +973,13 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 		}
 	}
 	if len(asks) > 0 {
-		if err := c.writeFenced(ctx, func(tx pgx.Tx) error { return delivery.RequestCIWholeReads(ctx, tx, asks) }); err != nil {
+		if err := delivery.RequestCIWholeReads(ctx, tx, asks); err != nil {
 			return err
 		}
 	}
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
-			if err := c.writeFenced(ctx, func(tx pgx.Tx) error {
-				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head)
-			}); err != nil {
+			if err := delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head); err != nil {
 				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
 			}
 		}
@@ -1083,8 +1079,24 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return fmt.Errorf("begin the settle of %s after %d events: %w", issue, settled.events, err)
 		}
 		tx, began = next, time.Now()
+		tx = docs.FenceTransactionSchema(ctx, tx)
 		if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 			return err
+		}
+		if settled.parts == 0 {
+			if pending, held := ctx.Value(checkStateWritesKey{}).(*checkStateWrites); held {
+				for _, write := range pending.steps {
+					if err := write(tx); err != nil {
+						return err
+					}
+				}
+			}
+			if err := c.recordCIExpiryTx(ctx, tx, &computed); err != nil {
+				return err
+			}
+			if err := c.askWholeReadsTx(ctx, tx, computed.wholeReads); err != nil {
+				return err
+			}
 		}
 		stored, err := checkStatesSerial(ctx, tx, issue)
 		if err != nil {

@@ -310,11 +310,33 @@ func (t fallbackCheckText) block(id string, version int, digest string) string {
 }
 
 func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymodel.CheckBlock, repo, sha string, run ciSupersedingRun) error {
+	if pending, held := ctx.Value(checkStateWritesKey{}).(*checkStateWrites); held {
+		copied := *check
+		pending.steps = append(pending.steps, func(tx pgx.Tx) error {
+			return markCISupersessionTx(ctx, tx, &copied, repo, sha, run)
+		})
+		return nil
+	}
+	_, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, markCISupersessionAttempt(ctx, pool, check, repo, sha, run)
+	})
+	return err
+}
+
+func markCISupersessionAttempt(ctx context.Context, pool *store.Pool, check *displaymodel.CheckBlock, repo, sha string, run ciSupersedingRun) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin CI supersession for check %s: %w", check.BlockID, err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	tx = docs.FenceTransactionSchema(ctx, tx)
+	if err := markCISupersessionTx(ctx, tx, check, repo, sha, run); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func markCISupersessionTx(ctx context.Context, tx pgx.Tx, check *displaymodel.CheckBlock, repo, sha string, run ciSupersedingRun) error {
 	versions, err := equivalentFallbackVersions(ctx, tx, check, repo, sha)
 	if err != nil {
 		return err
@@ -330,5 +352,5 @@ func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymod
 	if err != nil {
 		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
-	return tx.Commit(ctx)
+	return nil
 }

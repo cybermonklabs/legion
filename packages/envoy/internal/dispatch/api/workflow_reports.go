@@ -100,6 +100,12 @@ type runReportWrite struct {
 }
 
 func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, run func(*runReportWrite) (any, error)) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.mutateRunReport(w, r, run)
+		})
+		return
+	}
 	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
