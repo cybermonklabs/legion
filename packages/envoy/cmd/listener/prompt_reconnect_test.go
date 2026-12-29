@@ -56,10 +56,7 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			return dialled{func() bool { return hub.Holds("envoy-session-consumers") }, delivery.close}, nil
 		}},
 		{"the role lane", shared, func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
-			lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
-			if err != nil {
-				return dialled{}, err
-			}
+			lane := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
 			return dialled{lane.client.Connected, func() { lane.stopWatch(); lane.client.Close() }}, nil
 		}},
 		{"the delivery lease", shared, func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, _ *natsStart) (dialled, error) {
