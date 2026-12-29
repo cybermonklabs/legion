@@ -231,7 +231,7 @@ func testCrossRankContention(t *testing.T) {
 
 func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
-		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_advisory_xact_lock(hashtext('issue-rank:'")
+		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_try_advisory_xact_lock(keys.k)")
 	})
 	defer trace.Release()
 	r := newCrossRankRig(t, trace)
