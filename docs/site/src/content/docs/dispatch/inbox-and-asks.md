@@ -168,7 +168,9 @@ Below 640 px, the chips leave the bar, **Filter** shows their count on its icon,
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
 Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
 Opening the plain Inbox address restores that view, and the drawer uses the same choices.
-A shared Inbox address opens the view in the link and keeps your saved choices for your next visit.
+Opening a shared Inbox address shows the view in the link and saves nothing.
+A field filter, sort or grouping that you change there is saved as it then stands, and your other saved choices stay.
+**Clear filters** clears your saved field filters too, and keeps your saved sort and grouping.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
