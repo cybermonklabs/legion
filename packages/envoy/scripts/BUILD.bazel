@@ -37,6 +37,24 @@ tool_harness_test(
     ],
 )
 
+harness_test(
+    name = "card_questions_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "card_questions_launcher_test",
+    ],
+    data = [
+        "card-questions.sh",
+        "card_questions.py",
+        "card_questions_launcher_test.py",
+        "lib/pg-url.sh",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    tags = ["block-network"],
+)
+
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -147,6 +165,7 @@ filegroup(
         "lib/pg-url.sh",
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         "//scripts/e2e/lib:credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
@@ -254,6 +273,10 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "containment",
     "first-hold",
     "first-hold-private",
+    "login-level-0",
+    "login-level-1",
+    "login-level-none",
+    "login-level-none-queued",
     "no-callout-before-timeout",
 ]]
 
@@ -665,28 +688,24 @@ lastseqfault_tests(
 )
 
 # keep
-with_tools_test(
-    name = "hooked_copy_path_test",
-    size = "small",
-    args = [
-        "$(rootpath :forced_order_dispatch_binaries)",
-        "$(rootpath :forced_order_intake_binaries)",
-        "$(rootpath :forced_order_linked_binaries)",
-        "$(rootpath :forced_order_v2_10_29_binaries)",
-        "$(rootpath :lastseqfault_binaries)",
-        "$(rootpath :lastseqfault_listener_binaries)",
-    ],
-    data = [
-        ":forced_order_dispatch_binaries",
-        ":forced_order_intake_binaries",
-        ":forced_order_linked_binaries",
-        ":forced_order_v2_10_29_binaries",
-        ":lastseqfault_binaries",
-        ":lastseqfault_listener_binaries",
-    ],
-    test = ":hooked-copy-path.test.sh",
-    tools = ["go_sdk"],
-)
+[
+    with_tools_test(
+        name = "hooked_copy_path_%s_test" % group,
+        size = "small",
+        args = ["$(rootpath :%s_binaries)" % group],
+        data = [":%s_binaries" % group],
+        test = ":hooked-copy-path.test.sh",
+        tools = ["go_sdk"],
+    )
+    for group in [
+        "forced_order_dispatch",
+        "forced_order_intake",
+        "forced_order_linked",
+        "forced_order_v2_10_29",
+        "lastseqfault",
+        "lastseqfault_listener",
+    ]
+]
 
 # keep
 go_srcs(
@@ -718,6 +737,7 @@ tool_harness_test(
         ":callout_stack",
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     env = {
@@ -966,15 +986,17 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-harness_test(
+tool_harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
+        "//:.squawk.toml",
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    tools = ["squawk"],
 )
 
 tool_harness_test(

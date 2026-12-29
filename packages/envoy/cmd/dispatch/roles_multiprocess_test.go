@@ -119,11 +119,12 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
 		})
 		scrape := scrapeMetrics(t, p)
-		for name, want := range map[string]bool{
-			store.DBTableBytesMetric: setting.set&workerRole != 0,
+		for sample, want := range map[string]bool{
+			"# TYPE " + store.DBTableBytesMetric + " ": setting.set&workerRole != 0,
+			"\nenvoy_dispatch_horizon_lag_seconds ":    setting.set&(apiRole|workerRole) != 0,
 		} {
-			if got := strings.Contains(scrape, "# TYPE "+name+" "); got != want {
-				t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, name, got, want)
+			if got := strings.Contains(scrape, sample); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %q: %t, want %t", setting.value, strings.TrimSpace(sample), got, want)
 			}
 		}
 		fields := roleLogFields(t, p, roleBootLog)
@@ -183,6 +184,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
+		}
+		lines := eventLinesOf(p.Output.String())
+		if len(lines) == 0 || lines[0].fields["event"] != "envoy.mark" || lines[0].fields["program"] != "dispatch" || lines[0].fields["line"] != float64(1) {
+			t.Errorf("DISPATCH_ROLES=%q: %s's first event line is not its Log's first mark: %v", settings[i].value, tags[i], lines)
 		}
 	}
 }
@@ -1167,6 +1172,7 @@ var workerTakeovers = []workerTakeover{
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
+	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},
@@ -1460,13 +1466,15 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 }
 
+// requireMergeWindowOff checks that a process started without a merge window list runs no merge
+// bot. The merge window reconcile job may start there: with no list it holds no repository to
+// evaluate and runs only its repository branch refresh (startup_github_loops.go starts it with
+// WithRepositoryBranchRefresh, and WindowReconcile.Run returns at once with neither).
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
-	for _, id := range [...]jobID{jobMergeWindowReconcile, jobMergeWindow} {
-		if name := jobs[id].name; slices.Contains(started, name) {
-			t.Fatalf("%s started without a merge window list", name)
-		}
+	if name := jobs[jobMergeWindow].name; slices.Contains(started, name) {
+		t.Fatalf("%s started without a merge window list", name)
 	}
 }
 
@@ -2044,6 +2052,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
+	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
+		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -2075,7 +2085,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
 	{job: jobCIVerify, unitTests: []string{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
-		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
+		"TestTheVerifyLoopTakesItsLeaseAtEveryPassToListTheReadRequests",
 	}},
 	{job: jobMergeStateReads, seed: (*workerAloneRig).seedMergeState, check: (*workerAloneRig).checkMergeState},
 	{job: jobMergeWindowReconcile, unitTests: []string{
@@ -2131,7 +2141,6 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
-	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2444,24 +2453,6 @@ func (r *workerAloneRig) waitWebhookTime(event, projection string) {
 	r.waitFor("/metrics to serve "+sample, func() bool { return metricSample(r.t, scrapeMetrics(r.t, r.p), sample) > 0 })
 }
 
-func (r *workerAloneRig) seedPrivateProject() {
-	r.exec(`insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`)
-	r.exec(`insert into projects (key, name, default_assignee, owner, visibility)
-		values ('PRIV', 'Private', 'olga@example.com', 'olga@example.com', 'private')`)
-}
-
-func (r *workerAloneRig) checkPrivateProject() {
-	r.t.Helper()
-	kv, err := r.js.KeyValue(bus.PrivateProjectsBucket)
-	if err != nil {
-		r.t.Fatalf("open the private-projects bucket: %v", err)
-	}
-	r.waitFor("the private-projects bucket to hold PRIV", func() bool {
-		_, err := kv.Get("PRIV")
-		return err == nil
-	})
-}
-
 func (r *workerAloneRig) seedPush() {
 	r.pushDevice = r.push.Subscribe(r.t)
 	seedDuePush(r.exec, "ALONEPUSH", r.pushDevice)
@@ -2534,6 +2525,18 @@ func (r *workerAloneRig) seedSearchWordCounts() {
 func (r *workerAloneRig) seedRetiredIndexes() {
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		r.exec(statement)
+	}
+}
+
+func (r *workerAloneRig) seedSearchSegments() {
+	r.exec(`alter index search_items_bm25_message set (compaction = 'manual')`)
+	for n := range 9 {
+		r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('message', $1, now(), 'message', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
+		r.exec(`select bm25_spill_index('search_items_bm25_message')`)
+	}
+	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
+		r.t.Fatal("nine spills left another number of segments than nine")
 	}
 }
 

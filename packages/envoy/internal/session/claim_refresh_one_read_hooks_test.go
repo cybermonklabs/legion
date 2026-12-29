@@ -5,7 +5,8 @@ package session
 import (
 	"context"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A role claim's refresh through a listener that relays no session (PutClearingGapKeepingMachine)
@@ -17,9 +18,8 @@ import (
 func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	r := openBindingRegistry(t, client, WithSessionScanIdleTimeout(untilGiveUp(t)))
+	ctx := testwait.Context(t)
 	for _, test := range []struct {
 		sessionID string
 		refresh   func(context.Context, string, string, bool) (SessionEntry, bool, ClaimRegistration, error)
@@ -28,7 +28,7 @@ func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 		{"ses_refresh_keeps_machine", r.PutClearingGapKeepingMachine, "own-hub"},
 		{"ses_refresh_names_machine", r.PutClearingGap, "dispatch"},
 	} {
-		if err := r.Put(test.sessionID, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}, Delivery: DeliveryConsumer, Epoch: "e1", Port: 7}); err != nil {
+		if _, _, err := r.PutWithin(ctx, test.sessionID, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}, Delivery: DeliveryConsumer, Epoch: "e1", Port: 7}, nil); err != nil {
 			t.Fatalf("register %s: %v", test.sessionID, err)
 		}
 		prior, own, registration, err := test.refresh(ctx, test.sessionID, "dispatch", true)
@@ -62,12 +62,13 @@ func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 		t.Fatalf("register %s: %v", noKey, err)
 	}
 	restore := r.SetStoredByWriterSeamForTest(noKey, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}}, true, nil)
-	_, _, registration, err = r.PutClearingGapKeepingMachine(ctx, noKey, "dispatch", true)
+	prior, own, registration, err = r.PutClearingGapKeepingMachine(ctx, noKey, "dispatch", true)
 	restore()
 	if err != nil {
 		t.Fatalf("the refresh of %s: %v", noKey, err)
 	}
-	if after, _, err := r.StoredByWriter(ctx, noKey); err != nil || after.MachineID != "own-hub" || registration.MachineID != "own-hub" {
-		t.Errorf("the refresh of %s left %+v (%v) and answered %q; want the record on own-hub", noKey, after, err, registration.MachineID)
+	requireNoOwnRecord(t, prior, own, "over a record that names no session")
+	if after, _, err := r.StoredByWriter(ctx, noKey); err != nil || after.MachineID != "own-hub" || len(after.Projects) != 0 || registration.MachineID != "own-hub" {
+		t.Errorf("the refresh of %s left %+v (%v) and answered %q; want the bare record on own-hub, with no projects", noKey, after, err, registration.MachineID)
 	}
 }

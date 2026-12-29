@@ -672,7 +672,7 @@ func TestATasksAgentWaitFindsThePlanIdentityNotTheClaim(t *testing.T) {
 		{Task: "unrelated", Place: place, Agent: "other", RunsAsAgent: "k"},
 		{Task: "working", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Agent: "k", RunsAsAgent: "implementer"},
 	}}
-	view := taskView(&issue, &task, act, nil, nil, nil, nil, "")
+	view := taskView(&issue, &task, act, nil, nil, "")
 	if view.WaitsFor == nil || *view.WaitsFor != (api.AgentStepView{Agent: "k", Task: "working", Position: 2}) {
 		t.Fatalf("waitsFor = %+v, want plan agent k working task working at step 2, not the unrelated claim k", view.WaitsFor)
 	}

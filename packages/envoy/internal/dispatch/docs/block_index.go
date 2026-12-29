@@ -933,7 +933,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 		return model.Event{}, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		if err := ledger.runQueue(ctx, nil); err != nil {
+		if err := ledger.writes.Send(ctx); err != nil {
 			return model.Event{}, err
 		}
 	}

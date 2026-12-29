@@ -2,7 +2,7 @@
 
 The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, as it runs by hand, on inputs its target declares.
 `scripts/BUILD.bazel` calls `live_proofs()`.
-The targets are named for the scripts (`conflict-merger.sh` is `//scripts:conflict_merger_test`).
+The targets are named for the scripts (`child-adoption.sh` is `//scripts:child_adoption_test`).
 
 ```sh
 bazel test //scripts:conflict_merger_test

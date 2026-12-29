@@ -205,6 +205,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224024627_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
+		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
+		"20261228110421_qualified_need_reader_floor": {
+			"server_processes": {"ShareRowExclusiveLock"},
+		},
+		"20261228224100_graph_tuples_requirement_check_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

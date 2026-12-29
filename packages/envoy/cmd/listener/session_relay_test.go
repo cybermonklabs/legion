@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
@@ -758,6 +759,49 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
 }
 
+func filterOnLists(t *testing.T, rig *sessionConsumerRig, sessionID string, lists ...string) {
+	t.Helper()
+	if err := rig.consumers.UpdateFilter(testwait.Context(t), sessionID, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), lists)); err != nil {
+		t.Fatalf("filter the consumer of %s on the lists, as an earlier listener did: %v", sessionID, err)
+	}
+}
+
+// TestARelayWithholdsAListThatWaitsForItsConfirmation holds a session whose consumer an earlier listener
+// filtered on two lists, its own among them, and which took both and confirmed neither. A registration
+// puts the filter right. The relay's start keeps the consumer and has the server send both lists again,
+// whatever the filter says by then.
+func TestARelayWithholdsAListThatWaitsForItsConfirmation(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+	const sessionID = "ses_list_unconfirmed"
+	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_list_unconfirmed_other"}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	filterOnLists(t, rig.sessionConsumerRig, sessionID, lists...)
+	ctx := testwait.Context(t)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	if err != nil {
+		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
+	}
+	var last uint64
+	for _, list := range lists {
+		_, last = rig.storeEvent(t, list)
+		if msg, err := pull.Next(ctx); err != nil || msg.Subject != list {
+			t.Fatalf("the consumer of %s delivered %q, %v; want the list on %s", sessionID, msg.Subject, err, list)
+		}
+	}
+	pull.Stop()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	requireFilters(t, rig.sessionConsumerRig, sessionID)
+	awaitAckState(t, rig.consumers, sessionID, len(lists), 0)
+
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.relays.setOwned(true)
+
+	rig.noneThroughMarker(t, standIn, sessionID)
+	awaitAckState(t, rig.consumers, sessionID, 0, last)
+}
+
 func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigPatient(t)
@@ -774,6 +818,7 @@ func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *test
 	unlock := rig.deps.consumers.locks.lock(sessionID)
 	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
+	filterOnLists(t, rig.sessionConsumerRig, sessionID, lists...)
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, append(lists, followed)...)
 	unlock()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)
@@ -1101,6 +1146,48 @@ func TestRelayRunPauseOutlastsAWakeHeardBeforeItsFrame(t *testing.T) {
 	}
 }
 
+func TestASilentSessionThatLeftATopicIsNotSentAllItsMessagesAgainAtEachPause(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			if mode == consumernames.ModeFresh {
+				admin := testnats.Connect(t, url)
+				if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+					t.Fatalf("create the selection bucket: %v", err)
+				}
+			}
+			named := bus.WithConsumerNames(mode)
+			rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named), url, url, []bus.ConnectOption{named}, nil), url, relayPauseFirst, relayPauseMax, nil)
+			fake := clocktest.New(time.Unix(0, 0))
+			rig.relays.clock = fake
+			const sessionID, topic = "ses_left_while_silent", "notifications.dispatch.issue.LEFT.comment"
+			agent := contracts.LegacyAgentSubject(sessionID)
+			standIn := startSessionStandIn(t, url, sessionID, nil)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+			left, _ := rig.storeEvent(t, topic)
+			first, _ := rig.storeEvent(t, agent)
+			second, _ := rig.storeEvent(t, agent)
+			rig.relays.setOwned(true)
+			requireFrames(t, standIn.receive(t, 3), left, first, second)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+			rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+topic+`"]}`)
+
+			pause := relayPauseFirst
+			for _, again := range [][]contracts.Envelope{{first, second}, {first}, {first}} {
+				expireReceiptWait(t, fake)
+				ends := fake.Now().Add(pause)
+				fake.AwaitArmedAt(t, "the pause of the silent session's relay", ends)
+				fake.Set(ends)
+				pause = min(2*pause, relayPauseMax)
+				requireFrames(t, standIn.receive(t, len(again)), again...)
+			}
+			requireRewinds(t, rig, sessionID, relayRewindFilterChanged.String())
+		})
+	}
+}
+
 func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigOnFakeClock(t)
@@ -1126,7 +1213,7 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 			testPausedRelayProbeRewinds(t, resume)
 		})
 	}
-	for _, change := range []string{"removed", "stream identity", "unfollowed", "admission", "consumer removed", "consumer replaced"} {
+	for _, change := range []string{"removed", "stream identity", "admission", "consumer removed", "consumer replaced"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			testPausedRelayProbeRevalidates(t, change)
@@ -1999,18 +2086,13 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 	rig.relays.clock = fake
 	sessionID := "ses_probe_revalidate_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
-	topic := "notifications.dispatch.issue.PROBE.comment"
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	if change == "admission" {
 		rig.relays.repositories = &edgeRepositories{}
 		rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
 	}
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
-	subject := agent
-	if change == "unfollowed" {
-		subject = topic
-	}
-	old, _ := rig.storeEvent(t, subject)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	old, _ := rig.storeEvent(t, agent)
 	rig.relays.setOwned(true)
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, old)
@@ -2047,8 +2129,6 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 				t.Fatal(err)
 			}
 		}
-	case "unfollowed":
-		rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+topic+`"]}`)
 	case "admission":
 		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 	}
@@ -2061,12 +2141,6 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		if got := replayed.msg.Header.Get(bus.RelayHeaderStreamID); got != "probe-replacement" {
 			t.Fatalf("the probe sent the remembered stream identity %q after replacement", got)
 		}
-		standIn.noneBefore(t, marker)
-	case "unfollowed":
-		replayed := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{replayed}, old)
-		requireRewinds(t, rig, sessionID, relayRewindFilterChanged.String())
-		standIn.reply(replayed, bus.RelayReplyDone)
 		standIn.noneBefore(t, marker)
 	case "consumer replaced":
 		replayed := standIn.receive(t, 1)[0]
@@ -3123,7 +3197,7 @@ func bindTestDurable(t *testing.T, rig *relayRig, name, subject string) {
 	if _, err := rig.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the listener's durable: %v", err)
 	}
-	subscription, err := rig.harness.client.Subscribe(subject, jetStreamDeliveryHandler(rig.harness.config), natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
+	subscription, err := rig.harness.client.Subscribe(subject, bus.Stream, name, jetStreamDeliveryHandler(rig.harness.config), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the listener's durable: %v", err)
 	}
@@ -3155,7 +3229,7 @@ func deliveryExceptionsFor(t *testing.T, client *bus.Client, exceptions <-chan *
 	t.Helper()
 	var reasons []string
 	for _, envelope := range exceptionFramesThroughMarker(t, client, exceptions, topic) {
-		var payload deliveryExceptionPayload
+		var payload listenerwire.RoleLaneException
 		if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 			t.Fatalf("decode the exception payload on %s: %v", envelope.Topic, err)
 		}

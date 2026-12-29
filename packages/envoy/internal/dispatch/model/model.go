@@ -8,16 +8,15 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -505,21 +504,37 @@ type IssueComponents struct {
 
 //carry:part issues_model.go
 
+// IssueEligibility records whether any blocked_by target still holds the issue.
+// A response that did not read eligibility omits both fields.
+type IssueEligibility struct {
+	Eligible      *bool    `json:"eligible,omitempty"`
+	UnmetBlockers []string `json:"unmet_blockers,omitzero"`
+}
+
+func NewIssueEligibility(unmet []string) IssueEligibility {
+	if unmet == nil {
+		unmet = []string{}
+	}
+	eligible := len(unmet) == 0
+	return IssueEligibility{Eligible: &eligible, UnmetBlockers: unmet}
+}
+
 // Issue is the complete native issue record.
 type Issue struct {
-	Key                    string          `json:"key"`
-	Project                string          `json:"project"`
-	Number                 int             `json:"number"`
-	Title                  string          `json:"title"`
-	Status                 string          `json:"status"`
-	Priority               *int            `json:"priority"`
-	ResolvedPriority       *int            `json:"resolved_priority"`
-	PriorityFrom           *string         `json:"priority_from"`
-	Rank                   string          `json:"rank"`
-	Labels                 []string        `json:"labels"`
-	Parent                 *string         `json:"parent"`
-	BlockedBy              []string        `json:"blocked_by"`
-	Needs                  []string        `json:"needs"`
+	Key              string   `json:"key"`
+	Project          string   `json:"project"`
+	Number           int      `json:"number"`
+	Title            string   `json:"title"`
+	Status           string   `json:"status"`
+	Priority         *int     `json:"priority"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	Rank             string   `json:"rank"`
+	Labels           []string `json:"labels"`
+	Parent           *string  `json:"parent"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	IssueEligibility
 	Advances               []IssueAdvance  `json:"advances"`
 	AdvancesRevision       int64           `json:"advances_revision"`
 	Assignee               *string         `json:"assignee"`
@@ -534,6 +549,7 @@ type Issue struct {
 	CreatedAt              time.Time       `json:"created_at"`
 	UpdatedAt              time.Time       `json:"updated_at"`
 	ClosedAt               *time.Time      `json:"closed_at"`
+	CancelledCloseSeq      int64           `json:"cancelled_close_seq,omitempty"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	PlanArtifactID         string          `json:"plan_artifact_id"`
@@ -1083,17 +1099,39 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed                  []string         `json:"changed,omitzero"`
-	Ancestors                []string         `json:"ancestors,omitzero"`
-	ThreadLogins             []string         `json:"thread_logins,omitzero"`
-	Forced                   *ForcedCreate    `json:"forced,omitempty"`
-	P0Role                   string           `json:"p0_role,omitempty"`
-	StatusRights             bool             `json:"status_rights,omitempty"`
-	StatusRole               string           `json:"status_role,omitempty"`
-	WriteID                  string           `json:"write_id,omitempty"`
-	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
-	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
-	Cause                    *IssueEventCause `json:"cause,omitempty"`
+	Changed                  []string                `json:"changed,omitzero"`
+	Ancestors                []string                `json:"ancestors,omitzero"`
+	ThreadLogins             []string                `json:"thread_logins,omitzero"`
+	Forced                   *ForcedCreate           `json:"forced,omitempty"`
+	P0Role                   string                  `json:"p0_role,omitempty"`
+	StatusRights             *bool                   `json:"status_rights,omitempty"`
+	StatusRole               string                  `json:"status_role,omitempty"`
+	LegionLabelChange        string                  `json:"legion_label_change,omitempty" enum:"added,removed"`
+	WriteID                  string                  `json:"write_id,omitempty"`
+	AcceptancePreviousStatus string                  `json:"acceptance_previous_status,omitempty"`
+	ClosedByPerson           bool                    `json:"closed_by_person,omitempty"`
+	Cause                    *IssueEventCause        `json:"cause,omitempty"`
+	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	Close                    *IssueCloseMark         `json:"close,omitempty"`
+}
+
+// OpeningGitHubReference records the native import's original repository, number and verified kind.
+type OpeningGitHubReference = report.OpeningGitHubReference
+
+const (
+	IssueCloseVerified = "verified"
+	IssueCloseOrdinary = "ordinary"
+	// IssueCloseCancelled identifies a reasoned close without verified delivery.
+	IssueCloseCancelled = "cancelled"
+)
+
+type IssueCloseMark struct {
+	Disposition string  `json:"disposition"`
+	RequestID   *string `json:"request_id"`
+	Actor       Actor   `json:"actor"`
+	FoldedInto  string  `json:"folded_into,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
+	ExpectedSeq int64   `json:"expected_sequence,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -1135,6 +1173,23 @@ func (p IssueEventPayload) WithRankRevision(revision *int64) any {
 // the payload records the stamp that the row keeps.
 func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	p.ClosedAt = closedAt
+	return p
+}
+
+func (p IssueEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
+	return p
+}
+
+const IssueEligibilityChangedEventType = "issue.eligibility_changed"
+
+type IssueEligibilityChangedEventPayload struct {
+	Key string `json:"key"`
+	IssueEligibility
+}
+
+func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
 	return p
 }
 
@@ -1339,30 +1394,6 @@ func DeliveryTaken(state string) bool {
 // 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
 // new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
-
-// DispatchFormSessionSQL is the SQL expression of the session that subject, a SQL expression of a
-// subject, names as Dispatch's form of a session's copy (native.DispatchAgentSubject): the session
-// of a subject native.ParseDispatchAgentSubject accepts, and null for every other subject. Each
-// query that reads a session from a recorded subject reads this one definition; deliveryaudit's
-// comments.sql, a script psql runs, holds its text for d.subject.
-func DispatchFormSessionSQL(subject string) string {
-	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
-		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
-	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
-}
-
-// SessionOfTopicSQL is the SQL expression of the session that topic, a SQL expression of a
-// recorded topic, names on either form of a session's copy: what follows contracts.AgentTopicPrefix
-// on a session's own topic, the session of Dispatch's form (DispatchFormSessionSQL), and null for
-// every other topic.
-func SessionOfTopicSQL(topic string) string {
-	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
-		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
-}
-
-func unanchored(pattern string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
-}
 
 // PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
 // doc names share, over the events row named alias: a person's event of one of its types
@@ -1829,7 +1860,7 @@ type StepRecordedEventPayload struct {
 //carry:part legion_model.go
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
-// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
+// carries the recorded plan fields (PlanRecord), and Changed, each field of the
 // plan that write set, named as the plan names it and in the order the store states them; the
 // first write of a plan names `issue` among them. A write that sets no field of the plan appends
 // no event, so a write sent again, or one of a version at or below the one the plan holds, is none.

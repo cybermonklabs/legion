@@ -231,18 +231,25 @@ func (s *server) heldV2(r *http.Request, id, what, exists string, more ...any) (
 }
 
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
-		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
+	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`, missingCommentV2(id))
+}
+
+func missingCommentV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
+func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingCommentV2(id), projectPathComment)
 }
 
 const messageHeldSQL = `select exists (select 1 from messages where id = $1)`
 
-func messageMissingV2(id string) error {
+func missingMessageV2(id string) error {
 	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }
 
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", messageHeldSQL, messageMissingV2(id))
+	return s.requireHeldV2(w, r, id, "message", messageHeldSQL, missingMessageV2(id))
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
@@ -250,40 +257,37 @@ func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request
 	switch {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
-	case !held && actsAsSession(r, supplied):
-		s.refuseMissingMessage(w, r, s.deps.Store.Pool, messageMissingV2(id))
+	case !held && s.actsAsSession(r, supplied):
+		s.refuseMissingMessage(w, r, s.deps.Store.Pool, missingMessageV2(id))
 	case !held:
-		s.writeHandlerError(w, r, messageMissingV2(id))
+		s.writeHandlerError(w, r, missingMessageV2(id))
 	}
 	return held
 }
 
+func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingMessageV2(id), projectPathMessage)
+}
+
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	who, trees := s.requestReader(r), wantsDisplayTrees(r)
-	var read commentRead
-	var blocks *displaymodel.ItemBlocks
-	var err error
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
-	} else {
-		read, err = s.readCommentThread(r.Context(), who, id, trees)
-	}
+	includeBlocks := slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks")
+	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, commentThreadOptions{
+		trees: wantsDisplayTrees(r), v2: true, includeBlocks: includeBlocks,
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if blocks != nil {
-		s.withItemBlockTrees(r, blocks)
 	}
 	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
@@ -295,7 +299,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -383,7 +387,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := v2Body[createCommentDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -422,7 +426,7 @@ func commentStateSetter(comment model.Comment) putSetter {
 
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.requireReadCommentV2(w, r, id) {
 		return
 	}
 	var actor model.Actor
@@ -464,6 +468,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		current = "resolved"
 	}
 	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+		comment.Body = shownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
 		if state == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
@@ -587,7 +592,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editMessageInput](r)
@@ -599,7 +604,7 @@ func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -631,7 +636,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := v2Body[createDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

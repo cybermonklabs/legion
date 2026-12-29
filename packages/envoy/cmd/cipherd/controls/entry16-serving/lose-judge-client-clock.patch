@@ -1,6 +1,6 @@
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -359,7 +359,7 @@ func main() {
+@@ -371,7 +371,7 @@
  	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
  	enr.Chain.EdgeAudience = cfg.EdgeURL
  	mux := http.NewServeMux()

@@ -229,10 +229,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/restores", nil)},
 		{"POST /api/v2/artifacts/{id}/restores", notes.ID, http.StatusConflict,
 			request(http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/restores", nil)},
-		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusNoContent, func(t *testing.T) *httptest.ResponseRecorder {
+		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+projectNotes.ID+"/subscribers/"+tour.subscribeToDocument(t, projectNotes.ID), nil, "alice")
 		}},
-		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusNoContent, func(t *testing.T) *httptest.ResponseRecorder {
+		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+projectNotes.ID+"/subscribers/"+tour.subscribeToDocument(t, projectNotes.ID), nil, "alice")
 		}},
 		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", choices.ID, http.StatusOK,

@@ -27,6 +27,9 @@
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
+// A start waits at most five seconds for the first comparison of the list of private projects with
+// the database before it serves, so a NATS outage delays a start and stops none.
+//
 // nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //
@@ -262,9 +265,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// A mention waits behind an earlier event of its owner that its recipient may take first, until
-// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
-// dispatch outbox: publish event at ERROR.
+// A mention waits behind an earlier event of its owner that its recipient may take first, until its
+// own bound at the latest (model.DeliveryIntent.RetryDeadline). Each failed attempt to publish that
+// earlier event logs dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed
@@ -478,9 +481,10 @@
 // gives each database it makes the same default, and each test that takes its store there runs
 // under it.
 //
-// The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
-// read-only transactions with set local statement_timeout = 0. With a store present, the census
-// closes its graph-store snapshot before reading the decisions census in a separate snapshot.
+// The operator passes envoy-dispatch census --store, envoy-dispatch census --issue-lists and
+// envoy-dispatch delivery-audit run their read-only transactions with set local
+// statement_timeout = 0. With a store present, census --store closes its graph-store snapshot
+// before reading the decisions census in a separate snapshot.
 // dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
 // connection that closes after it. The command's context still cancels the vacuum, and pooled
 // connections keep their own timeouts.
@@ -571,6 +575,10 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 4 min, SearchIndexStepTimeout: a step that joins segments of a bm25 index
+//     (store/search_index_compaction.go, CompactSearchIndex), its lock waits included. It is no
+//     measured bound: a concurrent index build of any table waits for a running step, and gives up
+//     after pgmigrate.IndexBuildLockTimeout, five minutes.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -645,10 +653,11 @@
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
-//     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//   - The decision step's boot lock (docs/decision_step.go) and a prune's room lock on a connection
+//     of its own (docs/persistence.go, PruneAfter), both session-level.
+//   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
+//     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
+//     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
@@ -716,7 +725,8 @@
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
+// (guardedDropTextTreePartition), a search index compaction step its own 40 s lock_timeout
+// (store.SearchIndexStepLockTimeout) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
@@ -733,8 +743,8 @@
 // with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the row locks above
-// that do other work do.
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do.
 //
 // # Caller share of database time
 //
