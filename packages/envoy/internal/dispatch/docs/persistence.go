@@ -701,7 +701,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
 	if _, err := p.owners.Take(ctx, tx, claim); errors.Is(err, roomowner.ErrFenced) {
-		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "was taken by another server process while it was being rebuilt", readAgainFirst)
+		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row", readAgainFirst)
 	} else if err != nil {
 		return RebuildReport{}, err
 	}

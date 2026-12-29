@@ -80,7 +80,6 @@ func awaitOnTheRoomBus(t *testing.T, pair *dispatchPair, process *dispatchProces
 func openRotationRoom(t *testing.T, pair *dispatchPair, project string, owner *dispatchProcess) rotationRoom {
 	t.Helper()
 	_, artifactID := owner.createIssueIn(t, project, "A room that "+pair.name(owner)+" owns", rotationRoomSpec)
-	waitForSettlementOwed(t, pair.database, artifactID, false)
 	text := owner.documentText(t, artifactID)
 	room := rotationRoom{
 		pair: pair, owner: owner, artifactID: artifactID,

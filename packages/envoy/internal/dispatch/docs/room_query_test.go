@@ -15,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -25,7 +27,12 @@ import (
 
 func newQueryProcesses(t *testing.T) processPair {
 	t.Helper()
-	pair := newSeededProcessPair(t, lostEditDocument)
+	return newQueryProcessesOnClock(t, nil)
+}
+
+func newQueryProcessesOnClock(t *testing.T, serviceClock clock.Clock) processPair {
+	t.Helper()
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, nil, serviceClock)
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -89,32 +96,39 @@ func (p *roomAnswerParts) assemble() (roomAnswer, error) {
 
 func askLegacyRoom(t *testing.T, pair processPair, kind string) []roomAnswer {
 	t.Helper()
-	ctx := testwait.Context(t)
-	observer, err := pair.database.Pool.Dedicated(ctx, "legacy room query observer")
+	answers, err := queryLegacyRoom(testwait.Context(t), pair, kind)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return answers
+}
+
+func queryLegacyRoom(ctx context.Context, pair processPair, kind string) ([]roomAnswer, error) {
+	observer, err := pair.database.Pool.Dedicated(ctx, "legacy room query observer")
+	if err != nil {
+		return nil, fmt.Errorf("connect the legacy room query observer: %w", err)
+	}
 	defer observer.Close(context.Background())
 	if _, err := observer.Exec(ctx, "listen "+documentAnswerChannel); err != nil {
-		t.Fatal(err)
+		return nil, fmt.Errorf("listen for the legacy room answer: %w", err)
 	}
 	query := roomQuery{ID: uuid.NewString(), Sender: pair.taskA.processID, Room: pair.artifactID, Kind: kind}
 	payload, err := json.Marshal(query)
 	if err != nil {
-		t.Fatal(err)
+		return nil, fmt.Errorf("encode the legacy room query: %w", err)
 	}
 	if _, err := pair.database.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentQueryChannel, string(payload)); err != nil {
-		t.Fatal(err)
+		return nil, fmt.Errorf("send the legacy room query: %w", err)
 	}
 	parts := &roomAnswerParts{parts: make(map[int]roomAnswerPart), last: -1}
 	for {
 		note, err := observer.WaitForNotification(ctx)
 		if err != nil {
-			t.Fatal(err)
+			return nil, fmt.Errorf("wait for the legacy room answer: %w", err)
 		}
 		var part roomAnswerPart
 		if err := json.Unmarshal([]byte(note.Payload), &part); err != nil {
-			t.Fatal(err)
+			return nil, fmt.Errorf("decode the legacy room answer: %w", err)
 		}
 		if part.ID != query.ID || part.Process != pair.taskB.processID {
 			continue
@@ -126,9 +140,9 @@ func askLegacyRoom(t *testing.T, pair processPair, kind string) []roomAnswer {
 		if parts.last >= 0 && len(parts.parts) == parts.last+1 {
 			answer, err := parts.assemble()
 			if err != nil {
-				t.Fatal(err)
+				return nil, fmt.Errorf("assemble the legacy room answer: %w", err)
 			}
-			return []roomAnswer{answer}
+			return []roomAnswer{answer}, nil
 		}
 	}
 }
@@ -138,14 +152,22 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	pair := newQueryProcesses(t)
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	defer pair.gateB.release()
-	returned := make(chan []roomAnswer, 1)
-	go func() { returned <- askLegacyRoom(t, pair, roomQueryFlush) }()
+	ctx := testwait.Context(t)
+	returned := make(chan readOrError[[]roomAnswer], 1)
+	go func() {
+		answers, err := queryLegacyRoom(ctx, pair, roomQueryFlush)
+		returned <- readOrError[[]roomAnswer]{Read: answers, Err: err}
+	}()
 	testwait.UntilBeforeAnswer(t, "B to wait on its held append for an older build's flush", "legacy flush", returned, func() (int, bool) {
 		waiters := appendWaiters(pair.taskB, pair.artifactID)
 		return waiters, waiters > 0
 	})
 	pair.gateB.release()
-	answers := testwait.Receive(t, "the older build's flush answer", returned)
+	got := testwait.Receive(t, "the older build's flush answer", returned)
+	if got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	answers := got.Read
 	if len(answers) != 1 || !answers[0].holds || len(answers[0].actors) != 0 {
 		t.Fatalf("legacy flush answers = %+v", answers)
 	}
@@ -189,18 +211,49 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
-	pair.taskB.roomQueries.wait = time.Hour
+	fake := clocktest.New(time.Now())
+	pair := newQueryProcessesOnClock(t, fake)
+	pair.taskB.roomQueries.wait = roomQueryWait
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	defer pair.gateB.release()
 	state := pair.taskB.lockExistingState(pair.artifactID)
+	if len(state.updateClasses) == 0 {
+		pair.taskB.unlockState(pair.artifactID, state)
+		t.Fatal("task B queued no class for bob's edit")
+	}
 	class := state.updateClasses[len(state.updateClasses)-1]
 	lingering := state.appendLinger.wait()
 	pair.taskB.unlockState(pair.artifactID, state)
+	asked := time.Now()
+	due := fake.Now().Add(roomQueryWait)
 	deliverRoomQuery(t, pair.taskB, pair.taskA.processID, pair.artifactID, roomQueryFlush)
 	testwait.Receive(t, "the legacy flush to wake B's lingering batch", lingering)
+	state = pair.taskB.lockExistingState(pair.artifactID)
+	flushed, waiters := state.appendsFlushed, state.appendWaiters
+	pair.taskB.unlockState(pair.artifactID, state)
+	if flushed.Before(asked) {
+		t.Fatalf("task B recorded its appends flushed at %v, before the query at %v", flushed, asked)
+	}
+	if waiters == 0 {
+		t.Fatal("task B counts no append waiter while its flush waits on persistence")
+	}
 	if _, wake, wait := pair.taskB.roomBatchThrough(pair.artifactID, class, true); wake != nil {
 		t.Fatalf("the batch still lingers %v", wait)
+	}
+	requireDueAt(t, fake, "the legacy flush's wait for B's held append", due)
+	if waiters := appendWaiters(pair.taskB, pair.artifactID); waiters == 0 {
+		t.Fatal("the legacy flush stopped waiting before its deadline")
+	}
+	fake.Advance(time.Nanosecond)
+	testwait.Until(t, "the legacy flush's append waiter to leave at its deadline", func() (int, bool) {
+		waiters := appendWaiters(pair.taskB, pair.artifactID)
+		return waiters, waiters == 0
+	})
+	if waiting := pair.gateB.waiting.Load(); waiting != 1 {
+		t.Fatalf("task B has %d appends held at the flush deadline, want one", waiting)
+	}
+	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "by bob") {
+		t.Fatalf("the flush deadline stored bob's held append: %q", text)
 	}
 }
 
@@ -248,6 +301,9 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	takeQueryOwner(t, pair.taskB, pair.artifactID)
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatal(err)
 	}
 	pair.taskA.addConnection(pair.artifactID, 1, alice)

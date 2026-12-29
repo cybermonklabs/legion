@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -78,8 +80,7 @@ func (o *Owners) Owns(room string) bool {
 	return owns
 }
 
-// Judge reads the row of room and judges whether this process may take it. It can wait for a probe
-// of the owner, so its caller holds no lock.
+// Judge reads the row of room and judges whether this process may take it.
 func (o *Owners) Judge(ctx context.Context, q store.Queryer, room string) (Claim, error) {
 	standing, err := Read(ctx, q, room)
 	if err != nil {
@@ -237,6 +238,17 @@ func (o *Owners) Release(ctx context.Context, q store.Queryer, room string) erro
 	if !owns {
 		return nil
 	}
+	return o.ReleaseIf(ctx, q, room, fence)
+}
+
+// ReleaseIf gives up only the ownership named by fence, if this process still holds it.
+func (o *Owners) ReleaseIf(ctx context.Context, q store.Queryer, room string, fence int64) error {
+	o.mu.Lock()
+	held, owns := o.held[room]
+	o.mu.Unlock()
+	if !owns || fence <= 0 || held != fence {
+		return nil
+	}
 	var settled bool
 	if err := q.QueryRow(ctx, releaseStatement, room, o.process, fence).Scan(&settled); err != nil {
 		return fmt.Errorf("give up document %s: %w", room, err)
@@ -247,9 +259,29 @@ func (o *Owners) Release(ctx context.Context, q store.Queryer, room string) erro
 	return nil
 }
 
-// ReleaseAll gives up every document of this process. With none it sends nothing.
+// ReleaseAll gives up every document of this process, retrying locked rows until ctx ends.
+// An error names the documents whose release is unconfirmed. With none it sends nothing.
 func (o *Owners) ReleaseAll(ctx context.Context, q store.Queryer) error {
-	return o.release(ctx, q, func(string) bool { return true })
+	for {
+		err := o.release(ctx, q, func(string) bool { return true })
+		o.mu.Lock()
+		remaining := slices.Sorted(maps.Keys(o.held))
+		o.mu.Unlock()
+		if len(remaining) == 0 {
+			return err
+		}
+		if err == nil {
+			timer := time.NewTimer(25 * time.Millisecond)
+			select {
+			case <-timer.C:
+				continue
+			case <-ctx.Done():
+				timer.Stop()
+				err = ctx.Err()
+			}
+		}
+		return fmt.Errorf("document ownership release unconfirmed for %s: %w", strings.Join(remaining, ", "), err)
+	}
 }
 
 func (o *Owners) release(ctx context.Context, q store.Queryer, unused func(room string) bool) error {

@@ -85,9 +85,11 @@ func (p *relayProcess) injectAwareness(_ context.Context, room string, update []
 	return p.sched.applies(p, update, "the other process's relay")
 }
 
-func (p *relayProcess) notifyAwareness(_ context.Context, _, payload string) error {
-	for _, peer := range p.peers {
-		peer.hears(payload)
+func (p *relayProcess) notifyAwareness(_ context.Context, _ string, payloads ...string) error {
+	for _, payload := range payloads {
+		for _, peer := range p.peers {
+			peer.hears(payload)
+		}
 	}
 	return nil
 }
@@ -100,9 +102,7 @@ func (p *relayProcess) relayClock() clock.Clock { return clock.Real() }
 
 func (p *relayProcess) relaySender() string { return p.name }
 
-func (p *relayProcess) hasLocalConnection(room string) bool { return room == scheduleRoom }
-
-func (p *relayProcess) holdsRoomForReaders(room string) bool {
+func (p *relayProcess) hasLocalConnection(room string) bool {
 	return room == scheduleRoom && !p.noReader
 }
 
@@ -286,11 +286,10 @@ func (p *relayProcess) appliesOtherPath(payload string) bool {
 	if err := json.Unmarshal([]byte(payload), &message); err != nil || message.Query {
 		return false
 	}
-	if !p.relay.applying.TryLock() {
-		return true
-	}
-	p.relay.applying.Unlock()
-	return false
+	p.relay.mu.Lock()
+	defer p.relay.mu.Unlock()
+	_, taken := p.relay.turns[scheduleRoom]
+	return taken
 }
 
 func (s *relaySchedule) play() {

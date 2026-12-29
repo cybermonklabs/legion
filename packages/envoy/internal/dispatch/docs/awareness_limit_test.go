@@ -277,6 +277,28 @@ func TestADocumentSocketAnswersOnlyForItsPagesOwnClient(t *testing.T) {
 			sent:  [][]byte{greeting, announced},
 			reach: [][]uint64{{own}},
 		},
+		{
+			name:   "a page cannot claim the room's own client",
+			shares: true,
+			sent: [][]byte{
+				greeting,
+				awarenessMessageOf(limitRoom, awarenessStates(0, 1, 1, state)),
+				awarenessMessageOf(limitRoom, awarenessStates(0, 1, 2, "null")),
+			},
+			reach: [][]uint64{{}, {}},
+		},
+		{
+			name:   "a refused room client does not become the page's client",
+			shares: true,
+			sent: [][]byte{
+				greeting,
+				awarenessMessageOf(limitRoom, awarenessStates(0, 1, 1, state)),
+				greeting,
+				announced,
+			},
+			reach:   [][]uint64{{}, {own}},
+			answers: map[uint64]uint64{own: 1},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -303,6 +325,14 @@ func TestADocumentSocketAnswersOnlyForItsPagesOwnClient(t *testing.T) {
 			}
 			if answers := relay.local[limitRoom]; !maps.Equal(answers, test.answers) {
 				t.Errorf("the relay answers for clients %v by clock, want %v", answers, test.answers)
+			}
+			if _, held := host.aw.GetStates()[0]; held {
+				t.Fatal("the page installed awareness for the room's own client")
+			}
+			socket.page.leave()
+			host.aw.RemoveExpired(0)
+			if states := host.aw.GetStates(); len(states) != 0 {
+				t.Fatalf("after the page left and silent clients expired, the room still holds %v", states)
 			}
 		})
 	}

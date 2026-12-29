@@ -71,14 +71,19 @@ type testHooks struct {
 	listenStands     int64
 	catchUpCauses    map[string]catchUpCause
 	forLoads         map[string]keptForLoad
-	holds            map[string]time.Time
-	flushHolds       map[string]chan struct{}
+	holds            map[string]persistenceHold
 	pauses           map[livePauseKey]*livePause
 	socketPauses     map[socketPauseKey]*livePause
 	writePauses      map[writePauseKey]*livePause
 	compactionPauses map[compactionPauseKey]*livePause
 	taskProgress     *taskProgressWorker
 	answers          map[string]*answerLog
+}
+
+type persistenceHold struct {
+	until      time.Time
+	released   chan struct{}
+	untilFlush bool
 }
 
 type keptForLoad struct {
@@ -158,8 +163,7 @@ func newTestHooks() *testHooks {
 		counters:         make(map[string]*RoomCounters),
 		catchUpCauses:    make(map[string]catchUpCause),
 		forLoads:         make(map[string]keptForLoad),
-		holds:            make(map[string]time.Time),
-		flushHolds:       make(map[string]chan struct{}),
+		holds:            make(map[string]persistenceHold),
 		pauses:           make(map[livePauseKey]*livePause),
 		socketPauses:     make(map[socketPauseKey]*livePause),
 		writePauses:      make(map[writePauseKey]*livePause),
@@ -240,54 +244,56 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 }
 
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
-	h := s.hooks
-	if h == nil {
-		return ErrTestHooksOff
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.holds[artifactID] = time.Now().Add(duration)
-	delete(h.flushHolds, artifactID)
-	return nil
+	return s.holdRoomPersistence(artifactID, duration, false)
 }
 
 func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
+	return s.holdRoomPersistence(artifactID, duration, true)
+}
+
+func (s *Service) holdRoomPersistence(artifactID string, duration time.Duration, untilFlush bool) error {
 	h := s.hooks
 	if h == nil {
 		return ErrTestHooksOff
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.holds[artifactID] = time.Now().Add(duration)
-	h.flushHolds[artifactID] = make(chan struct{})
+	hold := h.holds[artifactID]
+	if hold.released == nil {
+		hold.released = make(chan struct{})
+	}
+	hold.until, hold.untilFlush = time.Now().Add(duration), untilFlush
+	h.holds[artifactID] = hold
 	return nil
 }
 
-// ReleaseRoomPersistenceHold ends a hold before its duration expires.
 func (s *Service) ReleaseRoomPersistenceHold(artifactID string) error {
 	if s.hooks == nil {
 		return ErrTestHooksOff
 	}
-	s.hooks.releaseFlushHold(artifactID)
+	s.hooks.releasePersistenceHold(artifactID, false)
 	return nil
 }
 
 func (h *testHooks) releaseFlushHold(artifactID string) {
+	h.releasePersistenceHold(artifactID, true)
+}
+
+func (h *testHooks) releasePersistenceHold(artifactID string, flushed bool) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	flushed := h.flushHolds[artifactID]
-	if flushed == nil {
+	hold, held := h.holds[artifactID]
+	if !held || (flushed && !hold.untilFlush) {
 		return
 	}
-	if time.Now().Before(h.holds[artifactID]) {
+	if flushed && time.Now().Before(hold.until) {
 		h.countersLocked(artifactID).FlushReleasedHolds++
 	}
-	delete(h.flushHolds, artifactID)
 	delete(h.holds, artifactID)
-	close(flushed)
+	close(hold.released)
 }
 
 func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint) error {
@@ -498,10 +504,9 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 		return
 	}
 	h.mu.Lock()
-	until := h.holds[artifactID]
-	flushed := h.flushHolds[artifactID]
+	hold := h.holds[artifactID]
 	h.mu.Unlock()
-	wait := time.Until(until)
+	wait := time.Until(hold.until)
 	if wait <= 0 {
 		return
 	}
@@ -509,7 +514,7 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-	case <-flushed:
+	case <-hold.released:
 	case <-ctx.Done():
 	}
 }

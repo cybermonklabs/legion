@@ -99,7 +99,7 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	if err != nil {
 		return fmt.Errorf("read the document's owner to judge the write: %w", err)
 	}
-	answers, askErr := s.askRoomOwner(ctx, standing.Owner, room, roombus.QueryShare)
+	answers, askErr := s.askRoomOwner(ctx, standing, roombus.QueryShare)
 	if askErr != nil {
 		s.log().Warn("dispatch: judge a lost write with the room answers received before the owner's query ended",
 			"room", room, "error", askErr)

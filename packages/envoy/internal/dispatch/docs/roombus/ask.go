@@ -19,25 +19,21 @@ const probeWait = 500 * time.Millisecond
 // answers until owner's has come. It calls each one answer at a time, and never after it returned.
 //
 // It returns nil once owner has answered, ErrOwnerGone when nothing subscribes for owner, and
-// ErrRefused when owner refused, or when another process refused before owner's answer came. ctx
-// must have a deadline. A request on a frozen socket waits for the connection's lock and does not
-// see that deadline, so Ask leaves it behind and ends in time. A process that is itself the owner,
-// or that reads no live owner, has nobody to wait for and does not Ask.
+// ErrRefused when owner refused. ctx must have a deadline. A request on a frozen socket waits for
+// the connection's lock and does not see that deadline, so Ask leaves it behind and ends in time.
+// A process that is itself the owner, or that reads no live owner, has nobody to wait for and does
+// not Ask.
 func (b *Bus) Ask(ctx context.Context, owner string, q Query, each func(Answer)) error {
 	q.ID, q.Sender, q.Owner = uuid.NewString(), b.process, owner
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var mu sync.Mutex
-	var ended, refused bool
+	var ended bool
 	hear := func(answer wireAnswer) {
 		mu.Lock()
 		defer mu.Unlock()
-		switch {
-		case ended:
-		case answer.Refused:
-			refused = true
-		default:
+		if !ended && !answer.Refused {
 			each(answer.Answer)
 		}
 	}
@@ -54,14 +50,15 @@ func (b *Bus) Ask(ctx context.Context, owner string, q Query, each func(Answer))
 
 	answer, err := b.askOwner(ctx, q)
 	if err == nil {
-		hear(answer)
+		if answer.Refused {
+			err = ErrRefused
+		} else {
+			hear(answer)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	ended = true
-	if err == nil && refused {
-		return ErrRefused
-	}
 	return err
 }
 

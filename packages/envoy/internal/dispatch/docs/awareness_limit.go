@@ -390,7 +390,7 @@ func (c *awarenessLimitConn) allowed(message []byte) (update []byte, passes bool
 		logTo(c.logger).Debug("dispatch: drop a document socket's awareness update the filter cannot read", "room", c.room, "error", err)
 		return nil, true
 	}
-	if len(entries) > 0 {
+	if entries = browserEntries(entries); len(entries) > 0 {
 		if entries = c.page.ownOf(entries, c.greeted); len(entries) == 0 {
 			return nil, false
 		}

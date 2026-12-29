@@ -321,7 +321,6 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 	return markdown
 }
 
-// If this test fails because it is brittle, delete it.
 func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -353,7 +352,6 @@ func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -469,7 +467,6 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 4)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -890,7 +887,6 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -924,10 +920,6 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
 }
 
-// One transaction a caller joined can append to several documents - an accept writes a document
-// and the issue's own - and owes each of them one room state row write and one announcement at
-// its commit, whatever it appended: the row holds the last version it appended to that document,
-// at the generation the row held, since an append replaces no history (Ledger.announceAppends).
 func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, firstID := newTestService(t)
@@ -989,7 +981,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, report.Head, 1, "", "the rebuild")
+	requireAnnouncement(t, heard, artifactID, report.Head, 1, service.ProcessID(), "the rebuild")
 }
 
 func paragraphUpdate() []byte {

@@ -91,5 +91,8 @@ func (s *Service) Relayed(ctx context.Context, relay roombus.Relay) {
 }
 
 func (s *Service) RelayDropped(room string) {
+	if s.currentLoad(room) == nil {
+		return
+	}
 	s.catchUps.request(room, catchUpNotified)
 }

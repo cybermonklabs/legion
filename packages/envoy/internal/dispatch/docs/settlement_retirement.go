@@ -36,7 +36,7 @@ func (s *Service) retireSettlementRoom(room string) {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
-		_, retireErr = s.srv.retireInstance(room, held, func() bool {
+		_, retireErr = s.srv.retireInstance(ctx, room, held, func() bool {
 			if reserved = s.reserveRetirement(room, held); reserved != nil && s.afterRetireReserved != nil {
 				s.afterRetireReserved(room)
 			}

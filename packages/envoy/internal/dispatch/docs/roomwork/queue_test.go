@@ -2,6 +2,7 @@ package roomwork_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -113,4 +114,191 @@ func TestTheQueueStopsWithWorkStillHeld(t *testing.T) {
 	queue.requireKept(t, "a", 2)
 	queue.stop()
 	testwait.Receive(t, "the queue's workers to return once their context ended", queue.returned)
+}
+
+func TestTheQueueStopsOnlyOnceASuspendedRunHasReturned(t *testing.T) {
+	t.Parallel()
+	suspended, acquire := make(chan struct{}), make(chan struct{})
+	waited := make(chan error, 1)
+	queue := roomwork.New(1, func(_, next int) int { return next }, func(ctx context.Context, _, _ int) {
+		waited <- roomwork.Wait(ctx, func() error {
+			close(suspended)
+			<-acquire
+			return nil
+		})
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		queue.Run(ctx)
+	}()
+	if !queue.Put(1, 1) {
+		t.Fatal("the empty queue refused a key")
+	}
+	testwait.Receive(t, "the run to be suspended", suspended)
+	cancel()
+	close(acquire)
+	testwait.Receive(t, "the queue to return once its context ended", returned)
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Fatalf("a wait that got what it waited for as the queue stopped = %v, want nil", err)
+		}
+	default:
+		t.Fatal("the queue returned while its suspended run still ran")
+	}
+}
+
+func TestSuspendedRoomsLeaveWorkersForAReadPastCapacity(t *testing.T) {
+	t.Parallel()
+	const limit, held, total = 1_024, 8, 1_100
+	waiting := make(chan struct{}, held)
+	performed := make(chan int, total)
+	release := make(chan struct{})
+	queue := roomwork.New(limit, func(_, next int) int { return next },
+		func(ctx context.Context, key, _ int) {
+			if key < held {
+				_ = roomwork.Wait(ctx, func() error {
+					waiting <- struct{}{}
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+			}
+			performed <- key
+		})
+	ctx, cancel := context.WithCancel(t.Context())
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		queue.Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.ReceiveInCleanup(t, "the queue to end with suspended rooms", returned)
+	})
+	for key := range held {
+		if !queue.Put(key, key) {
+			t.Fatal("the queue refused one of its first rooms")
+		}
+	}
+	for range held {
+		testwait.Receive(t, "each held room to suspend its worker", waiting)
+	}
+	enqueued := make(chan error, 1)
+	go func() {
+		for key := held; key < total; key++ {
+			if err := queue.PutWait(ctx, key, key); err != nil {
+				enqueued <- err
+				return
+			}
+		}
+		enqueued <- nil
+	}()
+	seen := make(map[int]bool, total)
+	for range total - held {
+		key := testwait.Receive(t, "a room past the held rooms and the queue's capacity to run", performed)
+		if key < held || seen[key] {
+			t.Fatalf("room %d ran early or twice", key)
+		}
+		seen[key] = true
+	}
+	if err := testwait.Receive(t, "the one read to enqueue every room", enqueued); err != nil {
+		t.Fatalf("enqueue the rooms from one read: %v", err)
+	}
+	close(release)
+	for range held {
+		key := testwait.Receive(t, "a suspended room to finish", performed)
+		if key >= held || seen[key] {
+			t.Fatalf("room %d ran twice or instead of a suspended room", key)
+		}
+		seen[key] = true
+	}
+}
+
+func TestRunsThatQueueForAWaitPlaceHoldNoWorker(t *testing.T) {
+	t.Parallel()
+	const group = 8
+	for _, end := range []string{"released", "cancelled"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			waitPlaces, release := make(chan struct{}, group), make(chan struct{})
+			asked, finished := make(chan int, 2*group), make(chan int, 2*group+1)
+			queue := roomwork.New(2*group+1, func(_, next int) int { return next }, func(ctx context.Context, key, _ int) {
+				if key < 2*group {
+					_ = roomwork.Wait(ctx, func() error {
+						asked <- key
+						select {
+						case waitPlaces <- struct{}{}:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+						defer func() { <-waitPlaces }()
+						select {
+						case <-release:
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					})
+				}
+				finished <- key
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				queue.Run(ctx)
+			}()
+			testcleanup.Add(t, func() {
+				cancel()
+				testwait.ReceiveInCleanup(t, "the queue to end", returned)
+			})
+			put := func(key int) {
+				t.Helper()
+				if !queue.Put(key, key) {
+					t.Fatalf("the queue refused key %d below its limit", key)
+				}
+			}
+			for key := range group {
+				put(key)
+			}
+			testwait.Eventually(t, "the first eight runs to take every wait place", func() bool { return len(waitPlaces) == group })
+			for key := group; key < 2*group; key++ {
+				put(key)
+			}
+			for range 2 * group {
+				testwait.Receive(t, "all sixteen runs to ask for a wait place", asked)
+			}
+			put(2 * group)
+			if key := testwait.Receive(t, "a key that waits for nothing to run beside them", finished); key != 2*group {
+				t.Fatalf("key %d finished while every wait was still held", key)
+			}
+
+			if end == "released" {
+				close(release)
+			} else {
+				cancel()
+			}
+			for range 2 * group {
+				testwait.Receive(t, "each of the sixteen runs to finish", finished)
+			}
+		})
+	}
+}
+
+func TestAPutWaitingForSpaceEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	queue := runHeldQueue(t, 1)
+	queue.requireKept(t, "held", 1)
+	testwait.Receive(t, "the queue's one room to start", queue.started)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := queue.PutWait(ctx, "past the limit", []int{2}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("put with a canceled context = %v, want %v", err, context.Canceled)
+	}
 }

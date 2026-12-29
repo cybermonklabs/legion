@@ -11,8 +11,7 @@ import (
 // leaves open that the owner lives.
 var ErrOwnerGone = errors.New("roombus: the asked process has no responder on the bus")
 
-// ErrRefused says that an asked process was past its bound of waiting queries and did not judge the
-// query, so the answers that came are incomplete.
+// ErrRefused says that the owner was past its bound of waiting queries and did not judge the query.
 var ErrRefused = errors.New("roombus: an asked process refused the query, past its bound of waiting queries")
 
 // Kind is the last token of a room message's subject.
@@ -73,13 +72,15 @@ const (
 	queryProbe QueryKind = "probe"
 )
 
-// Query is one question about a document. Ask sets ID, Sender and Owner.
+// Query binds a holds question to the ownership fence its asker read, since a question can arrive
+// late or more than once. A question with no fence gives up no ownership.
 type Query struct {
 	ID     string    `json:"id"`
 	Sender string    `json:"s"`
 	Room   string    `json:"r,omitempty"`
 	Kind   QueryKind `json:"k"`
 	Owner  string    `json:"o"`
+	Fence  int64     `json:"f,omitempty"`
 }
 
 // Answer is one process's reply to a Query. The Bus sets ID and Process.

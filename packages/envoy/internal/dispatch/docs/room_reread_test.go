@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -775,6 +776,142 @@ func TestARereadOfUnchangedRoomsQueuesNothing(t *testing.T) {
 	requireDue(false, "after the catch-up")
 	writeIssueClosed(t, rig.database, "DOC-1", true)
 	requireDue(true, "after the issue closed")
+}
+
+func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
+	t.Parallel()
+	const settlements = 8
+	for _, test := range []struct {
+		name   string
+		behind int
+		hold   func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork
+	}{
+		{name: "eight read-only changes wait and more rooms are behind than the queue holds", behind: roomWorkLimit + 128,
+			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
+				t.Helper()
+				writeIssueClosed(t, service.store, "DOC-2", true)
+				for _, room := range rooms {
+					state := service.lockState(room)
+					state.settling++
+					service.unlockState(room, state)
+					testcleanup.Add(t, func() {
+						state.mu.Lock()
+						state.settling--
+						service.unlockState(room, state)
+					})
+					if err := lockDocumentRoom(context.Background(), settlement, room); err != nil {
+						t.Fatalf("hold document %s as its settlement does: %v", room, err)
+					}
+				}
+				return roomWork{read: issueRead{at: time.Now()}}
+			}},
+		{name: "eight removals wait", behind: 1,
+			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
+				t.Helper()
+				for _, room := range rooms {
+					markDocumentDeleted(t, service.store, "DOC-2", room)
+				}
+				if err := store.LockOwner(context.Background(), settlement, store.IssueOwner("DOC-2")); err != nil {
+					t.Fatalf("hold the documents' issue as a settlement does: %v", err)
+				}
+				return roomWork{removed: true}
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := clocktest.New(time.Now())
+			database := storetest.Open(t)
+			ids := createDocuments(t, database, settlements+2+test.behind)
+			held, closed, removed, behind := ids[:settlements], ids[settlements], ids[settlements+1], ids[settlements+2:]
+			createIssueDocument(t, database, 2, "")
+			createIssueDocument(t, database, 3, "")
+			if _, err := database.Pool.Exec(ctx, `
+				update artifacts set issue_key = case when id = $2::uuid then 'DOC-3' else 'DOC-2' end
+				where id = any($1::uuid[]) or id = $2::uuid
+			`, held, closed); err != nil {
+				t.Fatalf("move the held and the closing documents to issues of their own: %v", err)
+			}
+			statements := &storetest.StatementRecorder{}
+			service, server := newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, statements), nil, fake)
+			service.roomCap = 2 * roomWorkLimit
+			holdRoomsResident(t, service)
+			setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true, DropLegacy: legacySignalChannels})
+			alice := connectWithScope(t, server.URL, closed, "alice", "read-write", "Room cap probe.\n")
+			var loading sync.WaitGroup
+			for rooms := range slices.Chunk(ids, len(ids)/16+1) {
+				loading.Go(func() {
+					for _, room := range rooms {
+						if err := service.warmLiveDocument(ctx, room); err != nil {
+							t.Errorf("load the room of document %s: %v", room, err)
+						}
+					}
+				})
+			}
+			testwait.Returns(t, "the rooms to load", loading.Wait)
+			if t.Failed() {
+				t.FailNow()
+			}
+			runRoomSync(t, newRoomSync(service))
+			awaitRereadIdle(t, service)
+
+			settlement, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the settlements' transaction: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = settlement.Rollback(ctx) })
+			waiting := test.hold(t, service, settlement, held)
+			for _, room := range held {
+				service.roomReread.put(roomWorkKey{room: room}, waiting)
+			}
+			storetest.WaitForLockWaiters(t, settlement, settlements)
+
+			committed, before := fake.Now(), len(statements.Statements())
+			if _, err := database.Pool.Exec(ctx, `
+				insert into doc_updates (artifact_id, version, update, content_changed)
+				select id, 2, $2, true from unnest($1::uuid[]) id
+			`, behind, paragraphUpdate()); err != nil {
+				t.Fatalf("store an update past each room behind: %v", err)
+			}
+			writeIssueClosed(t, database, "DOC-3", true)
+			markDocumentDeleted(t, database, "DOC-1", removed)
+			setRoomFaults(t, service, roombus.FaultSettings{DropLegacy: legacySignalChannels})
+			aliceEnded := socketReading(alice)
+			passBoundUntil(t, fake, committed, "every room no settlement holds to reach its stored state", func() (string, bool) {
+				left := 0
+				for _, room := range behind {
+					if live := service.srv.GetDoc(room); live == nil || service.cursorOf(live).heldThrough() != 2 {
+						left++
+					}
+				}
+				socket, ended := aliceEnded()
+				resident := service.srv.GetDoc(removed) != nil
+				return fmt.Sprintf("%d rooms behind, %s, the removed document's room is resident: %t", left, socket, resident),
+					left == 0 && ended && !resident
+			})
+
+			reads := 0
+			for _, statement := range statements.Statements()[before:] {
+				if statement == currentRoomsStatement {
+					reads++
+				}
+			}
+			if reads != 1 {
+				t.Errorf("the process read its rooms' stored state %d times to serve them, want once", reads)
+			}
+			for _, room := range held {
+				if service.srv.GetDoc(room) == nil {
+					t.Errorf("the room of document %s closed under its settlement", room)
+				}
+			}
+			if err := settlement.Rollback(ctx); err != nil {
+				t.Fatalf("end the settlements: %v", err)
+			}
+			testwait.Eventually(t, "the held rooms to close once their settlements ended", func() bool {
+				return !slices.ContainsFunc(held, func(room string) bool { return service.srv.GetDoc(room) != nil })
+			})
+		})
+	}
 }
 
 type failFirstRead struct {

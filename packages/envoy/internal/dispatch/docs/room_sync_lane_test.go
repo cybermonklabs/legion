@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -144,6 +145,31 @@ func TestAHeadThatAFullLaneDroppedIsRereadOnceTheLaneHasDrained(t *testing.T) {
 	pair.requireTaskABehind(t)
 	release()
 	pair.awaitTaskAAtHead(t, "task A's room to reach the head whose notification its full lane dropped")
+}
+
+func TestAHeadHeardOnPostgresAloneQueuesItsOwnersCompaction(t *testing.T) {
+	t.Parallel()
+	pair := newRereadPair(t)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+	unopened := createDocument(t, pair.database, "# Unopened")
+	seedServiceText(t, pair.taskB, unopened, "Task A owns this and has no room of it.\n")
+	waitForLandedAppends(t, pair.taskB, unopened)
+	takeQueryOwner(t, pair.taskA, unopened)
+	runRoomSync(t, newRoomSync(pair.taskA))
+	if queueHolds(pair.taskA, unopened) {
+		t.Fatal("task A queued the compaction before it heard the head, so nothing here is tested")
+	}
+
+	head, err := json.Marshal(documentHead{R: unopened, V: 2, P: pair.taskB.processID})
+	if err != nil {
+		t.Fatalf("encode task B's head: %v", err)
+	}
+	if err := pair.taskB.roomSyncSender.Notify(testwait.Context(t), documentHeadChannel, string(head)); err != nil {
+		t.Fatalf("notify task A of task B's head: %v", err)
+	}
+	testwait.Eventually(t, "task A to queue the compaction of the document it owns", func() bool {
+		return queueHolds(pair.taskA, unopened)
+	})
 }
 
 func TestAPayloadPastALaneThatNoRereadRepairsIsDroppedAndCounted(t *testing.T) {

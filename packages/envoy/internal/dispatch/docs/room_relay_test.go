@@ -458,6 +458,17 @@ func TestADroppedRelayedDeliveryQueuesACatchUp(t *testing.T) {
 	awaitStoredText(t, pair, bob, "after the receiver reported a dropped relay")
 }
 
+func TestADroppedRelayOfADocumentWithNoRoomHereQueuesNothing(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	lane := newRoomSyncLane(roomSyncHandler{})
+	service.catchUps.attach(lane)
+	service.RelayDropped(artifactID)
+	if lane.pop() != nil {
+		t.Fatal("a dropped relay queued a catch-up of a document that has no room here")
+	}
+}
+
 func TestAGuardedOrLandedUpdateIsRelayedAsItsHeadAlone(t *testing.T) {
 	t.Parallel()
 	pair := newBusProcessPair(t)

@@ -3008,9 +3008,11 @@ func TestARefusedAppendWithoutAnInstanceClosesTheRoomThatHasItsNameWhenItCloses(
 	}
 	original := service.srv.GetDoc(artifactID)
 	gate := service.srv.acquireGate(artifactID)
-	gate.Lock()
+	if err := gate.acquire(testwait.Context(t)); err != nil {
+		t.Fatalf("hold the room's close gate: %v", err)
+	}
 	letClose := sync.OnceFunc(func() {
-		gate.Unlock()
+		gate.Release(wholeCloseGate)
 		service.srv.releaseGate(artifactID, gate)
 	})
 	testcleanup.Add(t, letClose)

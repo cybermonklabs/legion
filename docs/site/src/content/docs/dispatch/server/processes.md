@@ -128,8 +128,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   The question reaches the owner and each other process with a room of the document, and the asker waits for the owner alone, at most half a second (`roomQueryWait`); it uses another answer only if that comes first.
   A process that is the owner itself, or that finds no owner, asks nobody.
   An edit whose question fails is judged by the stored history and the answers that came.
-  A rebuild is refused when an answer says that the document is open, when the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
   A browser that announced no awareness is not heard.
+  The question names the ownership fence the asker read, so a late copy gives up no later ownership.
 
 - **The Postgres channels.**
   The build before hears only Postgres, so this build also sends and hears each room change there, keeps the trigger `issues_open_notify`, and answers the questions that the build before asks on `dispatch_doc_query`.

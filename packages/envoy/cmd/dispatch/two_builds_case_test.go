@@ -163,13 +163,8 @@ func (b *roomProofBrowser) read() {
 			_, _ = d.ReadVarString()
 			_, _ = d.ReadVarUint()
 			payload, _ := d.ReadVarBytes()
-			states := encoding.NewDecoder(payload)
-			n, _ := states.ReadVarUint()
-			for range n {
-				client, _ := states.ReadVarUint()
-				_, _ = states.ReadVarUint()
-				state, _ := states.ReadVarString()
-				b.awareness[client] = append(b.awareness[client], json.RawMessage(state))
+			for _, held := range roomProofAwarenessStates(payload) {
+				b.awareness[held.client] = append(b.awareness[held.client], held.state)
 			}
 		}
 		b.signalLocked()
@@ -208,7 +203,7 @@ func (b *roomProofBrowser) append(t *testing.T, marker string) {
 	b.acknowledge(t, marker, b.sendAppend(t, marker))
 }
 
-func (b *roomProofBrowser) sendAppend(t *testing.T, marker string) int {
+func (b *roomProofBrowser) typeMarker(t *testing.T, marker string) []byte {
 	t.Helper()
 	fragment := b.doc.GetXmlFragment("prosemirror")
 	var changeErr error
@@ -224,7 +219,12 @@ func (b *roomProofBrowser) sendAppend(t *testing.T, marker string) int {
 	if changeErr != nil || len(update) == 0 {
 		t.Fatalf("type the marker %s: %v", marker, changeErr)
 	}
-	return b.write(t, roomMessageSync, ygsync.EncodeUpdate(update))
+	return ygsync.EncodeUpdate(update)
+}
+
+func (b *roomProofBrowser) sendAppend(t *testing.T, marker string) int {
+	t.Helper()
+	return b.write(t, roomMessageSync, b.typeMarker(t, marker))
 }
 
 func (b *roomProofBrowser) acknowledge(t *testing.T, marker string, status int) {
@@ -251,36 +251,66 @@ func (b *roomProofBrowser) contains(t *testing.T, marker string) {
 	})
 }
 
-func (b *roomProofBrowser) setAwareness(t *testing.T, client, clock uint64, state any) {
+type roomProofAwareness struct {
+	client uint64
+	state  json.RawMessage
+}
+
+func roomProofAwarenessStates(update []byte) []roomProofAwareness {
+	decoder := encoding.NewDecoder(update)
+	count, _ := decoder.ReadVarUint()
+	var states []roomProofAwareness
+	for range count {
+		client, _ := decoder.ReadVarUint()
+		_, _ = decoder.ReadVarUint()
+		state, _ := decoder.ReadVarString()
+		states = append(states, roomProofAwareness{client: client, state: json.RawMessage(state)})
+	}
+	return states
+}
+
+func roomProofAwarenessUpdate(t *testing.T, client, clock uint64, state any) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		t.Fatalf("encode browser awareness: %v", err)
 	}
-	update := encoding.EncodeBytes(func(e *encoding.Encoder) {
+	return encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarUint(1)
 		e.WriteVarUint(client)
 		e.WriteVarUint(clock)
 		e.WriteVarString(string(encoded))
 	})
+}
+
+func (b *roomProofBrowser) setAwareness(t *testing.T, client, clock uint64, state any) {
+	t.Helper()
+	update := roomProofAwarenessUpdate(t, client, clock, state)
 	b.write(t, roomMessageAwareness, encoding.EncodeBytes(func(e *encoding.Encoder) { e.WriteVarBytes(update) }))
 }
 
-func (b *roomProofBrowser) awarenessOnce(t *testing.T, client uint64, want any) {
+func (b *roomProofBrowser) awaitAwareness(t *testing.T, client uint64, want any) {
 	t.Helper()
 	b.await(t, "the other browser's cursor and presence", func() bool {
-		count := 0
-		for _, state := range b.awareness[client] {
-			var got any
-			if json.Unmarshal(state, &got) == nil && reflect.DeepEqual(got, want) {
-				count++
-			}
-		}
-		if count > 1 {
-			t.Fatalf("the other browser's cursor and presence arrived %d times, want once", count)
-		}
-		return count == 1
+		return b.countAwarenessLocked(client, want) > 0
 	})
+}
+
+func (b *roomProofBrowser) countAwareness(client uint64, want any) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.countAwarenessLocked(client, want)
+}
+
+func (b *roomProofBrowser) countAwarenessLocked(client uint64, want any) int {
+	count := 0
+	for _, state := range b.awareness[client] {
+		var got any
+		if json.Unmarshal(state, &got) == nil && reflect.DeepEqual(got, want) {
+			count++
+		}
+	}
+	return count
 }
 
 func roomProofHTTPAppend(t *testing.T, process *dispatchProcess, artifactID, marker string) {

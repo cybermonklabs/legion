@@ -112,11 +112,9 @@ type Deps struct {
 	Logger                        *slog.Logger
 	Metrics                       *metrics.Registry
 	SettlementResumePeriod        time.Duration
-	// kept for one release: decisions-step
-	NoCompactionQueue bool
+	NoCompactionQueue             bool
 }
 
-// a settlement reads (storeParkedEntry). AppendRoomUpdatesTx appends such a run inside a durable
 type VersionedStore interface {
 	persistence.VersionedPersistence
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
@@ -751,6 +749,12 @@ func New(deps Deps) *Service {
 	srv.OnPeerUpdate = service.onPeerUpdate
 	srv.OnPeerSend = service.onPeerSend
 	srv.OnPeerJoin = service.joinDelivery
+	srv.OnPeerLeave = func(ctx context.Context, _ string) {
+		connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
+		if connection != nil && connection.page != nil {
+			connection.page.leave()
+		}
+	}
 	srv.OnLoadDocument = service.onLoadDocument
 	srv.OnRoomReady = service.onRoomReady
 	srv.OnFirstPeer = service.takeUpSettlementRoom
@@ -882,19 +886,22 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	defer func() {
 		_ = s.awarenessRelay.Close()
 		if s.store != nil {
-			releasing, cancel := duty.LeaseCall()
+			releasing, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			if err := s.roomOwners.ReleaseAll(releasing, s.store.Pool); err != nil {
 				s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
 			}
 		}
-		s.roomBus.Flush(ctx)
+		flushing, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		s.roomBus.Flush(flushing)
 		s.roomSyncSender.close()
 	}()
 	s.compactions.shutDown()
 	defer s.compactions.awaitStopped(ctx)
 	type loadedRoom struct {
 		name       string
+		state      *roomState
 		generation uint64
 		connected  bool
 		armed      bool
@@ -905,8 +912,9 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		state := value.(*roomState)
 		s.shutdownRooms.Store(name, struct{}{})
 		state.mu.Lock()
+		state.settling++
 		loaded = append(loaded, loadedRoom{
-			name: name, generation: state.roomGeneration, connected: len(state.connected) > 0,
+			name: name, state: state, generation: state.roomGeneration, connected: len(state.connected) > 0,
 			armed: s.isSettleTimerArmed(state.settle),
 		})
 		state.mu.Unlock()
@@ -934,6 +942,11 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	)
 	for _, room := range loaded {
 		workers.Go(func() {
+			defer func() {
+				room.state.mu.Lock()
+				room.state.settling--
+				s.unlockState(room.name, room.state)
+			}()
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
 				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
 				mu.Lock()
@@ -1604,7 +1617,7 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 		if s.afterRoomClosePinned != nil {
 			s.afterRoomClosePinned(room)
 		}
-		closed, closeErr = s.srv.closeInstance(room, live)
+		closed, closeErr = s.srv.closeInstance(ctx, room, live)
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return false, err
@@ -1891,15 +1904,6 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 	}
 }
 
-func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
-	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
-		s.log().Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
-	}
-}
-
-// clears it. A document that build restored keeps its room unless it is still retired. A room of a
-// document marked deleted has every socket closed first, each with its own code, before the room's
-// eviction ends them (closeDeletedRoomSockets). Every close
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1913,6 +1917,10 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	}
 	defer tx.Rollback(ctx)
 	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	return s.closeDeletedRoomLocked(ctx, artifactID, owner, err)
+}
+
+func (s *Service) closeDeletedRoomLocked(ctx context.Context, artifactID string, owner artifactOwner, err error) error {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
@@ -2151,11 +2159,7 @@ func (s *Service) awaitSettlement(ctx context.Context, room string) {
 	if !settling {
 		return
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err == nil {
-		defer tx.Rollback(ctx)
-		err = lockDocumentRoom(ctx, tx, room)
-	}
+	err := s.waitRoomSettlement(ctx, room)
 	if err != nil {
 		s.log().Warn("dispatch: wait for a document's settlement before its room closes", "room", room, "error", err)
 	}

@@ -56,8 +56,7 @@ type openSubscription struct {
 	counted uint64
 }
 
-// Run gives receiver what the other processes send, until ctx ends. It returns once each of
-// receiver's methods has returned.
+// Run gives receiver what the other processes send, until ctx ends.
 func (b *Bus) Run(ctx context.Context, receiver Receiver) error {
 	r := &reception{Bus: b, receiver: receiver, lost: make(chan struct{}, 1), open: make(map[Kind]*openSubscription)}
 	defer r.end()

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -176,6 +179,113 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 	if owed, err := settlementPending(context.Background(), database.Pool, artifactID); err != nil || owed {
 		t.Fatalf("the document still owes its settlement (%v) after the shutdown that ran it", err)
+	}
+}
+
+func TestShutdownGivesUpOwnershipBeforeAnotherProcessTakesIt(t *testing.T) {
+	t.Parallel()
+	for _, leaveOwed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(leaveOwed), func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "before")
+			service := newShutdownTestServiceWithDeps(t, Deps{Store: database, ShutdownLeavesOwedSettlements: leaveOwed})
+			seedServiceText(t, service, artifactID, "before")
+			settleCurrentGeneration(t, service, artifactID)
+			takeQueryOwner(t, service, artifactID)
+			ctx := testwait.Context(t)
+			before, err := roomowner.Read(ctx, database.Pool, artifactID)
+			if err != nil || before.Owner != service.processID {
+				t.Fatalf("ownership before shutdown = %+v (%v), want this process", before, err)
+			}
+			if err := service.Shutdown(ctx); err != nil {
+				t.Fatalf("shutdown while still owning the document: %v", err)
+			}
+			after, err := roomowner.Read(ctx, database.Pool, artifactID)
+			if err != nil || after.Owner != "" || after.Fence != before.Fence {
+				t.Fatalf("ownership after shutdown = %+v (%v), want no owner at fence %d", after, err, before.Fence)
+			}
+		})
+	}
+}
+
+func TestShutdownReportsOwnershipLeftWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	logs := &logtest.Recorder{}
+	service := newShutdownTestServiceOn(t, database, nil, nil, slog.New(logs))
+	takeQueryOwner(t, service, artifactID)
+	tx, err := database.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(testwait.Context(t), `update doc_room_state set head = head + 1 where artifact_id = $1`, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	if err := service.Shutdown(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("shutdown with an ended context = %v, want context.Canceled", err)
+	}
+	reported := false
+	for _, record := range logs.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			cause, ok := attr.Value.Any().(error)
+			reported = reported || ok && errors.Is(cause, context.Canceled) && strings.Contains(cause.Error(), artifactID)
+			return true
+		})
+	}
+	if !reported {
+		t.Fatal("shutdown did not report the document whose ownership release its context stopped")
+	}
+	if !service.roomOwners.Owns(artifactID) {
+		t.Fatal("shutdown forgot the document it could not release")
+	}
+}
+
+type shutdownHeldBus struct {
+	roombus.Transport
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *shutdownHeldBus) Publish(string, []byte) error {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return nil
+}
+
+func TestShutdownBoundsItsBusFlush(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	transport := &shutdownHeldBus{Transport: roombus.None(), entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(transport.release) })
+	defer release()
+	service := newShutdownTestServiceWithDeps(t, Deps{Store: database, Rooms: transport})
+	service.roomBus.PublishSignal(roombus.Signal{Room: "aaaaaaaa-0000-4000-8000-000000000001", Change: roombus.ChangeHead})
+	testwait.Receive(t, "the room bus send to block", transport.entered)
+	finished := make(chan struct{})
+	var shutdownErr error
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	go func() {
+		defer close(finished)
+		shutdownErr = service.Shutdown(ctx)
+	}()
+	defer func() {
+		cancel()
+		release()
+		testwait.Receive(t, "shutdown to finish before cleanup", finished)
+	}()
+	select {
+	case <-finished:
+		if shutdownErr != nil {
+			t.Errorf("shutdown with a frozen room bus: %v", shutdownErr)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("shutdown still waits for a frozen room bus after its flush budget")
 	}
 }
 
@@ -355,7 +465,6 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -398,7 +507,6 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

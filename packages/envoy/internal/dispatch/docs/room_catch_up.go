@@ -10,6 +10,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -234,30 +235,28 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded [
 	return applied, true, err
 }
 
-func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, live *crdt.Doc) (bool, error) {
+func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, live *crdt.Doc) (replaced bool, err error) {
 	cursor := s.cursorOf(live)
 	if cursor == nil {
 		return false, nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return false, err
-	}
-	if err := cursor.resolved(ctx); err != nil {
-		return false, err
-	}
-	var bounds storedBounds
-	if err := tx.QueryRow(ctx, `
-		select coalesce(min(version), 0), coalesce(max(version), 0), `+historyGenerationSQL+`
-		from doc_updates where artifact_id = $1
-	`, room).Scan(&bounds.low, &bounds.high, &bounds.generation); err != nil {
-		return false, fmt.Errorf("read the document's stored bounds: %w", err)
-	}
-	return storedHistoryReplaced(cursor.stand(), bounds), nil
+	err = s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+		return lockDocumentRoom(ctx, tx, room)
+	}, func(tx pgx.Tx) error {
+		if err := cursor.resolved(ctx); err != nil {
+			return err
+		}
+		var bounds storedBounds
+		if err := tx.QueryRow(ctx, `
+			select coalesce(min(version), 0), coalesce(max(version), 0), `+historyGenerationSQL+`
+			from doc_updates where artifact_id = $1
+		`, room).Scan(&bounds.low, &bounds.high, &bounds.generation); err != nil {
+			return fmt.Errorf("read the document's stored bounds: %w", err)
+		}
+		replaced = storedHistoryReplaced(cursor.stand(), bounds)
+		return nil
+	})
+	return replaced, err
 }
 
 func storedHistoryReplaced(stand roomStand, bounds storedBounds) bool {
@@ -366,6 +365,7 @@ func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 		c.ownHead = head.R
 	} else {
 		c.ownHead = ""
+		c.service.noteOwnedUpdates(head.R, head.V)
 	}
 	if live := c.service.srv.GetDoc(head.R); live != nil {
 		if cursor := c.service.cursorOf(live); cursor != nil {
@@ -463,8 +463,7 @@ func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCau
 	}
 	if live == nil {
 		if instance := loading.instance.Value(); instance != nil && now.Before(loading.until) {
-			c.deferred[room] = now.Add(catchUpLoadingWait)
-			c.service.hooks.carryCatchUpCause(room, cause)
+			c.deferLocked(room, now.Add(catchUpLoadingWait), cause)
 			return false
 		}
 	}
@@ -492,7 +491,9 @@ func (c *roomCatchUps) closeReplaced(ctx context.Context, room string, live *crd
 	case errors.Is(err, errRoomCloseHeldOff):
 		c.armRetry(room, cause)
 	case err != nil:
-		c.service.log().Warn("dispatch: close a document room whose stored history was replaced", "room", room, "error", err)
+		if ctx.Err() == nil {
+			c.service.log().Warn("dispatch: close a document room whose stored history was replaced", "room", room, "error", err)
+		}
 		c.armRetry(room, cause)
 	case closed:
 		c.settled(room)
@@ -537,8 +538,15 @@ func (c *roomCatchUps) armRetry(room string, cause catchUpCause) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts[room]++
-	c.deferred[room] = now.Add(catchUpRetryBackoff.Ceiling(c.attempts[room]))
+	c.deferLocked(room, now.Add(catchUpRetryBackoff.Ceiling(c.attempts[room])), cause)
+}
+
+func (c *roomCatchUps) deferLocked(room string, until time.Time, cause catchUpCause) {
+	c.deferred[room] = until
 	c.service.hooks.carryCatchUpCause(room, cause)
+	if c.lane != nil {
+		c.lane.signal()
+	}
 }
 
 func (c *roomCatchUps) settled(room string) {

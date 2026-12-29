@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,13 +29,13 @@ func TestAnAskOfAGoneOwnerEndsAtOnce(t *testing.T) {
 	a, b := startProcess(t, url, "process-a", receiver{}), startProcess(t, url, "process-b", receiver{})
 	require.NoError(t, a.rooms.Close())
 
-	ctx, cancel := context.WithTimeout(t.Context(), askWait)
-	defer cancel()
+	ctx := testwait.Context(t)
 	err := b.bus.Ask(ctx, "process-a", roombus.Query{Room: document, Kind: roombus.QueryHolds}, func(answer roombus.Answer) {
 		t.Errorf("an answer came from %q, and no process holds the document", answer.Process)
 	})
 	require.ErrorIs(t, err, roombus.ErrOwnerGone)
-	require.ErrorIs(t, b.bus.Probe(ctx, "process-a"), roombus.ErrOwnerGone)
+	bus := roombus.New(roombus.Over(b.rooms), "process-b", roombus.Options{Clock: clocktest.New(time.Now())})
+	require.ErrorIs(t, bus.Probe(ctx, "process-a"), roombus.ErrOwnerGone)
 }
 
 func TestAnAskEndsAtItsOwnersAnswer(t *testing.T) {
@@ -46,6 +47,9 @@ func TestAnAskEndsAtItsOwnersAnswer(t *testing.T) {
 		return receiver{queried: func(ctx context.Context, query roombus.Query) (roombus.Answer, bool) {
 			count.Add(1)
 			if query.Owner == self {
+				if query.Fence != 19 {
+					t.Errorf("the owner's query fence = %d, want 19", query.Fence)
+				}
 				select {
 				case <-othersHeard:
 				case <-ctx.Done():
@@ -64,7 +68,7 @@ func TestAnAskEndsAtItsOwnersAnswer(t *testing.T) {
 	ask := func(owner, other string) {
 		t.Helper()
 		var from []string
-		err := b.bus.Ask(testwait.Context(t), owner, roombus.Query{Room: document, Kind: roombus.QueryShare}, func(answer roombus.Answer) {
+		err := b.bus.Ask(testwait.Context(t), owner, roombus.Query{Room: document, Kind: roombus.QueryShare, Fence: 19}, func(answer roombus.Answer) {
 			from = append(from, answer.Process)
 			assert.True(t, answer.Holds)
 			assert.True(t, answer.HearsRemote)
@@ -124,13 +128,19 @@ func TestAnAskTakesOnlyItsOwnAnswers(t *testing.T) {
 		{name: "an answer to another query", before: []string{replayed}, owner: []string{replayed, "not JSON", owners}, want: []string{"process-a"}},
 		{name: "an answer after the owner's", owner: []string{owners}, after: others, want: []string{"process-a"}},
 		{name: "a refusal of the owner", before: []string{others}, owner: []string{ownerRefuses}, want: []string{"process-c"}, err: roombus.ErrRefused},
-		{name: "a refusal of another process", before: []string{otherRefuses}, owner: []string{owners}, want: []string{"process-a"}, err: roombus.ErrRefused},
+		{name: "a refusal of another process", before: []string{otherRefuses}, owner: []string{owners}, want: []string{"process-a"}},
 		{name: "a silent owner", before: []string{others}, owner: []string{replayed}, want: []string{"process-c"}, err: context.DeadlineExceeded},
 		{name: "a gone owner", before: []string{others}, ownerErr: envoybus.ErrNoResponders, want: []string{"process-c"}, err: roombus.ErrOwnerGone},
 		{name: "a lost connection", before: []string{others}, ownerErr: envoybus.ErrLostWithConnection, want: []string{"process-c"}, err: envoybus.ErrLostWithConnection},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			fake := clocktest.New(time.Now())
+			ctx, cancel := testwait.Context(t), context.CancelFunc(func() {})
+			if row.err == context.DeadlineExceeded {
+				ctx, cancel = fake.WithTimeout(ctx, askWait)
+			}
+			defer cancel()
 			othersDone, queryEnded := make(chan struct{}), make(chan struct{})
 			transport := scripted{
 				Transport: roombus.None(),
@@ -156,15 +166,13 @@ func TestAnAskTakesOnlyItsOwnAnswers(t *testing.T) {
 					if row.ownerErr != nil {
 						return row.ownerErr
 					}
+					if row.err == context.DeadlineExceeded {
+						fake.Advance(askWait)
+					}
 					<-ctx.Done()
 					return ctx.Err()
 				},
 			}
-			ctx, cancel := testwait.Context(t), context.CancelFunc(func() {})
-			if row.err == context.DeadlineExceeded {
-				ctx, cancel = context.WithTimeout(ctx, askWait)
-			}
-			defer cancel()
 			var from []string
 			err := roombus.New(transport, "process-b", roombus.Options{}).
 				Ask(ctx, "process-a", roombus.Query{Room: document, Kind: roombus.QueryHolds}, func(answer roombus.Answer) {

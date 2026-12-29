@@ -99,8 +99,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		}
 		return compactResult{}, err
 	}
-	claim, err := p.owners.Judge(ctx, pool, room)
-	if err != nil {
+	if _, err := p.owners.Judge(ctx, pool, room); err != nil {
 		return refused(err)
 	}
 	folded, ended, err := p.readCompaction(ctx, pool, room, rule)
@@ -115,7 +114,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	}
 	var held roomowner.Held
 	if folded.misread == nil {
-		if held, err = p.owners.Take(ctx, pool, claim); err != nil {
+		if held, err = p.takeToCompact(ctx, pool, room); err != nil {
 			return refused(err)
 		}
 		defer p.giveUpUnlessOpen(pool, room)
@@ -132,6 +131,18 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		p.forgetUnfoldable(room)
 	}
 	return result, err
+}
+
+func (p *PgVersioned) takeToCompact(ctx context.Context, pool *pgxpool.Pool, room string) (held roomowner.Held, err error) {
+	err = pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		claim, err := p.owners.Judge(ctx, conn, room)
+		if err != nil {
+			return err
+		}
+		held, err = p.owners.Take(ctx, conn, claim)
+		return err
+	})
+	return held, err
 }
 
 func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room string, wait bool) error {

@@ -10,10 +10,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
@@ -327,6 +330,161 @@ func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
 	})
 }
 
+const carolClient uint64 = 3003
+
+func openTypingRoom(t *testing.T, pair processPair) (room string, alice *gws.Conn, observer *docstest.Peer) {
+	t.Helper()
+	room = createIssueDocument(t, pair.database, 2, "# Typing")
+	seedServiceText(t, pair.taskB, room, "A paragraph.\n")
+	alice = openPage(t, pair.serverB, room, "alice", aliceClient, 1, cursorOf("alice", 1))
+	observer = connectWriter(t, pair.serverB.URL, room, "observer")
+	requireAwareness(t, observer, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's first cursor reaching another reader")
+	return room, alice, observer
+}
+
+func requireTypingGoesOn(t *testing.T, pair processPair, room string, alice *gws.Conn, observer *docstest.Peer) {
+	t.Helper()
+	sendPageState(t, alice, room, aliceClient, 2, cursorOf("alice", 2))
+	const typed = "Typed while another document loads."
+	sendUpdate(t, alice, room, typedParagraph(t, typed))
+	requireAwareness(t, observer, holdsAwareness(aliceClient, cursorOf("alice", 2)),
+		"alice's cursor reaching another reader while the other document's load is held")
+	testwait.Until(t, "alice's typing to reach another reader while the other document's load is held", func() (string, bool) {
+		text := peerMarkdown(observer)
+		return text, strings.Contains(text, typed)
+	})
+	testwait.Until(t, "alice's typing to be stored while the other document's load is held", func() (string, bool) {
+		text := storedMarkdown(t, pair.database, room)
+		return text, strings.Contains(text, typed)
+	})
+	if err := alice.Close(); err != nil {
+		t.Fatalf("end alice's socket: %v", err)
+	}
+	requireAwareness(t, observer, lacksAwareness(aliceClient), "alice's leaving reaching another reader while the other document's load is held")
+}
+
+func TestARoomLoadDoesNotStopAnEditorInAnotherDocument(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	runAwareness(t, pair.taskA)
+	runAwareness(t, pair.taskB)
+	typingRoom, alice, observer := openTypingRoom(t, pair)
+	carol := pair.openReader(t, pair.serverA, "carol")
+	release, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
+	joined := dialWhileLoading(t, pair.taskB, pair.serverB.URL, pair.artifactID, "0")
+	testwait.Until(t, "bob's admitted socket to wait for the held room", func() (int, bool) {
+		count := connectedBrowsers(pair.taskB, pair.artifactID)
+		return count, count == 1
+	})
+	setAwareness(t, carol, carolClient, cursorOf("carol", 1))
+	testwait.Eventually(t, "task B to hear carol while its room load remains held", func() bool {
+		return pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+	})
+
+	requireTypingGoesOn(t, pair, typingRoom, alice, observer)
+	release()
+	if err := testwait.Receive(t, "the held room to finish loading", loaded); err != nil {
+		t.Fatal(err)
+	}
+	bob := testwait.Receive(t, "bob's socket to join the loaded room", joined)
+	if bob.err != nil {
+		t.Fatalf("join the loaded room: %v", bob.err)
+	}
+	testcleanup.Add(t, bob.peer.Close)
+	requireAwareness(t, bob.peer, holdsAwareness(carolClient, cursorOf("carol", 1)),
+		"bob seeing carol after the room's load asks for current awareness")
+}
+
+type reloadingRelayHost struct {
+	*Service
+	room            string
+	armed           atomic.Bool
+	reached, resume chan struct{}
+}
+
+func (h *reloadingRelayHost) injectAwareness(ctx context.Context, room string, update []byte) error {
+	if room == h.room && h.armed.CompareAndSwap(true, false) {
+		close(h.reached)
+		<-h.resume
+	}
+	return h.Service.injectAwareness(ctx, room, update)
+}
+
+func TestARoomReloadedUnderARelayedCursorDoesNotStopAnEditorInAnotherDocument(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	host := &reloadingRelayHost{Service: pair.taskB, room: pair.artifactID, reached: make(chan struct{}), resume: make(chan struct{})}
+	pair.taskB.awarenessRelay.host = host
+	runAwareness(t, pair.taskA)
+	runAwareness(t, pair.taskB)
+	resume := sync.OnceFunc(func() { close(host.resume) })
+	testcleanup.Add(t, resume)
+	typingRoom, alice, observer := openTypingRoom(t, pair)
+	bob := pair.openReader(t, pair.serverB, "bob")
+	carol := pair.openReader(t, pair.serverA, "carol")
+	host.armed.Store(true)
+	setAwareness(t, carol, carolClient, cursorOf("carol", 1))
+	testwait.Receive(t, "task B to find bob's room resident and start on carol's cursor", host.reached)
+	if err := pair.taskB.srv.CloseRoom(pair.artifactID, true); err != nil {
+		t.Fatalf("close bob's room under carol's cursor: %v", err)
+	}
+	requireEnds(t, bob, "task B closing bob's room")
+	release, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
+	resume()
+
+	requireTypingGoesOn(t, pair, typingRoom, alice, observer)
+	release()
+	if err := testwait.Receive(t, "the reloaded room to finish loading", loaded); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the reloaded room to take carol's cursor", func() bool {
+		return roomHoldsClient(pair.taskB, pair.artifactID, carolClient)
+	})
+}
+
+type lockedRoomRelayHost struct {
+	oneRoomRelayHost
+	asked, unlock chan struct{}
+}
+
+func (h *lockedRoomRelayHost) hasLocalConnection(string) bool {
+	h.asked <- struct{}{}
+	<-h.unlock
+	return true
+}
+
+func TestARoomWhoseStateIsLockedStillTakesItsPagesCursor(t *testing.T) {
+	t.Parallel()
+	const live = `{"user":{"name":"someone"}}`
+	host := &lockedRoomRelayHost{
+		oneRoomRelayHost: oneRoomRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 4)}, aw: awareness.New(0)},
+		asked:            make(chan struct{}, 1),
+		unlock:           make(chan struct{}),
+	}
+	unlock := sync.OnceFunc(func() { close(host.unlock) })
+	testcleanup.Add(t, unlock)
+	relay := newAwarenessRelay(host)
+	relayed := numberedAwareness(t, "another-process", limitRoom, 1, true, relayStateEntry(bobClient, 1, live))
+	applied := make(chan struct{})
+	go func() {
+		defer close(applied)
+		relay.received(context.Background(), relayed)
+	}()
+	testwait.Receive(t, "the relay to wait for the locked room", host.asked)
+	page := &pageAwareness{relay: relay, room: limitRoom, shares: true, client: aliceClient, known: true}
+	testwait.Returns(t, "the page's cursor to be taken while the room stays locked", func() {
+		page.announce(awarenessEntry{client: aliceClient, clock: 1, raw: relayStateEntry(aliceClient, 1, live)})
+	})
+	if _, held := host.aw.GetStates()[aliceClient]; !held {
+		t.Fatal("the cursor the page announced while its room was locked was not applied")
+	}
+	unlock()
+	testwait.Receive(t, "the relay to go on once the room is unlocked", applied)
+	if _, held := host.aw.GetStates()[bobClient]; !held {
+		t.Fatal("the relayed cursor that waited for the room was not applied once it was unlocked")
+	}
+}
+
 func openPage(t *testing.T, server *httptest.Server, artifactID, login string, client, clock uint64, state any) *gws.Conn {
 	t.Helper()
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -462,6 +620,8 @@ func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
 		}
 	}
 	const live = `{"user":{"name":"alice"}}`
+	hear(room, 1, relayStateEntry(0, 1, live))
+	require(false, "after a remote state claims the room's own client")
 
 	hear(room, 2, relayStateEntry(aliceClient, 5, live))
 	hear(room, 1, awarenessRemoval(aliceClient, 5))
@@ -479,6 +639,8 @@ func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
 	require(true, "just before the expiry of the browser's last renewal")
 	now.Advance(time.Nanosecond)
 	require(false, "at the expiry of the browser's last renewal")
+	hear(room, 99, relayStateEntry(0, 2, live))
+	require(false, "after the browser expired and only the room's own client was announced")
 
 	now.Advance(2 * time.Minute)
 	hear(silent, 6, relayStateEntry(aliceClient, 1, live))
@@ -492,17 +654,25 @@ func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
 
 type readingRelayHost struct {
 	hearingRelayHost
+	aw      *awareness.Awareness
 	applied []string
 }
 
-func (h *readingRelayHost) holdsRoomForReaders(string) bool { return true }
+func (h *readingRelayHost) hasLocalConnection(string) bool { return true }
+
+func (h *readingRelayHost) roomAwareness(string) (*awareness.Awareness, bool) {
+	return h.aw, true
+}
 
 func (h *readingRelayHost) injectAwareness(_ context.Context, _ string, update []byte) error {
 	entries, err := decodeAwarenessEntries(update)
 	for _, entry := range entries {
 		h.applied = append(h.applied, fmt.Sprintf("%d at %d, removed %t", entry.client, entry.clock, entry.removed))
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return h.aw.ApplyUpdate(update, "the relay")
 }
 
 type awarenessStep struct {
@@ -519,7 +689,7 @@ func requireApplied(t *testing.T, steps []awarenessStep) {
 	t.Helper()
 	const room = "00000000-0000-0000-0000-000000000007"
 	now := clocktest.New(time.Unix(1_800_000_000, 0))
-	host := &readingRelayHost{hearingRelayHost: hearingRelayHost{clock: now}}
+	host := &readingRelayHost{hearingRelayHost: hearingRelayHost{clock: now}, aw: awareness.New(0)}
 	relay := newAwarenessRelay(host)
 	for _, step := range steps {
 		now.Advance(step.after)
@@ -573,4 +743,43 @@ func TestALateRemovalIsAppliedUnlessTheBrowserCameToAnotherProcess(t *testing.T)
 		{"the first answering with what it still holds", 0, "a", 6, false, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
 		{"a removal once the first has been silent for the expiry", awarenessExpiry, "b", 7, false, [][]byte{awarenessRemoval(1001, 8)}, []string{"1001 at 8, removed true"}},
 	})
+}
+
+func TestRelayedAwarenessCannotClaimTheRoomsOwnClient(t *testing.T) {
+	t.Parallel()
+	const room = "00000000-0000-0000-0000-000000000007"
+	const live = `{"user":{"name":"someone"}}`
+	host := &readingRelayHost{
+		hearingRelayHost: hearingRelayHost{clock: clocktest.New(time.Unix(1_800_000_000, 0))},
+		aw:               awareness.New(0),
+	}
+	relay := newAwarenessRelay(host)
+	hear := func(order uint64, entries ...[]byte) {
+		t.Helper()
+		relay.received(context.Background(), numberedAwareness(t, "another-process", room, order, true, entries...))
+		if _, held := host.aw.GetStates()[0]; held {
+			t.Fatal("relayed awareness installed the room's own client")
+		}
+	}
+	hear(1, relayStateEntry(0, 1, live))
+	if relay.hearsRemote(room) {
+		t.Fatal("the room's own client counts as a remotely heard browser")
+	}
+	hear(2, relayStateEntry(0, 2, live), relayStateEntry(aliceClient, 1, live))
+	if _, held := host.aw.GetStates()[aliceClient]; !held || !relay.hearsRemote(room) {
+		t.Fatal("a valid browser beside the refused room client was not applied and heard")
+	}
+	hear(3, awarenessRemoval(0, 2), awarenessRemoval(aliceClient, 1))
+	if states := host.aw.GetStates(); len(states) != 0 || relay.hearsRemote(room) {
+		t.Fatalf("after removal the room holds %v and hears a browser: %t", states, relay.hearsRemote(room))
+	}
+	hear(4, relayStateEntry(0, 3, live), relayStateEntry(aliceClient, 2, live))
+	host.aw.RemoveExpired(0)
+	if states := host.aw.GetStates(); len(states) != 0 {
+		t.Fatalf("after expiry the room still holds %v", states)
+	}
+	host.clock.Advance(awarenessExpiry)
+	if relay.hearsRemote(room) {
+		t.Fatal("the expired browser is still heard")
+	}
 }

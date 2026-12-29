@@ -226,12 +226,16 @@ func (l *roomSyncLane) push(work func(context.Context)) (queued bool) {
 	}
 	l.mu.Unlock()
 	if queued {
-		select {
-		case l.ready <- struct{}{}:
-		default:
-		}
+		l.signal()
 	}
 	return queued
+}
+
+func (l *roomSyncLane) signal() {
+	select {
+	case l.ready <- struct{}{}:
+	default:
+	}
 }
 
 func (l *roomSyncLane) takeDropped() (dropped bool) {

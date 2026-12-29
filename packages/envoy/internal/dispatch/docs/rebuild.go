@@ -227,10 +227,12 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if err != nil {
 		return roomowner.Claim{}, "", fmt.Errorf("%w: read the document's owner: %v", ErrServiceUnavailable, err)
 	}
-	if standing.Owner == s.processID && s.awarenessRelay.hearsRemote(artifactID) {
+	if s.awarenessRelay.hearsRemote(artifactID) {
 		return roomowner.Claim{}, roomOpenElsewhere, nil
 	}
-	answers, err := s.askRoomOwner(ctx, standing.Owner, artifactID, roombus.QueryHolds)
+	querying, cancel := s.clock.WithTimeout(ctx, s.roomQueries.answerWait())
+	defer cancel()
+	answers, err := s.askRoomOwner(querying, standing, roombus.QueryHolds)
 	for _, answer := range answers {
 		if answer.holds || answer.hearsRemote {
 			return roomowner.Claim{}, roomOpenElsewhere, nil
@@ -239,7 +241,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if err != nil && !errors.Is(err, roombus.ErrOwnerGone) {
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
-	claim, err := s.roomOwners.Judge(ctx, tx, artifactID)
+	claim, err := s.roomOwners.Judge(querying, tx, artifactID)
 	if errors.Is(err, roomowner.ErrOwnedElsewhere) {
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
@@ -252,7 +254,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 const (
 	roomOpenHere        = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere   = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
-	roomOwnerUnanswered = "may be open because its owner did not answer whether a room holds it"
+	roomOwnerUnanswered = "may be open because a room question was unanswered or refused, or the current owner's absence could not be confirmed"
 	roomOtherBuild      = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
 	roomRebuilding      = "is being rebuilt by another request now"
 	askAfterTwoMinutes  = "Stop. Ask a person whether to rebuild the document after two minutes"

@@ -55,7 +55,9 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			takeQueryOwner(t, pair.taskA, room)
-			pair.taskB.roomQueries.wait = roomQueryWait
+			if name == "silent owner" {
+				pair.taskB.roomQueries.wait = roomQueryWait
+			}
 			if name == "live room" {
 				if err := pair.taskA.warmLiveDocument(testwait.Context(t), room); err != nil {
 					t.Fatal(err)
@@ -120,8 +122,8 @@ func TestAnUploadsRebuildAsksTheOwner(t *testing.T) {
 				if err != nil {
 					t.Fatalf("rebuild with %s: %v", name, err)
 				}
-				if elapsed := time.Since(started); elapsed >= roomQueryWait {
-					t.Fatalf("rebuild with %s took %v, want less than %v", name, elapsed, roomQueryWait)
+				if elapsed := time.Since(started); elapsed >= pair.taskB.roomQueries.wait {
+					t.Fatalf("rebuild with %s took %v, want less than the query deadline of %v", name, elapsed, pair.taskB.roomQueries.wait)
 				}
 				standing, err := roomowner.Read(context.Background(), pair.database.Pool, room)
 				if err != nil || standing.Owner != pair.taskB.processID {

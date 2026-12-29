@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -675,6 +677,103 @@ func TestReleaseGivesUpOneDocument(t *testing.T) {
 	if err := check(t, owners, database, held); !errors.Is(err, roomowner.ErrFenced) {
 		t.Fatalf("Check of a document given up answered %v, want %v", err, roomowner.ErrFenced)
 	}
+}
+
+func TestAConditionalReleaseSparesALaterTake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, room := testwait.Context(t), createDocuments(t, database, 1)[0]
+	owners := roomowner.New(self, answering(nil))
+	take(t, owners, database, room)
+	if err := owners.ReleaseIf(ctx, database.Pool, room, 1); err != nil {
+		t.Fatalf("give up the first fence: %v", err)
+	}
+	requireRow(t, database, room, row{"", 1, 0, 0}, "the conditional give-up")
+	take(t, owners, database, room)
+	for _, fence := range []int64{0, 1, 3} {
+		if err := owners.ReleaseIf(ctx, database.Pool, room, fence); err != nil {
+			t.Fatalf("give up fence %d: %v", fence, err)
+		}
+		requireRow(t, database, room, row{self, 2, 0, 0}, "a give-up of a different fence")
+		if !owners.Owns(room) {
+			t.Fatal("the conditional give-up forgot the later ownership")
+		}
+	}
+	if err := owners.ReleaseIf(ctx, database.Pool, room, 2); err != nil {
+		t.Fatalf("give up the current fence: %v", err)
+	}
+	requireRow(t, database, room, row{"", 2, 0, 0}, "the current fence's give-up")
+	if owners.Owns(room) {
+		t.Fatal("the conditional give-up kept the released ownership")
+	}
+}
+
+func TestReleaseAllRetriesALockedDocument(t *testing.T) {
+	t.Parallel()
+	for _, uncommitted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("uncommitted_take=%t", uncommitted), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx, rooms := testwait.Context(t), createDocuments(t, database, 2)
+			owners := roomowner.New(self, answering(nil))
+			locked, free := rooms[0], rooms[1]
+			take(t, owners, database, free)
+			tx := begin(t, database)
+			if uncommitted {
+				if _, err := owners.Take(ctx, tx, judge(t, owners, database, locked)); err != nil {
+					t.Fatalf("take the document in a transaction: %v", err)
+				}
+			} else {
+				take(t, owners, database, locked)
+				appendTo(t, tx, locked)
+			}
+			attempts := 0
+			releasing := interrupted{database.Pool, func() {
+				if attempts++; attempts == 3 {
+					commit(t, tx)
+				}
+			}}
+			if err := owners.ReleaseAll(ctx, releasing); err != nil {
+				t.Fatalf("give up every document: %v", err)
+			}
+			if attempts < 3 {
+				t.Fatalf("ReleaseAll returned after %d statements while the document was still locked", attempts)
+			}
+			head := int64(1)
+			if uncommitted {
+				head = 0
+			}
+			requireRow(t, database, locked, row{"", 1, 0, head}, "the retry after the lock ended")
+			requireRow(t, database, free, row{"", 1, 0, 0}, "the give-up beside a locked document")
+			if owners.Owns(locked) || owners.Owns(free) {
+				t.Fatal("ReleaseAll kept a released ownership")
+			}
+		})
+	}
+}
+
+func TestReleaseAllReportsTheDocumentStillLockedAtItsDeadline(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	room := createDocuments(t, database, 1)[0]
+	owners := roomowner.New(self, answering(nil))
+	take(t, owners, database, room)
+	tx := begin(t, database)
+	appendTo(t, tx, room)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
+	defer cancel()
+	err := owners.ReleaseAll(ctx, database.Pool)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), room) {
+		t.Fatalf("ReleaseAll answered %v, want its deadline and the still-owned document %s", err, room)
+	}
+	if !owners.Owns(room) {
+		t.Fatal("ReleaseAll forgot the document whose row was still locked")
+	}
+	commit(t, tx)
+	requireRow(t, database, room, row{self, 1, 0, 1}, "the give-up's deadline")
+	if err := owners.ReleaseAll(testwait.Context(t), database.Pool); err != nil {
+		t.Fatalf("give up the document after its lock ended: %v", err)
+	}
+	requireRow(t, database, room, row{"", 1, 0, 1}, "the later give-up")
 }
 
 var errLostAnswer = errors.New("the connection closed before the answer came")

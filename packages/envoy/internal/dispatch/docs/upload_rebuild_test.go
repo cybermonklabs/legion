@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -14,7 +15,12 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -126,6 +132,112 @@ func TestAnUploadsRebuildIgnoresDuplicateLegacyListenerConnections(t *testing.T)
 	}
 	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
 		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
+}
+
+func TestAnUploadsRebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	ctx, room := testwait.Context(t), pair.artifactID
+	if err := pair.taskA.Evict(ctx, room); err != nil {
+		t.Fatalf("close task A's room: %v", err)
+	}
+	if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+		t.Fatal(err)
+	}
+	browser := pair.openReader(t, pair.serverB, "bob")
+	setAwareness(t, browser, aliceClient, cursorOf("bob", 1))
+	testwait.Eventually(t, "task A to hear task B's browser", func() bool {
+		return pair.taskA.awarenessRelay.hearsRemote(room)
+	})
+	for _, owner := range []string{"", uuid.NewString()} {
+		if _, err := pair.database.Pool.Exec(ctx, `
+			update doc_room_state set owner = nullif($2, '')::uuid, owner_fence = owner_fence + 1
+			where artifact_id = $1
+		`, room, owner); err != nil {
+			t.Fatalf("set the document's owner: %v", err)
+		}
+		history := historyCountOf(t, pair.taskA, room)
+
+		_, err := attemptRebuild(pair.taskA, room, capRebuildUpload, func() {})
+
+		rebuildRefused(t, pair.taskA, room, "a browser heard without local ownership", err, roomOpenElsewhere, closeThenUpload, history)
+	}
+}
+
+type rebuildQueryTransport struct {
+	roombus.Transport
+	request func(context.Context, string, []byte, envoybus.QueueBound, func(envoybus.RoomMessage) bool) (envoybus.Replies, error)
+}
+
+func (r rebuildQueryTransport) Request(ctx context.Context, subject string, data []byte, bound envoybus.QueueBound, each func(envoybus.RoomMessage) bool) (envoybus.Replies, error) {
+	return r.request(ctx, subject, data, bound, each)
+}
+
+func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	database := storetest.Open(t)
+	service, _ := newTestServiceInstanceOnClock(t, database, nil, fake)
+	room := createDocument(t, database, "Text.\n")
+	ctx := testwait.Context(t)
+	service.settle = time.Hour
+	service.roomQueries.wait = roomQueryWait
+	seedServiceText(t, service, room, "Text.\n")
+	first, second := uuid.NewString(), uuid.NewString()
+	if _, err := service.store.Pool.Exec(ctx, `
+		update doc_room_state set owner = $2::uuid, owner_fence = owner_fence + 1 where artifact_id = $1
+	`, room, first); err != nil {
+		t.Fatalf("set the first owner: %v", err)
+	}
+	probing := make(chan context.Context, 1)
+	transport := rebuildQueryTransport{Transport: roombus.None()}
+	transport.request = func(ctx context.Context, subject string, data []byte, _ envoybus.QueueBound, each func(envoybus.RoomMessage) bool) (envoybus.Replies, error) {
+		if !strings.HasSuffix(subject, ".owner") {
+			return envoybus.Replies{}, envoybus.ErrNoResponders
+		}
+		var query roombus.Query
+		if err := json.Unmarshal(data, &query); err != nil {
+			return envoybus.Replies{}, err
+		}
+		if query.Owner == second {
+			probing <- ctx
+			<-ctx.Done()
+			return envoybus.Replies{}, ctx.Err()
+		}
+		fake.Advance(400 * time.Millisecond)
+		if _, err := service.store.Pool.Exec(ctx, `
+			update doc_room_state set owner = $2::uuid, owner_fence = owner_fence + 1 where artifact_id = $1
+		`, room, second); err != nil {
+			return envoybus.Replies{}, err
+		}
+		reply, err := json.Marshal(roombus.Answer{ID: query.ID, Process: first})
+		if err != nil {
+			return envoybus.Replies{}, err
+		}
+		each(envoybus.RoomMessage{Data: reply})
+		return envoybus.Replies{Read: 1}, nil
+	}
+	service.roomBus = roombus.New(transport, service.processID, roombus.Options{Clock: fake})
+	service.roomOwners = roomowner.New(service.processID, service.roomBus.Probe)
+	history := historyCountOf(t, service, room)
+
+	returned := make(chan error, 1)
+	go func() {
+		_, err := attemptRebuild(service, room, capRebuildUpload, func() {})
+		returned <- err
+	}()
+	probe := testwait.Receive(t, "the replacement owner's probe after the first owner answered", probing)
+	fake.Advance(100 * time.Millisecond)
+	if probe.Err() == nil {
+		t.Error("the replacement owner's probe outlived the room question's original deadline")
+	}
+	fake.Advance(400 * time.Millisecond)
+	if err := testwait.Receive(t, "the rebuild to return after its shared query deadline", returned); !errors.Is(err, ErrDocumentLive) {
+		t.Fatalf("rebuild after the ownership changed: %v, want ErrDocumentLive", err)
+	}
+	if after := historyCountOf(t, service, room); after != history {
+		t.Fatalf("the refused rebuild changed the history from %+v to %+v", history, after)
 	}
 }
 

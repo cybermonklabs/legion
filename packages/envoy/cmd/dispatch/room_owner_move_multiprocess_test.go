@@ -144,6 +144,29 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 	}
 }
 
+func TestAShutDownOwnerGivesUpItsDocumentWithoutASuccessor(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startPair(t, nil)
+	project := uniqueProjectKey(t, "STOP")
+	pair.a.createProject(t, project, "An owner releases on shutdown")
+	_, id := pair.a.createIssueIn(t, project, "Shutdown clears the owner before a successor takes it", "Owner shutdown.")
+	editor := currentRoomProofBrowser(t, pair.a, id, "alice")
+	editor.append(t, "shutdown-owner-ax")
+	editor.append(t, "shutdown-owner-bx")
+	roomProofForceCompaction(t, pair.a, id)
+	owner, fence := roomProofOwner(t, pair, id)
+	if want := roleProcessID(t, pair.a); owner != want || fence < 1 {
+		t.Fatalf("compaction left ownership %s/%d, want A (%s) with a positive fence", owner, fence, want)
+	}
+	pair.a.Terminate(t)
+	pair.a.WaitExit(t, "SIGTERM without another process taking the document")
+	if after, nextFence := roomProofOwner(t, pair, id); after != "" || nextFence != fence {
+		t.Fatalf("shutdown left ownership %s/%d, want no owner at fence %d", after, nextFence, fence)
+	}
+	roomProofCountMarkers(t, []string{"shutdown-owner-ax", "shutdown-owner-bx"}, storedText(t, pair, id), "after the owner shut down")
+}
+
 type roomProofCompactionAnswer struct {
 	answer httpAnswer
 	err    error
