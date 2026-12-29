@@ -1,7 +1,8 @@
 namespace Fast
 
-/-- A sum that takes long in the interpreter. -/
-def sumTo (n : Nat) : Nat := Id.run do
+/-- A sum that takes long in the interpreter. The code of an importer calls it and does not hold a copy, so a change of it
+reaches a compile that runs that code only through the native library. -/
+@[noinline] def sumTo (n : Nat) : Nat := Id.run do
   let mut s := 0
   for i in [0:n] do
     s := s + i % 7

@@ -10,6 +10,8 @@ def name : String := Fast.fastName 3
 
 def start : Nat := counter%
 
+def nanSeen : Nat := nan_seen% 0
+
 #eval Fast.fastName 4
 
 end Use
