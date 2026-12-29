@@ -76,7 +76,82 @@ describe("host and gaps", () => {
     role.gapAt = 200;
     bench.service.push("reviewer");
     await bench.run(6);
-    expect(bench.hears().sort()).toEqual(["gap 100", "gap 100", "gap 200"]);
+    expect(bench.hears()).toEqual(["gap 100", "gap 100", "gap 200"]);
+  });
+
+  test("G2: a newer gap waits behind an older one while the host has no free place", async () => {
+    const bench = await heldWithOpen(...names(1, 16));
+    for (const at of [100, 200]) {
+      bench.service.role("reviewer").gapAt = at;
+      bench.program.break();
+      await bench.run(1);
+      bench.program.comeBack();
+      await bench.run(1);
+      expect(bench.hears()).toEqual([]);
+    }
+    bench.answer("m1", "handled");
+    expect(bench.hears()).toEqual(["gap 100"]);
+    bench.answer("gap 100", "handled");
+    expect(bench.hears()).toEqual(["gap 200"]);
+    bench.answer("gap 200", "handled");
+  });
+
+  for (const change of ["lost hold", "connection", "rights", "other holder"] as const) {
+    test(`G2: both unsaved gaps stay owed in order after a ${change}`, async () => {
+      const bench = await held();
+      const role = bench.service.role("reviewer");
+      bench.host = () => "not-now";
+      role.gapAt = 100;
+      bench.service.push("reviewer");
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["gap 100"]);
+      role.gapAt = 200;
+      if (change === "lost hold") bench.service.loseLeases();
+      if (change === "connection") bench.program.break();
+      if (change === "rights") bench.program.signInAgain(rightsTo("ACME", "OPS"));
+      if (change === "other holder") bench.service.give("reviewer", OTHER_SESSION);
+      await bench.run(change === "connection" ? 1 : 100);
+      if (change === "other holder") {
+        bench.hears();
+        await bench.run(10);
+        expect(bench.hears()).toEqual([]);
+        role.hold = undefined;
+        bench.program.mail.want(REVIEWER);
+      }
+      if (change === "connection") bench.program.comeBack();
+      bench.host = () => "handled";
+      bench.hears();
+      await bench.run(100);
+      expect(bench.hears().filter((word) => word.startsWith("gap"))).toEqual([
+        "gap 100",
+        "gap 200",
+      ]);
+      bench.service.push("reviewer");
+      await bench.run(10);
+      expect(bench.hears()).toEqual([]);
+    });
+  }
+
+  test("G2: after a crash the newer saved gap covers the earlier session's two gaps", async () => {
+    const bench = await held();
+    bench.host = () => "open";
+    for (const at of [100, 200]) {
+      bench.service.role("reviewer").gapAt = at;
+      bench.service.push("reviewer");
+      await bench.run(1);
+      expect(bench.hears()).toEqual([`gap ${at}`]);
+    }
+    bench.program.crash();
+    bench.start({ process: "process-2" });
+    await bench.run(6 * MINUTE);
+    expect(bench.hears().filter((word) => word.startsWith("gap"))).toEqual(["gap 200"]);
+    bench.answer("gap 200", "not-now");
+    await bench.run(6);
+    expect(bench.hears()).toEqual(["gap 200"]);
+    bench.answer("gap 200", "handled");
+    bench.service.push("reviewer");
+    await bench.run(10);
+    expect(bench.hears()).toEqual([]);
   });
 
   test("G3: an empty page reports its gap after a push and a reconnect", async () => {
@@ -105,6 +180,28 @@ describe("receipts", () => {
     await bench.run(6 * MINUTE);
     expect(bench.hears()).toEqual(["reviewer pending", "reviewer held", ...again(["m1"])]);
     expect(bench.service.waiting()).toBe(0);
+  });
+
+  test("C3: a first receipt unanswered for ten minutes holds up no later copy", async () => {
+    const bench = await heldWithOpen("m1");
+    bench.service.isSilentTo = (text) => text.startsWith("receipt") && text.endsWith(" m1");
+    bench.answer("m1", "handled");
+    bench.host = () => "handled";
+    for (const name of names(2, 5)) bench.service.store(name);
+    await bench.run(1);
+    expect(bench.hears().filter((word) => word.startsWith("m"))).toEqual(names(2, 5));
+    expect(bench.service.waiting()).toBe(1);
+    expect(bench.asked("receipt").filter((text) => !text.endsWith(" m1"))).toHaveLength(4);
+    const confirmed = bench.asked("receipt").filter((text) => !text.endsWith(" m1"));
+    await bench.run(10 * MINUTE - 1);
+    expect(bench.hears().filter((word) => word.startsWith("m"))).toEqual([]);
+    expect(bench.service.waiting()).toBe(1);
+    expect(bench.asked("receipt").filter((text) => !text.endsWith(" m1"))).toEqual(confirmed);
+    bench.service.isSilentTo = () => false;
+    await bench.run(MINUTE);
+    const repeats = bench.asked("receipt").filter((text) => text.endsWith(" m1"));
+    expect(bench.service.waiting()).toBe(0);
+    expect(repeats.length).toBeGreaterThan(2);
   });
 
   test("C4: three claim again answers make one claim and renew all receipts", async () => {

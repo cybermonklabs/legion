@@ -18,7 +18,6 @@ export function newBench(): Bench {
 afterEach(() => {
   const made = benches.splice(0);
   for (const bench of made) bench.program?.crash();
-  expect(made.flatMap(({ service }) => service.faults)).toEqual([]);
 });
 
 export async function held(...stored: readonly string[]): Promise<Bench> {

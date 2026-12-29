@@ -55,6 +55,7 @@ class Rig {
       name: { project: "ACME", role: "reviewer" },
       me: { session: "s1", process: "p1" },
       read,
+      shows: () => true,
       random: () => 0,
       end: () => this.#end,
     });

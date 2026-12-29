@@ -282,8 +282,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
   A host's `never` supplies no arbitrary reason: it becomes `host_refused`, or `agent_input_refused` with the instruction's refusal case.
-  A message that cannot be read is refused as `unreadable`, and the host hears once per copy during a hold, with no content.
-  Before giving a readable message, the library checks its payload's delivery mode against the capabilities of the last presence written.
+  A message that cannot be read is refused as `unreadable`, and the host hears its id once during a hold, with no content.
+  Each time a message is due for the host, also after it was put off, the library checks its payload's delivery mode against the capabilities of the last presence written.
   The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 

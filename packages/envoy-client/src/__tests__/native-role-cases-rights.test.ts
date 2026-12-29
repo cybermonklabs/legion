@@ -31,6 +31,27 @@ describe("rights", () => {
   const OTHERS = rightsTo("ACME", "QA");
   const lastRead = (bench: Bench, since: number) => (bench.askedAt("read").at(-1) ?? 0) - since;
 
+  for (const word of ["handled", "never"] as const) {
+    test(`A3: ${word} under narrower project rights leaves the hidden copy stored`, async () => {
+      const bench = newBench();
+      bench.host = () => "open";
+      bench.service.store("hidden after the change", { about: "OPS" });
+      bench.start({ rights: MORE });
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["reviewer held", "hidden after the change, maybe again"]);
+      bench.program.signInAgain(rightsTo("ACME"));
+      await bench.run(1);
+      bench.answer("hidden after the change", word);
+      bench.host = () => "handled";
+      bench.service.store("visible");
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["visible"]);
+      expect(bench.service.waiting()).toBe(1);
+      expect(bench.service.reasons).toEqual([]);
+      expect(bench.service.role("reviewer").mail[0]?.about).toBe("OPS");
+    });
+  }
+
   test("A1: not allowed ends a hold without first waiting for receipts", async () => {
     const page = await heldWithOpen("m1");
     page.service.plan("receipt", { request: "lost" });
