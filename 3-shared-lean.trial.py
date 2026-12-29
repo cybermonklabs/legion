@@ -2,7 +2,7 @@
 import re
 SETTINGS = []
 STATE = "('issue.created', 'issue.updated', 'issue.closed')"
-ARM = re.compile(r"from issues i\s+where i\.key in \(select r\.key from public\.issues r where not \(r\.updated_at <= \$18::timestamptz\)\)")
+ARM = re.compile(r"i\.closed_at is null, i\.closed_at\s+from issues i\s+where i\.key in \(select r\.key from public\.issues r where not \(r\.updated_at <= \$18::timestamptz\)\)")
 
 
 def columns(cut, state):
@@ -17,7 +17,8 @@ def columns(cut, state):
 				(select max(e.created_at) from public.events e where e.issue_key = r.key and e.type not in {STATE} and e.created_at <= {cut}),
 				(select max(e.created_at) from public.events e where e.issue_key = r.key and e.type in {STATE} and e.created_at <= {cut}),
 				({state}->>'updated_at')::timestamptz) end as updated_at,
-			case when $6::boolean or $9::timestamptz is not null or $10::timestamptz is not null then ({state}->>'closed_at')::timestamptz end as closed_at"""
+			case when $6::boolean then {state}->>'closed_at' is null end as open,
+			case when $9::timestamptz is not null or $10::timestamptz is not null then ({state}->>'closed_at')::timestamptz end as closed_at"""
 
 
 def change(sql, cut):
@@ -35,4 +36,4 @@ def change(sql, cut):
 			limit 1) s
 		where not (r.updated_at <= $18::timestamptz) and ($1 = '' or r.project_key = $1)
 	)"""
-    return ARM.sub("from changed i", sql).replace("priority_candidates as (", changed + """, priority_candidates as (""", 1)
+    return ARM.sub("i.open, i.closed_at\n\t\t\tfrom changed i", sql).replace("priority_candidates as (", changed + """, priority_candidates as (""", 1)
