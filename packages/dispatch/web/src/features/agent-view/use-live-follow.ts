@@ -400,6 +400,21 @@ export function useLiveFollow({
     };
   }, [holdPlace, viewport]);
 
+  const keepHeldLine = useCallback(
+    (element: HTMLElement): boolean => {
+      const held = line.current;
+      if (lineHolds.current === 0 || held === null || held === THE_TOP) return false;
+      const kept = held.find(({ element: on }) => on.isConnected && element.contains(on));
+      if (kept === undefined) return false;
+      line.current = holdTheLine(element, held, kept);
+      heldAt.current = element.scrollTop;
+      remember(rememberTurn(element));
+      setPlaced(true);
+      return true;
+    },
+    [remember]
+  );
+
   const restorePlace = useCallback(
     (element: HTMLElement, place: LivePlace) => {
       following.current = false;
@@ -407,9 +422,9 @@ export function useLiveFollow({
       takeAsSeen();
       setAtEnd(false);
       setNewCount(0);
-      settleRebuild(element);
+      if (!keepHeldLine(element)) settleRebuild(element);
     },
-    [remember, settleRebuild, takeAsSeen]
+    [keepHeldLine, remember, settleRebuild, takeAsSeen]
   );
 
   useLayoutEffect(() => {
