@@ -80,6 +80,11 @@
       "want": "_INBOX_envoy.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
+      "fn": "sessionServiceReplyPrefix",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "_INBOX_envoy.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace.catchup"
+    },
+    {
       "fn": "copyFenceSubject",
       "args": [0],
       "want": "notifications.envoy.fanout.owner.0"
@@ -558,6 +563,14 @@
         "ses_a",
         "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       ]
+    },
+    {
+      "fn": "sessionServiceReplyPrefix",
+      "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "sessionServiceReplyPrefix",
+      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
     },
     {
       "fn": "roleCallSubject",
@@ -1338,6 +1351,11 @@
         "fn": "sessionReplyPrefix",
         "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
         "want": "_INBOX_envoy.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "sessionServiceReplyPrefix",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "_INBOX_envoy.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace.catchup"
       },
       {
         "fn": "sessionServiceSubject",

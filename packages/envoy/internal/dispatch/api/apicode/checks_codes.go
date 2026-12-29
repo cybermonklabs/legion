@@ -44,6 +44,12 @@ var (
 )
 
 var (
+	ResultSupersessionConflict  = v2Only("RESULT_SUPERSESSION_CONFLICT", http.StatusConflict, "The result already has a supersession explanation with different details, or its subject changed while Dispatch checked the branch. Read the result and retry the annotation.")
+	ResultSupersessionForbidden = v2Only("RESULT_SUPERSESSION_FORBIDDEN", http.StatusForbidden, "The supersession explanation needs an independent reviewer: a signed-in person or a session proved by its credential. A newly recorded later measurement needs a verified author, and only a signed-in person reviews an older unverified result or attests to missing historical run branches.")
+	ResultSupersessionInput     = v2Only("RESULT_SUPERSESSION_INPUT", http.StatusBadRequest, "The supersession's input or pair of measurements is invalid: for example the reason is too short, the measurements do not match in check words, subject, program, commit or repository, the named earlier result is not earlier, or their branches, environments or historical branch attestation break the route's rules.")
+)
+
+var (
 	RetractionForbidden = both("RETRACTION_FORBIDDEN", http.StatusForbidden, "Only the session that recorded the result, the session that holds the issue's Dispatch claim, or a person retracts a result.")
 	RetractionInput     = both("RETRACTION_INPUT", http.StatusBadRequest, "A retraction names no reason. The reason says why the result is wrong, and the retraction keeps it for every later reader.")
 )

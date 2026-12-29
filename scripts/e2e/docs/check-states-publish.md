@@ -20,7 +20,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
 It proves the check states settler (`packages/envoy/internal/dispatch/api/check_states.go`) and a `test` handoff (`recordHandoff` in `api/handoffs.go`) on the wire:
-the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, appends one `check.state_changed` event for each change of a state or of its result references, in the transaction that stores the state in `check_states` with that event's seq (`event_seq`) and deletes the marks of `check_states_owed` it settled, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
+the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, appends one `check.state_changed` event for each change of a state or of its result references, in the transaction that stores the state in `check_states` with that event's seq (`event_seq`), and deletes the marks of `check_states_owed` it settled in the settle's last transaction, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
 A row of `check_states` or `check_state_sets` whose `event_seq` is 0, as a release that withholds the event stores it, is published by the settler's next pass, which finds the issue by that row with no mark.
 
 Each item below names an input and its default, then what it means.
@@ -89,7 +89,9 @@ Each item below names a case and how it is driven, then what must hold for it to
 - `new-result` — a pass of `k2` at H2, then a second pass of it
 
   `k2` at H2 stored `yes` from the tester after the first, and one envelope of it; after the second, stored `yes` again, naming a later event, and one envelope of that.
-  The case then retracts the two passes, so that the fail `test-handoff` records at H2 counts there alone: `k2` at H2 stored `no` for `no_result`, and one envelope of it
+  The case then retracts the two passes, the older one first, so that the fail `test-handoff` records at H2 counts there alone.
+  In the other order, a settle between the two would find another deciding result and publish one more event.
+  After both: `k2` at H2 stored `no` for `no_result`, and one envelope of it
 
 - `test-handoff` — a fail of `k2` at H2, then at once `dispatch handoff-write --issue ACME-1 --phase test --body-file -`
 

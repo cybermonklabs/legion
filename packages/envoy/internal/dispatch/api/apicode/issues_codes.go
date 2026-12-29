@@ -27,6 +27,20 @@ var (
 )
 
 var (
+	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest, "The close's input is invalid: request_id is not a UUID, expected_revision is missing or negative, or a supplied reason is blank or holds a NUL character.")
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden, "The caller may not close the issue: a verified close takes a person or the issue's proven project daemon, and a reasoned cancellation takes the current managing parent's proven architect.")
+	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict, "The issue's revision is not the expected_revision the close names. Read the issue again and close it at its current revision under a new request_id.")
+	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict, "The issue has a direct child that is not done, so it stays open; the answer names the children the caller may read and counts the rest.")
+	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict, "The issue has an attributed pull request that is still open, so the issue stays open.")
+	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict, "The issue has no verified delivery: a required task or planned step has not delivered its merge into the repository's default branch, its merge or inclusion is not confirmed, or it has neither a qualifying merge nor a Verification check that can deliver document-only work.")
+	CloseCheckFailed     = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict, "A current Verification check or a required generated production check of a delivered merge has a standing failure, so the issue stays open.")
+	CloseCheckPending    = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict, "A current Verification check or a required generated production check of a delivered merge has no standing pass, so the issue stays open.")
+	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict, "A recorded defect still needs tasks: at least one task must name it, and every task naming it must be delivered or cancelled with a recorded reason, so the issue stays open.")
+	CloseAskOpen         = v2Only("CLOSE_ASK_OPEN", http.StatusConflict, "The issue has an ask that is still open, neither answered nor resolved, so the issue stays open.")
+	CloseRequestReused   = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict, "The request_id already names a close with a different actor, expected revision or reason. Nothing changed; send a new request_id.")
+)
+
+var (
 	ComponentsInput = both("COMPONENTS_INPUT", http.StatusBadRequest, "The components input is invalid: for example it is not null or an object with mode inherit, explicit or none; mode explicit names no ids, too many, one that is not a component id, or one the project's architecture model lacks or marks external; or mode none gives no reason.")
 )
 

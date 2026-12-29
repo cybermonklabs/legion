@@ -53,7 +53,7 @@ func movePastEveryPause(t *testing.T, fake *clocktest.Fake) {
 
 func watchReadsTheWait(t *testing.T, store *Store, fake *clocktest.Fake, relation, mode string) {
 	t.Helper()
-	waitForQueuedLock(t, store, relation, mode)
+	waitForQueuedLock(t, store, migrationLockKey, relation, mode)
 	armed := fake.AwaitArmed(t, "the lock watch's first tick", 1)
 	fake.Set(armed[0])
 }
@@ -273,7 +273,7 @@ func TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(cut, set) }()
 
-	runner := waitForQueuedLock(t, store, "things", "AccessExclusiveLock")
+	runner := waitForQueuedLock(t, store, migrationLockKey, "things", "AccessExclusiveLock")
 	t.Cleanup(func() {
 		_, _ = store.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", runner)
 	})

@@ -72,9 +72,8 @@ var (
 
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
-	EnvoyRefilling         = both("ENVOY_REFILLING", http.StatusServiceUnavailable, "The agent list is refilling. Try again in a moment.")
-	EnvoyUnavailable       = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, "The Envoy listener is not configured on this server, could not be reached, or has not yet confirmed what the request needs, such as a role holder or a delivery handover, so the request is not served now.")
-	EnvoyUnsubscribeFailed = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway, "The Envoy listener failed to remove the session's subscription.")
+	EnvoyRefilling   = both("ENVOY_REFILLING", http.StatusServiceUnavailable, "The agent list is refilling. Try again in a moment.")
+	EnvoyUnavailable = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, "The Envoy listener is not configured on this server, could not be reached, or has not yet confirmed what the request needs, such as a role holder or a delivery handover, so the request is not served now.")
 	//carry:part asks_codes.go
 	//carry:part issues_codes.go
 	FeatureOff = both("FEATURE_OFF", http.StatusNotFound, "The feature the route serves is not configured on this server, such as agent secrets or the merge bot's records.")

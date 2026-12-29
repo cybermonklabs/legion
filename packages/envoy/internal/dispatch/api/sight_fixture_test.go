@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +32,22 @@ type sightFixture struct {
 	hiddenHandoff             string
 	walkValues, seenValues    map[string]string
 	walkMarkers               []string
+	walkReadAs                map[string]tourCaller
+	runReport                 sightRunReport
 	hiddenNoLonger            func(t *testing.T)
+}
+
+type sightRunReport struct {
+	worker, outsider tourCaller
+	receipt          report.Receipt
+	launch           sightLaunch
+}
+
+// sightLaunch is a confirmed launch whose attempt holds no report. A launch whose attempt holds a
+// report is no longer current (authorizeTaskLaunch), so the launch row reads this one.
+type sightLaunch struct {
+	run    string
+	worker tourCaller
 }
 
 const sightHiddenSession = "session-of-HIDDEN-0001"

@@ -55,10 +55,16 @@ var (
 )
 
 var (
-	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest, "The run report's input is invalid: for example an id is not a nonzero UUID, a launch number or start ordinal is not positive, a session id is missing, or retirement options contradict each other.")
-	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden, "The caller may not make this run report call: a report and its reads take the launch's worker session on its own proven credential, or the issue's own proven daemon, and a launch or a receipt's disposition takes only that daemon.")
-	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound, "The issue and run hold no matching launch or report receipt.")
-	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict, "The run report write conflicts with what the run holds: for example the run or launch is not current, a report is held and not yet returned, the launch binding is already registered, the submission holds different facts, a correction does not name the latest returned receipt, or the receipt is not accepted.")
+	RunReportInput                   = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest, "The run report's input is invalid: for example an id is not a nonzero UUID, a launch number or start ordinal is not positive, a session id is missing, or retirement options contradict each other.")
+	RunReportForbidden               = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden, "The caller may not make this run report call: a report and its reads take the launch's worker session on its own proven credential, or the issue's own proven daemon, and a launch or a receipt's disposition takes only that daemon.")
+	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound, "The issue and run hold no matching launch or report receipt.")
+	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict, "The run report write conflicts with what the run holds: for example the run or launch is not current, a report is held and not yet returned, the launch binding is already registered, the submission holds different facts, a correction does not name the latest returned receipt, or the receipt is not accepted.")
+	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch cannot confirm the original identity of the report's repository and pull request yet. Keep the report pending and retry the same submission.")
+	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound, "The issue has no workflow wait with the id the request names.")
+
+	// TaskTakeFleetBehind refuses a cross-issue take until the deployment confirms that every
+	// serving process shares the plan and issue dependency graph. The caller can retry the same take.
+	TaskTakeFleetBehind = v2Only("TASK_TAKE_FLEET_BEHIND", http.StatusServiceUnavailable, "The task needs work of another issue, and the deployment has not confirmed that every serving process shares the plan and issue dependency graph. Retry the same take later.")
 )
 
 var (
@@ -69,4 +75,7 @@ var (
 	// repeat under the key of the effect that raised it runs the write again rather than being
 	// answered this refusal from the key for as long as the key is kept.
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable, "The project's state does not take the outage write yet: a join while another item's outage is open, or an end of an item whose join has not opened its issue. The same write lands once the other has.")
+	// UnsubscribeRequestNotFound is a report of an unsubscribe request whose event_id is
+	// malformed, unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound, "The unsubscribe request's event_id is malformed, unknown, of another session, or not an unsubscribe request.")
 )

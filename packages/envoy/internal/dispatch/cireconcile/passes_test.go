@@ -164,12 +164,18 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	if running.Instance != instance {
 		t.Errorf("the row names instance %q, want this process's %q", running.Instance, instance)
 	}
+	if row := newestPassRow(h, instance); row.readAt != nil || row.oldest != nil || row.undated != nil {
+		t.Errorf("a running pass's row reads %s, want all three owed columns null until it ends", row)
+	}
 
 	h.endBound()
 	testwait.Receive(t, "the end of the pass its bound cut short", finished)
 	ended := passOf(t, recent(t, h.pool), id)
 	if ended.State != outcomeDeadline {
 		t.Fatalf("the pass ended %q, want %q: %+v", ended.State, outcomeDeadline, ended)
+	}
+	if row := newestPassRow(h, instance); row.readAt == nil || row.oldest == nil || !row.oldest.Equal(longAgo) || row.undated == nil || *row.undated != 0 {
+		t.Errorf("the ended pass's row reads %s, want its read recorded with the one head's event, %s, and no undated head", row, longAgo.Format(time.RFC3339))
 	}
 }
 

@@ -46,7 +46,7 @@ require_commands() {
 
 require_server_bin() {
   # shellcheck disable=SC2031 # the TMPDIR `cli` exports is its own; this one is the caller's
-  server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/envoy-dispatch}"
+  server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/dispatchd-test}"
   [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
   readonly server_bin
   [[ -x "$server_bin" ]] || {
@@ -404,6 +404,8 @@ container_log() {
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
 }
 
+entry_fields="$(<"$(dirname "${BASH_SOURCE[0]}")/dispatch-lines.jq")"
+
 access_log() {
   container_log --format=json \
     '(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")' "$@"
@@ -439,26 +441,40 @@ request_numbers() {
   elapsed=$((10#$3))
 }
 
-announcement() {
-  local time='' line='' whole fraction
-  local msg='msg="dispatch: every live server process serves one build; announced it"'
-  local commit_field=' commit=([0-9a-f]{40}) '
-  local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
-  announced='' announced_s=0
-  container_log --freshness=7d --order=desc --limit=1 --format='value(timestamp,textPayload)' \
-    "textPayload:\"${msg//\"/\\\"}\""
-  IFS=$'\t' read -r time line <"$work/log" || true
-  line=" $line "
-  [[ "$line" == *" $msg "* && "$line" =~ $commit_field ]] || return 0
-  announced="${BASH_REMATCH[1]}"
-  [[ "$announced" == "$fleet" ]] || return 0
-  [[ "$time" =~ $entry_time ]] ||
-    cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
-  # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+announcements() {
+  local message='dispatch: every live server process serves one build; announced it'
+  local -a flags=()
+  while [[ "${1:-}" == --* ]]; do
+    flags+=("$1")
+    shift
+  done
+  container_log "${flags[@]}" --format=json \
+    "(textPayload:\"msg=\\\"$message\\\"\" OR jsonPayload.message=\"$message\")" "$@"
+  jq -r --arg message "$message" "$entry_fields"'.[] | fields as $f | select($f.message == $message)
+    | [.timestamp, $f.commit] | record' "$work/log" >"$work/announcements" 2>"$work/jq" ||
+    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
+}
+
+# shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+announced_at() {
+  local whole fraction
+  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$ ]] ||
+    cannot_measure "the announcement of $1 holds the time $2, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
   whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
   epoch whole
   announced_s="$epoch_s"
   [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
+}
+
+announcement() {
+  local time='' commit=''
+  announced='' announced_s=0
+  announcements --freshness=7d --order=desc --limit=1
+  IFS=$'\x1f' read -r time commit <"$work/announcements" || true
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 0
+  announced="$commit"
+  [[ "$announced" == "$fleet" ]] || return 0
+  announced_at "$announced" "$time"
 }
 
 # shellcheck disable=SC2034 # $since_s, $since and $earlier_s are this function's answer, read by

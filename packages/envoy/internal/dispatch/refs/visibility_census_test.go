@@ -131,7 +131,6 @@ var readsWithoutAViewer = map[string]string{
 	"IssueRepository":      noNode,
 	"IssueRepositoryAfter": noNode + " - compares the proposed close basis internally and returns no repository to the caller",
 	"ItemBlockAt":          nodeDetail,
-	"ItemBlockTextsAt":     nodeDetail + " - the reference list reads the source text of blocks refs.Edges already held to its caller",
 	"ItemIndexRead.Index":  serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
 	"ItemsOwedWindows":     serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
@@ -167,7 +166,7 @@ var readsWithoutAViewer = map[string]string{
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
 	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +
 		"to, which GET /api/v2/access/projects/{key}/repositories answers to the subjects DISPATCH_PROJECT_REPOSITORY_READERS lists alone",
-	"QueueAskPartIDs":           nodeDetail,
+	"QueueAskPartRows":          nodeDetail,
 	"QueueBlockEmbeddingStates": nodeDetail,
 	"QueueHeldTargets":          serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
 	"QueueItemIndex":            serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
@@ -318,6 +317,9 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
+	}
+	sendQueued := func(recorder *recordingQueryer, batch *pgx.Batch) error {
+		return recorder.SendBatchInOneTrip(ctx, batch).Close()
 	}
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
@@ -575,6 +577,18 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			})
 		}
 	})
+	family("QueueReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("QueueReplyBlocks", "QueueReplyBlocks of kind "+string(kind), func() error {
+				var batch pgx.Batch
+				var blocks map[string]*model.ReplyBlock
+				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil, &blocks); err != nil {
+					return err
+				}
+				return sendQueued(recorder, &batch)
+			})
+		}
+	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
@@ -639,7 +653,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 type recordingQueryer struct {
-	inner      BatchQueryer
+	inner      *store.Pool
 	statements []string
 }
 
@@ -658,4 +672,11 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		r.statements = append(r.statements, queued.SQL)
 	}
 	return r.inner.SendBatch(ctx, batch)
+}
+
+func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatchInOneTrip(ctx, batch)
 }

@@ -291,20 +291,19 @@ func (f recordFacts) forget(now time.Time, maxAge time.Duration) {
 
 type heldRecordWatch struct {
 	watch   *recordWatch
-	ctx     context.Context
 	hold    *duty.Hold
 	running sync.WaitGroup
 }
 
-func (h *heldRecordWatch) start(hold *duty.Hold) {
-	if hold == nil || hold == h.hold || h.ctx == nil {
+func (h *heldRecordWatch) start(ctx context.Context, hold *duty.Hold) {
+	if hold == h.hold {
 		return
 	}
 	h.hold = hold
-	ctx, cancel := untilLost(h.ctx, hold)
+	watching, cancel := untilLost(ctx, hold)
 	h.running.Go(func() {
 		defer cancel()
-		h.watch.run(ctx)
+		h.watch.run(watching)
 	})
 }
 

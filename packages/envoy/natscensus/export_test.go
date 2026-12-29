@@ -1,10 +1,15 @@
 package natscensus
 
-// Seam is where a test acts between the requests of a server's pass, and sees a pass start again.
+// Seam is where a test acts between the requests of a server's pass, sees a pass start again, and says
+// at the end of Options.Wait whether the census listens for another. Owed gets the name of the server
+// that was asked, empty where every server was, the subject, and the number of answers so far.
 type Seam = seam
 
-// WithSeam is o with s as its seam.
+// WithSeam is o with s as its seam. It keeps o's Owed where s sets none.
 func WithSeam(o Options, s Seam) Options {
+	if s.Owed == nil {
+		s.Owed = o.seam.Owed
+	}
 	o.seam = s
 	return o
 }
