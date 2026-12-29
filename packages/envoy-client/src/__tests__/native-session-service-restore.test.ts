@@ -116,11 +116,11 @@ describe("a store set back to an earlier moment", () => {
     const { log_id, list_seq } = await program.signIn();
     const { log, records } = service.moment();
     service.restore({ log, records }, { log: "log-2", records: "records-2" });
-    expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 2n, gaps: true });
+    expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 1n, gaps: true });
     expect(await program.list()).toEqual({ status: "no_list" });
     expect(await program.list({ base: { log_id, list_seq } })).toEqual({ status: "no_list" });
     expect(await program.stored({ whole: true, add: [B] })).toMatchObject({
-      list: { log_id: "log-2", list_seq: 3n, topics: [B] },
+      list: { log_id: "log-2", list_seq: 2n, topics: [B] },
     });
     const other = new Program(service, clock, "program-2");
     expect(await other.list()).toMatchObject({ status: "changed", list: { topics: [B] } });
@@ -149,14 +149,14 @@ describe("a store set back to an earlier moment", () => {
     store(1);
     service.restore({ log: service.moment().log }, { log: "log-2" });
     await program.list({ base: { log_id, list_seq } });
-    await program.stored({ base: { log_id: "log-2", list_seq: 3n } });
+    await program.stored({ base: { log_id: "log-2", list_seq: 1n } });
     store(2);
     service.copyAgain(SESSION, digest(1));
     const { log_id: now, copies } = await program.page();
     expect(now).toBe("log-2");
     expect(copies).toMatchObject([
       { ...at(1, 2), message_id: digest(1) },
-      { ...at(2, 5, "log-2"), message_id: digest(2) },
+      { ...at(2, 4, "log-2"), message_id: digest(2) },
       { ...at(3, 2, "log-2"), message_id: digest(1), before: 2n },
     ]);
     const handled = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };

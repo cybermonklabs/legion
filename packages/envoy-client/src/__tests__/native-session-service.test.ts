@@ -118,11 +118,13 @@ describe("the situations of the calls", () => {
     expect(await program.mail({ after: 2 })).toEqual(other);
     expect(await program.receipt({ place: at(2, 3) })).toEqual(other);
     expect(await program.refuse(2)).toEqual(other);
-    expect(await program.known()).toMatchObject({
-      mailbox_id: "mailbox-2",
-      newest: new Map([[SESSION, 1n]]),
-      gaps: true,
-    });
+    expect(await program.known()).toEqual(
+      expect.objectContaining({
+        mailbox_id: "mailbox-2",
+        newest: new Map([[SESSION, 1n]]),
+        gaps: true,
+      })
+    );
     expect(await program.page()).toMatchObject({
       mailbox_id: "mailbox-2",
       gaps: [lost(-72 * HOUR, undefined, "mailbox-2")],
@@ -251,19 +253,25 @@ describe("the heartbeat with mail", () => {
     service.plan("heartbeat", { answer: { mailUnknown: 2_000 } });
     expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 2_000 });
     const taken = new Map([["private_project", [A]]]);
-    expect(await program.known()).toMatchObject({ list_seq: 2n, taken_off: taken });
+    expect(await program.known()).toEqual(
+      expect.objectContaining({ list_seq: 2n, taken_off: taken })
+    );
     service.topic(A);
-    expect(await program.known()).toMatchObject({ list_seq: 2n, taken_off: taken });
+    expect(await program.known()).toEqual(
+      expect.objectContaining({ list_seq: 2n, taken_off: taken })
+    );
     const base = { log_id: "log-1", list_seq: 2n };
     const { list } = await program.stored({ start: false, base, saved: [A] });
-    expect(list).toMatchObject({ topics: [B], taken_off: new Map() });
+    expect(list).toEqual(expect.objectContaining({ topics: [B], taken_off: new Map() }));
   });
 
   test("a topic that cannot be judged now stays followed", async () => {
     const { service, program } = bench();
     await program.signIn();
     service.topic(A, { later: 5_000 });
-    expect(await program.known()).toMatchObject({ list_seq: 1n, taken_off: new Map() });
+    expect(await program.known()).toEqual(
+      expect.objectContaining({ list_seq: 1n, taken_off: new Map() })
+    );
   });
 
   test("a known heartbeat says whether fan-out copies by its list", async () => {

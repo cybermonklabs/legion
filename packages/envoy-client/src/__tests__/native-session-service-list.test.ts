@@ -183,9 +183,11 @@ describe("the list", () => {
     const { program } = bench();
     const { log_id, list_seq } = await program.signIn();
     const base = { log_id, list_seq };
-    expect(await program.stored({ base, replaces: ["an-earlier-session"] })).toMatchObject({
-      replaced: new Map([["an-earlier-session", { status: "unknown" }]]),
-    });
+    expect(await program.stored({ base, replaces: ["an-earlier-session"] })).toEqual(
+      expect.objectContaining({
+        replaced: new Map([["an-earlier-session", { status: "unknown" }]]),
+      })
+    );
     expect((await program.list({ replaces: [] })) as object).not.toHaveProperty("replaced");
   });
 

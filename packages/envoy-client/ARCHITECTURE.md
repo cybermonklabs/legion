@@ -303,6 +303,10 @@ The tests of session mail have a stand-in of the read service of their own (`tes
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so the library and its stand-in cannot share a mistake about the wire.
 It says what the service answers and refuses, and never whether a caller did right: a judge reads each call, its arrivals and its answers in `asked`, and what is stored in `moment()`.
 Its state is plain data without a function, so a search can copy it at any moment and go on in two ways.
+`listInForce` (`view.ts`) alone says which stored list counts, for every answer, every write and fan-out, also before a call has repaired the stores.
+`serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
+Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
+Both only look, and `Ledger.settle` alone writes what follows: all of it, or only the `base` that the call named where the log is too short or no gap can be noted.
 
 ## Decisions
 

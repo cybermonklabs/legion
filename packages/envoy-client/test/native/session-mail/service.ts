@@ -5,8 +5,9 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { Fanout } from "./fanout";
-import { Ledger, RETAIN_MS } from "./ledger";
+import { Ledger } from "./ledger";
 import type { StoredMessage } from "./mailbox";
+import { RETAIN_MS } from "./recovery-view";
 import { stateText } from "./state-text";
 import { Transport } from "./transport";
 import type {

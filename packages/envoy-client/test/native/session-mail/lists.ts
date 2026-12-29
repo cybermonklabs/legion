@@ -6,6 +6,7 @@ import type {
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import type { Ledger } from "./ledger";
+import { listBasis, type ServiceView } from "./view";
 
 const bytes = new TextEncoder();
 interface Topics {
@@ -20,43 +21,6 @@ interface Topics {
 
 export class Lists {
   constructor(readonly ledger: Ledger) {}
-
-  #basis(session: string, change: SessionListChange) {
-    const { state } = this.ledger;
-    const record = this.ledger.record(session);
-    const current = this.ledger.current(session);
-    const base = change.base?.log_id === state.log.id ? change.base : null;
-    const wanted = record.whole_wanted;
-    const lostNewer =
-      base !== null &&
-      base.list_seq !== current?.list.list_seq &&
-      (current === undefined ||
-        base.list_seq > current.list.list_seq ||
-        (wanted?.log_id === base.log_id &&
-          wanted.above !== undefined &&
-          base.list_seq <= wanted.above &&
-          base.list_seq > (wanted.below ?? 0n)));
-    const noList =
-      current === undefined ||
-      current.ended ||
-      lostNewer ||
-      (base === null &&
-        record.whole_wanted !== undefined &&
-        record.whole_wanted.above === undefined);
-    const isNew =
-      change.new_session &&
-      current === undefined &&
-      record.place.seq === 0n &&
-      record.gaps.length === 0 &&
-      record.whole_wanted === undefined;
-    const gapDue =
-      noList &&
-      change.whole &&
-      current?.ended !== true &&
-      !isNew &&
-      record.whole_wanted === undefined;
-    return { record, current, base, noList, isNew, gapDue };
-  }
 
   #reason(session: string, topic: string): SessionTopicRefusal | "own" | undefined {
     const tokens = topic.split(".");
@@ -92,14 +56,13 @@ export class Lists {
   #topics(
     session: string,
     change: SessionListChange,
-    noList: boolean,
-    isNew: boolean
+    { current, takenOff }: ServiceView,
+    { isNone, isNew }: { readonly isNone: boolean; readonly isNew: boolean }
   ): Topics | SessionCallRefusal {
-    const current = this.ledger.current(session);
-    const topics = (noList ? [] : [...(current?.list.topics ?? [])]).filter(
+    const topics = (isNone ? [] : [...(current?.list.topics ?? [])]).filter(
       (topic) => !change.remove.includes(topic)
     );
-    const taken = new Map(noList ? [] : current?.list.taken_off);
+    const taken = new Map(takenOff);
     const touched = [...change.saved, ...change.add, ...change.remove];
     for (const [reason, names] of taken) {
       const left = names.filter((topic) => !touched.includes(topic));
@@ -158,22 +121,24 @@ export class Lists {
         64_000
     )
       return { code: "list_too_large" };
-    const basis = this.#basis(session, change);
-    const { record, current, base, noList, isNew, gapDue } = basis;
-    if (noList && !change.whole) return { status: "no_list" };
+    const view = this.ledger.view(session);
+    const { current } = view;
+    const basis = listBasis(view, change);
+    if (basis.isNone && !change.whole) return { status: "no_list" };
     if (
-      !noList &&
+      !basis.isNone &&
       current !== undefined &&
-      (change.whole || base?.list_seq !== current.list.list_seq)
+      (change.whole || change.base?.list_seq !== current.list.list_seq)
     )
       return { status: "changed", list: current.list, context_id: current.context };
-    const result = this.#topics(session, change, noList, isNew);
+    const result = this.#topics(session, change, view, basis);
     if ("code" in result) return result;
-    if ((gapDue || result.gaps.length > 0) && !this.ledger.state.settings.canNoteGaps)
+    if ((basis.isGapDue || result.gaps.length > 0) && !this.ledger.state.settings.canNoteGaps)
       return { code: "unavailable", retry_after_ms: 1_000 };
     const waited = result.gaps.map((since) => ({ since }));
-    if (gapDue) this.ledger.noteLostList(session, waited);
+    if (basis.isGapDue) this.ledger.noteLostList(session, waited);
     else this.ledger.noteFound(session, waited);
+    const record = this.ledger.record(session);
     record.context = context;
     if (change.start) record.stated_records_id = this.ledger.state.records.id;
     delete record.whole_wanted;
