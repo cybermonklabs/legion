@@ -155,8 +155,8 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 }
 
 // TestAGraphPassThatGetsNoConnectionEnds: on the smallest shared pool, the decisions step holds one
-// connection for its session lock and another caller holds one, and a graph pass takes the last for
-// its coordinator. With no build in flight, the pass waits for a build connection only the store's
+// connection for its session lock and other callers hold all the others but one, which a graph pass
+// takes for its coordinator. With no build in flight, the pass waits for a build connection only the store's
 // Timeout, on the store's clock, then ends, answering nothing built and no error, and frees its
 // connection, so the step's transaction gets one.
 func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
@@ -197,19 +197,25 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 	}
 }
 
-// TestAGraphPassLeavesACallerAConnectionOfTheSmallestPool: while a graph builds, held in its wait
-// for a writer of its table, the coordinator, the builds and their lock watches together leave one
-// connection of the smallest shared pool to every other caller, under a budget for one build at a
-// time and under one for several. The clock has passed the first tick of a build's lock watch, which
-// is when a watch takes its connection. Once the writer ends, the pass builds both graphs.
-func TestAGraphPassLeavesACallerAConnectionOfTheSmallestPool(t *testing.T) {
+// TestAGraphPassLeavesTwoConnectionsOfEachPool: while graphs build, held in their wait for a writer
+// of their tables, the coordinator, the builds and their lock watches together leave two connections
+// of the shared pool to all other callers: of the smallest pool, under a budget for one build at a
+// time and under one for two, and of one with room for the second build. The clock has passed the
+// first tick of a build's lock watch, which is when a watch takes its connection. Once the writer
+// ends, the pass builds both graphs.
+func TestAGraphPassLeavesTwoConnectionsOfEachPool(t *testing.T) {
 	t.Parallel()
-	const lockTimeout = time.Hour
-	for _, cpus := range []int{1, 2} {
-		t.Run(fmt.Sprintf("%d CPUs", cpus), func(t *testing.T) {
+	const lockTimeout, left = time.Hour, 2
+	for _, tc := range []struct {
+		pool int32
+		cpus int
+	}{
+		{minimumPoolSizes.Shared, 1}, {minimumPoolSizes.Shared, 2}, {minimumPoolSizes.Shared + 1, 2},
+	} {
+		t.Run(fmt.Sprintf("a pool of %d and %d CPUs", tc.pool, tc.cpus), func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			s := openTestStoreWithPool(t, poolOf(minimumPoolSizes.Shared))
+			s := openTestStoreWithPool(t, poolOf(tc.pool))
 			readyMeaningFill(t, ctx, s)
 			first := graphTestBuild(t, ctx, s, "gb_first", 200, 130, "")
 			second := graphTestBuild(t, ctx, s, "gb_second", 200, 65, "")
@@ -225,23 +231,26 @@ func TestAGraphPassLeavesACallerAConnectionOfTheSmallestPool(t *testing.T) {
 			}
 			done := make(chan answer, 1)
 			go func() {
-				built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{CPUs: cpus, lockTimeout: lockTimeout}, awaiting(first, second))
+				built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{CPUs: tc.cpus, lockTimeout: lockTimeout}, awaiting(first, second))
 				done <- answer{built, err}
 			}()
 			serves := func(when string) {
 				t.Helper()
-				if stat := s.Pool.Stat(); stat.AcquiredConns() >= stat.MaxConns() {
-					t.Fatalf("%s the pass holds %d of the pool's %d connections, want one left for every other caller", when, stat.AcquiredConns(), stat.MaxConns())
+				if stat := s.Pool.Stat(); stat.MaxConns()-stat.AcquiredConns() < left {
+					t.Fatalf("%s the pass holds %d of the pool's %d connections, want %d left for all other callers", when, stat.AcquiredConns(), stat.MaxConns(), left)
 				}
-				var served int
-				if err := s.Pool.QueryRow(ctx, `select 1`).Scan(&served); err != nil {
-					t.Fatalf("a caller %s: %v", when, err)
+				for range left {
+					taken, err := s.Pool.Acquire(ctx)
+					if err != nil {
+						t.Fatalf("a caller %s: %v", when, err)
+					}
+					defer taken.Release()
 				}
 			}
 			tick := lockTimeout / 25
 			fake.AwaitArmedAt(t, "a build's lock watch", fake.Now().Add(tick))
-			serves("beside a graph build")
 			fake.AwaitArmedAt(t, "the pass to start every build it may", fake.Now().Add(graphPhaseRead))
+			serves("beside every build it may start")
 			fake.Advance(tick)
 			fake.AwaitArmedAt(t, "the lock watch to end its first tick", fake.Now().Add(tick))
 			serves("beside every build it may start and their lock watches")
