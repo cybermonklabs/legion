@@ -4,6 +4,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +55,9 @@ type pendingRun struct {
 	first      time.Time
 	production Production
 	timer      clock.Timer
+	// deliveries are the delivery ids of the job events this read serves: each claims its receipt
+	// (effectJobEvent) once the read stored the run's jobs.
+	deliveries []string
 }
 
 const (
@@ -112,14 +116,25 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, jobCheckTimeout)
 	defer cancel()
-	j.receive(ctx, envelope.Payload)
+	j.receive(withDeliveryID(ctx, envelope.SourceEventID), envelope.Payload)
 }
 
+// receive schedules a read of the jobs of the run a job event names, once per event and only while
+// a read can add something. A run Dispatch does not track costs no GitHub call, and neither does a
+// job of a run whose stored jobs are final, unless the job started at or after the stored attempt
+// completed, or its start is unknown (trackedRun.finalBefore). An event the intake is done with
+// claims its receipt (effectJobEvent): at once when it schedules nothing, and once the read it
+// scheduled stored the run's jobs otherwise (fire), so a repeat of it (a take-over's replay of
+// the stream, or a redelivery) schedules nothing, whatever its run's state now. An event whose
+// read never ran (its holder stopped first) or failed claims nothing, and its repeat reads the
+// jobs. A receipt that cannot be read or written is logged, and the event is handled as new. An
+// event with no delivery id claims nothing.
 func (j *JobIntake) receive(ctx context.Context, payload string) {
 	var job struct {
-		Kind  string `json:"kind"`
-		Repo  string `json:"repo"`
-		RunID string `json:"run_id"`
+		Kind      string `json:"kind"`
+		Repo      string `json:"repo"`
+		RunID     string `json:"run_id"`
+		StartedAt string `json:"started_at"`
 	}
 	if err := json.Unmarshal([]byte(payload), &job); err != nil || job.Kind != "job" {
 		return
@@ -134,18 +149,47 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		return
 	}
 	repo := settings.DeployRepo
-	tracked, err := RunTracked(ctx, j.pool, repo, runID)
+	if done, err := effectClaimed(ctx, j.pool, effectJobEvent); err != nil {
+		j.tuning.log.Warn("dispatch delivery: could not read whether a job event was handled before; it is handled as new",
+			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "run_id", runID, "error", err)
+	} else if done {
+		j.tuning.log.Debug("dispatch delivery: a job event was handled before; it schedules no read of its run's jobs",
+			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "run_id", runID)
+		return
+	}
+	run, err := storedRunJobs(ctx, j.pool, repo, runID)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", repo, "run_id", runID, "error", err)
 		return
 	}
-	if !tracked {
+	var started *time.Time
+	if at, err := time.Parse(time.RFC3339, job.StartedAt); err == nil {
+		started = &at
+	}
+	if !run.tracked || run.finalBefore(started) {
+		j.claimReceipts(ctx, repo, runID, deliveryIDOf(ctx))
 		return
 	}
-	j.schedule(runKey{repo: repo, runID: runID}, settings.Production())
+	j.schedule(runKey{repo: repo, runID: runID}, settings.Production(), deliveryIDOf(ctx))
 }
 
-func (j *JobIntake) schedule(key runKey, production Production) {
+// claimReceipts claims the receipt (effectJobEvent) of each job event in deliveries, those with no
+// delivery id left out. A write that fails is logged: a repeat of those events reads the run's
+// jobs again.
+func (j *JobIntake) claimReceipts(ctx context.Context, repo string, runID int64, deliveries ...string) {
+	deliveries = slices.DeleteFunc(deliveries, func(delivery string) bool { return delivery == "" })
+	if len(deliveries) == 0 {
+		return
+	}
+	if _, err := j.pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect)
+		select d.id, $2::text from unnest($1::text[]) as d(id) on conflict (delivery_id, effect) do nothing`,
+		deliveries, effectJobEvent); err != nil {
+		j.tuning.log.Warn("dispatch delivery: the receipts of job events were not written; a repeat of them reads the run's jobs again",
+			"repo", repo, "run_id", runID, "deliveries", len(deliveries), "error", err)
+	}
+}
+
+func (j *JobIntake) schedule(key runKey, production Production, delivery string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := j.clock.Now()
@@ -157,6 +201,9 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 		run.timer.Stop()
 	}
 	run.production = production
+	if delivery != "" {
+		run.deliveries = append(run.deliveries, delivery)
+	}
 	due := now.Add(jobQuiet)
 	if limit := run.first.Add(jobMaxWait); limit.Before(due) {
 		due = limit
@@ -171,6 +218,7 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 		return
 	}
 	delete(j.pending, key)
+	deliveries := slices.Clone(run.deliveries)
 	j.mu.Unlock()
 	select {
 	case j.reads <- struct{}{}:
@@ -180,29 +228,41 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	defer func() { <-j.reads }()
 	ctx, cancel := j.clock.WithTimeout(j.ctx, j.tuning.messageTimeout)
 	defer cancel()
-	j.read(ctx, key, run.production)
+	if j.read(ctx, key, run.production) {
+		j.claimReceipts(ctx, key.repo, key.runID, deliveries...)
+	}
 }
 
-func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
+// read lists the run's jobs from GitHub and stores them, and answers whether it did both with a
+// whole listing (ListWorkflowRunJobs). A listing that is not whole is stored as it stands, and
+// answers false, so its events claim no receipt and a repeat of them reads the jobs again.
+func (j *JobIntake) read(ctx context.Context, key runKey, production Production) bool {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: job run repository", "repo", key.repo, "error", err)
-		return
+		return false
 	}
 	attempt, err := StoredRunAttempt(ctx, j.pool, key.repo, key.runID)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: read the attempt of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
-		return
+		return false
 	}
-	fetched, _, err := ListWorkflowRunJobs(ctx, j.clock, j.github, owner, repo, key.runID)
+	fetched, whole, err := ListWorkflowRunJobs(ctx, j.clock, j.github, owner, repo, key.runID)
 	if err != nil {
 		j.tuning.log.Warn("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", key.repo, "run_id", key.runID, "error", err)
-		return
+		return false
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
 	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, ListedWhileRunning()); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
+		return false
 	}
+	if !whole {
+		j.tuning.log.Info("dispatch delivery: the jobs listing of a running deploy run was not whole; its events claim no receipt",
+			"repo", key.repo, "run_id", key.runID, "jobs", len(fetched))
+		return false
+	}
+	return true
 }
 
 func (j *JobIntake) stopPending() {

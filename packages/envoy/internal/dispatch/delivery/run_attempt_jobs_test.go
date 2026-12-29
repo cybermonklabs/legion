@@ -308,3 +308,80 @@ func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
 		t.Fatalf("run 500's jobs_complete %t, jobs_complete_attempt %s; want true and 2", complete, describeAttempt(attempt))
 	}
 }
+
+// A workflow delivery that found its run completed and could not list the run's jobs still owes
+// them. A repeat of it that GitHub answers with the run unfinished (a lagging answer) records
+// nothing that excuses that debt, so the repeat after GitHub answers again reads and stores the
+// jobs. Once they are stored, a further repeat reads nothing.
+func TestADeliveryThatOwesJobsStillOwesThemAfterARepeatFoundTheRunUnfinished(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const runID = 952
+	var ended, listable atomic.Bool
+	var runReads, jobsReads atomic.Int32
+	ended.Store(true)
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", runID), func(w http.ResponseWriter, _ *http.Request) {
+		runReads.Add(1)
+		run := map[string]any{
+			"id": runID, "run_attempt": 1, "path": ".github/workflows/deploy.yml", "event": "push", "head_branch": "main",
+			"head_sha": fmt.Sprintf("%040x", runID), "status": "in_progress",
+			"html_url":   fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID),
+			"created_at": "2026-12-01T01:00:00Z", "run_started_at": "2026-12-01T01:00:00Z", "updated_at": "2026-12-01T01:10:00Z",
+		}
+		if ended.Load() {
+			run["status"], run["conclusion"] = "completed", "success"
+		}
+		mustEncode(t, w, run)
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", runID), func(w http.ResponseWriter, _ *http.Request) {
+		jobsReads.Add(1)
+		if !listable.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
+			"started_at": "2026-12-01T01:01:00Z", "completed_at": "2026-12-01T01:10:00Z",
+		}}})
+	})
+	client := fake.newTestClient()
+	delivery := withDeliveryID(ctx, "late-in-progress")
+	payload := map[string]string{"kind": "workflow", "action": "in_progress", "run_id": fmt.Sprint(runID), "run_attempt": "1"}
+	handle := func() error {
+		_, err := storeWorkflowDelivery(delivery, fakeIntakeClock(), pool, client, settings, DeliveryRunKindDeploy, payload)
+		return err
+	}
+
+	if err := handle(); err == nil || jobsReads.Load() == 0 {
+		t.Fatalf("the first handling answered %v after %d jobs reads; want the failed jobs read's error", err, jobsReads.Load())
+	}
+	ended.Store(false)
+	if err := handle(); err != nil {
+		t.Fatalf("the repeat that GitHub answered with the run unfinished: %v", err)
+	}
+	if effects := appliedEffects(t, ctx, pool, "late-in-progress"); effects["run_unfinished"] != 0 || effects[effectRunJobs] != 0 {
+		t.Fatalf("after the repeat that found the run unfinished the delivery holds %v; want neither run_unfinished nor %s, since it still owes the jobs", effects, effectRunJobs)
+	}
+	ended.Store(true)
+	listable.Store(true)
+	before := jobsReads.Load()
+	if err := handle(); err != nil {
+		t.Fatalf("the repeat after GitHub recovered: %v", err)
+	}
+	if got := jobsReads.Load() - before; got != 1 {
+		t.Fatalf("the repeat after GitHub recovered read the jobs %d times; want 1", got)
+	}
+	if jobs, err := ListRunJobs(ctx, pool, "acme/widgets", runID); err != nil || len(jobs) != 1 {
+		t.Fatalf("run %d's stored jobs = %+v, %v; want the one listed", runID, jobs, err)
+	}
+	runs, listings := runReads.Load(), jobsReads.Load()
+	if err := handle(); err != nil {
+		t.Fatalf("the repeat after the jobs were stored: %v", err)
+	}
+	if runReads.Load() != runs || jobsReads.Load() != listings {
+		t.Fatalf("the repeat after the jobs were stored read the run %d and the jobs %d more times; want none",
+			runReads.Load()-runs, jobsReads.Load()-listings)
+	}
+}
