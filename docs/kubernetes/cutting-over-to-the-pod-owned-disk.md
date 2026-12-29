@@ -31,14 +31,14 @@ The cutover, in this order:
    'legion.dev/project=<project>,legion.dev/issue' -L legion.dev/issue`.
    Each one holds a live claim, so each is one the boot would cut over.
    Ask each role with work in hand, through Dispatch, to finish its turn and push its own deliverable changes to its assigned branch when safe and permitted.
-   If it cannot, have it save only its own work from a separate checkout on a new recovery branch.
+   If it cannot, have it save only its own work from a separate checkout on a new recovery branch, when permitted.
    Have the role record each pushed copy's repository, full branch ref and exact commit on the Dispatch task.
    Verify each receipt with `git fetch --no-tags https://github.com/<owner>/<repo> refs/heads/<branch>` in any clone of that repository.
    For an assigned branch, `git merge-base --is-ancestor <commit> FETCH_HEAD` must exit 0.
    For a recovery branch, `git rev-parse FETCH_HEAD` must print the exact recorded commit.
 
 2. **Stop those issues.**
-   A person moves each out of the workflow (`backlog`, from the Dispatch dashboard or with that earlier release's own `legion issue status <KEY> backlog --operator-token-file <file>`, since the earlier daemon refuses the `expectedSequence` that a later `legion issue status --sequence` sends);
+   A person moves each out of the workflow (`backlog`, from the Dispatch dashboard or with that earlier release's own `legion issue status <KEY> backlog --operator-token-file <file>`);
    for a root that takes its tree out, whose cleanup deletes every issue Sandbox of the tree, volumes and all, which is why its children's pushes are confirmed first.
    The earlier daemon ends the issue's processes and leaves its Sandbox `Suspended`, owning its volume, with no pod.
    A claim with no running process is not one the boot replaces, so the issue waits, disk intact, for the launch the operator chooses in step 7.
@@ -70,7 +70,7 @@ The cutover, in this order:
    With every issue stopped first, each name is a `Suspended` Sandbox whose volume still exists, and the list is the work.
 
 7. **Start each stopped issue again.**
-   A person moves it back into the workflow (`todo`, the same two ways).
+   A person moves it back into the workflow (`todo`, from the Dispatch dashboard).
    Its launch deletes the Sandbox of the previous shape and the volume it owns, creates a Sandbox of the new shape, and provisions the new pod's disk from the issue branch on origin, or the default branch if the issue branch is absent.
    Fetch each recovery ref separately from the repository in its receipt and verify its exact commit before using the saved work.
 

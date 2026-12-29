@@ -26,8 +26,8 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 	}
 	const releaseBeforesInsert = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'in_progress', 'A', 3)`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the check states: %v", err)
+	if applied := migrateThrough(t, store, checkStatesVersion); applied != 1 {
+		t.Fatalf("migrate through the check states applied %d migrations, want this one", applied)
 	}
 	exec(releaseBeforesInsert + `('ACME-2', 'ACME-2', 'ACME', 'root', 'testing', 1, 'in_progress', 'B', 4)`)
 	const tables = `select coalesce(to_regclass(name)::text, '') from unnest(array['check_states', 'check_state_sets'])
@@ -47,9 +47,8 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 		t.Fatalf("after the way back (issues, the migration's row) = %v, want %v: both issues kept, the row gone", got, want)
 	}
 
-	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 1 {
-		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check states' migration alone", applied, err)
+	if applied := migrateThrough(t, store, checkStatesVersion); applied != 1 {
+		t.Fatalf("the roll-forward applied %d migrations, want the check states' migration alone", applied)
 	}
 	const held = `select row((select count(*) from check_states), (select count(*) from check_state_sets))::text`
 	if got, want := rowsAsText(t, store, held), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {
