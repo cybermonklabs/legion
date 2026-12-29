@@ -44,6 +44,9 @@ func Lookup(name string) (Tool, bool) {
 	if tool, bound := settingTool(name); bound {
 		return tool, true
 	}
+	if tool, bound := markTool(name); bound {
+		return tool, true
+	}
 	index, found := specIndex[name]
 	if !found {
 		return Tool{}, false

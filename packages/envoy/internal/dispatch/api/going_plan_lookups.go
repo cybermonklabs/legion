@@ -151,8 +151,16 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			}
 		}
 	case "dispatch_project", "dispatch_project_update", "dispatch_project_access",
-		"dispatch_project_member", "dispatch_member_kind":
+		"dispatch_project_member", "dispatch_member_kind", "dispatch_new_issue_settings",
+		"dispatch_delivery_settings", "dispatch_legion_daemon", "dispatch_architecture_repository",
+		"dispatch_architecture_sync":
 		return b.settingPermitted(ctx, change)
+	case "dispatch_priority", "dispatch_priority_update", "dispatch_result", "dispatch_result_carry",
+		"dispatch_deploy", "dispatch_lens", "dispatch_handoff_write", "dispatch_definition",
+		"dispatch_interrupt", "dispatch_decision_agree", "dispatch_inbox_mark", "dispatch_unsubscribe",
+		"dispatch_edit_message", "dispatch_delete_message", "dispatch_message_reply",
+		"dispatch_message_delivery", "dispatch_delivery_state":
+		return b.markPermitted(ctx, change)
 	default:
 		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 	}
@@ -427,6 +435,16 @@ func (b *planBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		return b.projectSettings(ctx, ref)
 	case "person":
 		return b.personMembership(ctx, ref)
+	case "message":
+		return b.markMessage(ctx, ref)
+	case "priority":
+		return b.markPriority(ctx, ref)
+	case "result":
+		return b.markResult(ctx, ref)
+	case "agent_session":
+		return b.markSession(ctx, ref)
+	case "decision":
+		return b.markDecision(ctx, ref)
 	case "ask", "ask_followers":
 		ask, err := b.ask(ctx, ref)
 		if err != nil {

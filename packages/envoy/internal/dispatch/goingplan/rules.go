@@ -77,6 +77,9 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 	case projectCreate, projectUpdate, projectAccess, projectMember, memberKind:
 		return settingArgumentProblem(tool.Spec.Name, args)
 	}
+	if tool.Class == goingtools.Mark {
+		return markArgumentProblem(tool.Spec.Name, args)
+	}
 	return nil
 }
 

@@ -16,6 +16,16 @@ const (
 	projectAccess = "dispatch_project_access"
 	projectMember = "dispatch_project_member"
 	memberKind    = "dispatch_member_kind"
+
+	newIssueSettings       = "dispatch_new_issue_settings"
+	deliverySettings       = "dispatch_delivery_settings"
+	legionDaemon           = "dispatch_legion_daemon"
+	architectureRepository = "dispatch_architecture_repository"
+	architectureSync       = "dispatch_architecture_sync"
+
+	// settingLegionField is the name a plan row and a landing both give the address a
+	// project's Legion daemon reads its state from. Its Undo puts that address back.
+	settingLegionField = "legion_daemon"
 )
 
 // projectSnapshot is what a setting row reads of its project before the change: the settings
@@ -28,6 +38,9 @@ type projectSnapshot struct {
 	Owner             string   `json:"owner"`
 	Visibility        string   `json:"visibility"`
 	People            []string `json:"people"`
+	// LegionStateURL is the address the project's Legion daemon reads its state from, and is
+	// empty where no daemon is set on the project.
+	LegionStateURL string `json:"legion_state_url"`
 }
 
 // personSnapshot is what a setting row reads of the person it names.
@@ -90,6 +103,7 @@ func readSettingTarget(ctx context.Context, lookups Lookups, tool goingtools.Too
 		}
 		change.person, change.member = person.Login, person
 	}
+	change.path = map[string]string{}
 	switch tool.Spec.Name {
 	case projectUpdate:
 		change.body = pickFields(args, "default_assignee", "default_repository", "proven_sessions")
@@ -97,23 +111,78 @@ func readSettingTarget(ctx context.Context, lookups Lookups, tool goingtools.Too
 		change.body = pickFields(args, "owner", "visibility")
 	case memberKind:
 		change.body = pickFields(args, "member_kind")
+	case newIssueSettings:
+		change.mark = "new-issue"
+		if clear, _ := args["clear"].(bool); !clear {
+			change.body = map[string]any{"label": settingText(args, "label"), "session": settingText(args, "session")}
+		}
+	case deliverySettings:
+		change.mark = "delivery"
+		change.body = map[string]any{
+			"deploy_repo":             args["deploy_repository"],
+			"deploy_workflow_path":    args["deploy_workflow"],
+			"production_job_names":    args["production_jobs"],
+			"pr_checks_workflow_path": args["checks_workflow"],
+			"population_authors":      args["authors"],
+		}
+	case legionDaemon:
+		if remove, _ := args["remove"].(bool); !remove {
+			change.body = pickFields(args, "state_url")
+		}
+	case architectureRepository:
+		change.path["owner"] = settingText(args, "owner")
+		change.path["repository"] = settingText(args, "repository")
+		if remove, _ := args["remove"].(bool); !remove {
+			change.body = pickFields(args, "branch")
+		}
+	case architectureSync:
+		change.body = pickFields(args, "repo")
 	}
 	return nil
 }
 
+// settingLegionAfter is the address the daemon reads after the row: none where the row takes
+// the daemon off the project.
+func settingLegionAfter(args map[string]any, remove bool) any {
+	if remove {
+		return ""
+	}
+	return settingText(args, "state_url")
+}
+
+func settingText(args map[string]any, name string) string {
+	value, _ := args[name].(string)
+	return value
+}
+
 // settingItem is the record a setting row acts on as the person sees it: the project's key,
-// or the person's login where the change names no project.
+// the person's login where the change names no project, or the name of the setting of
+// Dispatch itself where it names neither.
 func settingItem(change fieldChange) string {
 	if change.project != "" {
 		return change.project
 	}
-	return change.person
+	if change.person != "" {
+		return change.person
+	}
+	return change.mark
 }
 
 // observeSetting says what the person reads beside a setting row: the names of what changes,
 // what each holds now, and what the row would leave.
 func observeSetting(tool goingtools.Tool, args map[string]any, change fieldChange) (fields []string, before, after any) {
 	switch tool.Spec.Name {
+	case newIssueSettings, deliverySettings, architectureSync:
+		return []string{tool.Spec.Name}, nil, change.body
+	case legionDaemon:
+		remove, _ := args["remove"].(bool)
+		return []string{settingLegionField},
+			map[string]any{settingLegionField: change.settings.LegionStateURL},
+			map[string]any{settingLegionField: settingLegionAfter(args, remove)}
+	case architectureRepository:
+		remove, _ := args["remove"].(bool)
+		return []string{"architecture_source"}, nil, map[string]any{
+			"owner": args["owner"], "repository": args["repository"], "removed": remove}
 	case projectCreate:
 		return []string{"project"}, nil, change.body
 	case projectMember:

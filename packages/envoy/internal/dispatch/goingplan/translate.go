@@ -93,6 +93,8 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 			value = change.person
 		case goingtools.CallerSession:
 			value = lookups.SessionID
+		default:
+			value = change.path[argument]
 		}
 		if value == "" {
 			return nil, fmt.Errorf("no value for %s in %s", placeholder, path)
@@ -159,6 +161,8 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 			item = change.project
 		case goingtools.Setting:
 			item = settingItem(change)
+		case goingtools.Mark:
+			item, issue = markTarget(change)
 		default:
 			item, issue = change.issue.Key, change.issue.Key
 		}
@@ -222,6 +226,15 @@ type fieldChange struct {
 	person   string
 	settings projectSnapshot
 	member   personSnapshot
+	// mark is the record a mark row acts on, and path the values its route's own placeholders
+	// take beside the issue, the ask, the project and the person.
+	mark     string
+	path     map[string]string
+	priority prioritySnapshot
+	result   resultSnapshot
+	session  sessionSnapshot
+	decision decisionSnapshot
+	message  messageSnapshot
 }
 
 func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args map[string]any, preview bool) (fieldChange, error) {
@@ -272,6 +285,10 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 		}
 	case goingtools.Setting:
 		if err := readSettingTarget(ctx, lookups, tool, args, &change); err != nil {
+			return change, err
+		}
+	case goingtools.Mark:
+		if err := readMarkTarget(ctx, lookups, tool, args, &change); err != nil {
 			return change, err
 		}
 	default:

@@ -18,6 +18,12 @@ const (
 	projectAccessPath = projectPath + "/access"
 	accessPersonPath  = projectAccessPath + "/persons/{email}"
 	memberPath        = "/api/v2/members/{email}"
+
+	newIssueSettingsPath   = "/api/v2/settings/new-issue"
+	deliverySettingsPath   = "/api/v2/settings/delivery"
+	legionDaemonPath       = projectPath + "/legion/daemon"
+	architectureSyncPath   = projectPath + "/architecture-syncs"
+	architectureSourcePath = projectPath + "/architecture-sources/{owner}/{repo}"
 )
 
 // settingSpecs describes the operations the command bar has that no agent tool offers. They
@@ -76,6 +82,63 @@ var settingSpecs = []toolspec.DispatchTool{
 		},
 		Example: json.RawMessage(`{"person":"ada@example.com","member_kind":"full"}`),
 	},
+	{
+		Name: "dispatch_new_issue_settings",
+		Description: "Change what a new issue carries when Dispatch files it from the dashboard: the label " +
+			"it takes and the conversation it is filed from. Set clear true to leave both unset.",
+		Arguments: []toolspec.ToolField{
+			{Name: "label", Kind: toolspec.ToolFieldString,
+				Description: "The label a new issue takes. An empty string gives it none."},
+			{Name: "session", Kind: toolspec.ToolFieldString,
+				Description: "The session whose conversation a new issue is filed from. An empty string gives it none."},
+			{Name: "clear", Kind: toolspec.ToolFieldBoolean, Description: "True leaves a new issue with neither."},
+		},
+		Example: json.RawMessage(`{"label":"triage","session":""}`),
+	},
+	{
+		Name: "dispatch_delivery_settings",
+		Description: "Change where Dispatch reads delivery from: the repository and workflow of the deploy, " +
+			"the workflow of the pull-request checks, the jobs production is read from, and whose pull " +
+			"requests count. Name each value to change; the rest stay as they stand.",
+		Arguments: []toolspec.ToolField{
+			{Name: "deploy_repository", Kind: toolspec.ToolFieldString,
+				Description: `The repository the deploy runs in, as "owner/name".`},
+			{Name: "deploy_workflow", Kind: toolspec.ToolFieldString, Description: "The path of the deploy's workflow."},
+			{Name: "production_jobs", Kind: toolspec.ToolFieldArray,
+				Item:        &toolspec.ToolField{Kind: toolspec.ToolFieldString},
+				Description: "The names of the jobs a production deploy is read from."},
+			{Name: "checks_workflow", Kind: toolspec.ToolFieldString,
+				Description: "The path of the workflow of the pull-request checks."},
+			{Name: "authors", Kind: toolspec.ToolFieldArray,
+				Item:        &toolspec.ToolField{Kind: toolspec.ToolFieldString},
+				Description: "The logins whose pull requests the delivery figures count."},
+		},
+		Example: json.RawMessage(`{"deploy_repository":"acme/ferry","deploy_workflow":".github/workflows/deploy.yml"}`),
+	},
+	{
+		Name: "dispatch_legion_daemon",
+		Description: "Give a project's Legion daemon the address it reads its state from, or take the " +
+			"daemon off the project. Set remove true to take it off.",
+		Arguments: []toolspec.ToolField{
+			{Name: "project", Kind: toolspec.ToolFieldString, Required: true, Description: "The project's key."},
+			{Name: "state_url", Kind: toolspec.ToolFieldString, Description: "The address the daemon reads its state from."},
+			{Name: "remove", Kind: toolspec.ToolFieldBoolean, Description: "True takes the daemon off the project."},
+		},
+		Example: json.RawMessage(`{"project":"CORE","state_url":"https://example.com/state.json"}`),
+	},
+	{
+		Name: "dispatch_architecture_repository",
+		Description: "Name a repository whose architecture a project reads, with the branch it is read from, " +
+			"or take the repository off the project. Set remove true to take it off.",
+		Arguments: []toolspec.ToolField{
+			{Name: "project", Kind: toolspec.ToolFieldString, Required: true, Description: "The project's key."},
+			{Name: "owner", Kind: toolspec.ToolFieldString, Required: true, Description: "The repository's owner."},
+			{Name: "repository", Kind: toolspec.ToolFieldString, Required: true, Description: "The repository's name."},
+			{Name: "branch", Kind: toolspec.ToolFieldString, Description: "The branch the architecture is read from."},
+			{Name: "remove", Kind: toolspec.ToolFieldBoolean, Description: "True takes the repository off the project."},
+		},
+		Example: json.RawMessage(`{"project":"CORE","owner":"acme","repository":"ferry","branch":"main"}`),
+	},
 }
 
 // settingWrites binds each setting operation to the routes the person's own click takes.
@@ -119,6 +182,53 @@ var settingWrites = map[string]fieldWrite{
 		routes: []Route{{
 			Method: http.MethodPut, Pattern: memberPath, Path: map[string]string{"email": "person"},
 			UndoRoutes: []string{http.MethodPut + " " + memberPath},
+		}},
+	},
+	"dispatch_new_issue_settings": {
+		class: Setting, undo: NotUndone, event: "settings.updated", alwaysAsks: true,
+		routes: []Route{
+			{
+				Method: http.MethodDelete, Pattern: newIssueSettingsPath,
+				WhenArgument: "clear", WhenValue: true,
+			},
+			{Method: http.MethodPut, Pattern: newIssueSettingsPath},
+		},
+	},
+	"dispatch_delivery_settings": {
+		class: Setting, undo: NotUndone, event: "settings.updated", alwaysAsks: true,
+		routes: []Route{{Method: http.MethodPut, Pattern: deliverySettingsPath}},
+	},
+	"dispatch_legion_daemon": {
+		class: Setting, undo: Reverse, event: "project.legion_changed", alwaysAsks: true,
+		routes: []Route{
+			{
+				Method: http.MethodDelete, Pattern: legionDaemonPath, WhenArgument: "remove", WhenValue: true,
+				Path:       map[string]string{"key": "project"},
+				UndoRoutes: []string{http.MethodPut + " " + legionDaemonPath},
+			},
+			{
+				Method: http.MethodPut, Pattern: legionDaemonPath, Path: map[string]string{"key": "project"},
+				UndoRoutes: []string{http.MethodDelete + " " + legionDaemonPath},
+			},
+		},
+	},
+	"dispatch_architecture_repository": {
+		class: Setting, undo: NotUndone, event: "project.architecture_source_changed", alwaysAsks: true,
+		routes: []Route{
+			{
+				Method: http.MethodDelete, Pattern: architectureSourcePath, WhenArgument: "remove", WhenValue: true,
+				Path: map[string]string{"key": "project", "owner": "owner", "repo": "repository"},
+			},
+			{
+				Method: http.MethodPut, Pattern: architectureSourcePath,
+				Path: map[string]string{"key": "project", "owner": "owner", "repo": "repository"},
+			},
+		},
+	},
+	"dispatch_architecture_sync": {
+		class: Setting, undo: NotUndone, event: "project.architecture_synced", alwaysAsks: true,
+		routes: []Route{{
+			Method: http.MethodPost, Pattern: architectureSyncPath, Path: map[string]string{"key": "project"},
 		}},
 	},
 }
