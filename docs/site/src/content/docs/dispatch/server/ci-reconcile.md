@@ -132,4 +132,4 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - A pass also records in that row which heads it still owed a CI read, from a read with no limit, so the pass's bounded selection cannot hide the oldest head.
   `owed_read_at` stays null where a rate limit, an unbound CI record writer or a failed read prevented the measurement, so that such a pass never reads as one that owed nothing.
-  Every process serves the newest row that has it as `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_unread_undated_heads`, and neither once that measurement is more than 15 minutes old.
+  While the legacy readers answer, every process serves the newest row that has it as `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_unread_undated_heads`, and neither once that measurement is more than 15 minutes old.

@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -275,6 +276,15 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 		(message.Deliveries[0].State != "sent" && message.Deliveries[0].State != "pending") {
 		t.Fatalf("the send answered %d %s (%v), want 201 with its one attempt sent or still pending:\n%s",
 			got.status, got.body, got.err, process.Output.String())
+	}
+	var lines []string
+	for _, line := range accesslogtest.Lines(process.Output.String()) {
+		if accesslogtest.Field(line, "path") == "/api/v1/agents/"+sessionID+"/messages" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		t.Errorf("the send that Dispatch answered after SIGTERM has %d request lines, want one: %q", len(lines), lines)
 	}
 	rows, err := database.Pool.Query(context.Background(), `
 		select d.attempt, d.state,

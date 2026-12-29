@@ -6,7 +6,7 @@ title: Server metrics
 Each Dispatch server process exports the instruments it registers on `/metrics`.
 Use that build's `/metrics` output for its registered names, help text, labels and bucket bounds, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
 No label holds an issue key, a session id or a person.
-The [access writer reference](/legion/dispatch/server/access-log/#access-writer) defines `envoy_dispatch_access_lines_total`, its outcome values and shutdown bounds.
+The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
 
 ### Combining replicas
 
@@ -14,6 +14,7 @@ Dispatch's request, committed-event and room-sync counters count each process's 
 For a deployment-wide counter rate, take each process's rate before summing, so a restart is handled before the values are combined.
 Room and socket gauges describe each process alone.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.
+Each of them observes the log every 5 seconds for it, and an observation takes one transaction id: up to 17,280 a day for each process.
 
 The [database sampler](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/db_sampler.go), its CI-head readings and the [relation-size reader](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/db_sizes.go) read shared database state at different times.
 Combine equivalent database-wide figures across replicas with `max`, never `sum`: another replica does not mean another copy of the data or another set of transaction ids.
@@ -43,12 +44,14 @@ A failed read logs a warning and leaves the previous read in place, with another
 All four samples are absent before the first successful read and once the last successful read is more than 3 minutes old.
 An absent sample means unknown, not zero usage.
 
-The CI-head gauges also need a fresh database sample and a CI reconcile pass that read its owed heads within the 15 minutes before that sample.
+While the [legacy readers](/legion/dispatch/server/ci-intake/) answer, the CI-head gauges also need a fresh database sample and a CI reconcile pass that read its owed heads within the 15 minutes before that sample.
 `envoy_dispatch_ci_oldest_unread_head_seconds` is `0` when that pass owed no heads.
 When it owed only heads with no event time, the age is absent and `envoy_dispatch_ci_unread_undated_heads` gives their count.
 When no sufficiently recent pass read the heads, both gauges are absent; that does not mean the backlog is empty.
 
-`envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest committed event the outbox still owes a destination, an event in back-off included, and `0` when it owes none.
+`envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
+A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.
+The delivery of a message deleted while in back-off counts until its next try.
 The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample when its last read failed or is more than 30 s old.
 
