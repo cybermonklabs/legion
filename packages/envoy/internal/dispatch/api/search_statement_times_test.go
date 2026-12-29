@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,7 +76,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	}
 	endSearchStatementsAt(t, w.served, 12*time.Hour)
 	wantNames := []string{"statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
-		"statement_round_2", "statement_page", "statement"}
+		"statement_round_2", "statement_page", "statement_helpers", "statement"}
 	search := func(t *testing.T) map[string]time.Duration {
 		t.Helper()
 		target := armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}})
@@ -166,6 +167,87 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		wantNames = []string{"statement_count", "statement_page", "statement"}
 		search(t)
 	})
+}
+
+func helpersStepOf(t *testing.T, w *armsWorld, client string) searchStep {
+	t.Helper()
+	w.served.detached.Wait()
+	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "client = $1", client).ID)
+	at := slices.IndexFunc(record.Steps, func(step searchStep) bool { return step.Name == "statement_helpers" })
+	if at < 0 || record.Steps[at].Helpers == nil {
+		t.Fatalf("the search records the steps %v, want one that says what its helpers did", searchStepNames(record.Steps))
+	}
+	return record.Steps[at]
+}
+
+func TestASearchWhoseHelpersGetNoConnectionRecordsThatNoneOpened(t *testing.T) {
+	t.Parallel()
+	const client = "dispatch/1.4.0 (no-helper-connection)"
+	w := newArmsWorld(t, "PHNO", testServerOptions{})
+	w.served.detached.Wait()
+	release := w.holdPool(t)
+	w.served.meaningArmsAcquire = 0
+	response := serveSearch(w.handler, searchAs(armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}}), "alice", client))
+	release()
+	if response.Code != http.StatusOK {
+		t.Fatalf("the search answered %d %s, want 200", response.Code, response.Body)
+	}
+	step := helpersStepOf(t, w, client)
+	if want := (searchHelpers{Asked: 4}); *step.Helpers != want || step.US != 0 || step.Outcome != searchOutcomeOK {
+		t.Errorf("the search records its helpers as %+v, held %d us and %s, want %+v, held 0 us and ok", *step.Helpers, step.US, step.Outcome, want)
+	}
+}
+
+func TestASearchRecordsHowLongItsHelpersHeldTheirConnections(t *testing.T) {
+	t.Parallel()
+	const held = 10 * time.Minute
+	for _, row := range []struct {
+		name, outcome string
+		leaves        bool
+	}{
+		{"a search that answers", searchOutcomeOK, false},
+		{"a search whose client leaves", searchOutcomeCanceled, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := "dispatch/1.4.0 (" + row.name + ")"
+			ahead := &statementPartClock{}
+			ahead.armed.Store(true)
+			w := newArmsWorld(t, "PHHE", testServerOptions{embedBudget: pastTheRun, clock: clocktest.WithNow(clock.Real(), ahead.now)})
+			w.served.detached.Wait()
+			endSearchStatementsAt(t, w.served, 12*time.Hour)
+			request, leave := context.WithCancel(t.Context())
+			defer leave()
+			var opened atomic.Int64
+			w.served.beforeMeaningArmsOpen = func(open string) string {
+				opened.Add(1)
+				return open
+			}
+			var once sync.Once
+			w.served.beforeMeaningItem = func(_ context.Context, seen meaningItemSeen) []string {
+				if seen.role != meaningConn0 {
+					once.Do(func() {
+						ahead.move(held)
+						if row.leaves {
+							leave()
+						}
+					})
+				}
+				return nil
+			}
+			w.served.meaningConn0OffShared = true
+			w.warmPool(t)
+			serveSearch(w.handler, searchAs(armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}}), "alice", client).WithContext(request))
+			step := helpersStepOf(t, w, client)
+			opens := opened.Load()
+			if want := (searchHelpers{Asked: 4, Opened: int(opens)}); opens == 0 || *step.Helpers != want || step.Outcome != row.outcome {
+				t.Errorf("the search records its helpers as %+v and %s, want %+v and %s", *step.Helpers, step.Outcome, want, row.outcome)
+			}
+			if got := time.Duration(step.US) * time.Microsecond; got < held || got >= time.Duration(opens)*(held+time.Minute) {
+				t.Errorf("%d helpers held their connections %s together, want at least the %s that passed while one read, and less than that and a minute for each", opens, got, held)
+			}
+		})
+	}
 }
 
 func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {

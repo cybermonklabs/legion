@@ -149,6 +149,7 @@ type DispatchArgs struct {
 	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
 	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
 	MeaningVectorArms         *bool              `pulumi:"meaningVectorArms,optional"`
+	MeaningSlots              *int               `pulumi:"meaningSlots,optional"`
 	MeaningPrewarmScope       *string            `pulumi:"meaningPrewarmScope,optional"`
 	MeaningPrewarmSessions    *int               `pulumi:"meaningPrewarmSessions,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
@@ -691,6 +692,7 @@ type dispatchSettings struct {
 	meaningGraphBuildCPUs                       *int
 	meaningGraphBuildWorkers                    *int
 	meaningVectorArms                           *bool
+	meaningSlots                                *int
 	meaningPrewarmScope                         *string
 	meaningPrewarmSessions                      *int
 	legionStateTokens                           []string
@@ -941,6 +943,8 @@ const (
 	dispatchGraphBuildMemoryMinKB     = 64 << 10
 	dispatchGraphBuildMemoryCeilingKB = 44 << 20
 	dispatchMaintenanceWorkMemMaxKB   = 2147483647
+	dispatchMeaningSlotsMin           = 2
+	dispatchMeaningSlotConnections    = 5
 )
 
 var (
@@ -980,6 +984,27 @@ func refuseDispatchMeaning(args *DispatchArgs) error {
 	}
 	if args.MeaningPrewarmSessions != nil && *args.MeaningPrewarmSessions < 1 {
 		return core.InputErrorf("meaningPrewarmSessions", "meaningPrewarmSessions %d must be a positive integer", *args.MeaningPrewarmSessions)
+	}
+	if args.MeaningSlots != nil && *args.MeaningSlots < dispatchMeaningSlotsMin {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d must be at least %d: the related-item checks leave one slot to searches", *args.MeaningSlots, dispatchMeaningSlotsMin)
+	}
+	return nil
+}
+
+func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
+	if s.meaningSlots == nil {
+		return nil
+	}
+	shared := dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
+	size := shared.defaultSize
+	for _, role := range s.roles {
+		if override := shared.override(role.poolSizes); role.hasAPI() && override != nil {
+			size = *override
+		}
+	}
+	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
 	}
 	return nil
 }
@@ -1080,6 +1105,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
 		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
 		{"meaningVectorArms", args.MeaningVectorArms != nil},
+		{"meaningSlots", args.MeaningSlots != nil},
 		{"meaningPrewarmScope", args.MeaningPrewarmScope != nil},
 		{"meaningPrewarmSessions", args.MeaningPrewarmSessions != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
@@ -2060,6 +2086,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
 	s.meaningVectorArms, s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningVectorArms, args.MeaningPrewarmScope, args.MeaningPrewarmSessions
+	s.meaningSlots = args.MeaningSlots
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2182,6 +2209,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {

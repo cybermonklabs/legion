@@ -131,6 +131,7 @@ The maintenance sweep needs a timer because neither a deadline passing nor a pro
 
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
+A process with the `api` role also refuses to start where its [meaning slots](/legion/dispatch/server/search/#meaning-slots) could take more connections than its shared pool has.
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
 
 Before scaling or rolling, size `max_connections` for every process that can hold connections at the same time.
