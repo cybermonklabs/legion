@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const crossedNoticeMargin = 30
@@ -485,6 +488,211 @@ func TestASocketNeverRebuildsAnEventFromAnOlderRelaysNotice(t *testing.T) {
 			case err != nil || verdict.action != framePass || !bytes.Equal(verdict.data(notice), notice):
 				t.Fatalf("the socket's verdict is %+v (%v) and shows %s, want the older relay's notice as it came: %s", verdict, err, verdict.data(notice), notice)
 			}
+		})
+	}
+}
+
+type recoveredNoticeRig struct {
+	*claimedNoticeRig
+	url, session, subject, reply string
+	seq                          uint64
+	relayCut, event              []byte
+}
+
+func newRecoveredNoticeRig(t *testing.T) *recoveredNoticeRig {
+	t.Helper()
+	const limit, session = 4 << 10, "ses_notice_budget"
+	rig := newClaimedNoticeRig(t, limit, session, "MID", "PUB")
+	subject := contracts.LegacyAgentSubject(session)
+	ids := []string{"MID-1", "ALT-1", "ALT-2"}
+	title := bandText(t, func(title string) int {
+		return headerSize(crossedHeader(subject, rig.streamID, 1)) + len(crossedCut(t, session, subject, crossedEvent(t, subject, title, ids...), "ALT", "PUB"))
+	}, limit+crossedNoticeMargin)
+	data := crossedEvent(t, subject, title, ids...)
+	return &recoveredNoticeRig{claimedNoticeRig: rig, url: testnats.URL(t), session: session, subject: subject, reply: relayFrameReceipt(session),
+		seq: rig.store(t, subject, data), relayCut: crossedCut(t, session, subject, data, "ALT", "PUB"), event: crossedEvent(t, subject, title)}
+}
+
+func (rig *recoveredNoticeRig) header(projects ...string) natsgo.Header {
+	return crossedHeader(rig.subject, rig.streamID, rig.seq, projects...)
+}
+
+func (rig *recoveredNoticeRig) frame(header natsgo.Header, data []byte) *natsgo.Msg {
+	return &natsgo.Msg{Subject: bus.DeliverSubject(rig.session), Reply: rig.reply, Header: header, Data: data}
+}
+
+func (rig *recoveredNoticeRig) noticeFrame(t *testing.T, projects string) *natsgo.Msg {
+	t.Helper()
+	header := rig.header(projects)
+	return rig.frame(header, rig.notice(t, rig.subject, rig.seq, rig.relayCut, header))
+}
+
+func (rig *recoveredNoticeRig) eventFrame() *natsgo.Msg {
+	return rig.frame(rig.header(), rig.event)
+}
+
+func (rig *recoveredNoticeRig) openSocket(t *testing.T, config relaySocketRigConfig) (*relaySocketClient, *relaySocket) {
+	t.Helper()
+	config.checkEvery, config.connectOptions = time.Hour, []bus.ConnectOption{bus.WithMaxPayloadCap(int64(rig.limit))}
+	replica := newRelaySocketReplica(t, rig.url, config)
+	const token = "notice-budget-token"
+	replica.broker.Says(token, relaySocketAnswer(rig.session, replica.caller.JKT(), time.Hour, "MID", "PUB"))
+	client := replica.openWith(t, rig.session, token)
+	client.subscribeOwn(rig.session)
+	return client, replica.openSocket(t, rig.session)
+}
+
+func rawHeaderBlock(header natsgo.Header) []byte {
+	block := []byte("NATS/1.0\r\n")
+	for key, values := range header {
+		for _, value := range values {
+			block = append(block, key+": "+value+"\r\n"...)
+		}
+	}
+	return append(block, "\r\n"...)
+}
+
+func (rig *recoveredNoticeRig) publish(t *testing.T, sent *natsgo.Msg) {
+	t.Helper()
+	rawHeaderPublish(t, rig.url, sent.Subject+" "+sent.Reply, rawHeaderBlock(sent.Header), sent.Data)
+}
+
+type queueCharge struct{ socket, caller, replica int64 }
+
+func (socket *relaySocket) charge() (int, queueCharge) {
+	frames, bytes := socket.held()
+	return frames, queueCharge{int64(bytes), socket.caller.buffered.Load(), socket.sockets.buffered.Load()}
+}
+
+func (rig *recoveredNoticeRig) charged(t *testing.T, client *relaySocketClient, socket *relaySocket, sent *natsgo.Msg) (queueCharge, *natsgo.Msg) {
+	t.Helper()
+	socket.writeMu.Lock()
+	release := sync.OnceFunc(socket.writeMu.Unlock)
+	t.Cleanup(release)
+	rig.publish(t, sent)
+	charge := testwait.Until(t, "the socket to hold the frame for its client", func() (queueCharge, bool) {
+		frames, charge := socket.charge()
+		return charge, frames == 1
+	})
+	release()
+	frame := client.next(listenerWaitBound(t))
+	testwait.Until(t, "the socket, its caller and the replica to count no bytes once the frame is written", func() (queueCharge, bool) {
+		_, left := socket.charge()
+		return left, left == queueCharge{}
+	})
+	return charge, &natsgo.Msg{Subject: frame.Subject, Reply: frame.Reply, Header: frame.Headers, Data: frame.data(t)}
+}
+
+func TestASocketCountsAFrameAtTheSizeItsSessionGets(t *testing.T) {
+	t.Parallel()
+	rig := newRecoveredNoticeRig(t)
+	client, socket := rig.openSocket(t, relaySocketRigConfig{})
+	scoped := rig.header()
+	bus.MarkRelayScope(scoped, native.NoticePrefix+"PUB."+rig.session)
+	ordinary := marshalListenerEnvelope(t, listenerTestEnvelope(rig.subject, "notice-budget-ordinary"))
+	for _, row := range []struct {
+		name        string
+		sent, shown *natsgo.Msg
+	}{
+		{"a notice recovered as its larger event", rig.noticeFrame(t, "ALT PUB"), rig.eventFrame()},
+		{"an ordinary frame whose scope subject the socket takes off", rig.frame(scoped, ordinary), rig.frame(rig.header(), ordinary)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.sent.Size() == row.shown.Size() {
+				t.Fatalf("UNKNOWN: the frame takes %d bytes both as the relay sends it and as the session gets it, so its count does not show which was measured", row.sent.Size())
+			}
+			charge, got := rig.charged(t, client, socket, row.sent)
+			if !got.Equal(row.shown) {
+				t.Fatalf("the session got %s under %v, want %s under %v", got.Data, got.Header, row.shown.Data, row.shown.Header)
+			}
+			if size := int64(got.Size()); charge != (queueCharge{size, size, size}) {
+				t.Fatalf("the held frame counted %+v bytes, want the %d that the session gets, not the %d that the relay sent", charge, size, row.sent.Size())
+			}
+		})
+	}
+}
+
+func TestARecoveredEventCountsAlikeWhateverProjectsItsNoticeNames(t *testing.T) {
+	t.Parallel()
+	rig := newRecoveredNoticeRig(t)
+	client, socket := rig.openSocket(t, relaySocketRigConfig{})
+	short, long := rig.noticeFrame(t, "ALT PUB"), rig.noticeFrame(t, "ALT EXTRA PUB SPARE")
+	if short.Size() == long.Size() {
+		t.Fatalf("UNKNOWN: both notices take %d bytes, want the longer list to take more", short.Size())
+	}
+	shortCharge, shortShown := rig.charged(t, client, socket, short)
+	longCharge, longShown := rig.charged(t, client, socket, long)
+	if !shortShown.Equal(longShown) {
+		t.Fatalf("the session got %s under %v for the short list and %s under %v for the long one, want the same frame", shortShown.Data, shortShown.Header, longShown.Data, longShown.Header)
+	}
+	if shortCharge != longCharge {
+		t.Fatalf("one frame counted %+v bytes for the short list and %+v for the long one, want the same", shortCharge, longCharge)
+	}
+}
+
+func TestARecoveredEventPastABudgetClosesItsSocketSlowConsumer(t *testing.T) {
+	t.Parallel()
+	rig := newRecoveredNoticeRig(t)
+	sent, size := rig.noticeFrame(t, "ALT PUB"), rig.eventFrame().Size()
+	if sent.Size() >= size {
+		t.Fatalf("UNKNOWN: the notice takes %d bytes, want fewer than its event's %d", sent.Size(), size)
+	}
+	rig.requireBudgetRefusal(t, sent, size)
+}
+
+func (rig *recoveredNoticeRig) requireBudgetRefusal(t *testing.T, sent *natsgo.Msg, size int) {
+	t.Helper()
+	budget := size - 1
+	for _, row := range []struct {
+		name   string
+		config relaySocketRigConfig
+	}{
+		{"the socket's", relaySocketRigConfig{pendingMsgs: relaySocketPendingMsgs, pendingBytes: budget}},
+		{"its caller's", relaySocketRigConfig{callerBudget: int64(budget)}},
+		{"the replica's", relaySocketRigConfig{budget: int64(budget)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client, socket := rig.openSocket(t, row.config)
+			rig.publish(t, sent)
+			if code, reason := client.closeCode(listenerWaitBound(t)); code != websocket.CloseTryAgainLater || reason != relaySocketReasonSlowConsumer {
+				t.Fatalf("the socket closed %d %q, want %d %q for a frame of %d bytes past the budget of %d", code, reason, websocket.CloseTryAgainLater, relaySocketReasonSlowConsumer, size, budget)
+			}
+			if frames, left := socket.charge(); frames != 0 || left != (queueCharge{}) {
+				t.Fatalf("the closed socket holds %d frames and counts %+v bytes, want none", frames, left)
+			}
+		})
+	}
+}
+
+func TestASocketCountsEveryRawHeaderByte(t *testing.T) {
+	t.Parallel()
+	rig := newRecoveredNoticeRig(t)
+	data := marshalListenerEnvelope(t, listenerTestEnvelope(rig.subject, "notice-budget-raw-header"))
+	for _, row := range []struct {
+		name, key string
+		values    []string
+	}{
+		{"an invalid key and both values", "Envoy Test", []string{strings.Repeat("v", 1<<10), "second"}},
+		{"a value with trailing padding", "Envoy-Test", []string{"v" + strings.Repeat(" ", 1<<10)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := rig.header()
+			header[row.key] = row.values
+			sent := rig.frame(header, data)
+			size := len(sent.Subject) + len(sent.Reply) + len(rawHeaderBlock(header)) + len(sent.Data)
+			t.Run("the held frame", func(t *testing.T) {
+				client, socket := rig.openSocket(t, relaySocketRigConfig{})
+				charge, got := rig.charged(t, client, socket, sent)
+				if !got.Equal(sent) {
+					t.Fatalf("the session got %s under %v, want %s under %v", got.Data, got.Header, sent.Data, sent.Header)
+				}
+				if want := int64(size); charge != (queueCharge{want, want, want}) {
+					t.Fatalf("the held frame counted %+v bytes, want all %d that the session gets, including every raw header byte", charge, want)
+				}
+			})
+			t.Run("one byte past a budget", func(t *testing.T) {
+				rig.requireBudgetRefusal(t, sent, size)
+			})
 		})
 	}
 }

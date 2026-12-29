@@ -14,7 +14,8 @@ body: >-
   registration hides and without what the token of its relay socket hides: as the event itself where that fits, and
   otherwise as a notice that gives the sizes of that event. While an older listener runs beside one of this build, a
   notice can wait until the older one stops. The session gets it then, unless the wait takes longer than the 72 hours for
-  which the stream keeps a message. Dispatch's event lists and its live
+  which the stream keeps a message. Socket, caller and replica byte budgets count the final delivered fields, including
+  raw header values, instead of the received notice's cached size. Dispatch's event lists and its live
   event socket no longer answer the fields that an event holds for the servers alone: `project` in an entry of
   `references_changed`, `references_changed_truncated_projects`, `result_sources` and `event_projects`.
 time: 2026-12-28T18:40:00Z
