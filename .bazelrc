@@ -64,3 +64,7 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+# scratch (V6Lead21, not for merge): admincmd_test 20 times; every test runs alone after the build
+test:ci --runs_per_test=//packages/daemon/internal/app/admincmd:admincmd_test@20
+test:ci --test_strategy=exclusive
+test:ci --local_test_jobs=1
