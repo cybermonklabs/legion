@@ -92,6 +92,7 @@ func TestADaemonThatDoesNotKnowSavedReportsGetsNone(t *testing.T) {
 	written := &lockedBuffer{}
 	m.mu.Lock()
 	m.writer = shimwire.NewWriter(written)
+	m.agentCalls = &agentCalls{waits: map[string]chan shimwire.Frame{}}
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
