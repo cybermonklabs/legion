@@ -187,6 +187,12 @@
     "subject": "$KV.envoy_consumer_repairs.k1",
     "crosses": true
   },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_presence.s1.k1",
+    "crosses": true
+  },
   { "kind": "listener", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
   {
     "kind": "listener",
@@ -264,6 +270,18 @@
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
     "crosses": true
   },
   {
@@ -1140,6 +1158,24 @@
     "kind": "dispatch",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_presence",
     "crosses": true
   },
   {
