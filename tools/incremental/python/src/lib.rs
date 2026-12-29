@@ -7,6 +7,7 @@
 mod contents;
 mod unchanged;
 
+use incremental::aside;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
@@ -341,7 +342,7 @@ fn whole(
         store.also_from(other)?;
     }
     for refused in &store.refused {
-        eprintln!("not used: {refused}");
+        aside::tell(&format!("not used: {refused}"));
     }
     let root = asked
         .root
@@ -353,11 +354,11 @@ fn whole(
         .hiding(asked.key.clone(), asked.plain.clone());
     let _lock = world.lock()?;
     for (path, was) in store.put_back(world.root())? {
-        eprintln!(
+        aside::tell(&format!(
             "{} was changed by a check that was killed, and since; it was {}",
             path.display(),
             was.display()
-        );
+        ));
     }
     let starter = if asked.command.is_empty() {
         None // the host starts the units itself
@@ -405,7 +406,7 @@ fn whole(
         now.into_iter().map(|(unit, now)| is(unit, now)).collect()
     };
     for why in engine.clocks() {
-        eprintln!("nothing here can be kept: {why}");
+        aside::tell(&format!("nothing here can be kept: {why}"));
     }
     profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
@@ -795,9 +796,26 @@ const WATCH_LIBRARY: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR")
 #[cfg(not(watch_library))]
 const WATCH_LIBRARY: Option<&[u8]> = None;
 
+/// Gives a note of the engine ([`aside`]) to the logging of Python, as a warning of the logger `incremental`: the host's
+/// handlers show it as they show each line of their own, with what they do to a byte that a terminal takes as a command.
+/// Where Python does not take it, it goes to the error output with each such byte written as an escape.
+fn logged(text: &str) {
+    let taken = Python::attach(|py| {
+        let logger = py
+            .import("logging")?
+            .call_method1("getLogger", ("incremental",))?;
+        logger.call_method1("warning", ("%s", text))?;
+        PyResult::Ok(())
+    });
+    if taken.is_err() {
+        eprintln!("{}", text.escape_debug());
+    }
+}
+
 /// The module.
 #[pymodule]
 fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
+    aside::tell_by(logged);
     module.add_class::<Sink>()?;
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
