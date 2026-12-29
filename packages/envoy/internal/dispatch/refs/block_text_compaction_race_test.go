@@ -81,8 +81,8 @@ func TestBlockTextCompactionRechecksASaveAfterWaiting(t *testing.T) {
 	}
 	defer writer.Rollback(context.Background())
 	replacement := strings.Repeat("replacement ", 500)
-	if _, err := writer.Exec(ctx, `update document_block_text_store set kept_text = $2
-		where artifact_id = $1 and block_id = 'block' and version = 1`, artifact, replacement); err != nil {
+	if _, err := writer.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		values ($1, 'block', 1, $2) on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text`, artifact, replacement); err != nil {
 		t.Fatal(err)
 	}
 	type answer struct {
