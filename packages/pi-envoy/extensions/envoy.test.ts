@@ -27873,17 +27873,23 @@ describe("a direct post's write receipt", () => {
     const booted = await bootDirectSession(query, {
       dispatch: (url, init) => {
         if (init?.method !== "PUT" || !url.pathname.endsWith("/state")) return undefined;
-        const sent = JSON.parse(init.body?.toString() ?? "null") as { readonly state?: string };
+        const sent = JSON.parse(init.body?.toString() ?? "null") as {
+          readonly state?: string;
+          readonly write_receipt?: string;
+        };
         if (sent.state === "accepted" && url.pathname === STATE_PATH) {
           takes.push(sent);
           const promise =
-            options.writeReceipt === undefined
+            options.writeReceipt === undefined || sent.write_receipt !== "required"
               ? {}
               : { write_receipt: options.writeReceipt, write_receipt_at: "2026-09-30T00:00:02Z" };
           return keyed(
             takes.length === 1
               ? Response.json(storedPost(body, promise))
-              : Response.json({ code: "ACCEPT_ALREADY_ACCEPTED", error: "refused" }, { status: 409 }),
+              : Response.json(
+                  { code: "ACCEPT_ALREADY_ACCEPTED", error: "refused" },
+                  { status: 409 }
+                ),
             init
           );
         }
