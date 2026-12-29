@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "muted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "muted"
+  ],
+  "type": "object"
+}

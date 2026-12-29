@@ -81,6 +81,7 @@ var (
 	//carry:part github_codes.go
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
+	InboxMuteHeld = both("INBOX_MUTE_HELD", http.StatusServiceUnavailable)
 	//carry:part documents_codes.go
 	// InternalError avoids a selector named Internal: the leak guard's private-host rule
 	// (.github/private-names.toml, private_host_rule) reads that selector followed by a method

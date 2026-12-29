@@ -360,6 +360,11 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		"/api/v1/artifacts/"+w.values["spec"]+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "Read the **original wording** before approval."},
 		http.StatusCreated)
+
+	dismissed := createThreadComment(t, w.rig.handler, issue, map[string]any{"body": "Does the **cut** hold for P?"}, drivePerson)
+	createThreadComment(t, w.rig.handler, issue, map[string]any{"body": "It holds, as the *plan* says.", "reply_to": dismissed.ID}, "alice")
+	w.as(t, drivePerson, http.MethodPost, "/api/v1/me/inbox/dismiss",
+		dismissBody(t, w.raw, drivePerson, []string{inboxDismissReplyPrefix + dismissed.ID}), http.StatusOK)
 }
 
 func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {

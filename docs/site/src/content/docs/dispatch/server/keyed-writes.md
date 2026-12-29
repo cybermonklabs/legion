@@ -13,6 +13,8 @@ The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{sto
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
 A repeat of a write to a comment, a message, an ask or a check result asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
+A replay of a stored success of `PATCH /api/v2/me/marks/thread/{id}` checks that the caller can still read the thread, and answers `404 THREAD_NOT_FOUND` without the saved mark or the replay header where they cannot, even when the author deleted the root; a caller who can still read it gets `ANSWER_NOT_KEPT` for a deleted comment or issue-message root.
+A replay of a stored success of `PATCH /api/v2/me/marks/message/{id}` checks in the same way that the caller can still read the message, and answers `404 MESSAGE_NOT_FOUND` where they cannot.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
 

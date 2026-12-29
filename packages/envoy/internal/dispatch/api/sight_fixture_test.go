@@ -24,6 +24,8 @@ const (
 	sightRestricted = "restricted@example.com"
 )
 
+const sightMuteStatusPattern = "/me/inbox/dismissed/{kind}/{id}"
+
 type sightFixture struct {
 	rig                       *brokerTokenRig
 	seen, hidden, empty       projectFixture
@@ -115,12 +117,18 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 			return of.key
 		}
 		return of.issue
+	case "kind":
+		if strings.HasSuffix(route.Pattern, sightMuteStatusPattern) {
+			return myReplyKindReply
+		}
 	case "id":
 		kind := ""
 		if route.IDs != nil {
 			kind = route.IDs.Kind
 		}
 		switch {
+		case strings.HasSuffix(route.Pattern, sightMuteStatusPattern):
+			return of.comment
 		case (route.ProjectOf == projectPathArtifact || kind == "artifact") && sightSpecOnly(route.Pattern):
 			return f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, of.issue)
 		case route.ProjectOf == projectPathArtifact || kind == "artifact":

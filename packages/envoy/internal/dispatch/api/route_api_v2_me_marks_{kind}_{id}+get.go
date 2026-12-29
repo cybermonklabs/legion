@@ -11,8 +11,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Read:  readNoHistory,
 		Description: "The caller's mark of one kind on one object, its target's default state where the caller has " +
 			"written none. " + markText + ". Needs the person " +
-			"scope. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND (an id that is no " +
-			"ask, root comment or root message), MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an agent mark's session " +
+			"scope. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND (no visible " +
+			"ask, root comment or root message), MESSAGE_NOT_FOUND (no visible message) or ASK_NOT_FOUND by kind; an agent mark's session " +
 			"is not held to exist.",
 		Handler:  s.getMarkV2,
 		Resource: "marks", Kind: kindItem, Key: "{kind}/{id}",

@@ -12,8 +12,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func init() { addTourSteps("logs", logsTourSteps) }
@@ -88,6 +92,20 @@ func logsTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"kind": {"reply,agent"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/inbox/dismissed/{kind}/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				root := createThreadComment(t, tour.handler, issue.Key, map[string]any{"body": "Root for Done."}, "alice")
+				return tourRequest{As: alice, Path: map[string]string{"id": root.ID, "kind": "reply"}}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/inbox", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Query: url.Values{"state": {"unread"}}, As: alice}
@@ -100,6 +118,164 @@ func logsTourSteps() []tourStep {
 			},
 		},
 	}
+}
+
+func TestV2DismissedInboxRefusesWrongScopeAndPaging(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	route := tour.requireMounted(t, http.MethodGet, "/me/inbox/dismissed")
+	assertScopeRefused(t, "a session reading Done", tour.send(t, route, tourRequest{
+		As: tourBearer(tour.scopelessToken), Query: url.Values{"session": {tourSession}},
+	}, ""), model.ScopePerson)
+	alice := tourPerson("alice")
+	for _, bad := range []struct {
+		key, value string
+		code       apicode.Code
+	}{
+		{"cursor", "not-a-cursor", apicode.InvalidQuery},
+		{"state", "inbox", apicode.QueryKeyUnknown},
+		{"offset", "1", apicode.QueryKeyUnknown},
+	} {
+		response := tour.send(t, route, tourRequest{
+			As: alice, Query: url.Values{bad.key: {bad.value}},
+		}, "")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != bad.code.Name() {
+			t.Errorf("Done with %s=%s: %d %s, want 400 %s", bad.key, bad.value, response.Code, response.Body.String(), bad.code.Name())
+		}
+	}
+}
+
+func TestV2DismissedInboxAppliesItsDeclaredFiltersAndCursor(t *testing.T) {
+	t.Parallel()
+	seed := seedInboxRead(t)
+	handler, database := seed.handler, seed.database
+	if got := dismissRows(t, handler, database, "alice",
+		"reply:"+seed.first, "reply:"+seed.second, "reply:"+seed.document, "agent:"+seed.agent); got != 4 {
+		t.Fatalf("seed Done: dismissed %d rows, want 4", got)
+	}
+	at := threadDismissal(t, database, "alice", seed.first)
+	if at == nil {
+		t.Fatal("seed Done did not dismiss the first Reply")
+	}
+	artifact := threadArtifact(t, database, "alice", seed.document)
+	for _, test := range []struct {
+		query url.Values
+		want  []string
+	}{
+		{url.Values{"kind": {"agent"}}, []string{seed.agent}},
+		{url.Values{"kind": {"reply,agent"}, "issue": {seed.firstIssue}}, []string{seed.first}},
+		{url.Values{"artifact": {artifact}}, []string{seed.document}},
+		{url.Values{"issue": {seed.firstIssue}, "cursor": {at.UTC().Format(time.RFC3339Nano) + "," + seed.first}}, nil},
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox/dismissed?"+test.query.Encode(), nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("Done with %s: %d %s", test.query.Encode(), response.Code, response.Body.String())
+		}
+		var got []string
+		for _, row := range decodeBody[displaymodel.MyRepliesResponse](t, response).Rows {
+			got = append(got, row.ThreadID)
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("Done with %s: rows %v, want %v", test.query.Encode(), got, test.want)
+		}
+	}
+}
+
+func TestV2InboxMuteStatusRequiresCurrentAccessAndOwnDirectRoot(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{inboxMuteEnabled: true})
+	createTestProject(t, handler, countsPublicProject, countsPrivateProject)
+	makeInboxFixtureProjectPrivate(t, database, deps)
+	const bob = "bob@example.com"
+	seedMember(t, database, deps, bob, "full", countsPrivateProject)
+	private := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": countsPrivateProject, "title": "Private release"}, bob))
+	root := createThreadComment(t, handler, private.Key, map[string]any{"body": "Ready?"}, bob)
+	createThreadComment(t, handler, private.Key, map[string]any{"body": "Yes.", "reply_to": root.ID}, "alice")
+	if ids := unreadThreads(t, handler, bob); !slices.Contains(ids, root.ID) {
+		t.Fatalf("Bob's Inbox has %v, want his private thread %s", ids, root.ID)
+	}
+	requireMuteCount(t, handler, bob, dismissBody(t, database, bob, []string{"reply:" + root.ID}), 1)
+	const path = "/api/v2/me/inbox/dismissed/"
+	read := func(t *testing.T, handler http.Handler, target, login string, status int, muted bool) {
+		t.Helper()
+		answer := dispatchRequest(t, handler, http.MethodGet, path+target, nil, login)
+		if answer.Code != status {
+			t.Fatalf("status of %s for %s = %d %s, want %d", target, login, answer.Code, answer.Body.String(), status)
+		}
+		if status == http.StatusOK {
+			got := decodeBody[map[string]bool](t, answer)
+			if value, exists := got["muted"]; len(got) != 1 || !exists || value != muted {
+				t.Fatalf("mark of %s for %s = %v, want only muted=%t", target, login, got, muted)
+			}
+		}
+	}
+	read(t, handler, "reply/"+root.ID, bob, http.StatusOK, true)
+	public := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": countsPublicProject, "title": "Public release"}, bob))
+	control := createThreadComment(t, handler, public.Key, map[string]any{"body": "Public thread"}, bob)
+	message := createIssueMessage(t, handler, private.Key, map[string]any{"body": "Private message"}, bob)
+	const marks = "/api/v2/me/marks"
+	list := func(query string) page[markV2] {
+		t.Helper()
+		answer := dispatchRequest(t, handler, http.MethodGet, marks+"?kind=thread&"+query, nil, bob)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("list thread marks: %d %s", answer.Code, answer.Body.String())
+		}
+		return decodeBody[page[markV2]](t, answer)
+	}
+	ids := "id=" + root.ID + "&id=" + message.ID + "&id=" + control.ID
+	if before := list(ids); before.Total != 3 || len(before.Items) != 3 {
+		t.Fatalf("expected both private marks and the public control before revocation: %+v", before)
+	}
+	through, _ := threadMark(t, database, bob, root.ID)
+	accessWrite(t, database, "revoke Bob's private project membership", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson,
+			bob, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	createThreadComment(t, handler, private.Key, map[string]any{"body": "Private update", "reply_to": root.ID}, "alice")
+	if after, unread := threadMark(t, database, bob, root.ID); !after.After(through) || unread {
+		t.Fatalf("the muted private reply did not advance the read mark: %v -> %v, unread=%t", through, after, unread)
+	}
+	if threadDismissal(t, database, bob, root.ID) == nil {
+		t.Fatal("the inaccessible private mark no longer exists")
+	}
+	read(t, handler, "reply/"+root.ID, bob, http.StatusNotFound, false)
+	if after := list(ids + "&limit=1"); after.Total != 1 || len(after.Items) != 1 || after.Items[0].ID != control.ID {
+		t.Errorf("the marks page must count and list only the public control: %+v", after)
+	}
+	if privateOnly := list("id=" + root.ID); privateOnly.Total != 0 || len(privateOnly.Items) != 0 {
+		t.Errorf("the revoked reader still sees the private mark: %+v", privateOnly)
+	}
+	for _, id := range []string{root.ID, message.ID} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			var body any
+			if method == http.MethodPatch {
+				body = map[string]any{"dismissed": false}
+			}
+			answer := dispatchRequest(t, handler, method, marks+"/thread/"+id, body, bob)
+			if answer.Code != http.StatusNotFound || decodeBody[map[string]any](t, answer)["code"] != "THREAD_NOT_FOUND" {
+				t.Errorf("%s exposed an inaccessible thread mark: %d %s", method, answer.Code, answer.Body.String())
+			}
+		}
+	}
+	visible := dispatchRequest(t, handler, http.MethodGet, marks+"/thread/"+control.ID, nil, bob)
+	if visible.Code != http.StatusOK || decodeBody[markV2](t, visible).ID != control.ID {
+		t.Fatalf("the public mark must remain readable: %d %s", visible.Code, visible.Body.String())
+	}
+
+	t.Run("direct Agent", func(t *testing.T) {
+		seed := seedInboxMute(t)
+		agentRow := "agent:" + seed.agent
+		if count := dismissRows(t, seed.handler, seed.database, "alice", agentRow); count != 1 {
+			t.Fatalf("ordinary Agent Dismiss changed %d rows, want 1", count)
+		}
+		read(t, seed.handler, "agent/"+seed.agent, "alice", http.StatusOK, false)
+		requireMuteCount(t, seed.handler, "alice", dismissBody(t, seed.database, "alice", []string{agentRow}), 1)
+		read(t, seed.handler, "agent/"+seed.agent, "alice", http.StatusOK, true)
+		read(t, seed.handler, "agent/"+seed.agent, "bob", http.StatusNotFound, false)
+	})
 }
 
 func (tour *routeTour) document(t *testing.T) string {

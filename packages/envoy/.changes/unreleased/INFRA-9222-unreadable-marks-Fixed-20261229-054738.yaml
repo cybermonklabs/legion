@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A version 2 mark on a message the caller cannot read, such as a private project's message after their access ends or another person's direct message to an agent, answers 404 MESSAGE_NOT_FOUND as for a missing message: GET and PATCH /api/v2/me/marks/message/{id}, a replay of a keyed PATCH, and PATCH /api/v2/me/marks. In PATCH /api/v2/me/marks, a thread or message the caller cannot read and a missing one give the same answer wherever they stand among the items.
+time: 2026-12-29T05:47:38Z
+custom:
+  Issue: INFRA-9222

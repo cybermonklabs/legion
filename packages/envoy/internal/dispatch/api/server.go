@@ -148,6 +148,8 @@ type Deps struct {
 	Envoy                    *envoy.Client
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	// InboxMuteEnabled allows new Inbox mutes. Existing mutes can always be restored.
+	InboxMuteEnabled bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -466,6 +468,8 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	// InboxMuteEnabled is DISPATCH_INBOX_MUTE_ENABLED. See Deps.InboxMuteEnabled.
+	InboxMuteEnabled bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
@@ -616,6 +620,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Envoy:                    envoyClient,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
+		InboxMuteEnabled:         input.InboxMuteEnabled,
 		githubDeps:               gitHub,
 		architectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		deliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),

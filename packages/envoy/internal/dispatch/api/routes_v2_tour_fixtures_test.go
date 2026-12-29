@@ -141,6 +141,7 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	requests := newRouteRequests()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:                routeTourTestHooks,
+		inboxMuteEnabled:         true,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:            githubURL,

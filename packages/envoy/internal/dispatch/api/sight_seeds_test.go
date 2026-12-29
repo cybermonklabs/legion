@@ -128,6 +128,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
+	seedHiddenMuteMark(t, tour, f)
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
@@ -260,6 +261,14 @@ func (f *sightFixture) witnessRunReportRead(t *testing.T, tour *routeTour, route
 		return true, false
 	}
 	return true, true
+}
+
+func seedHiddenMuteMark(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	if replied := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
+		map[string]any{"body": "The control's reply on HIDDEN.", "reply_to": f.hidden.comment}, sightControl); replied.Code != http.StatusCreated {
+		t.Fatalf("reply to HIDDEN's remark as %s: %d %s", sightControl, replied.Code, replied.Body.String())
+	}
 }
 
 func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {

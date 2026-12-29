@@ -585,7 +585,9 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 
 	remark := createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "A remark on the drive."}, alice)
 	w.values["comment"] = remark.ID
-	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "in_reply_to": remark.ID}, ada)
+	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "reply_to": remark.ID}, ada)
+	w.as(t, ada, http.MethodPost, "/api/v1/me/inbox/dismiss",
+		dismissBody(t, w.raw, ada, []string{inboxDismissReplyPrefix + remark.ID}), http.StatusOK)
 	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{
 		"body": "A comment on the cut.", "anchor": map[string]any{"artifact": "spec", "quote": "before the cut"},
 	}, alice)

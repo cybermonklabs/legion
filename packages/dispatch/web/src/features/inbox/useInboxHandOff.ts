@@ -38,6 +38,7 @@ import { PANE_CONTENT_SELECTOR } from "./ReadingView";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
+const muteSelector = "[data-inbox-mute]";
 
 type ItemPlace = {
   element: Element;
@@ -52,7 +53,7 @@ type HandOff = {
   next: string;
   press: WritePress;
   release: () => void;
-  target: "dismiss" | "scroller";
+  target: "dismiss" | "mute" | "scroller";
 };
 
 export function useInboxHandOff({
@@ -72,7 +73,7 @@ export function useInboxHandOff({
 }: {
   answerRecorded: (id: string) => boolean;
   byId: ReadonlyMap<string, InboxListRow>;
-  dismissRows: (rows: readonly InboxDismissRow[]) => void;
+  dismissRows: (rows: readonly InboxDismissRow[], mute?: boolean) => void;
   inboxRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
   mode: "cards" | "columns" | "list" | "reading";
@@ -145,6 +146,7 @@ export function useInboxHandOff({
         return nextPaneControl(place, "scroller");
       }
       if (mode === "reading") {
+        if (place.element.matches(muteSelector)) return nextPaneControl(place, "mute");
         return nextPaneControl(
           place,
           place.element.matches(dismissSelector) ? "dismiss" : "scroller"
@@ -308,11 +310,11 @@ export function useInboxHandOff({
       if (landNearest(control)) keepFocusThroughRedraw(handoff.press, control);
       clearReadingHandOff();
     };
-    const selector = `[data-inbox-dismiss="${CSS.escape(handoff.next)}"]`;
+    const selector = `[data-inbox-${handoff.target}="${CSS.escape(handoff.next)}"]`;
     const control =
       handoff.target === "scroller" ? paneScroller() : pane.querySelector<HTMLElement>(selector);
     if (control !== null) finish(control);
-    else if (handoff.target === "dismiss") {
+    else if (handoff.target !== "scroller") {
       queueMicrotask(() => {
         if (!canFinish()) return;
         const button = pane.querySelector<HTMLElement>(selector);
@@ -376,12 +378,12 @@ export function useInboxHandOff({
     };
   }, [clearReadingHandOff, inboxRef]);
 
-  const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null) => {
+  const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null, mute = false) => {
     if (keyTarget instanceof Element && inboxRef.current?.contains(keyTarget)) {
       armAcceptedHandOff(keyTarget, inboxRef.current);
       keyDismiss.current = pressOfWrite();
     }
-    dismissRows([named]);
+    dismissRows([named], mute);
   };
 
   return {

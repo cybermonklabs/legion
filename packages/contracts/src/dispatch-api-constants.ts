@@ -471,6 +471,11 @@ export const REFERENCE_TARGETS_MAX = 256;
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * A repeat of a failed sync of a project's architecture sources imports what the first attempt did
  * not, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
+ * Before replaying a successful `PATCH /api/v2/me/marks/thread/{id}`, Dispatch checks that the
+ * caller can still read the thread. If not, it returns `404 THREAD_NOT_FOUND` without the saved
+ * mark or replay header, even if the author deleted the root. A reader who still has access
+ * receives `IDEMPOTENCY_ANSWER_NOT_KEPT` for a deleted comment or issue-message root.
+ * The replay check leaves the original key unchanged.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST

@@ -57,6 +57,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
+		"RefuseNewKeyedWrite":    "a keyed hook bound to the server",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[apiRoute]()) {
