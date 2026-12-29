@@ -21,7 +21,10 @@
   Each test writes its tables to `TMPDIR` and logs their path.
   Each test the mode selects must print its own `--- PASS` line, which [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) reads, and a run whose go test exits 0 fails naming each test that printed none, since a skipped test and a `-run` that matches no test exit 0 too.
   go test's output is kept in a file under `TMPDIR`, whose path the run prints before go test starts.
-  The Envoy listener and GitHub are stand-ins that know no session and no installation, but for one role, whose holder the listener names as the daemon's own session.
+  The Envoy listener and GitHub are stand-ins.
+  The listener names the daemon's own session as the holder of one role.
+  When a delivery asks for any other session, the listener answers that the session is stopped, so Dispatch settles that delivery at its first try.
+  The GitHub stand-in knows no installation.
   No test request reaches a cluster or a deployed instance of the broker, Dispatch or GitHub.
 
 For `scripts/red-at-base.sh`, the script prints `== <test>` for each test the mode selects before go test starts, and after go test `ok <test>` for each that printed its own `--- PASS` line or `FAIL <test>: <why>` for each that did not.
@@ -30,6 +33,7 @@ The script needs `bun`, `go`, `psql`, `python3` and `tmux` on `PATH`, and fails 
 
 `bazel test //scripts:dispatch_broker_test` runs the daemon, role, controller and tmux-pane cases in separate tests.
 The broker clients and Dispatch command arrive as built bundles, and the tests use their declared PostgreSQL and JetStream services.
+The PostgreSQL service is `postgres_dispatch`, which already holds Dispatch's migrated template, so each test's Dispatch starts on a copy of it and runs no migration.
 
 [`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
 The test child receives `BROKER_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
@@ -39,6 +43,12 @@ No process argument contains the DSN.
 The export function disables xtrace only for the export.
 The rest of the script keeps the caller's tracing setting.
 `bash -x` prints no DSN credentials.
+
+## Commands at the same time
+
+`TestARoleWritesEveryKindWithItsOwnToken` runs the `dispatch` commands that need no result of one another at the same time.
+Each of them reaches Dispatch through a recording proxy of its own, whose origin `DISPATCH_PROOF_ORIGINS` names, so the tables tell its requests from the others'.
+Every request in the tables must carry `DPoP` and an active token of the session that its client writes as.
 
 ## Marked writes and request addresses
 

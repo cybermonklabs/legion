@@ -31,7 +31,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
 - [`envoy-infra census read`](#census-read): start one UID-fenced census and report a reading or a no-reading reason.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
-- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks check-read`](docs/fanout-check-read.md): check, before an owner-serves file names an owner, that the turn-on read's credential reaches the owner's Deployment and is refused another.
+- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks`](docs/fanout-marks.md): end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
 - <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](docs/nats-permissions.md): configure static users and the broker's authorization callout.
@@ -122,8 +122,10 @@ Its preview starts no Job and reads no credential.
 A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 Its live mode and this command use the same starter and connection evaluator.
 
-A reading requires the versioned census machine record, complete connection-window evidence and an exact patched-build mark for `fix-closed-client-teardown`.
-Older census logs and a build that lacks that mark give no reading.
+A reading requires the versioned census machine record and complete connection-window evidence.
+Older census logs give no reading.
+In a hold (`census.Request.HoldID`), a census also gives no reading where a server runs a build that the hub rule does not mark with `fix-closed-client-teardown`: without that fix a server can hide a program that the hold ended and that still writes.
+A census with no hold's id and the gate take a reading from any build, and each reading names each server's build.
 The command retains every open connection and each required recent closed connection.
 Output above the transport bound gives no reading rather than truncated evidence.
 
