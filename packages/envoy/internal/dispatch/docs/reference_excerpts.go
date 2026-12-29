@@ -258,8 +258,7 @@ func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clea
 }
 
 func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed writequeue.Step, err error) {
-	_, queued := queueFor(ctx, tx).queuedReferences(refs.Target{Kind: "artifact", ID: artifactID})
-	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
+	replacement, queued, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -267,15 +266,15 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		replacement = replacement.SettlingForms()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
-	var record refs.ExcerptRecord
+	queue := func(b *store.WriteBatch) {
+		replacement.Queue(b)
+		refs.OweExcerpts(b, artifactID, version)
+	}
 	if excerpts != nil {
 		var recorded []refs.Target
-		recorded, record, err = refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
+		recorded, queue, err = refs.PlanVersionExcerpts(ctx, tx, replacement, version, excerpts, queued)
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
-		}
-		if queued {
-			record = record.Whole()
 		}
 		counted = append(counted, recorded...)
 	} else {
@@ -295,13 +294,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		return model.ReferenceChanges{}, nil, err
 	}
 	return changes, clearOwed, write(ctx, tx, func(b *store.WriteBatch) error {
-		if excerpts != nil {
-			replacement.QueueWithExcerpts(b, version, excerpts)
-			record.Queue(b)
-		} else {
-			replacement.Queue(b)
-			refs.OweExcerpts(b, artifactID, version)
-		}
+		queue(b)
 		return nil
 	})
 }
@@ -388,31 +381,29 @@ func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version 
 	return record.Writer, nil
 }
 
-func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time) (refs.Replacement, error) {
-	replacement, _, err := planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, nil, false)
-	return replacement, err
+func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time) (replacement refs.Replacement, queued bool, err error) {
+	replacement, _, queued, err = planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, nil, false)
+	return replacement, queued, err
 }
 
-func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, stored []refs.Target, read bool) (refs.Replacement, bool, error) {
+func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, stored []refs.Target, read bool) (replacement refs.Replacement, fromRead, queued bool, err error) {
 	ledger := queueFor(ctx, tx)
 	source := refs.Target{Kind: fromKind, ID: fromID}
-	var replacement refs.Replacement
-	held, known := stored, read
-	if queued, ok := ledger.queuedReferences(source); ok {
-		held, known, read = queued, true, false
-	}
-	if known {
+	held, queued := ledger.queuedReferences(source)
+	switch {
+	case queued:
 		replacement = refs.PlanReplaceFrom(held, fromKind, fromID, found, insertedAt)
-	} else {
-		var err error
+	case read:
+		replacement = refs.PlanReplaceFrom(stored, fromKind, fromID, found, insertedAt)
+	default:
 		if replacement, err = refs.PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt); err != nil {
-			return refs.Replacement{}, false, err
+			return refs.Replacement{}, false, false, err
 		}
 	}
 	if ledger != nil {
 		ledger.keepReferences(source, replacement.Held())
 	}
-	return replacement, read, nil
+	return replacement, read && !queued, queued, nil
 }
 
 func planReplaceCounted(
@@ -423,7 +414,7 @@ func planReplaceCounted(
 	insertedAt *time.Time,
 	moved []refs.Target,
 ) (model.ReferenceChanges, writequeue.Step, error) {
-	replacement, err := planReplacement(ctx, tx, fromKind, fromID, found, insertedAt)
+	replacement, _, err := planReplacement(ctx, tx, fromKind, fromID, found, insertedAt)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -466,7 +457,7 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText, at time.Time, index refs.ItemIndex) (refs.Replacement, bool, error) {
 	held, read := index.HeldRefs()
 	found := text.Refs(r.Mentions(indexed.Question))
-	replacement, fromRead, err := planReplacementOver(ctx, tx, "ask", ask.ID, found, &at, held, read)
+	replacement, fromRead, _, err := planReplacementOver(ctx, tx, "ask", ask.ID, found, &at, held, read)
 	if err != nil {
 		return refs.Replacement{}, false, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}

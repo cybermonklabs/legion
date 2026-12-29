@@ -398,8 +398,8 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		name, target string
 		advance      bool
 	}{
-		{name: "QueueWithExcerpts at a newer version", target: "CORE-4", advance: true},
-		{name: "QueueWithExcerpts at the version recorded", target: "CORE-5"},
+		{name: "queueWithExcerpts at a newer version", target: "CORE-4", advance: true},
+		{name: "queueWithExcerpts at the version recorded", target: "CORE-5"},
 	} {
 		target := Target{Kind: "issue", ID: test.target}
 		excerpt := model.GraphExcerpt{BlockID: "cite-" + test.target, Text: "A new mention of dispatch://" + test.target + "."}
@@ -420,7 +420,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 				t.Fatalf("plan %s: %v", test.name, err)
 			}
 			if updates := writePhase(t, tx, test.name, func(b *store.WriteBatch) {
-				replacement.QueueWithExcerpts(b, 3, excerpts)
+				replacement.queueWithExcerpts(b, 3, excerpts)
 				QueueRecordExcerpts(b, current, 3, excerpts)
 			}); updates != 0 {
 				t.Errorf("%s updated %d mention rows, want 0", test.name, updates)
@@ -876,7 +876,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 						writeVersion2(t, tx, document)
 					}
 					var err error
-					if moved, _, err = ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, candidate.excerpts); err != nil {
+					if moved, _, err = excerptsMoved(ctx, tx, document, 2, []Target{core1}, candidate.excerpts); err != nil {
 						t.Fatalf("work out what version 2 moves: %v", err)
 					}
 					writePhase(t, tx, "record version 2", func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, candidate.excerpts) })
@@ -884,14 +884,14 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 				servedAfter, isServed := served(t, document)
 				after := documentRows(t, database.Pool, document)["CORE-1"]
 				if len(moved) > 1 || (len(moved) == 1 && moved[0] != core1) {
-					t.Fatalf("ExcerptsMoved named %v; the document cites CORE-1 alone", moved)
+					t.Fatalf("excerptsMoved named %v; the document cites CORE-1 alone", moved)
 				}
 				got := outcome{named: len(moved) == 1, written: after.xmin != before.xmin}
 				if answerMoved := wasServed != isServed || servedBefore != servedAfter; got.named != answerMoved {
-					t.Errorf("ExcerptsMoved named CORE-1 %t, and its served answer went from %s to %s", got.named, answer(servedBefore, wasServed), answer(servedAfter, isServed))
+					t.Errorf("excerptsMoved named CORE-1 %t, and its served answer went from %s to %s", got.named, answer(servedBefore, wasServed), answer(servedAfter, isServed))
 				}
 				if got != state.want[c] {
-					t.Errorf("ExcerptsMoved named CORE-1 %t and the record wrote its row %t (it held %s, it holds %s); want %t and %t",
+					t.Errorf("excerptsMoved named CORE-1 %t and the record wrote its row %t (it held %s, it holds %s); want %t and %t",
 						got.named, got.written, before, after, state.want[c].named, state.want[c].written)
 				}
 			})
@@ -912,12 +912,12 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
 			writeVersion2(t, tx, document)
-			moved, _, err := ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, cut)
+			moved, _, err := excerptsMoved(ctx, tx, document, 2, []Target{core1}, cut)
 			if err != nil {
 				t.Fatalf("work out what version 2 moves: %v", err)
 			}
 			if !slices.Equal(moved, []Target{core1}) {
-				t.Fatalf("ExcerptsMoved named %v of an owed mention version 2 cuts; want CORE-1", moved)
+				t.Fatalf("excerptsMoved named %v of an owed mention version 2 cuts; want CORE-1", moved)
 			}
 			if mainMoved, err := mainRecordExcerpts(ctx, database.Pool, document, 1, cut); err != nil || !slices.Equal(mainMoved, []Target{core1}) {
 				t.Fatalf("main's reconciliation recorded version 1 moving %v, %v; want CORE-1", mainMoved, err)
@@ -934,7 +934,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 				t.Errorf("version 2's record updated %d rows of refs; want none", updates)
 			}
 			if excerpt, ok := served(t, document); !ok || excerpt != cutOne {
-				t.Errorf("after version 2 CORE-1 is answered with %s; want %s, as ExcerptsMoved said", answer(excerpt, ok), answer(cutOne, true))
+				t.Errorf("after version 2 CORE-1 is answered with %s; want %s, as excerptsMoved said", answer(excerpt, ok), answer(cutOne, true))
 			}
 		})
 	}
@@ -1029,20 +1029,6 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	requireFreshness(t, database.Pool, "the orphan sweep", mains, 1)
 }
 
-func planVersionExcerpts(ctx context.Context, q store.Queryer, replacement Replacement, document string, version int, excerpts map[Target]model.GraphExcerpt, queued bool) ([]Target, func(*store.WriteBatch), error) {
-	moved, record, err := ExcerptsMoved(ctx, q, document, version, replacement.Held(), excerpts)
-	if err != nil {
-		return nil, nil, err
-	}
-	if queued {
-		record = record.Whole()
-	}
-	return moved, func(b *store.WriteBatch) {
-		replacement.QueueWithExcerpts(b, version, excerpts)
-		record.Queue(b)
-	}, nil
-}
-
 type sendingTx struct {
 	pgx.Tx
 	sent []recordedStatement
@@ -1076,7 +1062,7 @@ func sendVersion(t *testing.T, database *store.Store, document string, number in
 		if err != nil {
 			t.Fatalf("plan the references of version %d: %v", number, err)
 		}
-		moved, write, err := planVersionExcerpts(ctx, tx, replacement, document, number, cut.excerpts, false)
+		moved, write, err := PlanVersionExcerpts(ctx, tx, replacement, number, cut.excerpts, false)
 		if err != nil {
 			t.Fatalf("work out what version %d writes: %v", number, err)
 		}

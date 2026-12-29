@@ -330,7 +330,7 @@ func wholeExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, ver
 type excerptBuild struct {
 	previous    bool
 	frozen      bool
-	planned     func(context.Context, store.Queryer, Replacement, string, int, map[Target]model.GraphExcerpt, bool) ([]Target, func(*store.WriteBatch), error)
+	planned     func(context.Context, store.Queryer, Replacement, int, map[Target]model.GraphExcerpt, bool) ([]Target, func(*store.WriteBatch), error)
 	record      func(context.Context, BatchQueryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
 	moved       func(context.Context, store.Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
@@ -342,7 +342,7 @@ type excerptBuild struct {
 
 func (build excerptBuild) plan(ctx context.Context, q store.Queryer, replacement Replacement, document string, version int, excerpts map[Target]model.GraphExcerpt, queued bool) ([]Target, func(*store.WriteBatch), error) {
 	if build.planned != nil {
-		return build.planned(ctx, q, replacement, document, version, excerpts, queued)
+		return build.planned(ctx, q, replacement, version, excerpts, queued)
 	}
 	moved, err := build.moved(ctx, q, document, version, replacement.Held(), excerpts)
 	return moved, func(b *store.WriteBatch) {
@@ -353,10 +353,10 @@ func (build excerptBuild) plan(ctx context.Context, q store.Queryer, replacement
 
 var (
 	thisBuild = excerptBuild{
-		planned: planVersionExcerpts,
+		planned: PlanVersionExcerpts,
 		record:  RecordExcerpts, queueRecord: QueueRecordExcerpts,
 		moved: func(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
-			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
+			moved, _, err := excerptsMoved(ctx, q, fromID, version, held, excerpts)
 			return moved, err
 		},
 		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,

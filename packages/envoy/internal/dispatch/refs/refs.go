@@ -143,10 +143,7 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
 
-// QueueWithExcerpts queues the replacement and records at version the excerpts of the mentions that
-// it adds. It sends no excerpt of a mention the document already held: ExcerptRecord.Queue, queued
-// behind it, writes those that differ.
-func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
+func (r Replacement) queueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
 	if excerpts == nil || r.fromKind != "artifact" {
 		r.Queue(b)
 		return
