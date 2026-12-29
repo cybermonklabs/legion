@@ -25,6 +25,13 @@ class StoredSessions {
     this.#texts.set(key, text);
   }
 
+  move(from: string, to: string): void {
+    const text = this.#texts.get(from);
+    if (text === undefined) throw new Error(`Expected a record at ${from}`);
+    this.#texts.delete(from);
+    this.#texts.set(to, text);
+  }
+
   append(key: string, text: string): void {
     this.#texts.set(key, `${this.#texts.get(key) ?? ""}${text}`);
   }
@@ -112,8 +119,11 @@ async function read(children: AgentStreamChildren, before: string | undefined) {
   return page;
 }
 
-function reader(storage: HostSessionStorage | undefined) {
-  const transcripts = new SubagentTranscripts({ storage: () => storage });
+function reader(
+  storage: HostSessionStorage | undefined,
+  sessionFile: () => string | undefined = () => PARENT
+) {
+  const transcripts = new SubagentTranscripts({ sessionFile, storage: () => storage });
   const children = new AgentStreamChildren();
   return {
     children,
@@ -307,6 +317,25 @@ describe("a subagent's record in the session store", () => {
     expect(await read(storeless.children, storeless.cursor(childKey("Never")))).toEqual(empty);
   });
 
+  test("a record that moved with its session is read in the session's new folder, and one still in the old folder is read there", async () => {
+    let parent = PARENT;
+    const { key, sessions } = storedChild("Scout", rowsOf(1));
+    const { children, cursor } = reader(sessions, () => parent);
+    const [scout, late] = [cursor(key), cursor(childKey("Late"))];
+    expect(words((await read(children, scout)).frames)).toEqual(["Read the relay", "reply 1"]);
+
+    for (const folder of ["elsewhere", "further"]) {
+      const from = path.join(parent.replace(/\.jsonl$/u, ""), "Scout.jsonl");
+      parent = `/stored-sessions/${folder}/${path.basename(PARENT)}`;
+      sessions.move(from, path.join(parent.replace(/\.jsonl$/u, ""), "Scout.jsonl"));
+      expect(words((await read(children, scout)).frames)).toEqual(["Read the relay", "reply 1"]);
+    }
+
+    expect((await read(children, late)).frames).toEqual([]);
+    sessions.write(childKey("Late"), lines([header, ...rowsOf(2)]));
+    expect(words((await read(children, late)).frames)).toHaveLength(3);
+  });
+
   test("a path or a made-up cursor reads nothing", async () => {
     const { key, sessions } = storedChild("Scout", rowsOf(1));
     const { children, cursor } = reader(sessions);
@@ -362,7 +391,7 @@ describe("a subagent's row", () => {
     return { children, key, row, subagents };
   }
 
-  test("carries a cursor to the record it names beside the session's own, from start to end", async () => {
+  test("carries a cursor to the record it names beside the session's own, from start through progress to its end or the session's stop", async () => {
     const { children, key, row, subagents } = tracker();
     subagents.lifecycle(started("Scout", key));
     const cursor = row("Scout")?.transcriptCursor;
@@ -372,8 +401,19 @@ describe("a subagent's row", () => {
       "reply 2",
     ]);
 
+    subagents.progress({ progress: { currentTool: "read", id: "Scout", toolCount: 1 } });
     subagents.lifecycle({ id: "Scout", status: "completed" });
-    expect(row("Scout")).toMatchObject({ state: "completed", transcriptCursor: cursor });
+    expect(row("Scout")).toMatchObject({
+      state: "completed",
+      toolCount: 1,
+      transcriptCursor: cursor,
+    });
+
+    subagents.lifecycle(started("Wren", childKey("Wren")));
+    const stopped = row("Wren")?.transcriptCursor;
+    expect(stopped).toBeString();
+    subagents.stop();
+    expect(row("Wren")).toMatchObject({ state: "incomplete", transcriptCursor: stopped });
   });
 
   test("keeps its cursor when it starts again after a fork moved the session to another file", () => {

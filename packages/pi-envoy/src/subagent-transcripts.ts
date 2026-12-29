@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream";
 import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
@@ -9,6 +10,11 @@ const WINDOW_BYTES = 8 * 1024 * 1024;
 const IDLE_MS = 60_000;
 
 type Entry = Record<string, unknown>;
+
+type SessionStore = {
+  readonly storage: () => HostSessionStorage | undefined;
+  readonly sessionFile: () => string | undefined;
+};
 
 const NO_ORIGIN = () => undefined;
 
@@ -34,8 +40,8 @@ function leafOf(entry: Entry, id: string): string | null {
 }
 
 class SessionRecord {
-  readonly #key: string;
-  readonly #storage: () => HostSessionStorage | undefined;
+  #key: string;
+  readonly #store: SessionStore;
   #read = 0;
   #lastLine = "";
   #byId = new Map<string, Entry>();
@@ -45,9 +51,9 @@ class SessionRecord {
   #projection = keptBranchProjection(() => undefined);
   #reading: Promise<readonly unknown[] | undefined> = Promise.resolve(undefined);
 
-  constructor(key: string, storage: () => HostSessionStorage | undefined) {
+  constructor(key: string, store: SessionStore) {
     this.#key = key;
-    this.#storage = storage;
+    this.#store = store;
   }
 
   messages(): Promise<readonly unknown[] | undefined> {
@@ -59,35 +65,50 @@ class SessionRecord {
   }
 
   async #readNew(): Promise<readonly unknown[] | undefined> {
-    const storage = this.#storage();
+    const storage = this.#store.storage();
     if (storage === undefined) return undefined;
-    const slice = new LoopSlice();
-    try {
-      if (this.#read > 0 && !(await this.#continues(storage))) this.#restart();
-      let window = WINDOW_BYTES;
-      for (;;) {
-        const { text, size } = await textFrom(storage, this.#key, this.#read, window);
-        if (size < this.#read) {
-          this.#restart();
-          continue;
-        }
-        const end = text.lastIndexOf("\n");
-        if (end === -1) {
-          if (this.#read + Buffer.byteLength(text) >= size) break;
-          window *= 2;
-          continue;
-        }
-        const complete = text.slice(0, end);
-        await this.#take(complete, slice);
-        this.#read += Buffer.byteLength(complete) + 1;
-        this.#lastLine = complete.slice(complete.lastIndexOf("\n") + 1);
-        window = WINDOW_BYTES;
-        if (this.#read >= size) break;
-        if (slice.spent) await slice.next();
+    for (const key of this.#places()) {
+      try {
+        const messages = await this.#readAt(storage, key);
+        this.#key = key;
+        return messages;
+      } catch (error) {
+        if (!missing(error)) throw error;
       }
-    } catch (error) {
-      if (missing(error)) return undefined;
-      throw error;
+    }
+    return undefined;
+  }
+
+  #places(): Set<string> {
+    const session = this.#store.sessionFile();
+    if (session === undefined) return new Set([this.#key]);
+    const folder = session.replace(/\.jsonl$/u, "");
+    return new Set([this.#key, path.join(folder, path.basename(this.#key))]);
+  }
+
+  async #readAt(storage: HostSessionStorage, key: string): Promise<readonly unknown[]> {
+    const slice = new LoopSlice();
+    if (this.#read > 0 && !(await this.#continues(storage, key))) this.#restart();
+    let window = WINDOW_BYTES;
+    for (;;) {
+      const { text, size } = await textFrom(storage, key, this.#read, window);
+      if (size < this.#read) {
+        this.#restart();
+        continue;
+      }
+      const end = text.lastIndexOf("\n");
+      if (end === -1) {
+        if (this.#read + Buffer.byteLength(text) >= size) break;
+        window *= 2;
+        continue;
+      }
+      const complete = text.slice(0, end);
+      await this.#take(complete, slice);
+      this.#read += Buffer.byteLength(complete) + 1;
+      this.#lastLine = complete.slice(complete.lastIndexOf("\n") + 1);
+      window = WINDOW_BYTES;
+      if (this.#read >= size) break;
+      if (slice.spent) await slice.next();
     }
     const branch = this.#branch;
     const start = transcriptHistoryStart(branch);
@@ -100,10 +121,10 @@ class SessionRecord {
     return this.#projection.messages(branch, start, NO_ORIGIN);
   }
 
-  async #continues(storage: HostSessionStorage): Promise<boolean> {
+  async #continues(storage: HostSessionStorage, key: string): Promise<boolean> {
     const expected = `${this.#lastLine}\n`;
     const bytes = Buffer.byteLength(expected);
-    const { text } = await textFrom(storage, this.#key, this.#read - bytes, bytes);
+    const { text } = await textFrom(storage, key, this.#read - bytes, bytes);
     return text.startsWith(expected);
   }
 
@@ -161,10 +182,10 @@ class SessionRecord {
 
 export class SubagentTranscripts {
   readonly #records = new Map<string, { record: SessionRecord; idle: Timer | undefined }>();
-  readonly #storage: () => HostSessionStorage | undefined;
+  readonly #store: SessionStore;
 
-  constructor({ storage }: { readonly storage: () => HostSessionStorage | undefined }) {
-    this.#storage = storage;
+  constructor(store: SessionStore) {
+    this.#store = store;
   }
 
   source(key: string): AgentStreamHistorySource<unknown> {
@@ -190,7 +211,7 @@ export class SubagentTranscripts {
   #record(key: string): SessionRecord {
     const held = this.#records.get(key);
     clearTimeout(held?.idle);
-    const record = held?.record ?? new SessionRecord(key, this.#storage);
+    const record = held?.record ?? new SessionRecord(key, this.#store);
     this.#records.delete(key);
     const idle = setTimeout(() => {
       if (this.#records.get(key)?.record === record) this.#records.delete(key);

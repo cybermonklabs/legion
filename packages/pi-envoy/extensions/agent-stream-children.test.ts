@@ -81,7 +81,7 @@ function newestCursor(session: string): string {
 }
 
 describe("envoy OMP extension", () => {
-  test("a subagent's row carries a cursor whose history request reads the subagent's own record through the session's store, and a path reads nothing", async () => {
+  test("a subagent's row carries a cursor whose history request reads the subagent's own record through the session's store, also after the session's files move, and a path reads nothing", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?agent-stream-children"
@@ -90,7 +90,8 @@ describe("envoy OMP extension", () => {
     const parentFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}.jsonl`;
     const childFile = path.join(parentFile.replace(/\.jsonl$/u, ""), "Scout.jsonl");
     expect(existsSync(childFile)).toBe(false);
-    const context = storedContext(session, storedChild(childFile));
+    const stored = storedChild(childFile);
+    const context = storedContext(session, stored);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
@@ -125,6 +126,19 @@ describe("envoy OMP extension", () => {
       await settle();
       expect(answerOn("inbox-children-path")).toBeUndefined();
       expect(answerOn("inbox-children-made-up")).toBeUndefined();
+
+      const movedFile = `/stored-sessions/elsewhere/${path.basename(parentFile)}`;
+      Object.assign(context.sessionManager, { getSessionFile: () => movedFile });
+      stored.set(
+        path.join(movedFile.replace(/\.jsonl$/u, ""), "Scout.jsonl"),
+        stored.get(childFile) ?? ""
+      );
+      stored.delete(childFile);
+      ask(session, cursor, "inbox-children-moved");
+      const moved = await until("the page after the session's files moved", () =>
+        answerOn("inbox-children-moved")
+      );
+      expect(JSON.parse(decoder.decode(moved.data))).toMatchObject({ frames: page.frames });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

@@ -5813,7 +5813,9 @@ function installAgentStream(
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
   const agentStreamChildren = new AgentStreamChildren();
+  const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
+    sessionFile,
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
   });
   const agentStreamWork = new SessionWork({
@@ -5824,7 +5826,7 @@ function installAgentStream(
       ring.setPlan(agentStreamFramesSubject(session), plan);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
-    sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+    sessionFile,
     failed: (action, error) =>
       logger.warn(
         action === "read"

@@ -60,10 +60,11 @@ claude-envoy is the same design for Claude Code.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
 - A history request reads a subagent's record only through the cursor the session made for it when the session's own `task` lifecycle event named that record for a subagent the session listed (`src/agent-stream-work.ts`, `src/subagent-transcripts.ts`, pi-shared's `src/agent-stream-children.ts`).
-  The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork, forgets every cursor.
+  The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork of the whole session, forgets every cursor.
   The record is read through the session's own storage (`sessionManager.getStorage()`), whose keys are paths that need not exist on the disk, as in a SQL store.
   It is read from where the last read stopped, after a check that the last line read is still in place, and it follows the leaf Oh My Pi would load (`activeLeafId`).
-  A record the store does not have (`ENOENT`) reads as empty, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
+  A record that is no longer where the event named it is read from the session's present folder, as `/move` takes the records along.
+  A record the store has in neither place (`ENOENT`) reads as empty, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
   At most four subagents keep a parsed record and a ready page index in memory, and none past a minute with no read.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
