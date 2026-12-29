@@ -16,19 +16,19 @@ import (
 )
 
 type issueCreate struct {
-	waits                        issueWaitsInput
-	advances                     []string
-	assignee                     *string
-	title                        string
-	parentKey                    string
-	external                     issueCreationExternal
-	existing                     string
-	labels                       []string
-	priority                     *int
-	components                   *componentsInput
-	componentsProvided           bool
-	repo                         *string
-	dueDate                      *string
+	waits              issueWaitsInput
+	advances           []string
+	assignee           *string
+	title              string
+	parentKey          string
+	external           issueCreationExternal
+	existing           string
+	labels             []string
+	priority           *int
+	components         *componentsInput
+	componentsProvided bool
+	repo               *string
+	dueDate            *string
 }
 
 func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input createIssueInput, outage bool) (issueCreate, error) {
