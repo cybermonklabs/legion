@@ -57,3 +57,15 @@ test("an item that never cannot end is read again after a break", () => {
   const { taken } = takeWord(broken, given.give?.call ?? 0, "never", 1, () => false);
   expect(taken?.goes).toBe("read again");
 });
+
+test("a value that comes back without an order of its own keeps its place", () => {
+  const unordered = () => false;
+  const values = ["a", "b", "c"].map((key) => ({ key, item: key }));
+  let row = giveNext(put(EMPTY_ROW, values, unordered), 0).row;
+  const second = giveNext(row, 0);
+  expect(second.give?.item).toBe("b");
+  row = takeWord(second.row, second.give?.call ?? 0, "not-now", 0, () => true).row;
+  row = forget(row, (item) => item === "b");
+  const back = put(row, [{ key: "b", item: "b again" }], unordered);
+  expect(back.entries.map(({ item }) => item)).toEqual(["a", "b again", "c"]);
+});
