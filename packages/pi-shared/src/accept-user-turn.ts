@@ -7,7 +7,9 @@ import {
   DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  refusedForGood,
 } from "@legion/envoy-client/dispatch-http";
+import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
 
@@ -33,6 +35,24 @@ export type UserTurnRefusal =
       readonly error: DispatchWriteLandedError;
     }
   | { readonly reason: "failed"; readonly delivery: DispatchDelivery; readonly error: unknown };
+
+/** Dispatch neither stored nor refused a retained take, so the session sends it again under the same key. */
+export class TakeUnansweredError extends Error {
+  override readonly name = "TakeUnansweredError";
+
+  constructor(cause: unknown) {
+    super(`Dispatch has not answered the take of this message: ${messageFor(cause)}`, { cause });
+  }
+}
+
+class RetainedTakeError extends Error {}
+
+const canStillBeAnswered = (error: unknown): boolean =>
+  !(
+    error instanceof RetainedTakeError ||
+    error instanceof DispatchWriteLandedError ||
+    refusedForGood(error)
+  );
 
 export interface AcceptedUserTurnDelivery {
   readonly delivery: DispatchDelivery;
@@ -210,7 +230,7 @@ export async function acceptUserTurn(
     const dispatch = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS[delivery.resource]);
     if (dispatch === undefined) {
       if (request !== undefined)
-        throw new Error("The retained Dispatch acceptance has no session credential");
+        throw new RetainedTakeError("The retained Dispatch acceptance has no session credential");
       return undefined;
     }
     options.checkRecipient();
@@ -249,7 +269,9 @@ export async function acceptUserTurn(
         owner.data.id !== delivery.id ||
         owner.data.attempt !== delivery.attempt
       ) {
-        throw new Error("The retained Dispatch acceptance does not prove this session's attempt");
+        throw new RetainedTakeError(
+          "The retained Dispatch acceptance does not prove this session's attempt"
+        );
       }
     }
     if (isWithdrawn(accepted)) return await endAsWithdrawn();
@@ -269,7 +291,10 @@ export async function acceptUserTurn(
       return await endAsWithdrawn();
     }
     if (request !== undefined) {
-      if (!givesNoTurn(error, requestIsNew)) throw error;
+      if (!givesNoTurn(error, requestIsNew)) {
+        options.checkRecipient();
+        throw canStillBeAnswered(error) ? new TakeUnansweredError(error) : error;
+      }
       await options.retained?.forget(delivery);
     }
     options.warn(

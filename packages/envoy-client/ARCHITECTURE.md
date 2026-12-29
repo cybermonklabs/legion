@@ -10,8 +10,8 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
 
 - Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, durable host records and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
-  The Oh My Pi plugin keeps durable host records (`src/host/`).
-  The Claude Code and Codex plugins do not yet: they still answer a repeat from the delivery ledger.
+  The Oh My Pi and Codex plugins keep durable host records (`src/host/`).
+  The Claude Code plugin does not yet: it still answers a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
 
 - Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
@@ -50,9 +50,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
+  A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
+  Codex saves the answer to a side question and the outcome of a command before it sends it, as an `owed` record with one idempotency key.
+  If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key. It asks the model nothing again, and it does not say that the outcome is not known.
+  Only a copy with the same words gets that answer, in whichever mode it comes, and an answer that is ready waits at most five seconds for its save, since a person must not wait for the session's store.
+  A direct post has only the key, which Dispatch forgets after 24 hours, so a copy that comes later than that can post its answer a second time.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
   If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
-  After a restart the host no longer knows of that try, so its notice gives only the refusal.
+  After a restart, the notice for a saved answer says so too, since the earlier process can have sent it. On Oh My Pi, which saves no answer, it gives only the refusal.
   Oh My Pi writes a notice's row only after it took the notice, so there the plugin first saves the notice as an entry of the journal that also holds the record.
   A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
   The notice that an answer waits for the sign-in goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
@@ -85,6 +90,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
   `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
+  An `owed` record keeps what the host still has to do for a message that nobody brings back whole: a card whose frame is already answered, or an answer on its way to Dispatch.
+  It makes no message handled, and a completion of the message ends it.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 

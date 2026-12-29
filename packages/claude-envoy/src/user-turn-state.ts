@@ -35,10 +35,14 @@ const WaitingPostSchema = z.object({
   mode: z.enum(["aside", "steer"]),
 })
 
+export type DeliveredRow = z.infer<typeof DeliveredRowSchema>
+export type WaitingPost = z.infer<typeof WaitingPostSchema>
+
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  host_records: z.array(z.string()).optional(),
   waiting: z.array(WaitingPostSchema).optional(),
 })
 
@@ -59,6 +63,32 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
     { handled: [], commands: [], rows: [] },
     "holds no record of this session's turns",
   )
+}
+
+/**
+ * Marks this attempt's command as started for a release without host records, which would otherwise
+ * show the command to the agent as a card after a return to it. This build decides nothing by the
+ * mark: `host_records` names it as its own. The write can go once no such release can come back.
+ */
+export async function markCommandStarted(file: string, key: string): Promise<void> {
+  const { host_records: own = [], ...state } = await readUserTurnState(file)
+  const commands = new Map(state.commands)
+  rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+  const marked: UserTurnStateFile = {
+    ...state,
+    commands: [...commands],
+    host_records: [...own, key].filter((mark) => commands.has(mark)),
+  }
+  await writeAtomicStateFile(file, `${JSON.stringify(marked)}\n`)
+}
+
+/** What releases without host records wrote here, or nothing where the file holds only own marks. */
+export async function readOlderUserTurnState(file: string): Promise<UserTurnStateFile | undefined> {
+  const { host_records: own, ...state } = await readUserTurnState(file)
+  if (own === undefined) return state
+  const commands = state.commands.filter(([key]) => !own.includes(key))
+  const isEmpty = state.handled.length + commands.length + state.rows.length === 0
+  return isEmpty ? undefined : { ...state, commands }
 }
 
 export interface UserTurnState {
