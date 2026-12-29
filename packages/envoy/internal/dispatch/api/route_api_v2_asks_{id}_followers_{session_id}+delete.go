@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var routeDeleteAsksIdFollowersSessionId = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower}, Versions: onlyV2,
 		Sight: sightPath,
