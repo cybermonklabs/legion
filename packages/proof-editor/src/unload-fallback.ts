@@ -206,6 +206,7 @@ async function moveListedKeys(storage: Storage): Promise<MoveOutcome> {
     }
     unrecorded.push(...run.slice(taken).map(({ row }) => row));
   }
+  await new Promise((resolve) => setTimeout(resolve, 5_000));
   for (const key of recorded) storage.removeItem(key);
   return { inMemory, recorded: recorded.length, unrecorded };
 }
