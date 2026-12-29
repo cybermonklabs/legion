@@ -525,8 +525,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 		}
 	}
-	overtaken, err := recheckHeadWrite(ctx, tx, &head, locked, readIssue, readSource)
-	if err != nil {
+	identity := head.identity
+	overtaken := stored && identity != nil && identity.in.source == identityGitHubRead && identity.first.fork &&
+		identity.in.stored.issueKey != locked.issueKey && !sameText(left, readIssue)
+	var windowRetryAfter time.Duration
+	if overtaken {
+		// The locked issue only tells us this read was overtaken. A new read must prove its credit.
+		head.HeadRepo, head.HeadRepoID, head.CheckedAt = locked.name, locked.id, nil
+		windowRetryAfter = windowLinkRetryAfter
+	} else if overtaken, err = recheckHeadWrite(ctx, tx, &head, locked, readIssue, readSource); err != nil {
 		return headWritten{}, err
 	}
 	if overtaken {
@@ -574,7 +581,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	if overtaken && applied && head.attributionCheck != nil {
-		if err := head.attributionCheck.attributor.oweWindowReads(ctx, tx, head.Repo, head.Number); err != nil {
+		if err := head.attributionCheck.attributor.oweWindowReads(ctx, tx, head.Repo, head.Number, windowRetryAfter); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -2366,7 +2373,7 @@ func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 		return
 	}
 	b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
-		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, time.Duration(0))
 }
 
 const linkedReadsOwed = `
@@ -2383,7 +2390,7 @@ const linkedReadsOwed = `
 			and (h.state is null or h.state = 'open')
 	), written as (
 		insert into pull_request_link_reads (repo, number, generation, due_at)
-		select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp()
+		select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp() + $6::interval
 		from owed order by repo, number
 		on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at
 		returning repo
@@ -2399,7 +2406,7 @@ const incompleteWindowAttribution = `
 	)
 	select pg_notify($4, '') from owed`
 
-func (a *Attributor) oweWindowReads(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+func (a *Attributor) oweWindowReads(ctx context.Context, tx pgx.Tx, repo string, number int, retryAfter time.Duration) error {
 	repos, numbers := []string{repo}, []int64{int64(number)}
 	if _, err := tx.Exec(ctx, leaveHeadsUnread, repos, numbers); err != nil {
 		return err
@@ -2407,7 +2414,7 @@ func (a *Attributor) oweWindowReads(ctx context.Context, tx pgx.Tx, repo string,
 	if len(a.mergeWindow) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	_, err := tx.Exec(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, retryAfter)
 	return err
 }
 
