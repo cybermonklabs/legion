@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -138,12 +139,9 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 		recordProjectRepositoryIDs(ctx, pool, repo, answer.ID))
 }
 
-const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
-
 func lockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock_shared(`+repositoryBranchLockKey+`)
-		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`, repositories)
+	_, err := advisorystore.LockRepositoryHeadWrites(repositories).Exec(ctx, tx)
+	return err
 }
 
 const recordRepositoryBranchQuery = `
@@ -187,8 +185,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return err
 	}
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
-		from (values ($1::text)) named(repo)`, repo); err != nil {
+	if _, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx); err != nil {
 		return err
 	}
 	var changed bool

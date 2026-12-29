@@ -93,6 +93,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 
 <!-- advisory lock order -->
 - `duty-lease`
+- `deploy-program-set`
 - `deploy-program`
 - `migration`
 - `event-ids-raise`
@@ -110,6 +111,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `group-owner`
 - `project-artifacts`
 - `agent-artifacts`
+- `repository-default-branch`
 - `pull-request-link-read`
 - `owner-lock-gate`
 - `owner-lock/artifact`
@@ -126,6 +128,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `priority-rank`
 - `slack-channels`
 - `session-owner`
+- `session-tie`
 - `test-hook`
 - `storetest-template-hold`
 - `storetest-template-build`

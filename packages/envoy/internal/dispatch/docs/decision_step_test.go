@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -264,7 +265,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the step's lock: %v", err)
 	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, decisionStepLock); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
 		t.Fatalf("take the step's lock: %v", err)
 	}
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
@@ -282,7 +283,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx := testwait.Context(t)
 	owedDeadline, _ := owedCtx.Deadline()
-	bounds := &waitBounds{wait: &lockWaitBounds{lock: `select pg_advisory_lock($1)`}}
+	bounds := &waitBounds{wait: &lockWaitBounds{lock: sentStatement(stepPhasesLock.take(advisorystore.Exclusive))}}
 	traced := storetest.TracedStore(t, database, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()
@@ -309,7 +310,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
 	var released bool
-	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
+	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, advisorystore.DecisionStepKey).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {

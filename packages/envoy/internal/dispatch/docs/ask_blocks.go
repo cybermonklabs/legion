@@ -550,8 +550,19 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	restoredDecided, err := s.restoreDocumentDecidedWordings(ctx, tx, rows)
+	restoring, err := planDocumentDecidedWordings(ctx, tx, rows)
 	if err != nil {
+		return settlementReconciliation{}, err
+	}
+	gone := goneAsks(rows, blocks, invalidBlocks)
+	retracted := retractedAsks(gone, issueClosed)
+	owed := documentAsks{artifactID: artifactID, owner: owner, asks: slices.Concat(retracted, restoringAsks(restoring))}
+	if owed.locksProjectCopies() {
+		if err := lockProjectCopies(ctx, tx, owner); err != nil {
+			return settlementReconciliation{}, err
+		}
+	}
+	if err := s.restoreDocumentDecidedWordings(ctx, tx, rows, restoring); err != nil {
 		return settlementReconciliation{}, err
 	}
 	blocks, invalidBlocks, err = flagReadingsWithoutAnswers(ctx, tx, blocks, invalidBlocks, rows, sources)
@@ -586,7 +597,6 @@ func (s *Service) reconcileAskBlocks(
 			}
 			reconciled.invalid[ask.ID] = reason
 		}
-		delete(rows, invalid.id)
 		if reconciled.repair(invalid.node, invalid.id, askInvalidAttribute(reason)) {
 			reconciled.events = append(reconciled.events, documentAskEvent(
 				owner,
@@ -690,7 +700,6 @@ func (s *Service) reconcileAskBlocks(
 		}
 		reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
 		reconciled.readable = append(reconciled.readable, ask.ID)
-		delete(rows, block.id)
 
 		stated := false
 		if settlementRetracted(ask) && !issueClosed {
@@ -803,16 +812,9 @@ func (s *Service) reconcileAskBlocks(
 		return settlementReconciliation{}, err
 	}
 
-	for _, ask := range rows {
-		reconciled.answeredGone = reconciled.answeredGone || ask.State == "answered"
-		if ask.State != "open" || issueClosed {
-			continue
-		}
-		reconciled.retracted = append(reconciled.retracted, ask)
-	}
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
-		artifactID: artifactID, owner: owner, asks: slices.Concat(reconciled.retracted, restoredDecided),
-	})
+	reconciled.answeredGone = slices.ContainsFunc(gone, func(ask model.Ask) bool { return ask.State == "answered" })
+	reconciled.retracted = retracted
+	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, owed)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -822,6 +824,36 @@ func (s *Service) reconcileAskBlocks(
 		}
 	}
 	return reconciled, nil
+}
+
+func goneAsks(rows map[string]model.Ask, blocks []askBlock, invalid []invalidAskBlock) []model.Ask {
+	held := make(map[string]bool, len(blocks)+len(invalid))
+	for _, block := range blocks {
+		held[block.id] = true
+	}
+	for _, block := range invalid {
+		held[block.id] = true
+	}
+	var gone []model.Ask
+	for id, ask := range rows {
+		if !held[id] {
+			gone = append(gone, ask)
+		}
+	}
+	return gone
+}
+
+func retractedAsks(gone []model.Ask, issueClosed bool) []model.Ask {
+	if issueClosed {
+		return nil
+	}
+	var retracted []model.Ask
+	for _, ask := range gone {
+		if ask.State == "open" {
+			retracted = append(retracted, ask)
+		}
+	}
+	return retracted
 }
 
 type invalidAskBlock struct {

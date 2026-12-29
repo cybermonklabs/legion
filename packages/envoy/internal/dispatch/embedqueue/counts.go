@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -26,10 +27,10 @@ import (
 // a write that fired no trigger is followed; and the loop that runs them (RunCounts).
 //
 // The fold and the recount each take one advisory lock inside their own transaction
-// (countsLock), as boardrank.Lock takes a project's board rank lock, never a session
-// lock on a pooled connection, so the lock ends with the transaction. So no fold and no recount
-// run at once, in this process or in another one during a roll, and a fold never adds to a base
-// row that a recount is replacing.
+// (advisorystore.LockSearchCoverageCounts), as boardrank.Lock takes a project's board rank lock,
+// never a session lock on a pooled connection, so the lock ends with the transaction. So no fold
+// and no recount run at once, in this process or in another one during a roll, and a fold never
+// adds to a base row that a recount is replacing.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
 // and after a failed recount, a wait whose first bound is 10 s, each later bound
@@ -67,17 +68,6 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 		return 10 * time.Minute, time.Minute - timeout
 	}
 	return 11*time.Minute - timeout, 0
-}
-
-// countsLock takes the one transaction-scoped advisory lock the fold and the recount
-// share (pg_advisory_xact_lock), which ends with the transaction that took it.
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
-
-func lockCounts(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
-		return fmt.Errorf("take the counts lock: %w", err)
-	}
-	return nil
 }
 
 // foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
@@ -199,14 +189,14 @@ const refreshIssues = `select count(*) from (select search_coverage_issue_refres
 
 // countsTransaction runs fn in a transaction of its own whose statements each run under the time
 // left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
-// fold's), after taking countsLock when locked. The deadline comes as a value, not
+// fold's), after taking the counts lock when locked. The deadline comes as a value, not
 // from ctx: a context a clocktest.Fake made keeps its deadline to itself. It commits when fn
 // answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
 //
 // The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
-// whatever its value. The lock comes after it, in a round trip of its own (lockCounts), so the
-// bound set before it bounds its wait too.
+// whatever its value. Where locked, the counts lock goes after it in that same Exec
+// (advisorystore.Take.Embed), so the bound set before it bounds its wait too, in one round trip.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -217,13 +207,15 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
-		return fmt.Errorf("bound the statements: %w", err)
-	}
+	left := deadline.Sub(c.Now())
 	if locked {
-		if err := lockCounts(ctx, tx); err != nil {
-			return err
+		lock := advisorystore.LockSearchCoverageCounts()
+		fragment, _ := lock.Fragment()
+		if _, err := lock.Embed(store.StatementTimeoutSetting(left)+"; "+fragment).Exec(ctx, tx); err != nil {
+			return fmt.Errorf("bound the statements and take the counts lock: %w", err)
 		}
+	} else if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
+		return fmt.Errorf("bound the statements: %w", err)
 	}
 	if err := fn(tx); err != nil {
 		return err
@@ -411,7 +403,7 @@ func orFloat64(random func() float64) func() float64 {
 // it. Startup does not wait for the counts. It recounts at once, folds deltas after
 // coverageFoldInterval plus up to coverageFoldJitter, and schedules each recount from the
 // preceding start (recountGap and coverageRecountTimeout). A successful recount includes writes
-// the triggers missed. Fold and recount take turns across processes on countsLock, not a duty
+// the triggers missed. Fold and recount take turns across processes on the counts lock, not a duty
 // lease. Waits use deps' clock (CountsDeps.Clock); ctx ending stops the loop.
 //
 // A failed recount is logged at ERROR and run again after a capped exponential backoff with full

@@ -626,9 +626,10 @@
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
 // that its transaction set of its own, and gives the bound in force before it back after it
 // (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
-// rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds.
+// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait, and, outside store
+// and api, each take of the advisory lock registry that waits: advisorystore's lockwait.go). The
+// holder may rightly hold the lock past the default: a block-index pass over a large document holds
+// its owner's lock for tens of seconds.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -669,23 +670,23 @@
 //     or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
 //     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
 //     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
-//   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
-//     (WaitKey's lockKey).
+//   - In boardrank: a project's board rank (Lock), which a move that met a contended rank key also
+//     waits for alone, by the least project name that gives that key (WaitKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
 //     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
 //     locks of accessrule.RecordReachedProjects.
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
-//     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
-//     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
+//     kept CI runs (lockMergedHeadCI), the link reads of the stored pull requests a pass writes
+//     (lockStoredPullRequests), a pull request's facts row, which a settlement holding its
 //     approval check ask holds to its commit (lockWindowFacts), a repository's merge-window
 //     base, which a base move's mark holds to its commit (lockWindowBase), a commit's GitHub
 //     readiness check runs (lockReadinessChecks), and a repository's readiness policy, which a
 //     policy write holds exclusive and a readiness write holds shared (lockReadinessPolicy,
-//     lockReadinessPolicyShared). In mergebotstore: a repository's staging starts
-//     (lockStagingStarts) and a staging half's pull requests (lockStagingPullRequests). In
-//     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
-//     which the sender's comparison and a subscription write take (LockWaits), and the
-//     subscription write's lock on its person's row (lockPerson).
+//     lockReadinessPolicyShared). In mergebotstore: a repository's staging start
+//     (Store.StartStaging) and the link reads of a staging half's pull requests
+//     (Store.RetireStagingHalf). In prioritystore: the priority order's rank allocation. In
+//     pushstore: the push waits' lock, which the sender's comparison and a subscription write take
+//     (LockWaits), and the subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     snippet cache's publication (lockSnippetCachePublication); a
@@ -700,8 +701,7 @@
 //     asks (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
-//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
-//     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
+//     capability's read take (LockRegistry). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
@@ -713,6 +713,13 @@
 //     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
 //     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
 //     (lockReceiptObject).
+//
+// The coverage counts' production transaction (countsTransaction, embedqueue/counts.go) embeds its
+// registry row behind its own explicit bound in one statement list (Take.Embed), so the lock waits
+// under that bound in one round trip, and no lift of the role's default reaches it.
+// TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound drives countsTransaction behind a held
+// counts lock: a bound past the role's default outlasts it, and a bound short of it ends the wait
+// with 57014.
 //
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
@@ -727,10 +734,13 @@
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
-// read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold a lock wait past a role default of 200 ms. The tests of the room's append and of the
-// decision step's boot read inside the wait's transaction that it runs under no statement_timeout.
-// TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
+// read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
+// registry's TestEveryTakeThatWaitsWaitsPastTheRolesDefault and their kind hold a lock wait past a
+// role default of 200 ms. The tests of the room's append and of the decision step's boot read inside
+// the wait's transaction that it runs under no statement_timeout, and the boot's test also holds its
+// wait past a session default of 1 s.
+// TestALockWaitKeepsATransactionsOwnBound, the registry's
+// TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
 //
 // Review, not a code rule, holds the server's source to this section: a statement that takes a

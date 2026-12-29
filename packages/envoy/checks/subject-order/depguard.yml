@@ -31,6 +31,7 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/indexretirement/**"
+            - "**/internal/dispatch/duty/*.go"
             - "**/internal/dispatch/store/cmd/classcorpus/**"
             - "**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "**/internal/dispatch/store/internal/functionlist/**"
@@ -928,6 +929,7 @@ linters:
             - "**/internal/dispatch/**"
             - "!$test"
             - "!**/internal/dispatch/api/indexretirement/**"
+            - "!**/internal/dispatch/duty/*.go"
             - "!**/internal/dispatch/store/cmd/classcorpus/**"
             - "!**/internal/dispatch/store/cmd/sqlfunctions/**"
             - "!**/internal/dispatch/store/internal/functionlist/**"
@@ -1192,6 +1194,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
@@ -1283,6 +1286,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"

@@ -437,7 +437,11 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
-// link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
+// repository's default-branch lock, shared, and then its link-read lock, before any owner lock
+// (delivery.UpsertPullRequestHead), as the walk of stored merged pull requests takes its
+// repositories' and then its pull requests' (delivery.AttributePullRequests), and a write of a
+// repository's default branch takes that lock exclusive before the owner locks of the finalized
+// pull requests it corrects (delivery.RefreshRepositoryBranches); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
 // take it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet
@@ -460,11 +464,13 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // in the RemovedBy of KnownCycles moves both keys after the owner locks; and the priority
 // members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
-// it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
-// lock come first: a pass holds its duty lease on its lease connection across every lock it takes
-// there and only ever tries it, as a unit of a duty that tries it for its transaction alone does
-// first (duty.TryTransactionLease), and each deploy write takes its program's lock first in a
-// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). The migration
+// it at the commit and each boot fill's batch takes no other. A duty lease and a repository's
+// deploy locks come first: a pass holds its duty lease on its lease connection across every lock it
+// takes there and only ever tries it, as a unit of a duty that tries it for its transaction alone
+// does first (duty.TryTransactionLease); each deploy write takes its repository's program set,
+// shared, and then its program's lock, first in a transaction of its own (delivery.RecordDeploy,
+// delivery.RecordProductionDeploys); and a close takes the program set exclusive, or the locks of
+// the programs it checks shared, before any other lock (delivery.LockCheckedDeploys). The migration
 // runner's key comes next: the runner holds it, session-level, on the connection that applies each
 // migration (store's inMigrationLockTx), where a migration's own statements, and the triggers its
 // writes fire, take other classes, as the fill of legion_current takes the observations' lock
@@ -487,6 +493,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
+	DeployProgramSet.Name,
 	DeployProgram.Name,
 	Migration.Name,
 	EventIDsRaise.Name,
@@ -504,6 +511,7 @@ var Order = []string{
 	GroupOwner.Name,
 	ProjectArtifacts.Name,
 	AgentArtifacts.Name,
+	RepositoryDefaultBranch.Name,
 	PullRequestLinkRead.Name,
 	OwnerLockGate.Name,
 	OwnerArtifact.Name,
@@ -520,6 +528,7 @@ var Order = []string{
 	PriorityRank.Name,
 	SlackChannels.Name,
 	SessionOwner.Name,
+	SessionTie.Name,
 	TestHook.Name,
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,

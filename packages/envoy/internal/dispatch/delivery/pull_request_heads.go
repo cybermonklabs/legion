@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -469,7 +470,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
-	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
+	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -938,10 +939,10 @@ const insertHeadForAttribution = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11) on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
-// while the pull request's head moves takes it before it reads the row, and a head write waits for
-// it, so either that writer's read and write come before the move or the move comes before its
-// read.
+// (advisorystore.PullRequestLinkRead), held to tx's end: a writer outside this package that must
+// not write while the pull request's head moves takes it before it reads the row, and a head write
+// waits for it, so either that writer's read and write come before the move or the move comes
+// before its read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
@@ -950,16 +951,17 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
+	_, err := advisorystore.LockPullRequestLinkRead(repo, number).Exec(ctx, tx)
+	return err
 }
 
-var pullRequestHeadWriteLocks = `
-	with repository_locked as materialized (
-		select pg_advisory_xact_lock_shared(` + repositoryBranchLockKey + `)
-		from (values ($1::text)) named(repo)
-	)
-	select pg_advisory_xact_lock(` + refs.PullRequestHeadLockKey + `)
-	from repository_locked cross join (values ($2::bigint)) pr(number)`
+func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	batch := &pgx.Batch{}
+	var locks advisorystore.Batch
+	locks.Queue(batch, advisorystore.LockRepositoryHeadWrites([]string{repo}))
+	locks.Queue(batch, advisorystore.LockPullRequestLinkRead(repo, number))
+	return locks.Send(ctx, tx, batch).Close()
+}
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
@@ -2055,10 +2057,11 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // keyed request's context carries (store.WithoutBeforeCommit): it is the reconcile's bookkeeping of
 // a write that has committed and marked its request's Idempotency-Key, and no part of that write.
 //
-// It takes the lock of each head write first (refs.PullRequestHeadLock), each pull request in a
-// transaction of its own so that it never holds two. A head write judges the links and stamps the
-// row in one transaction, which hides a row it inserts and shows an unread one as unread: a mark
-// that did not wait for it would pass over either, and the row would stand read without the link.
+// It takes the lock of each head write first (advisorystore.PullRequestLinkRead), each pull
+// request in a transaction of its own so that it never holds two. A head write judges the links and
+// stamps the row in one transaction, which hides a row it inserts and shows an unread one as
+// unread: a mark that did not wait for it would pass over either, and the row would stand read
+// without the link.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	var failed error

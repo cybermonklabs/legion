@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -130,7 +131,8 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 }
 
 func lockMergedHeadCI(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha)
+	_, err := advisorystore.LockCIMergedHead(repo, sha).Exec(ctx, tx)
+	return err
 }
 
 func MergedHeadCI(ctx context.Context, q store.Queryer, repo, sha string) (cistore.State, bool, error) {

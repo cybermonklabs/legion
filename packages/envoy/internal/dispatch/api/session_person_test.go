@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -340,15 +341,16 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	tied := make(chan error, 1)
 	go func() { tied <- p.rig.served.recordSessionToken(context.WithoutCancel(t.Context()), proof) }()
 	testwait.Eventually(t, "the proof waits on alice's lock", func() bool {
-		var waiting bool
-		if err := p.rig.database.Pool.QueryRow(t.Context(), `
-			select exists (select 1 from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
-				and query like '%dispatch-session-tie%')
-		`).Scan(&waiting); err != nil {
+		select {
+		case err := <-tied:
+			t.Fatalf("the proof answered %v before it queued behind alice's lock", err)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(t.Context(), holder)
+		if err != nil {
 			t.Fatalf("read whether the proof waits: %v", err)
 		}
-		return waiting
+		return waiting > 0
 	})
 	records.forget()
 	if err := holder.Rollback(t.Context()); err != nil {
