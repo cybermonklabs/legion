@@ -23,7 +23,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	if err != nil {
 		return nil, err
 	}
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, version, true)
+	stored, _, texts, err := s.versionAtTheCut(ctx, artifact.ID, version, checkTextsAtTheCutStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
@@ -31,7 +31,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	if err != nil {
 		return nil, fmt.Errorf("read the check blocks of document %s: %w", artifact.ID, err)
 	}
-	checks := checkBlocksOfTree(artifact.ID, tree, recorded, trees)
+	checks := checkBlocksOfTree(artifact.ID, tree, texts, trees)
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}

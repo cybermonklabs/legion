@@ -142,6 +142,7 @@ The merge bot's view keeps an answer only while the CI records that it rests on 
 A spelling leaves the version once it is the bucket's MaxAge old, even before the server removes it, and the settler's read of the head leaves it out of its fold from the same moment.
 In the event serving mode an answer that rests on CI is not kept: no version guards it there, so each pass that judges the repository reads the issue's results again.
 Of such an answer the view keeps only the fact on the pull request's own `ci`, for as long as the pull request's facts, its base, its repository's rules and its issue's revision stay as they were, so a pass with nothing changed asks GitHub for no run again.
+In both modes the view keeps neither an answer nor the fact where the pull request's own `ci` stopped at its limit: the digest holds `ci`'s name and conclusion, not its run or attempt, so that stop and a later attempt's failure at the same head read the same, and each pass reads the fact again.
 For a snapshot read in the legacy serving mode, the view keeps an answer only if the watch's local generation stays unchanged across its results read; unrelated writes after that read do not invalidate it.
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.

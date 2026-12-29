@@ -24,7 +24,7 @@ func startOnMemoryFilesystem(t testing.TB, config string) (*Server, string) {
 	t.Helper()
 	requireMemoryFilesystem(t, memoryRoot)
 	parent := memoryDirectoryOrDisk(t)
-	server := startIn(t, parent, config, []string{"-js"}, nil)
+	server := startIn(t, parent, config, []string{"-js"})
 	if parent != "" {
 		t.Cleanup(func() { reportFullMemory(t, []*Server{server}) })
 	}
