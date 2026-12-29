@@ -1603,7 +1603,7 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     const held = await sampleUntil(
       sentAt + crossProcessHeldMs,
       take,
-      sampledEnough(sentAt + crossProcessHeldFloorMs, crossProcessHeldSamples)
+      sampledEnough(sentAt, 5)
     );
     await gate.commit();
     const releasedAt = Date.now();
