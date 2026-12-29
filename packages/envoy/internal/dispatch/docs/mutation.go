@@ -1793,12 +1793,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				}
 			}
 			stamped := stampAskBlockIDs(tree)
-			if write.batch, err = applyBatch(start, ops, nil, before); err != nil {
-				mutationErr = err
-				return
-			}
-			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before)
-			if err != nil {
+			var unguarded []model.EditBlockPrecondition
+			if write.batch, unguarded, err = applyGuardedBatch(start, ops, *precondition, before); err != nil {
 				mutationErr = err
 				return
 			}
@@ -1849,7 +1845,7 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 	if beforeValid {
 		before = w.batch.beforeTree
 	}
-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown, w.batch.kept)
 	if err != nil {
 		return nil, err
 	}
@@ -2655,12 +2651,8 @@ func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	start := newBatchTree(tree)
-	batch, err := applyBatch(start, ops, nil, token)
+	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, token)
 	if err != nil {
-		return "", "", "", err
-	}
-	if _, err := requirePreconditionCoverage(start, ops, base, token); err != nil {
 		return "", "", "", err
 	}
 	batch, err = settleBatchTree(batch)
