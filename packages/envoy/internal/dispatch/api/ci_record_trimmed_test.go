@@ -355,3 +355,59 @@ func TestATrimKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *testing.T) 
 		})
 	}
 }
+
+// A reader of a check reads both its newest suite and the suite of its latest run, and reads the
+// check as ambiguous where the two disagree. Here the newest suite that ran the job failed, and an
+// older suite, run again, passed later. The record keeps the newest suite through its trim, with
+// or without a newer suite whose run skipped, and reads ambiguous, as a record that kept every run
+// does.
+func TestATrimKeepsTheNewestSuiteThatRanWhenAnOlderSuitePassedLater(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		newerSkipped bool
+	}{
+		{"the newest suite failed", false},
+		{"the newest suite that ran failed and a newer one skipped", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := &ciTrimHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+			base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
+			h.workflowRun(400, ciTrimCI, "push", 1, base)
+			h.run(400, "deploy", "failure", 1, base.Add(time.Minute), base.Add(2*time.Minute))
+			h.suiteCompleted(400, "failure", base.Add(3*time.Minute), 1)
+			h.workflowRun(401, ciTrimCI, "push", 1, base.Add(4*time.Minute))
+			h.run(401, "deploy", "failure", 1, base.Add(5*time.Minute), base.Add(6*time.Minute))
+			h.suiteCompleted(401, "failure", base.Add(7*time.Minute), 1)
+			if row.newerSkipped {
+				h.workflowRun(402, ciTrimCI, "push", 1, base.Add(8*time.Minute))
+				h.run(402, "deploy", "skipped", 1, base.Add(9*time.Minute), base.Add(9*time.Minute))
+				h.suiteCompleted(402, "skipped", base.Add(10*time.Minute), 1)
+			}
+			rerun := base.Add(11 * time.Minute)
+			h.workflowRun(400, ciTrimCI, "push", 2, rerun)
+			h.run(400, "deploy", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
+			h.suiteCompleted(400, "success", rerun.Add(3*time.Minute), 1)
+
+			const dispatches = 36
+			for i := range dispatches {
+				h.dispatched(i, dispatches-1, base.Add(time.Duration((i+2)*10)*time.Minute))
+			}
+			state, recorded := h.recorded()
+			if state.Suites["1000"].TrimmedAttempt == 0 {
+				t.Fatal("fixture did not reach compaction")
+			}
+			head := delivery.NewestHead{Repo: ciTrimOwner + "/" + ciTrimRepo, Number: ciTrimNumber, HeadSHA: ciTrimSHA}
+			ciMap := cichecks.Map{Workflows: map[string]string{"deploy": ciTrimCI}}
+			truth := ciRecordedHeadOf([]ciRecordRead{{number: ciTrimNumber, state: h.truth(), held: true}})
+			if want, _ := ciSelectRecorded(truth, ciMap, []string{"deploy"}, true, head); want["deploy"].Case != cichecks.CaseAmbiguous {
+				t.Fatalf("UNKNOWN: the record of every run answers deploy with %s, want ambiguous: the fixture does not hold the case", ciTrimAnswer(want["deploy"]))
+			}
+			if got, _ := ciSelectRecorded(recorded, ciMap, []string{"deploy"}, true, head); got["deploy"].Case != cichecks.CaseAmbiguous {
+				t.Fatalf("the trimmed record answers deploy with %s, want ambiguous, as the record of every run does", ciTrimAnswer(got["deploy"]))
+			}
+			h.compare("after the trim")
+		})
+	}
+}
