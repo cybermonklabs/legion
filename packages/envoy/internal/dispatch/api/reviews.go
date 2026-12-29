@@ -669,7 +669,7 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 	if asks.AwaitsHandBack(ask.Approval.Documents) {
 		approval.WaitingOn = "agent"
 	}
-	if len(approval.Documents) > 0 {
+	if len(ask.Approval.Documents) > 1 {
 		approval.Documents = ask.Approval.Documents
 	}
 	return approval

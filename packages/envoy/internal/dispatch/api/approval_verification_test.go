@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -30,6 +31,21 @@ type approvalRequestAsk struct {
 	Version int `json:"version"`
 }
 
+// requireTheAnswerIsTheNextRead holds the approval that a request answers against the one that the
+// next read of the document gives, and the documents that both list. A request for one document
+// lists none.
+func requireTheAnswerIsTheNextRead(t *testing.T, handler http.Handler, answer *httptest.ResponseRecorder, document string, listed int) {
+	t.Helper()
+	type approvalAnswer struct {
+		Approval model.ArtifactApproval `json:"approval"`
+	}
+	answered := decodeBody[approvalAnswer](t, answer).Approval
+	read := decodeBody[approvalAnswer](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document, nil, "alice")).Approval
+	if len(read.Documents) != listed || asJSON(t, answered) != asJSON(t, read) {
+		t.Errorf("the request answers the approval %s, and the next read of the document %s, want the same and %d documents", asJSON(t, answered), asJSON(t, read), listed)
+	}
+}
+
 func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -55,6 +71,7 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 		request.Ask.Approval.Documents[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("documents = %#v, want the spec then the Verification document", request.Ask.Approval.Documents)
 	}
+	requireTheAnswerIsTheNextRead(t, handler, requested, issue.PrimaryArtifactID, 2)
 	for _, artifactID := range []string{issue.PrimaryArtifactID, verification.Artifact.ID} {
 		read := readApproval(t, handler, artifactID)
 		if read.Approval == nil || read.Approval.State != "awaiting" || read.Approval.AskID == nil || *read.Approval.AskID != request.Ask.ID {
@@ -102,6 +119,7 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	if request.Ask == nil || len(request.Ask.Approval.Documents) != 1 || request.Ask.Question != "Approve spec.md (version 1)?" {
 		t.Fatalf("approval ask = %#v, want the spec alone", request.Ask)
 	}
+	requireTheAnswerIsTheNextRead(t, handler, requested, issue.PrimaryArtifactID, 0)
 	if read := readApproval(t, handler, verification.Artifact.ID); read.Approval == nil || read.Approval.State != "draft" {
 		t.Fatalf("Verification document while the spec's request is open = %#v, want draft", read.Approval)
 	}
@@ -114,6 +132,31 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	if reviews := listReviews(t, handler, verification.Artifact.ID); len(reviews) != 0 {
 		t.Fatalf("reviews of the Verification document = %#v, want none", reviews)
 	}
+}
+
+func TestAskingAgainWithTheVerificationDocumentAnswersBoth(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "VER", "Add the second", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
+	request := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body["actor"] = sessionActor()
+		requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
+		if requested.Code != http.StatusCreated {
+			t.Fatalf("request approval with %v: status=%d body=%s", body, requested.Code, requested.Body.String())
+		}
+		return requested
+	}
+	first := decodeBody[approvalRequestAsk](t, request(map[string]any{})).Ask.ID
+	uploadDocument(t, handler, owner, "spec.md", "A spec\n\nMore of it.\n")
+
+	both := request(map[string]any{"include_verification": true})
+	if again := decodeBody[approvalRequestAsk](t, both).Ask; again.ID != first || len(again.Approval.Documents) != 2 {
+		t.Fatalf("asking again with both = %#v, want the open request %s with two documents", again, first)
+	}
+	requireTheAnswerIsTheNextRead(t, handler, both, issue.PrimaryArtifactID, 2)
 }
 
 func TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone(t *testing.T) {
@@ -197,14 +240,7 @@ func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 	if returned.Code != http.StatusCreated {
 		t.Fatalf("hand the request of both back: status=%d body=%s", returned.Code, returned.Body.String())
 	}
-	type approvalAnswer struct {
-		Approval model.ArtifactApproval `json:"approval"`
-	}
-	answered := decodeBody[approvalAnswer](t, returned).Approval
-	read := decodeBody[approvalAnswer](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")).Approval
-	if len(read.Documents) != 2 || asJSON(t, answered) != asJSON(t, read) {
-		t.Errorf("the hand-back answers the approval %s, and the document read after it %s, want one and the same for both documents", asJSON(t, answered), asJSON(t, read))
-	}
+	requireTheAnswerIsTheNextRead(t, handler, returned, issue.PrimaryArtifactID, 2)
 	stated := requestedVersions(t, handler, issue.Key, askID)
 	if want := []string{"ask.opened 1 [1] [1]", "ask.edited 1 [1] [1]", "ask.edited 1 [1] [2]", "ask.handed_back 1 [1] [2]"}; !slices.Equal(stated, want) {
 		t.Fatalf("the request's events ask about %q, want %q", stated, want)
