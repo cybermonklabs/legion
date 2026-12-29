@@ -3351,11 +3351,16 @@ func (s *server) beginInTurn(ctx context.Context, opening func(ctx context.Conte
 	})
 }
 
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 // beginProjectWrite opens the transaction of a write on project key once the write has its turn.
 func (s *server) beginProjectWrite(ctx context.Context, key string) (pgx.Tx, error) {
 	return s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
 	})
+=======
+func (s *server) beginMarkInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	return s.beginInTurn(store.WithoutTurnRequest(ctx), opening)
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

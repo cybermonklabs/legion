@@ -52,12 +52,16 @@ type turnRequest struct {
 	name, method, target string
 	body                 any
 	login, key           string
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 <<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 	file                 string
 =======
 	request              *http.Request
 	run                  func(context.Context) error
 >>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
+=======
+	request              *http.Request
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 }
 
 type commitHold struct {
@@ -216,7 +220,11 @@ func newTurnProcess(t *testing.T, database *store.Store, application string, con
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: pooled, settle: time.Hour, documentTestHooks: true})
+=======
+	handler, _, deps := newTestServer(t, testServerOptions{store: pooled, settle: time.Hour, testHooks: true, documentTestHooks: true})
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
@@ -274,9 +282,13 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	call.conns = map[uint32]*turnTransaction{}
 	request := call.request
 	if request == nil {
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 		method, target := cmp.Or(call.method, http.MethodGet), cmp.Or(call.target, "/")
 		request = newDispatchRequest(t, method, target, call.body, cmp.Or(call.login, "alice"))
 >>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
+=======
+		request = newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 	}
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)

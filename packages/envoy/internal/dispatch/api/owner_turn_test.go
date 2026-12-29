@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 <<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 	"github.com/jackc/pgx/v5"
 
@@ -21,6 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+=======
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -105,9 +113,12 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 		scene func(t *testing.T, process *turnProcess) turnScene
 	}{
 		{"an issue's comments, asks, messages and reviews", func(t *testing.T, process *turnProcess) turnScene {
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 <<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 =======
+=======
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 			handler := process.handler
 			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n")
 >>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
@@ -121,6 +132,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				),
 			}
 		}},
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 <<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 <<<<<<< 55de73d86351ea9995fd8f976b9e805a03b48f72
 		{"a project's document", func(t *testing.T, process *turnProcess) turnScene {
@@ -399,6 +411,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				),
 			}
 		}},
+=======
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 		{"a project's document", func(t *testing.T, process *turnProcess) turnScene {
 			handler := process.handler
 			document := createProjectDocument(t, handler, "TEST", "handbook.md", "alpha\n").ID
@@ -410,6 +424,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 <<<<<<< cfab6296b01fba58d61cac63cd98657740bcbe82
 		{"the edits of an issue's two documents, and its comments", func(t *testing.T, process *turnProcess) turnScene {
 			busy := turnIssue(t, process.handler, "TEST", "Busy", turnParagraphs(10))
@@ -506,6 +521,150 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 		{"a project's new issues and a person's state of its issues", turnsOnOneProject},
 		{"an issue that its GitHub reference names again", turnsOnOneImport},
 >>>>>>> e611e09cb95fd44c6b74ba2283dce2419a21ba52
+=======
+		{"Inbox read marks", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Read this thread")
+			through := time.Now().UTC().Format(time.RFC3339Nano)
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("Inbox read %d", i), method: http.MethodPost, target: "/api/v1/me/inbox/read",
+						body: map[string]any{"read_through": through, "issue": busy},
+					}
+				}),
+			}
+		}},
+		{"Inbox dismissals", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Dismiss this thread")
+			through := time.Now().UTC().Format(time.RFC3339Nano)
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("Inbox dismissal %d", i), method: http.MethodPost, target: "/api/v1/me/inbox/dismiss",
+						body: map[string]any{"dismiss_through": through, "issue": busy},
+					}
+				}),
+			}
+		}},
+		{"named Inbox marks", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			thread := seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Mark this thread")
+			through := time.Now().UTC().Format(time.RFC3339Nano)
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("named mark %d", i), method: http.MethodPatch, target: "/api/v2/me/marks/thread/" + thread,
+						body: map[string]any{"read_through": through},
+					}
+				}),
+			}
+		}},
+		{"thread read marks", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			thread := seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Read this thread")
+			through := time.Now().UTC().Format(time.RFC3339Nano)
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("thread read %d", i), method: http.MethodPut, target: "/api/v1/me/threads/" + thread + "/read",
+						body: map[string]any{"read_through": through},
+					}
+				}),
+			}
+		}},
+		{"project access", func(t *testing.T, process *turnProcess) turnScene {
+			add := func(person string) turnRequest {
+				return turnRequest{
+					name: "give access to " + person, method: http.MethodPut,
+					target: "/api/v2/projects/TEST/access/persons/" + person,
+				}
+			}
+			return turnScene{
+				holds: add("holder@example.com"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return add(fmt.Sprintf("reader-%d@example.com", i))
+				}),
+			}
+		}},
+		{"test events", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("test event %d", i), method: http.MethodPost,
+						target: "/api/v1/issues/" + busy + "/_test/events", body: map[string]any{"type": "artifact.restored"},
+					}
+				}),
+			}
+		}},
+		{"subscription removal requests", func(t *testing.T, process *turnProcess) turnScene {
+			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
+			session := model.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"}
+			seedUnsubscribeEvent(t, process.store, issueOwner(busy), "subscription.remove_requested", session,
+				map[string]any{"session_id": session.ID, "topics": []string{"dispatch.issue." + busy}}, time.Time{})
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("subscription removal request %d", i), method: http.MethodDelete,
+						target: "/api/v2/issues/" + busy + "/subscribers/" + session.ID,
+					}
+				}),
+			}
+		}},
+		{"subscription removal reports", func(t *testing.T, process *turnProcess) turnScene {
+			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
+			session := model.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"}
+			request := seedUnsubscribeEvent(t, process.store, issueOwner(busy), "subscription.remove_requested", session,
+				map[string]any{"session_id": session.ID, "topics": []string{"dispatch.issue." + busy}}, time.Time{})
+			path := "/api/v2/agents/" + session.ID + "/unsubscribe-requests/" + events.EnvelopeEventID(request.ID) + "/report"
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					req := newDispatchRequest(t, http.MethodPut, path, map[string]any{"actor": session}, "")
+					req.Header.Set("Authorization", "Bearer agent-token")
+					return turnRequest{name: fmt.Sprintf("subscription removal report %d", i), request: req}
+				}),
+			}
+		}},
+		{"joins to an existing outage", func(t *testing.T, process *turnProcess) turnScene {
+			rig := newBrokerTokenRigOn(t, testServerOptions{
+				store: process.store, settle: time.Hour, testHooks: true,
+				issueCreateScope: true, outageIssueProjects: []string{"TEST"},
+			})
+			process.handler = rig.handler
+			caller := newBrokerCaller(t)
+			rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "TEST"))
+			path := "/api/v2/projects/TEST/legion-outages"
+			joined := rig.serve(caller.presenting(t, http.MethodPost, path, "daemon", outageJoin(1, 1, "TEST-1/task", "launch refused")))
+			wantStatus(t, "open the outage", joined, http.StatusOK)
+			return turnScene{
+				holds: turnRequest{
+					name: "the project access write that holds the project", method: http.MethodPut,
+					target: "/api/v2/projects/TEST/access/persons/holder@example.com",
+				},
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("outage join %d", i),
+						request: caller.presenting(t, http.MethodPost, path, "daemon",
+							outageJoin(1, int64(i+2), fmt.Sprintf("TEST-1/task-%d", i), "launch refused")),
+					}
+				}),
+			}
+		}},
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -521,7 +680,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			waiting := process.sendAll(t, scene.wait)
 			count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
 			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
-				t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
+				t.Fatalf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
 			}
 			used := process.store.Pool.Stat().AcquiredConns()
 			if count.InMemory == len(waiting) {
@@ -540,6 +699,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 	}
 }
 
+<<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 func turnWorkflowRig(t *testing.T, process *turnProcess) taskWorkflowRig {
 	t.Helper()
 	tour := newRouteTourOn(t, process.observer, process.store)
@@ -596,6 +756,171 @@ func turnGateEvidence(t *testing.T, gate *GateReader, issue, head, base string) 
 	}
 	evidence.verificationBasis.Branch = "joined"
 	return evidence
+=======
+func TestAnInboxMarkWaitsForAnEarlierWriterOfItsItem(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-marks", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	first := turnIssue(t, process.handler, "TEST", "First", "alpha\n").Key
+	second := turnIssue(t, process.handler, "TEST", "Second", "alpha\n").Key
+	thread := seedUnreadThread(t, process.handler, "/api/v1/issues/"+second+"/comments", "Mark after the earlier writer")
+	hold := holdIssueElsewhere(t, database, first)
+	granted := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	testcleanup.Add(t, func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		hold.Release()
+		testwait.ReceiveInCleanup(t, "the earlier writer to finish", done)
+	})
+	go func() {
+		tx, err := process.store.Pool.BeginInTurn(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+			return store.LockOwners(ctx, tx, store.IssueOwner(first), store.IssueOwner(second))
+		})
+		if err == nil {
+			close(granted)
+			<-release
+			err = tx.Commit(context.Background())
+		}
+		done <- err
+		close(done)
+	}()
+	testwait.Until(t, "the earlier writer to wait on the first issue", func() (int, bool) {
+		count := lockWaitersOf(t, hold, process)
+		return count, count == 1
+	})
+	mark := process.send(t, turnRequest{
+		name: "the later mark of the second issue", method: http.MethodPut,
+		target: "/api/v1/me/threads/" + thread + "/read",
+		body:   map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)},
+	})
+	count := process.awaitPlaces(t, "the later mark to wait for the earlier writer", mark)
+	if count.InMemory != 1 || count.Answered != 0 || count.AtLock != 0 {
+		t.Fatalf("the later mark: %s; want it waiting in memory behind the earlier writer", count)
+	}
+	hold.Release()
+	testwait.Receive(t, "the earlier writer to hold both items", granted)
+	if mark.answered() {
+		t.Fatalf("the mark passed the earlier writer: %s", mark.answer())
+	}
+	close(release)
+	if err := testwait.Receive(t, "the earlier writer to commit", done); err != nil {
+		t.Fatalf("the earlier writer: %v", err)
+	}
+	requireTurnsSucceed(t, mark)
+}
+
+func TestAnInboxMarkOfAFreeItemNeedsNoWaitingPlace(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-free-mark", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	var owners []store.Owner
+	var requests []turnRequest
+	var busyThread string
+	for index := range 8 {
+		issue := turnIssue(t, process.handler, "TEST", fmt.Sprintf("Busy %d", index), "alpha\n").Key
+		owners = append(owners, store.IssueOwner(issue))
+		requests = append(requests, turnComment(issue, fmt.Sprintf("waiting comment %d", index)))
+		if index == 0 {
+			busyThread = seedUnreadThread(t, process.handler, "/api/v1/issues/"+issue+"/comments", "A busy thread")
+		}
+	}
+	free := turnIssue(t, process.handler, "TEST", "Free", "alpha\n").Key
+	seedUnreadThread(t, process.handler, "/api/v1/issues/"+free+"/comments", "A free thread")
+	hold := holdElsewhere(t, database, owners...)
+	waiting := process.sendAll(t, requests)
+	testwait.Until(t, "all eight waiting places to be taken", func() (int, bool) {
+		count := lockWaitersOf(t, hold, process)
+		return count, count == 8
+	})
+	markOfBusyItem := process.send(t, turnRequest{
+		name: "the Inbox mark of a busy item", method: http.MethodPut,
+		target: "/api/v1/me/threads/" + busyThread + "/read",
+		body:   map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)},
+	})
+	count := process.awaitPlaces(t, "the mark of the busy item to wait while all eight places are taken", markOfBusyItem)
+	if count.InMemory != 1 || count.AtLock != 0 || count.ForConnection != 0 || count.Answered != 0 {
+		t.Fatalf("the mark of the busy item: %s; want it waiting in memory", count)
+	}
+	process.requireAnswered(t, process.send(t, turnRequest{
+		name: "the Inbox mark of a free item", method: http.MethodPost, target: "/api/v1/me/inbox/read",
+		body: map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano), "issue": free},
+	}), "while all eight waiting places are taken")
+	hold.Release()
+	requireTurnsSucceed(t, append(waiting, markOfBusyItem)...)
+}
+
+func TestAnInboxMarkIsNeitherRefusedNorCountedAtAFullQueue(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-full-marks", turnPoolSize)
+	limits := process.store.Pool.TurnLimits()
+	limits.Requests = 2
+	process.store.Pool.SetTurnLimitsForTest(limits)
+	turnProject(t, process.handler, "TEST")
+	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
+	thread := seedUnreadThread(t, process.handler, "/api/v1/issues/"+busy+"/comments", "Mark this thread")
+	through := time.Now().UTC().Format(time.RFC3339Nano)
+	marks := []turnRequest{
+		{name: "a thread's read mark", method: http.MethodPut, target: "/api/v1/me/threads/" + thread + "/read", body: map[string]any{"read_through": through}},
+		{name: "a named mark", method: http.MethodPatch, target: "/api/v2/me/marks/thread/" + thread, body: map[string]any{"read_through": through}},
+		{name: "a read of the Inbox", method: http.MethodPost, target: "/api/v1/me/inbox/read", body: map[string]any{"read_through": through, "issue": busy}},
+		{name: "a dismissal", method: http.MethodPost, target: "/api/v1/me/inbox/dismiss", body: map[string]any{"dismiss_through": through, "issue": busy}},
+	}
+	hold := holdIssueElsewhere(t, database, busy)
+	waiting := process.sendAll(t, marks)
+	if count := process.awaitPlaces(t, "the marks to wait before any other write", waiting...); count.Answered != 0 {
+		t.Fatalf("the marks before any other write: %s; want each of them waiting", count)
+	}
+	for index := range limits.Requests {
+		waiting = append(waiting, process.send(t, turnComment(busy, fmt.Sprintf("comment %d beside the marks", index))))
+	}
+	if count := process.awaitPlaces(t, "as many comments as may wait", waiting...); count.Answered != 0 {
+		t.Fatalf("the marks and %d comments: %s; want each of them waiting", limits.Requests, count)
+	}
+	full := process.send(t, turnComment(busy, "the comment that finds the queue full"))
+	testwait.Receive(t, "the comment that finds the queue full to be answered", full.done)
+	if full.response.Code != http.StatusTooManyRequests {
+		t.Fatalf("the comment that finds the queue full: %s, want 429", full.answer())
+	}
+	late := process.sendAll(t, marks)
+	if count := process.awaitPlaces(t, "the marks at a full queue to wait", late...); count.Answered != 0 {
+		t.Fatalf("the marks at a full queue: %s; want each of them waiting", count)
+	}
+	hold.Release()
+	requireTurnsSucceed(t, append(waiting, late...)...)
+}
+
+func TestAnInboxMarkWaitsForHeldRowsWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-held-rows", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	issue := turnIssue(t, process.handler, "TEST", "Unread", "alpha\n").Key
+	first := seedUnreadThread(t, process.handler, "/api/v1/issues/"+issue+"/comments", "First unread thread")
+	seedUnreadThread(t, process.handler, "/api/v1/issues/"+issue+"/comments", "Second unread thread")
+	held := holdGateRow(t, database, "the first unread thread",
+		`select 1 from user_threads where login = 'alice' and thread_id = $1 for no key update`, first)
+	mark := process.send(t, turnRequest{
+		name: "the mark of held rows", method: http.MethodPost, target: "/api/v1/me/inbox/read",
+		body: map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano), "issue": issue},
+	})
+	count := process.awaitPlaces(t, "the mark to give its connection back while rows are held", mark)
+	if count.InMemory != 1 || count.AtLock != 0 || count.ForConnection != 0 || count.Answered != 0 {
+		t.Fatalf("the mark of held rows: %s; want it waiting in memory with no connection", count)
+	}
+	held.release()
+	requireTurnsSucceed(t, mark)
+	if got := markedBy(t, mark.response); got != 2 {
+		t.Fatalf("the mark changed %d threads once the rows were free, want both", got)
+	}
+>>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
 }
 
 // The writers wait past the longest wait and the longest queue that a request may be refused for
