@@ -1,0 +1,17 @@
+# nats-session-path-renewal-names-no-path: the renewal of an actor's binding asks for no path, so its answer and its token name none.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnActorsAnswerAndTokenCarryItsPathAtEachMint/renewal/not_moved
+# must fail: TestAnActorsAnswerAndTokenCarryItsPathAtEachMint/renewal/native
+--- a/packages/envoy/internal/cipher/oauth/actor_binding.go
++++ b/packages/envoy/internal/cipher/oauth/actor_binding.go
+@@ -199,10 +199,6 @@
+ 		p.writeError(ctx, w, request, err)
+ 		return
+ 	}
+-	if err := p.tellPath(ctx, request, response, true); err != nil {
+-		p.writeError(ctx, w, request, err)
+-		return
+-	}
+ 	p.oauth.WriteAccessResponse(ctx, w, request, response)
+ }
+ 

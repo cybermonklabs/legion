@@ -10,10 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
-	return evaluateServers(reading, dropKinds, dropUsers, rule, false)
-}
-func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule, allowEmpty bool) *Reason {
+func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsversion.HubRule) *Reason {
 	refuse := func(code ReasonCode, message string) *Reason { return &Reason{Code: code, Message: message} }
 	started, err := utc(reading.StartedAt)
 	if err != nil {
@@ -27,7 +24,7 @@ func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsve
 	if !ok {
 		return refuse(ReasonCensusOutput, "census guardLookbackNanos is missing or outside the fifteen-minute bound")
 	}
-	if reading.Servers == nil || len(reading.Servers) == 0 && !allowEmpty {
+	if len(reading.Servers) == 0 {
 		return refuse(ReasonServerMissing, "census has no declared server observations")
 	}
 	names, ids := map[string]bool{}, map[string]bool{}
@@ -76,7 +73,7 @@ func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsve
 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
 			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has no configuration digest", server.Name))
 		}
-		if !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
+		if holdListing != nil && !holdListing.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
 			return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
 		}
 		since, err := utc(server.ClosedWindow.Since)

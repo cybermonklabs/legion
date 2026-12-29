@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  A repository cache's first fill no longer stops on every try when the kept download's
+  `.download/tip` cannot be read (for example, a directory): it drops the kept download and
+  downloads the branch again. It also no longer serves a kept pack that lacks part of the kept
+  commit's history: after `git index-pack` it runs `git rev-list --objects` on the kept commit
+  under a 12-hour bound of its own, and drops the pack and downloads the branch again when an
+  object is missing. Before, such a pack became the cache's clone, and `git fsck
+  --connectivity-only` on it reported broken links. A history check that its bound cuts, or that
+  the pod's stop interrupts, keeps the pack for the next fill; one that a signal stops drops the
+  pack and says so.
+time: 2026-12-29T01:29:04Z
+custom:
+    Issue: LINUX-2221

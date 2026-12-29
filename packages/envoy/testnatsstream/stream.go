@@ -16,6 +16,7 @@ type Settings struct {
 	MaxBytes    int64
 	Environment func(string) (string, bool)
 	GiveUp      time.Time
+	RequestWait time.Duration
 }
 
 func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
@@ -47,6 +48,9 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 	}
 	if s.Environment != nil {
 		opts = append(opts, bus.WithEnvironment(s.Environment))
+	}
+	if s.RequestWait != 0 {
+		opts = append(opts, bus.WithRequestWait(s.RequestWait), bus.WithStartHangGuard(s.RequestWait))
 	}
 	client, err := connect(ctx, urls, opts)
 	if err != nil {
@@ -114,4 +118,9 @@ func (c fixtureClock) Sleep(ctx context.Context, wait time.Duration) error {
 		return context.DeadlineExceeded
 	}
 	return ctx.Err()
+}
+
+// Subjects are the subjects the notification stream carries, as the listener provisions it.
+func Subjects() []string {
+	return bus.StreamCarriedSubjects()
 }

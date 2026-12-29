@@ -53,7 +53,7 @@ export const PUBLISHED_DELIVERY =
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
   "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
   "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
-  "`notifications.envoy.brokerwake.` and `notifications.envoy.notice.` prefixes. " +
+  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
   "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
@@ -71,7 +71,7 @@ const TOPIC_GUIDE =
   "Use a literal first token. Patterns that reach private topics you cannot read may stay local without a warning. " +
   "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
   "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
-  "Use `agent.<session_id>` only for your own inbox. To receive `notifications.role.<role>` messages, claim the role with `envoy_role_set`.\n" +
+  "Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
   "- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
   "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
   "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
@@ -339,6 +339,9 @@ export const envoyToolSpecs = [
       "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. " +
       "Where it is unset, empty or not an uppercase broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
       "The tool requests the token from the secrets broker. The session never receives the token. " +
+      "The tool posts only in Slack channels and never sends a person a direct message. " +
+      "`channel` must be a channel ID that starts with `C`. A direct message (`D...`), person (`U...` or `W...`) or `G...` ID is refused before anything is sent. " +
+      "So is a conversation that Slack's `conversations.info` calls a direct message or a group direct message. " +
       "Slack returns the new message's `ts`. A Slack refusal includes its error code. " +
       "If Slack returns `not_in_channel`, get that bot added to the channel before you retry. " +
       "If Envoy reports a credential refusal, nothing was posted. Read the reason and the broker's state, such as waiting for approval or denied. " +
@@ -346,7 +349,9 @@ export const envoyToolSpecs = [
     arguments: (schema) => ({
       channel: schema
         .string({ min: 1 })
-        .describe("Slack channel ID, such as `C0123ABCD`. Use `channel_id` from a mention."),
+        .describe(
+          "Slack channel ID that starts with `C`, such as `C0123ABCD`. Use `channel_id` from a mention. Never a direct message (`D...`), person (`U...`, `W...`) or `G...` ID."
+        ),
       thread_ts: schema
         .string({ min: 1 })
         .optional()
@@ -518,6 +523,21 @@ const envoyToolSchemas = new Map<EnvoyToolOperation, z.ZodType>();
 
 const SEND_IDEMPOTENCY_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+const EXPECTS_REPLY_SPELLINGS: ReadonlyMap<unknown, ExpectsReply> = new Map<unknown, ExpectsReply>([
+  ["false", false],
+  ["none", false],
+  [true, "required"],
+  ["true", "required"],
+]);
+
+export function withSpelledExpectsReply(parameters: unknown): unknown {
+  if (typeof parameters !== "object" || parameters === null || !("expects_reply" in parameters)) {
+    return parameters;
+  }
+  const value = EXPECTS_REPLY_SPELLINGS.get(parameters.expects_reply);
+  return value === undefined ? parameters : { ...parameters, expects_reply: value };
+}
+
 export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   operation: Operation,
   parameters: Record<string, unknown>
@@ -529,7 +549,7 @@ export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
     schema = z.object(spec.arguments(realZodSchemaApi) as z.ZodRawShape).strict();
     envoyToolSchemas.set(operation, schema);
   }
-  const parsed = schema.safeParse(parameters, { reportInput: true });
+  const parsed = schema.safeParse(withSpelledExpectsReply(parameters), { reportInput: true });
   if (!parsed.success) {
     throw new ToolInputError(spec.name, formatZodIssues(parsed.error.issues, schema, spec.name));
   }

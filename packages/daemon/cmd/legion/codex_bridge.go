@@ -40,7 +40,7 @@ func newCodexBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		cfg.Warn = func(message string) { _, _ = fmt.Fprintln(stderr, "legion codex-bridge:", message) }
 		if err := codexbridge.Run(ctx, cfg, cmd.InOrStdin(), stdout); err != nil {
-			if !errors.Is(err, context.Canceled) {
+			if ctx.Err() == nil {
 				redact.PrintRefusal(stderr, "legion codex-bridge", err)
 				return 1
 			}

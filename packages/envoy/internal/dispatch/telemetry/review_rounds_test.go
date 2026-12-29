@@ -165,13 +165,15 @@ func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 // join over events.github_deliveries (its control), which a view of the raw deliveries would read.
 // ClickHouse filters the table by the join's keys as it reads: it reads the repository column of
 // every row, a byte a review, and the other columns only of the issue's own pull requests.
-// The store runs on 2 GiB (//bazel/clickhouse:server_volume_timeline): the fill, one insert into
-// events.github_deliveries, went past the 819 MiB cap of a 1 GiB server in CI (run 51155846925).
+// The store runs on 2 GiB, with a room of 512 MiB in /dev/shm
+// (//bazel/clickhouse:server_volume_timeline): the fill, one insert into events.github_deliveries,
+// went past the 819 MiB cap of a 1 GiB server in CI (run 51155846925), and ClickHouse refuses it
+// where 361 MiB are not free.
 func TestOneIssuesReviewRoundsReadItsOwnPullRequests(t *testing.T) {
 	store, _ := reviewRoundsStore(t, migratedStoreWith(t, telemetrytest.EnvOptions()))
 	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(t.Context(), `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
-SELECT concat('github.r', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number % 50)), 'review', 'submitted',
+SELECT concat('github.r', toString(number)), toString(number), '', concat('example/proofs-', toString(number % 50)), 'review', 'submitted',
     1 + intDiv(number, 50) % 400, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
     concat('{"review_id":"', toString(100000 + number), '","author":"legion-reviewer[bot]","state":"commented","submitted_at":"2026-11-02T00:00:00Z","body":"', repeat('review text ', 50), '"}'),
     '', '', now64(3)

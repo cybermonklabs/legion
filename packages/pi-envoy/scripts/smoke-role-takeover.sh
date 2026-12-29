@@ -131,8 +131,8 @@ done
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/@nats-io/transport-node/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"
 readonly work
@@ -281,8 +281,14 @@ if [[ -n "$base_rev" ]]; then
   [[ "$base_commit" =~ ^[0-9a-f]{40}$ ]] ||
     refuse "--base-rev ${base_rev} resolved to '${base_commit}', which is not one commit id"
   mkdir -p "${work}/base"
-  git -C "$repo_root" archive "$base_commit" packages/envoy | tar -x -C "${work}/base" ||
-    refuse "git archive ${base_commit} packages/envoy failed"
+  base_paths=(packages/envoy)
+  base_metadata=$(git -C "$repo_root" ls-tree --name-only "$base_commit" -- go.mod go.sum) ||
+    refuse "could not read module metadata paths at ${base_commit}"
+  while IFS= read -r path; do
+    [ -z "$path" ] || base_paths+=("$path")
+  done <<<"$base_metadata"
+  git -C "$repo_root" archive "$base_commit" "${base_paths[@]}" | tar -x -C "${work}/base" ||
+    refuse "git archive ${base_commit} did not extract Envoy's source and module metadata"
   listener_source="${work}/base/packages/envoy"
   listener_under_test="the listener built from ${base_rev}"
   note "the listener is built from ${base_rev} (${base_commit}); every client is this working copy's"

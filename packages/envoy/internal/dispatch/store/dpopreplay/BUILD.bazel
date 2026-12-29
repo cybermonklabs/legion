@@ -16,12 +16,16 @@ go_test(
     srcs = [
         "dpop_proofs_test.go",
         "main_test.go",
+        "verifier_replay_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/dpopreplay/dpopreplay_test.tsv",
     embed = [":dpopreplay"],
     race = "on",  # keep
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",

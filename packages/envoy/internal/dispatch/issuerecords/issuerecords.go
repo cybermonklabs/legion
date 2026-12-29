@@ -74,6 +74,9 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		return counts, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		return counts, err
+	}
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
 

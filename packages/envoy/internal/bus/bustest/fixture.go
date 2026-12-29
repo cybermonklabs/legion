@@ -33,6 +33,11 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 	return provision(context.Background(), conn, replicas, createCopied)
 }
 
+func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
+	t.Helper()
+	return provision(testwait.Context(t), conn, replicas, createCopied, testnats.MaxWait(t))
+}
+
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	for _, row := range topology.Declared() {
 		if row.Name() == "KV_"+topology.PrivateProjectsBucket {
@@ -86,17 +91,17 @@ func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen) error {
-	var connectionOptions, requests []natsgo.JSOpt
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
+	var requests []natsgo.JSOpt
 	if end, bounded := ctx.Deadline(); bounded {
 		left := time.Until(end)
 		if left <= 0 {
 			return context.DeadlineExceeded
 		}
-		connectionOptions = append(connectionOptions, natsgo.MaxWait(left))
+		jsOpts = append(jsOpts, natsgo.MaxWait(left))
 		requests = append(requests, natsgo.Context(ctx))
 	}
-	js, err := conn.JetStream(connectionOptions...)
+	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,16 @@
+# nats-verify-stream-config-ci-consumers-left-out: stream-config-cut leaves the named creates of the CI events stream's consumers out, so an account imports them, and a planned set holds them, after the cut.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/ci-consumer-create-imported
+# must fail: TestTheVerifierRefuses/ci-durable-create-imported
+# must fail: TestTheVerifierRefuses/webhook-ci-creates-kept
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -760,8 +760,6 @@
+ 	}
+ 	forbidden := []string{
+ 		jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream,
+-		jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + ".>",
+-		jsAPI + "CONSUMER.DURABLE.CREATE." + topology.CIEventsStream + ".>",
+ 	}
+ 	for _, s := range append(streams, topology.CIEventsStream) {
+ 		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s, jsAPI+"STREAM.UPDATE."+s)

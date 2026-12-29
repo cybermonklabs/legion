@@ -208,7 +208,7 @@ go_tagged_test(
         ]),
         "TESTNATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
     },
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tag = "natslive",
     tags = ["resources:memory:2100"],
 )
@@ -224,6 +224,8 @@ _LAYOUTLIVE_PARTS = {
         "TestTheHoldCensusSeesEveryAccount",
         "TestTheHoldCensusSeesEveryContainmentAccount",
     ],
+    "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
+    "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
         "TestARefusedPlacementLetsAPushConsumerLand",
         "TestNoAimedEphemeralReachesAnotherAccount",
@@ -277,10 +279,13 @@ go_test(
     })},  # keep
     race = "on",  # keep
     shared_inner = True,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
@@ -291,6 +296,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -313,6 +319,7 @@ go_test(
             anchored(tests),
         ],
         shared = True,
+        tags = ["cpu:4" if name == "layoutlive_push_test" else "cpu:2"],
     )
     for name, tests in _LAYOUTLIVE_PARTS.items()
 ]

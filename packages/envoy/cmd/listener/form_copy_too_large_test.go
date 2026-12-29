@@ -14,8 +14,9 @@ import (
 
 // TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther holds a hand-over pass that meets a
 // role message and a direct message too large to copy, each with one that fits behind it. Stored on
-// the predecessor's Dispatch form, both end in an ERROR line and a count, and the two behind them are
-// copied with the form as their origin. Stored on its three-token agent subject, the first stops the pass.
+// the predecessor's Dispatch form, both end in a WARN line, a count and a dead letter that says that a
+// session may have received the message, and the two behind them are copied with the form as their
+// origin. Stored on its three-token agent subject, the first stops the pass.
 func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -25,7 +26,7 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 	}{{"on the predecessor's Dispatch form", true, true}, {"on its three-token agent subject", false, false}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const role, previous, successor = "form-large", "ses_form_large_old", "ses_form_large_new"
+			const role, previous, successor, sender = "form-large", "ses_form_large_old", "ses_form_large_new", "ses_form_large_sender"
 			harness := newListenerDeliveryHarness(t)
 			ctx := testwait.Context(t)
 			cfg := harness.config
@@ -44,6 +45,7 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 			large := map[string]bool{}
 			store := func(topic string, tooLarge bool) string {
 				item := listenerTestEnvelope(topic, "form-large-"+id.New())
+				item.SourceSession = sender
 				large[item.EventID] = tooLarge
 				if _, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
 					t.Fatalf("store a message on %s: %v", subject, err)
@@ -51,8 +53,7 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 				return item.EventID
 			}
 			roleTopic, agent := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(previous)
-			store(roleTopic, true)
-			store(agent, true)
+			tooLargeOn := map[string]string{store(roleTopic, true): originCopyTakeover, store(agent, true): originCopyHandover}
 			roleFits, directFits := store(roleTopic, false), store(agent, false)
 			publish := cfg.keepPublish
 			cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
@@ -96,9 +97,25 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 				if got, _ := bodySeriesValue(string(harness.metrics.Text("envoy_origin_copies_too_large_total")), `envoy_origin_copies_too_large_total{path="`+path+`"}`); got != want {
 					t.Errorf("%s counts %v copies too large, want %v", path, got, want)
 				}
-				if lines := linesIn(harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": "ERROR", "path": path, "origin_subject": subject}); len(lines) != int(want) {
-					t.Errorf("%s logged %v, want %v ERROR lines naming %s", path, lines, want, subject)
+				if lines := linesIn(harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": "WARN", "path": path, "origin_subject": subject}); len(lines) != int(want) {
+					t.Errorf("%s logged %v, want %v WARN lines naming %s", path, lines, want, subject)
 				}
+			}
+			told, sentOn := map[string]int{}, map[string]string{originCopyTakeover: "role " + role, originCopyHandover: "session " + previous}
+			for _, letter := range sentTo(t, harness.client, sender) {
+				path := tooLargeOn[letter.SourceEventID]
+				told[path]++
+				want := letterText{hides: []string{previous, successor}, role: true, received: true}
+				if path == originCopyHandover {
+					want = letterText{hides: []string{successor}, received: true}
+					if !strings.Contains(letter.Payload, "Session "+previous+", or a session that replaced it, may have received the message.") {
+						t.Errorf("the dead letter of the direct message does not say that %s, which the sender addressed, or its successor may have it:\n%s", previous, letter.Payload)
+					}
+				}
+				requireOriginLetter(t, letter, sentOn[path], want)
+			}
+			if told[originCopyTakeover] != int(want) || told[originCopyHandover] != int(want) || len(told) != 2*int(want) {
+				t.Errorf("the sender has the dead letters %v, want %v for each of the two messages too large to copy", told, want)
 			}
 			if (passErr == nil) != row.moves {
 				t.Errorf("the pass answered %v, want an error only where it stops", passErr)
@@ -232,7 +249,8 @@ func TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender(t *testing.T)
 				t.Fatalf("the sender has %d dead letters, want %d", len(letters), row.letters)
 			}
 			for _, letter := range letters {
-				if letter.item.SourceEventID != refused || !strings.HasSuffix(letter.item.PayloadSummary, ": it is too large for the message bus.") ||
+				if letter.item.SourceEventID != refused || !strings.Contains(letter.item.PayloadSummary, ": it is too large for the message bus") ||
+					strings.Contains(letter.item.PayloadSummary, "may have reached a holder") != row.late ||
 					strings.Contains(letter.item.Payload, "may have reached a holder") != row.late {
 					t.Errorf("the dead letter says %q and %q, want the size as the reason of %s, and an earlier forward named: %t",
 						letter.item.PayloadSummary, letter.item.Payload, refused, row.late)
@@ -244,27 +262,29 @@ func TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender(t *testing.T)
 			if got, _ := bodySeriesValue(string(harness.metrics.Text(hourExpiredUnaccounted)), hourExpiredUnaccounted); int(got) != row.unspoken {
 				t.Errorf("%v copies ended telling no one, want %d", got, row.unspoken)
 			}
-			requireOriginCopiesEnded(t, harness, originCopyDrain, refused, ended)
+			requireOriginCopiesEnded(t, harness, "ERROR", originCopyDrain, refused, ended)
 		})
 	}
 }
 
-func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, path, eventID string, want int) {
+func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, level, path, eventID string, want int) {
 	t.Helper()
 	if got, _ := bodySeriesValue(string(harness.metrics.Text("envoy_origin_copies_too_large_total")), `envoy_origin_copies_too_large_total{path="`+path+`"}`); int(got) != want {
 		t.Errorf("%s counts %v copies too large, want %d", path, got, want)
 	}
-	if lines := linesIn(harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": "ERROR", "path": path, "event_id": eventID}); len(lines) != want {
-		t.Errorf("%s logged %v, want %d ERROR lines naming %s", path, lines, want, eventID)
+	if lines := linesIn(harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": path, "event_id": eventID}); len(lines) != want {
+		t.Errorf("%s logged %v, want %d %s lines naming %s", path, lines, want, level, eventID)
 	}
 }
 
 // TestTheRelayEndsAFormsRoleMessageItCannotCopy holds the relay of a session that no longer holds a
 // role over a role message on that session's form whose copy to the kept lane does not fit: the relay
-// acknowledges it, logs and counts its end, and sends the session its next message.
+// acknowledges it, logs and counts its end, and sends the session its next message. Its dead letter
+// says that a session may have received the message, at this first delivery too: the delivery count
+// starts at 1 again when the session registers again, so it cannot show that the session received nothing.
 func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	t.Parallel()
-	const role, reader, holder = "form-relay", "ses_form_relay_old", "ses_form_relay_new"
+	const role, reader, holder, sender = "form-relay", "ses_form_relay_old", "ses_form_relay_new", "ses_form_relay_sender"
 	rig := newRelayRig(t)
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
 		return &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: formSubject(t, "INFRA", reader)}
@@ -273,6 +293,7 @@ func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
 	rig.subscribe(t, consumerRegistration(reader, "epoch-1"))
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "form-relay-"+id.New())
+	item.SourceSession = sender
 	ack, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", reader), marshalListenerEnvelope(t, item))
 	if err != nil {
 		t.Fatalf("store a role message on the session's form: %v", err)
@@ -285,5 +306,10 @@ func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	if kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)); len(kept) != 0 {
 		t.Errorf("the role's kept lane holds %+v, want nothing", kept)
 	}
-	requireOriginCopiesEnded(t, rig.harness, originCopyRelay, item.EventID, 1)
+	requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyRelay, item.EventID, 1)
+	letters := sentTo(t, rig.harness.client, sender)
+	if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
+		t.Fatalf("the sender has the dead letters %+v, want one of %s", letters, item.EventID)
+	}
+	requireOriginLetter(t, letters[0], "role "+role, letterText{hides: []string{reader, holder}, role: true, received: true})
 }

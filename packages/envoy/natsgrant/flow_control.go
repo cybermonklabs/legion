@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// flowControlForms are the two subjects on which a client could answer the flow control of a
-// consumer of the context records' bucket (native.ContextRecordsBucket), each a deny every client
-// identity takes once its publish allow overlaps it: the local form, and the form nats-server
-// v2.15.4 writes with the domain token _ for a server that sets no JetStream domain, which no hub
-// this repository renders sets (core.ChartJetStreamDomainRefusal). They both select the grants
-// that take the deny and are the entries the deny writes; every other reader takes a copy
-// (FlowControlDenyForms) or asks OverlapsFlowControlForm.
 var flowControlForms = [...]string{
 	jsFlow + kvStream + native.ContextRecordsBucket + ".>",
 	jsFlow + "_.*." + kvStream + native.ContextRecordsBucket + ".>",
