@@ -20,7 +20,7 @@ export class Callers {
   program(connection: Connection): ProgramState {
     const { programs } = this.ledger.state;
     const name = `${connection.session}/${connection.program}`;
-    programs[name] ??= { started: false, contexts: [], whole: false, waits: {}, bad: [] };
+    programs[name] ??= { started: false, contexts: [], whole: false, waits: {}, refused: [], bad: [] };
     return programs[name];
   }
 
@@ -48,7 +48,13 @@ export class Callers {
     )
       this.break("one_at_a_time", call);
     connection.outstanding[verb] = now;
-    if ((program.waits[verb] ?? 0) > now) this.break("before_wait", call);
+    const { pageWait } = program;
+    const waitsForPage =
+      verb === "mail" &&
+      pageWait !== undefined &&
+      pageWait.until > now &&
+      pageWait.mailbox === (connection.mailbox ?? pageWait.mailbox);
+    if ((program.waits[verb] ?? 0) > now || waitsForPage) this.break("before_wait", call);
     if (program.bad.includes(verb)) this.break("after_bad_request", call);
     if (verb === "heartbeat") {
       program.bad = [];
@@ -95,6 +101,7 @@ export class Callers {
   #receipt(call: Call, connection: Connection): void {
     const request = decodeSessionReceiptRequest(call.request.body);
     const host = this.ledger.state.hosts[connection.session];
+    const { refused } = this.program(connection);
     if (request.mailbox_id !== this.ledger.state.mailboxes.id) return;
     if (!connection.firstPage || connection.mailbox !== request.mailbox_id)
       this.break("before_page", call);
@@ -112,7 +119,8 @@ export class Callers {
           continue;
         const id = entry.copy.message_id;
         if ((entry.lost || this.ledger.expired(entry)) && !host?.open.includes(id)) continue;
-        if (!host?.handled.includes(id) && !connection.refused.includes(entry.seq))
+        const isRefused = connection.refused.includes(entry.seq) || refused.includes(id);
+        if (!host?.handled.includes(id) && !isRefused)
           this.break("unfinished", call, entry.seq);
       }
       const target = entries.find(({ seq }) => seq === next.seq);
@@ -205,14 +213,20 @@ export class Callers {
         const page = decodeSessionMailAnswer(frame.body);
         if (!("result" in page)) return;
         this.#page(connection, page.result);
-        if (page.result.retry_after_ms !== undefined)
-          program.waits.mail =
-            this.ledger.clock.now() +
-            Math.max(1_000, Math.min(86_400_000, page.result.retry_after_ms));
+        const { mailbox_id, retry_after_ms } = page.result;
+        if (retry_after_ms !== undefined)
+          program.pageWait = {
+            mailbox: mailbox_id,
+            until: this.ledger.clock.now() + Math.max(1_000, Math.min(86_400_000, retry_after_ms)),
+          };
       } else if (call.verb === "refuse") {
         const refusal = decodeSessionRefuseAnswer(frame.body);
-        if ("result" in refusal)
-          connection.refused.push(decodeSessionRefuseRequest(call.request.body).seq);
+        if ("result" in refusal) {
+          const { seq } = decodeSessionRefuseRequest(call.request.body);
+          connection.refused.push(seq);
+          const entry = this.ledger.entries(connection.session).find((one) => one.seq === seq);
+          if (entry?.type === "copy") program.refused.push(entry.copy.message_id);
+        }
       } else if (call.verb === "heartbeat") {
         const heartbeat = decodeHeartbeatAnswer(frame.body);
         if ("result" in heartbeat && heartbeat.result.mail?.state === "known")

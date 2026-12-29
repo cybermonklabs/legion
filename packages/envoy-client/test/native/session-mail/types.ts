@@ -161,6 +161,8 @@ export interface ProgramState {
   contexts: string[];
   whole: boolean;
   waits: Partial<Record<Verb, number>>;
+  pageWait?: { readonly mailbox: string; readonly until: number };
+  refused: string[];
   bad: Verb[];
 }
 export interface Connection {

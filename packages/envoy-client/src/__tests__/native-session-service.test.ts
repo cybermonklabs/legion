@@ -1339,6 +1339,15 @@ describe("what a caller broke", () => {
     expect(rules(other.service)).toEqual([]);
   });
 
+  test("a refused message is finished under each number that it has", async () => {
+    const { service, clock, program } = await opened();
+    await program.refuse(2);
+    service.copyAgain(SESSION, digest(2));
+    await clock.runUntil(clock.now());
+    await program.receipt({ place: at(5, 3) });
+    expect(rules(service)).toEqual([]);
+  });
+
   test("a copy that ended while the host has it open still holds the place", async () => {
     const { service, program } = await opened();
     service.loseCopy(SESSION, 2n);
@@ -1413,6 +1422,24 @@ describe("what a caller broke", () => {
     const before = service.broken.length;
     await program.page();
     expect(service.broken).toHaveLength(before);
+  });
+
+  test("a wait that a page names ends with that page's mailbox, and one of the service does not", async () => {
+    const { service, clock, program } = await opened();
+    service.hold(2n, 3_000);
+    await program.page();
+    const { mailboxes } = service.moment();
+    service.restore({ mailboxes }, { mailboxes: "mailbox-2" });
+    await program.known();
+    await program.mail();
+    expect(rules(service)).toEqual([]);
+    service.plan("mail", { answer: { tryAgain: 3_000 } });
+    await program.mail();
+    service.restore({ mailboxes }, { mailboxes: "mailbox-3" });
+    await clock.runUntil(clock.now() + 1_000);
+    await program.known();
+    await program.mail();
+    expect(rules(service)).toEqual(["before_wait"]);
   });
 
   test("a second call of its kind while one is open, and one at once after a bad request", async () => {
