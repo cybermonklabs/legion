@@ -50,6 +50,8 @@ type turnRequest struct {
 	name, method, target string
 	body                 any
 	login, key           string
+	request              *http.Request
+	run                  func(context.Context) error
 }
 
 type commitHold struct {
@@ -246,14 +248,25 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
 	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
 	call.conns = map[uint32]*turnTransaction{}
-	request := newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	request := call.request
+	if request == nil {
+		request = newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	}
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
 	request = request.WithContext(accesslog.WithObserver(context.WithValue(request.Context(), turnCallKey{}, call), p.requests))
 	go func() {
 		defer close(call.done)
-		p.handler.ServeHTTP(call.response, request)
+		if call.run != nil {
+			if err := call.run(request.Context()); err != nil {
+				http.Error(call.response, err.Error(), http.StatusInternalServerError)
+			} else {
+				call.response.WriteHeader(http.StatusOK)
+			}
+		} else {
+			p.handler.ServeHTTP(call.response, request)
+		}
 	}()
 	testcleanup.Add(t, func() {
 		for _, hold := range p.holds {

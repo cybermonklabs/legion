@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,6 +85,18 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 						}
 					}),
 				),
+			}
+		}},
+		{"an issue's positional plans", func(t *testing.T, handler http.Handler) turnScene {
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					request := newDispatchRequest(t, http.MethodPut, "/api/v1/issues/"+busy+"/plans/"+uuid.NewString(),
+						defaultPlanBody(daemonSessionOf("TEST"), 1), "")
+					request.Header.Set("Authorization", "Bearer agent-token")
+					return turnRequest{name: fmt.Sprintf("positional plan %d", i), request: request}
+				}),
 			}
 		}},
 		{"a project's settings", func(t *testing.T, handler http.Handler) turnScene {
