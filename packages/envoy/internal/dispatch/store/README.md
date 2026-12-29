@@ -302,7 +302,6 @@ Grant no column that holds a credential, a key, a token or its hash, and name it
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
-The meaning-vector grant names `comment_bits`, `document_bits` and `text_repeat`, the repeat queue, the residency tables and the stale-sweep cursor.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts`, `20261227104800_dispatch_reader_run_report_columns` and `20261228233500_dispatch_reader_meaning_vector_columns` among them, and no grants Job runs after them.
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
@@ -710,8 +709,6 @@ The owner repair relies on the convention that the Dispatch login writes vectors
 It claims only entries whose `seen_at` precedes the oldest such transaction's start.
 Its wait for older transactions leaves out a `VACUUM`, a concurrent index build and each session whose application name begins with `store.MaintenanceApplicationPrefix`, because these write no vectors and can run for hours.
 Give that prefix to no session that writes vectors.
-The down file of `20261222230001` removes the hiding helpers and restores the earlier owner lookup after the down files of its hiding-trigger migrations have removed their callers.
-It changes neither the owner-repair queue's columns nor the previous release's repair function.
 
 To run the first fill:
 

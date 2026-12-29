@@ -1157,8 +1157,8 @@ var productionPoolSizes = PoolLimits{
 //     second connection gives its own back.
 //     Four does not cover a deferred index migration (MigrateDeferredIndexes): it keeps two
 //     connections, its own and its watch's, until the graph builds that it waits for end, so a
-//     worker with DISPATCH_MIGRATE_STEP off needs 9, and 4 more for each build CPU above one, or its
-//     migrations as a step of their own.
+//     worker with DISPATCH_MIGRATE_STEP off needs more (DeferredMigrationSharedPool; the size is in
+//     docs/site/src/content/docs/dispatch/running-dispatch.md).
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
