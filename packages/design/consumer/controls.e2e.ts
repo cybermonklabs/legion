@@ -288,6 +288,35 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await expect(high).toBeFocused();
 });
 
+test("a checkbox, radio and switch wrap a label wider than their line at 390 px", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const choices = page.getByRole("region", { name: "Long choices" });
+  for (const role of ["checkbox", "switch", "radio"] as const) {
+    const drawn = await choices
+      .locator("label")
+      .filter({ has: page.getByRole(role) })
+      .evaluate((label) => {
+        const text = document.createRange();
+        text.selectNodeContents(label.lastChild as Text);
+        const lines = [...text.getClientRects()];
+        const face = label.getBoundingClientRect();
+        const frame = (label.closest("section") as HTMLElement).getBoundingClientRect();
+        return {
+          lines: lines.length,
+          pastFrame: Math.max(0, face.right - frame.right),
+          textBelow: Math.max(0, ...lines.map((line) => line.bottom - face.bottom)),
+          textPast: Math.max(0, ...lines.map((line) => line.right - face.right)),
+        };
+      });
+    expect(drawn.lines, `${role}: the lines of its label`).toBeGreaterThan(1);
+    expect(drawn.pastFrame, `${role}: px of the choice past its section`).toBeLessThanOrEqual(0.5);
+    expect(drawn.textPast, `${role}: px of the label past the choice`).toBeLessThanOrEqual(0.5);
+    expect(drawn.textBelow, `${role}: px of the label below the choice`).toBeLessThanOrEqual(0.5);
+  }
+});
+
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);
   const presses = page.getByRole("status");

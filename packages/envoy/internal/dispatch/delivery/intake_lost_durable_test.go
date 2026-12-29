@@ -40,9 +40,6 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 		}
 	}
 	tuningFor(t).checked.Store(&checked)
-	if fenced {
-		WithFencedHold()(tuningFor(t))
-	}
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
 	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())

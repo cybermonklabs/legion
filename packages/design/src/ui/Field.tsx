@@ -58,11 +58,13 @@ export function ErrorText({ id, children }: { readonly id: string; readonly chil
 
 export function Field({
   label,
+  labelHidden = false,
   description,
   error,
   children,
 }: {
   readonly label: string;
+  readonly labelHidden?: boolean;
   readonly description?: string;
   readonly error?: string;
   readonly children: ReactNode;
@@ -77,8 +79,14 @@ export function Field({
     .filter((part) => part !== undefined)
     .join(" ");
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
+    <div className={`flex min-w-0 flex-col gap-1 ${labelHidden ? "relative" : ""}`}>
+      {labelHidden ? (
+        <label className="sr-only" htmlFor={id}>
+          {label}
+        </label>
+      ) : (
+        <Label htmlFor={id}>{label}</Label>
+      )}
       <FieldContext.Provider
         value={{
           id,

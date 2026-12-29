@@ -607,12 +607,6 @@ fragments_of() {
   fi
 }
 
-# unlisted_files <package-dir>...: set unlisted to every path HEAD's tree holds
-# under the .changes/ of a package no <package-dir> names, sorted; an empty
-# array when there is none. fold-orphans refuses them (the header's paragraph
-# for it). It reads HEAD's tree, as fragments_of does, never the working tree,
-# and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspecs are packages/ and plugins/, which hold no magic.
 unlisted_files() {
   local dir path listed=' '
   unlisted=()

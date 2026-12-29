@@ -55,9 +55,13 @@ Each package below belongs to one part or is shared by several; its line names t
   The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.
   Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
 
-- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module and its pinned AWS provider build.
+- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image.
+
+- [`packages/envoy/infra/ARCHITECTURE.md`](packages/envoy/infra/ARCHITECTURE.md) covers the separately released Pulumi components, the `envoy-infra` command and the pinned AWS provider build.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
+
+- [`packages/design/ARCHITECTURE.md`](packages/design/ARCHITECTURE.md) covers the shared theme, React components and design checks used by the Dispatch web app.
 
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
 
@@ -110,7 +114,7 @@ Each package below belongs to one part or is shared by several; its line names t
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds the Go modules (`packages/daemon`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  The root `go.work` binds the Go modules (`packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
@@ -118,7 +122,9 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
-  Builds run concurrently outside that shared lock; each versioned publisher reacquires it and revalidates its exact tag and public-release coverage before its first public write.
+  Builds run concurrently outside that lock.
+  Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
+  The worker image's commit and version tags, the Legion release, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside every queue; the worker and Listener jobs run their own exact-tag check first.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.

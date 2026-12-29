@@ -28,6 +28,16 @@ test("a field with no error is valid and has no description", () => {
   expect(input.hasAttribute("aria-describedby")).toBe(false);
 });
 
+test("a field's hidden label names its input and is kept for screen readers alone", () => {
+  render(
+    <Field label="Search the reports" labelHidden>
+      <Input type="search" />
+    </Field>
+  );
+  const input = screen.getByRole<HTMLInputElement>("searchbox", { name: "Search the reports" });
+  expect([...(input.labels ?? [])].map((label) => label.className)).toEqual(["sr-only"]);
+});
+
 test("a textarea takes its field's name and three lines", () => {
   render(
     <Field label="Summary">

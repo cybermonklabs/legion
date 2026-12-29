@@ -92,7 +92,7 @@ func newCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	sessions := peoplestore.NewPgSessionStore(traced.Pool)
 	people := peoplestore.NewPgPeopleStore(traced.Pool, testSigningKey, nil)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache, Membership: &identity.Membership{
-		People: people, Sessions: sessions, SignIn: endedIssuer{}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: cache,
+		People: people, SignIn: endedIssuer{}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: cache,
 	}}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: traced, Events: broker, Identity: person, Settle: time.Hour})

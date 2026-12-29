@@ -1,5 +1,6 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test"
+import { expect, onTestFinished, setSystemTime, spyOn, test } from "bun:test"
 import { once } from "node:events"
+import { appendFile, mkdir } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
@@ -19,7 +20,14 @@ import {
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { errors } from "@nats-io/nats-core"
-import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
+import type { ModCallArguments, ModEvent } from "../hooks/mod-protocol"
+import {
+  claudeSessionNotifier,
+  claudeTurnStopParts,
+  type FindDurableEvent,
+  startChannelSession,
+  terminalNotifier,
+} from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
@@ -38,6 +46,7 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 isolatePaneEnvironment()
 
@@ -375,6 +384,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
       client,
       router: (state, reply, taken) =>
         createUserTurnRouter({
+          ...NO_TRANSCRIPT,
           state,
           reply,
           taken,
@@ -482,6 +492,7 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
       client,
       router: (state, reply, taken) =>
         createUserTurnRouter({
+          ...NO_TRANSCRIPT,
           state,
           reply,
           taken,
@@ -535,102 +546,156 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
   }
 })
 
+const SENDER = { id: "alice", kind: "user" }
+
+const waitingSend = (id: string) =>
+  JSON.stringify({
+    event_id: `evt-${id}`,
+    source: "dispatch",
+    source_event_id: `source-${id}`,
+    topic: DIRECT,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "Not that file.",
+    payload: JSON.stringify({
+      event: {
+        actor: SENDER,
+        issue_key: null,
+        type: "message.created",
+        payload: {
+          id,
+          author: SENDER,
+          body: "Not that file.",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  })
+
+async function openWaiting(input: {
+  readonly directory: string
+  readonly accepts: string[]
+  readonly identity?: SessionIdentity
+  readonly handoffPid?: number
+  readonly find?: FindDurableEvent
+  readonly firstAnswer?: Promise<void>
+}) {
+  const { accepts, directory, identity = new SessionIdentity(SESSION, process.cwd()) } = input
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const written: unknown[] = []
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const claude = modSession({
+    link: {
+      connected: () => true,
+      request: async (_, args) => {
+        const { message } = args as ModCallArguments["session.message"]
+        const uuid = `row-${written.push(args)}`
+        if (written.length === 1) await input.firstAnswer
+        return (
+          message.kind === "person"
+            ? { as: "prompt", waits: true }
+            : { as: "row", uuid, waits: true }
+        ) as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const reading = new AbortController()
+  onTestFinished(() => reading.abort())
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: nats,
+      notifier:
+        input.handoffPid === undefined
+          ? notifier
+          : input.find === undefined
+            ? claudeSessionNotifier({
+                claude,
+                configDir: directory,
+                environment: {},
+                sessionId: () => identity.id,
+                signal: reading.signal,
+              })
+            : terminalNotifier(claude, undefined, input.find),
+      client,
+      ...(input.handoffPid === undefined ? {} : { handoffPid: input.handoffPid }),
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          ...NO_TRANSCRIPT,
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                accepts.push(id)
+                return { message_id: id, body: "Not that file.", delivery: "steer" }
+              },
+            }) as unknown as DispatchClient,
+          session: claude,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+        }),
+    }),
+  )
+  const observe = (event: ModEvent) => {
+    claude.observe(event)
+    session.observe(event)
+  }
+  const enter = (id: string) => {
+    observe({
+      kind: "append",
+      uuid: `row-of-${id}`,
+      door: "delivery",
+      origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+      message: {
+        type: "user",
+        role: "user",
+        content: [{ type: "text", text: "Not that file." }],
+      },
+      wrote: "message",
+      dispatchMessageId: id,
+    })
+    observe({ kind: "rows-read", uuids: [`row-of-${id}`] })
+  }
+  const store = async (sessionId: string, uuid: string) => {
+    const { content } = written.at(-1) as ModCallArguments["session.message"]
+    const line = { type: "attachment", sessionId, uuid, parentUuid: null, attachment: { content } }
+    await mkdir(join(directory, "projects", "work"), { recursive: true })
+    await appendFile(
+      join(directory, "projects", "work", `${sessionId}.jsonl`),
+      `${JSON.stringify({ ...line, timestamp: new Date().toISOString() })}\n`,
+    )
+  }
+  return { enter, observe, nats, notifier, session, store, written }
+}
+
 test("a Send that waits for the running turn holds back no later frame, is answered done once it entered, and enters again as the person's own where the session closed before", async () => {
   const directory = scratchState()
   const accepts: string[] = []
   const messageId = "55555555-5555-4555-8555-555555555555"
-  const actor = { id: "alice", kind: "user" }
-  const send = (id: string) =>
-    JSON.stringify({
-      event_id: `evt-${id}`,
-      source: "dispatch",
-      source_event_id: `source-${id}`,
-      topic: DIRECT,
-      issued_at: 1_760_000_000_000,
-      payload_summary: "Not that file.",
-      payload: JSON.stringify({
-        event: {
-          actor,
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            id,
-            author: actor,
-            body: "Not that file.",
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${SESSION}`,
-          },
-        },
-        delivery: { attempt: 1, mode: "steer" },
-      }),
-    })
-  const open = async () => {
-    const nats = new FakeNats()
-    const notifier = new FakeNotifier()
-    const written: unknown[] = []
-    const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
-    const session = await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
-        connection: nats,
-        notifier,
-        client,
-        router: (state, reply, taken) =>
-          createUserTurnRouter({
-            state,
-            reply,
-            taken,
-            sessionId: () => SESSION,
-            dispatch: async () =>
-              ({
-                acceptMessageDelivery: async (id: string) => {
-                  accepts.push(id)
-                  return { message_id: id, body: "Not that file.", delivery: "steer" }
-                },
-              }) as unknown as DispatchClient,
-            session: modSession({
-              link: {
-                connected: () => true,
-                request: async (_, args) => {
-                  written.push(args)
-                  return { as: "prompt", waits: true } as never
-                },
-              },
-              warn: () => undefined,
-            }),
-            refreshSettings: () => undefined,
-            effortPicked: () => undefined,
-            warn: () => undefined,
-          }),
-      }),
-    )
-    const enter = (id: string) =>
-      session.observe({
-        kind: "append",
-        uuid: `row-of-${id}`,
-        door: "delivery",
-        origin: { kind: "plugin", name: "claude-envoy", asUser: true },
-        message: {
-          type: "user",
-          role: "user",
-          content: [{ type: "text", text: "Not that file." }],
-        },
-        wrote: "message",
-        dispatchMessageId: id,
-      })
-    return { enter, nats, notifier, session, written }
-  }
+  const open = () => openWaiting({ directory, accepts })
   const other = "66666666-6666-4666-8666-666666666666"
 
   const first = await open()
   try {
-    first.nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: send(other), reply: "_INBOX.a" })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 1,
+      raw: waitingSend(other),
+      reply: "_INBOX.a",
+    })
     first.nats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 2,
-      raw: send(messageId),
+      raw: waitingSend(messageId),
       reply: "_INBOX.b",
     })
     first.nats.emitRelay(SESSION, {
@@ -650,7 +715,7 @@ test("a Send that waits for the running turn holds back no later frame, is answe
   }
   expect(first.nats.repliesOn("_INBOX.b").at(-1)).toBe("nak")
 
-  const again = { subject: DIRECT, seq: 2, raw: send(messageId), delivered: 2 }
+  const again = { subject: DIRECT, seq: 2, raw: waitingSend(messageId), delivered: 2 }
   const second = await open()
   try {
     second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b2" })
@@ -670,6 +735,133 @@ test("a Send that waits for the running turn holds back no later frame, is answe
     await second.session.shutdown()
   }
 })
+
+async function moveSession(to: {
+  readonly directory: string
+  readonly handoffPid: number
+  readonly id: string
+  readonly identity: SessionIdentity
+  readonly nats: FakeNats
+}): Promise<void> {
+  const { directory, handoffPid, id, identity, nats } = to
+  await writeSessionHandoff(sessionHandoffFile(directory, handoffPid), id)
+  await waitFor(
+    async () => identity.id === id && nats.subscriptions.has(deliverSubject(id)),
+    `the session to listen as ${id}`,
+  )
+}
+
+test.each(["the person's message", "another agent's message"] as const)(
+  "%s that Claude Code has not answered when the session changes is handed over again once the session is back",
+  async (kind) => {
+    const directory = scratchState()
+    const identity = new SessionIdentity(SESSION, process.cwd())
+    const handoffPid = kind === "the person's message" ? 786 : 787
+    const answer = Promise.withResolvers<void>()
+    const { nats, observe, session, written } = await openWaiting({
+      accepts: [],
+      directory,
+      firstAnswer: answer.promise,
+      handoffPid,
+      identity,
+    })
+    const move = (id: string) => moveSession({ directory, handoffPid, id, identity, nats })
+    const raw =
+      kind === "the person's message"
+        ? waitingSend("88888888-8888-4888-8888-888888888888")
+        : peerMessage("unanswered").raw
+    try {
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+      await waitFor(async () => written.length === 1, "the first write")
+      observe({ kind: "session-end", reason: "clear" })
+      await move("ses_cleared")
+      expect(await nats.settled("_INBOX.a")).toBe("nak")
+
+      await move(SESSION)
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+      await waitFor(async () => nats.repliesOn("_INBOX.b").length > 0, "an answer to the repeat")
+      expect(nats.repliesOn("_INBOX.b")).toEqual(["received"])
+      answer.resolve()
+      await waitFor(async () => written.length === 2, "the write after the return")
+    } finally {
+      answer.resolve()
+      await session.shutdown()
+    }
+  },
+)
+
+test("a card whose session changes while its transcript is read is not written in the next one, and is once the session is back", async () => {
+  const directory = scratchState()
+  const identity = new SessionIdentity(SESSION, process.cwd())
+  const handoffPid = 785
+  const read = Promise.withResolvers<{ readonly definitive: true }>()
+  let reads = 0
+  const { nats, session, written } = await openWaiting({
+    accepts: [],
+    directory,
+    find: async () => {
+      reads += 1
+      return await read.promise
+    },
+    handoffPid,
+    identity,
+  })
+  const move = (id: string) => moveSession({ directory, handoffPid, id, identity, nats })
+  const { raw } = peerMessage("late")
+  try {
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+    await waitFor(async () => reads === 1, "the look into the transcript")
+    await move("ses_cleared")
+    read.resolve({ definitive: true })
+    expect(await nats.settled("_INBOX.a")).toBe("nak")
+    expect(written).toEqual([])
+
+    await move(SESSION)
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+    await waitFor(async () => written.length === 1, "the write after the return")
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test.each(["the person's message", "another agent's message"] as const)(
+  "%s that waits when the session moves to another id goes back to Envoy, and is handed over again once the session is back",
+  async (kind) => {
+    const directory = scratchState()
+    const identity = new SessionIdentity(SESSION, process.cwd())
+    const handoffPid = kind === "the person's message" ? 783 : 784
+    const move = (id: string) => moveSession({ directory, handoffPid, id, identity, nats })
+    const messageId = "77777777-7777-4777-8777-777777777777"
+    const raw = kind === "the person's message" ? waitingSend(messageId) : peerMessage("waits").raw
+    const { enter, nats, observe, session, store, written } = await openWaiting({
+      accepts: [],
+      directory,
+      handoffPid,
+      identity,
+    })
+    try {
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+      await waitFor(async () => written.length === 1, "the first write")
+      expect(nats.repliesOn("_INBOX.a")).toEqual(["received"])
+      observe({ kind: "session-end", reason: "clear" })
+      await move("ses_cleared")
+      expect(await nats.settled("_INBOX.a")).toBe("nak")
+
+      await move(SESSION)
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+      await waitFor(async () => written.length === 2, "the write after the return")
+      expect(nats.repliesOn("_INBOX.b").at(-1)).not.toBe("done")
+      if (kind === "the person's message") enter(messageId)
+      else {
+        observe({ kind: "rows-read", uuids: ["row-2"] })
+        await store(SESSION, "row-2")
+      }
+      expect(await nats.settled("_INBOX.b")).toBe("done")
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {
   const directory = scratchState()

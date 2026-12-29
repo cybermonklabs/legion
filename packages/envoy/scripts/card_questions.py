@@ -467,7 +467,7 @@ def verify(args):
     what the card reads of it to production's read: an issue's status, assignee, claim holder and
     children's statuses; the stored markdown of a document's version, which the card's body is cut
     from; and a comment's and a message's body. With --blocks, holds each block's stored text
-    (document_block_texts), which the card reads a hit's passage by, to production's, from the
+    (document_block_history), which the card reads a hit's passage by, to production's, from the
     database's own rows as the server left them: no route serves those rows, and the text route
     renders the document service's tree, which a slice of production does not hold."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))

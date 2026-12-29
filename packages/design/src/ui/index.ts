@@ -68,6 +68,7 @@ export {
 } from "./Field";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
+export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export {

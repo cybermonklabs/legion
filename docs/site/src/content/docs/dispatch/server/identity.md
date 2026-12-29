@@ -26,6 +26,7 @@ A refresh token stored in plain text can be redeemed with a copy of the row and 
 
 Of the errors that a refresh can answer, only `invalid_grant` with status `400` or `401` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer, or its refusal of Dispatch's own client, which lasts until the client's settings are corrected.
 A refresh whose claims name another email, or no longer an admitted member, ends them too.
+Neither ends a session once the refresh token it judged is no longer the stored one, as after a newer sign-in.
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.
 A token removed from `people` by a logout, or by a sign-in that did not revoke it (a sign-in revokes only a token stored in plain text), remains redeemable at the issuer until it expires or is revoked there.

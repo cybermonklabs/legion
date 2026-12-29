@@ -7,7 +7,7 @@ CHECK_STATES_TESTS = [
 ]
 
 _SOURCE_WALK = [
-    "TestTheIntakeReadsTheStreamOnlyThroughReadNotificationStream",
+    "TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions",
     "TestTheVocabularyNamesEveryFactType",
 ]
 
@@ -126,6 +126,7 @@ go_test(
         "dispatch_readback_inventory_test.go",
         "dispatch_readback_rig_test.go",
         "dispatch_readback_test.go",
+        "dispatch_target_test.go",
         "drain_test.go",
         "dropped_settlement_test.go",
         "duplicate_log_test.go",

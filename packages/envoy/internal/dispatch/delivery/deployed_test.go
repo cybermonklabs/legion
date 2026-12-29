@@ -54,17 +54,22 @@ func seedMergedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, 
 
 func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, created, done time.Time, conclusion DeliveryJobConclusion) {
 	t.Helper()
+	seedDeployRunAttempt(t, ctx, pool, runID, nil, created, done, conclusion)
+}
+
+func seedDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, attempt *int, created, done time.Time, conclusion DeliveryJobConclusion) {
+	t.Helper()
 	const repo = "acme/widgets"
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: repo, RunID: runID, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", runID),
 		HeadCommitAt: created, StartedAt: created, CreatedAt: &created, CompletedAt: &done,
-		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), HeadBranch: new("main"), Event: new("push"),
+		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), HeadBranch: new("main"), Event: new("push"), RunAttempt: attempt,
 	}); err != nil {
 		t.Fatalf("seed run %d: %v", runID, err)
 	}
-	if err := UpsertRunJobs(ctx, pool, repo, runID, nil, []DeliveryRunJob{{
+	if err := UpsertRunJobs(ctx, pool, repo, runID, attempt, []DeliveryRunJob{{
 		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
-	}}, ListedAfterEnd(nil)); err != nil {
+	}}, ListedAfterEnd(attempt)); err != nil {
 		t.Fatalf("seed run %d's jobs: %v", runID, err)
 	}
 }

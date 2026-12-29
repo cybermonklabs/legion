@@ -415,13 +415,7 @@ async function bundleFromPackageRoot(
   return inputs.map((input) => resolve(packageRoot, input))
 }
 
-const PLUGIN_SOURCES = [
-  ".claude-plugin",
-  ".mcp.json",
-  ".omp-plugin",
-  "bin",
-  "hooks",
-] as const
+const PLUGIN_SOURCES = [".claude-plugin", ".mcp.json", ".omp-plugin", "bin", "hooks"] as const
 
 export function shippedSkills(
   plugin: "claude-envoy" | "codex-envoy",

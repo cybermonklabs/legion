@@ -578,7 +578,10 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		t.Fatalf("make the mark fail: %v", err)
 	}
 
-	stop := runOutbox(t, database, client, broker)
+	dyingRegistry, dyingCount := publishedCounter()
+	dying := wiredOutbox(t, database, client, client, broker)
+	dying.deps.EventsPublished = dyingCount
+	stop := runOn(t, dying)
 	reader := testnats.Connect(t, url)
 	defer reader.Close()
 	waitFor(t, "every destination and the kept lane acknowledged", func() bool {
@@ -600,6 +603,8 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	}
 	timers := clocktest.New(time.Time{})
 	standby := wiredOutbox(t, database, client, client, broker)
+	standbyRegistry, standbyCount := publishedCounter()
+	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers
 	waits := standbyWaits(standby)
 	stop = runOn(t, standby)
@@ -637,6 +642,9 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	}
 	if firstPublished.Before(lapsedAt) {
 		t.Fatalf("first publication at %s preceded the dead holder's lapse at %s", firstPublished, lapsedAt)
+	}
+	if dying, next := publishedTotal(t, dyingRegistry), publishedTotal(t, standbyRegistry); dying != 0 || next != count {
+		t.Fatalf("the dying holder counted %v events published and the next holder %v, want 0 and %d", dying, next, count)
 	}
 	assertStreamInOrderPerDestination(t, url, wantOnDestinations)
 	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)

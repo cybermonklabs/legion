@@ -77,6 +77,7 @@ export interface UserTurnState {
   wait(key: string, turn: AcceptedUserTurn): Promise<void>
   endWait(messageId: string): Promise<void>
   messageOf(row: string): string | undefined
+  rowsOf(messageId: string): string[]
   delivered(row: string, messageId: string): Promise<void>
   idle(): Promise<void>
 }
@@ -180,9 +181,9 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     },
     endWait: (messageId) => (dropWaiting(messageId) ? write() : Promise.resolve()),
     messageOf: (row) => rows.get(row),
+    rowsOf: (messageId) => [...rows].flatMap(([row, id]) => (id === messageId ? [row] : [])),
     delivered(row, messageId) {
       if (rows.get(row) === messageId) return lastWrite
-      dropWaiting(messageId)
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
     },
