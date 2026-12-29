@@ -1147,6 +1147,9 @@ assert url.startswith(base), url
 sha = url.removeprefix(base)
 if sha not in trees or os.environ.get("UNAVAILABLE_TREE") == sha:
     sys.exit(22)
+if os.environ.get("OVERRIDE_TREE") == sha:
+    print(os.environ["TREE_RESPONSE"])
+    sys.exit(0)
 print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == sha,
                   "tree": [{{"path": path, "type": kind, "sha": digest}} for path, kind, digest in trees[sha]]}}))
 """)
@@ -1242,6 +1245,21 @@ fi
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
     assert recipe_requirements(selected, UNAVAILABLE_TREE=docker) is None
+    valid_postgres = {"path": "postgres", "type": "tree", "sha": postgres_tree}
+    for tree, entries in (
+        (selected, [{}]),
+        (images, [valid_postgres, {}]),
+        (images, [valid_postgres, {"path": "other", "type": "invalid", "sha": blob}]),
+        (images, [valid_postgres, {"path": "other", "type": "blob", "sha": blob + "\n"}]),
+    ):
+        response = json.dumps({"sha": tree, "truncated": False, "tree": entries})
+        actual = recipe_requirements(selected, OVERRIDE_TREE=tree, TREE_RESPONSE=response)
+        assert actual is None, (response, actual)
+    valid_dist = {"path": "legion-dist", "type": "tree", "sha": dist_tree}
+    response = json.dumps({"sha": images, "truncated": False, "tree": [valid_postgres, valid_dist]})
+    assert recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=response) == required
+    actual = recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=f"{response}\n{response}")
+    assert actual is None, actual
 
     def assert_published(images, commit=selected, requirements=required):
         calls.unlink(missing_ok=True)
