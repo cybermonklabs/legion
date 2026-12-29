@@ -60,6 +60,7 @@ type messageAccounting struct {
 	known       bool
 	growth      int64
 	landing     *landingAccounting
+	losses      landingLosses
 	pending     *crdt.IDSet
 	unmeasured  bool
 	shrank      bool
@@ -414,10 +415,8 @@ func insertedIDsOf(view *crdt.ApplyView) *crdt.IDSet {
 	return ids
 }
 
-func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
-	ids := insertedIDsOf(view)
-	r.messages.mu.Lock()
-	defer r.messages.mu.Unlock()
+// waitingInOrder is the messages that wait, oldest first. The caller holds the messages' lock.
+func (r *roomRendering) waitingInOrder() []*waitingMessage {
 	waiting := slices.Clone(r.messages.waiting)
 	for _, message := range waiting {
 		message.version = message.record.version.Load()
@@ -434,6 +433,14 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 		}
 		return cmp.Compare(a.version, b.version)
 	})
+	return waiting
+}
+
+func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
+	ids := insertedIDsOf(view)
+	r.messages.mu.Lock()
+	defer r.messages.mu.Unlock()
+	waiting := r.waitingInOrder()
 	if landing, _ := r.messages.origin.(*crdt.GuardedLanding); landing != nil && landing.Message != nil {
 		if message, ok := landing.Message.ID.(*waitingMessage); ok {
 			return r.judgeMessage(view, ids, []*waitingMessage{message})

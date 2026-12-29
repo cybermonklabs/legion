@@ -523,7 +523,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	rendering.noteRefusedForSize(tooLarge)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
-	rendering.recordsFacts = recordNewMessageFacts
+	rendering.recordsFacts = s.recordsMessageFacts
 	instance.rendering = weak.Make(rendering)
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)

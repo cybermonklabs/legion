@@ -119,7 +119,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.closeRoomOnReplacedHistory(room, entry.instance)
 	}
 	if len(cut) > 0 {
-		s.refuseCutSender(room, entry.instance, entry.admission, entry.origin, cut)
+		s.refuseCutSender(room, entry.instance, entry.admission, entry.origin, entry.message, cut)
 	} else if version == 0 {
 		return
 	}
@@ -134,12 +134,12 @@ func (s *Service) refuseCutSenders(flush *RoomFlush) {
 	go func() {
 		defer s.refusals.Done()
 		for _, class := range cut {
-			s.refuseCutSender(flush.room, class.instance, class.admission, class.origin, class.refusedCut)
+			s.refuseCutSender(flush.room, class.instance, class.admission, class.origin, class.message, class.refusedCut)
 		}
 	}()
 }
 
-func (s *Service) refuseCutSender(room string, instance *roomInstance, admission *schemaAdmission, origin any, cut [][2]uint64) {
+func (s *Service) refuseCutSender(room string, instance *roomInstance, admission *schemaAdmission, origin any, record *messageRecord, cut [][2]uint64) {
 	rendering := s.renderingOf(s.srv.GetDoc(room))
 	if rendering != nil {
 		_, tooLarge, err := readRefusedSuffixes(context.Background(), s.store.Pool, room)
@@ -151,9 +151,10 @@ func (s *Service) refuseCutSender(room string, instance *roomInstance, admission
 		for index, pair := range cut {
 			items[index] = crdt.ID{Client: crdt.ClientID(pair[0]), Clock: pair[1]}
 		}
-		if rest := rendering.restOfRefused(items); len(rest) > 0 {
-			rendering.dropRefused(rest)
-			s.refuseGuardedLater(room, rest, &refusedSuffixError{pairs: cut, tooLarge: rendering.refusedForSize(cut)})
+		message, rest := rendering.cutMessage(record, cut)
+		if messages := rendering.refusedBy(items, message); len(messages) > 0 {
+			s.refuseMessages(room, rendering, messages,
+				refusalDecision{items: items, cause: &refusedSuffixError{pairs: cut, tooLarge: rendering.refusedForSize(cut)}, rest: rest})
 		}
 	}
 	for _, pair := range cut {
@@ -161,4 +162,21 @@ func (s *Service) refuseCutSender(room string, instance *roomInstance, admission
 	}
 	instance.refuseSender(admission)
 	s.srv.ClosePeer(origin, contracts.DocumentTooLargeCloseCode, refusalReason(admission, rendering.refusedForSize(cut)))
+}
+
+// cutMessage is the message of record, and what waits of it, where the append of its row left out
+// more than cut names. No row holds that, whatever version the record has.
+func (r *roomRendering) cutMessage(record *messageRecord, cut [][2]uint64) (*waitingMessage, []guardedRange) {
+	from := make(map[crdt.ClientID]uint64, len(cut))
+	for _, pair := range cut {
+		from[crdt.ClientID(pair[0])] = pair[1]
+	}
+	r.messages.mu.Lock()
+	defer r.messages.mu.Unlock()
+	for _, message := range r.messages.waiting {
+		if message.record == record && record.refusedWhole(from, message.ranges) && len(withoutRanges(message.ranges, refusedRanges(from))) > 0 {
+			return message, slices.Clone(message.ranges)
+		}
+	}
+	return nil, nil
 }

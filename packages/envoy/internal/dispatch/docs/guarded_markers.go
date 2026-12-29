@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -174,6 +175,27 @@ type messageRecord struct {
 	marks   sync.Locker
 	version atomic.Int64
 	facts   atomic.Pointer[waitingMessage]
+	// beside is the clocks that the room refused of this message alone, with the rest standing. Any
+	// other refused clock refuses the whole message.
+	beside atomic.Pointer[[]guardedRange]
+}
+
+func (m *messageRecord) standBeside(refused []guardedRange) {
+	if known := m.beside.Load(); known != nil {
+		refused = slices.Concat(*known, refused)
+	}
+	m.beside.Store(&refused)
+}
+
+// refusedWhole is whether the refusals of from refuse the whole message, of which ranges wait.
+func (m *messageRecord) refusedWhole(from map[crdt.ClientID]uint64, ranges []guardedRange) bool {
+	if m == nil {
+		return false
+	}
+	if beside := m.beside.Load(); beside != nil {
+		ranges = withoutRanges(ranges, *beside)
+	}
+	return len(refusedSuffixesIn(from, ranges)) > 0
 }
 
 func storedRecord(message waitingMessage) *messageRecord {
@@ -644,11 +666,9 @@ func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, upda
 func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates []BrowserUpdate) ([]BrowserUpdate, error) {
 	guards := false
 	for _, update := range updates {
-		if len(update.waits()) == 0 {
-			continue
-		}
-		guards = true
-		if update.refusedCut != nil {
+		waits := len(update.waits()) > 0
+		guards = guards || waits || len(update.partial) > 0
+		if waits && update.refusedCut != nil {
 			*update.refusedCut = nil
 		}
 	}
@@ -675,25 +695,30 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 	if len(from) == 0 {
 		return updates, nil
 	}
-	var suffixes []guardedRange
-	for client, clock := range from {
-		suffixes = append(suffixes, guardedRange{client: client, clock: clock, length: yjsClockEnd - clock})
-	}
+	suffixes := refusedRanges(from)
 	kept := make([]BrowserUpdate, 0, len(updates))
 	for _, update := range updates {
-		if waits := update.waits(); len(waits) > 0 {
+		waits := update.waits()
+		if len(waits) > 0 || len(update.partial) > 0 {
 			update.refused = suffixes
+		}
+		if len(waits) > 0 {
+			cut := refusedSuffixesIn(from, waits)
+			if update.message.refusedWhole(from, waits) {
+				// Stored without its refused part, the rest would land after a reload.
+				update.refused = slices.Concat(suffixes, waits)
+			}
 			if update.refusedCut != nil {
-				*update.refusedCut = refusedSuffixesIn(from, waits)
+				*update.refusedCut = cut
 			}
 		}
 		if len(update.guarded) > 0 {
-			refused := crdt.IntersectIDSets(idsForRanges(update.guarded), idsForRanges(suffixes))
+			refused := crdt.IntersectIDSets(idsForRanges(update.guarded), idsForRanges(update.refused))
 			update.Update, _, err = cutRanges(update.Update, rangesForIDs(refused))
 			if err != nil {
 				return nil, fmt.Errorf("cut a refused part before storing a guarded update: %w", err)
 			}
-			update.guarded = withoutRanges(update.guarded, suffixes)
+			update.guarded = withoutRanges(update.guarded, update.refused)
 			// A flush pairs its updates with its queued classes by their places, so one of those
 			// keeps its place and stores an empty row.
 			if update.instance == nil && bytes.Equal(update.Update, emptyUpdateV1) {
@@ -836,7 +861,7 @@ func landedFactsWrites(room string, messages []waitingMessage, landed []guardedR
 			ErrRoomBehindHead, room, version)
 	}
 	if len(refused) > 0 && rangesMeet(landed, refused) && slices.ContainsFunc(partial, func(message waitingMessage) bool {
-		return message.before != nil && message.before.unfinished() && rangesMeet(commonRanges(message.before.ranges, landed), refused)
+		return message.before != nil && rangesMeet(commonRanges(message.before.ranges, landed), refused)
 	}) {
 		return nil, fmt.Errorf("%w: room %s applied a part of a message that another process refused", ErrRoomBehindHead, room)
 	}
@@ -974,29 +999,196 @@ func markHeld(partial []waitingMessage, update []byte) error {
 	return nil
 }
 
-// same advisory lock as their appends. Only a client's first inserter rewrites or reports it (won).
-// Rewriting a folded row changes xmin, invalidating any compaction that read it before this. It
-// also answers, for every client of items, the suffix doc_refused_clients holds for it once this
-// call has inserted, whether this call or an earlier one won it: the refusal a room of this
-// process applies to that client's later frames (refuseGuardedLater).
+// refusalDecision is one decision of a room. The database holds all that it refuses or nothing of it.
+type refusalDecision struct {
+	// items is what the check refused, for cause. Where alone is set, the rest of a complete message
+	// stands beside its own refused items.
+	items []crdt.ID
+	cause error
+	alone bool
+	// versions names the stored messages that the room refuses whole, and stored the one that each of
+	// items waits in. Of those the markers say what is left: another process can have landed a part.
+	versions []int64
+	stored   map[crdt.ID]int64
+	// rest is what waits of the messages refused whole that no row holds, and waits the same of the
+	// message of one of items. A room that is behind can wait for what the rows hold as landed.
+	rest  []guardedRange
+	waits map[crdt.ID][]guardedRange
+	// applied is the room's clocks at the decision. What it had applied of a message stays.
+	applied crdt.StateVector
+}
+
+// refused is the first refused clock of each client, once each of the stored messages that needs a
+// refused clock is refused whole. landed is the clocks that the rows hold outside of the markers.
+func (d refusalDecision) refused(messages []waitingMessage, landed crdt.StateVector) map[crdt.ClientID]uint64 {
+	from := refusedClocks(firstClocks(rangesFrom(d.rest, landed)))
+	for _, item := range d.items {
+		left := []crdt.ID{item}
+		if waits, open := d.waits[item]; open {
+			left = firstClocks(rangesFrom(waits, landed))
+		} else if version, stored := d.stored[item]; stored {
+			left = nil
+			for _, message := range messages {
+				if message.version == version {
+					left = firstClocks(rangesAfter(message.ranges, item))
+				}
+			}
+		}
+		lowerRefusedClocks(from, left)
+	}
+	for more := true; more; {
+		more = false
+		messages = slices.DeleteFunc(messages, func(message waitingMessage) bool {
+			left := rangesFrom(message.ranges, d.applied)
+			if !slices.Contains(d.versions, message.version) {
+				if len(refusedSuffixesIn(from, left)) == 0 {
+					return false
+				}
+				if ids := idsForRanges(message.ranges); d.alone && !message.unfinished() && slices.ContainsFunc(d.items, ids.HasID) {
+					return false
+				}
+			}
+			lowerRefusedClocks(from, firstClocks(left))
+			more = true
+			return true
+		})
+	}
+	return from
+}
+
+// rangesAfter is the part of ranges that item's client holds at item's clock or later.
+func rangesAfter(ranges []guardedRange, item crdt.ID) []guardedRange {
+	own := slices.DeleteFunc(slices.Clone(ranges), func(span guardedRange) bool { return span.client != item.Client })
+	return rangesFrom(own, crdt.StateVector{item.Client: item.Clock})
+}
+
+func landedClocks(ctx context.Context, q store.Queryer, room string, waiting []waitingMessage) (crdt.StateVector, error) {
+	marked := crdt.NewIDSet()
+	for _, message := range waiting {
+		for _, span := range message.ranges {
+			marked.Add(span.client, span.clock, span.length)
+		}
+	}
+	rows, err := q.Query(ctx, `
+		select update from doc_updates where artifact_id = $1
+		union all select state from doc_checkpoints where artifact_id = $1
+	`, room)
+	if err != nil {
+		return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+	}
+	defer rows.Close()
+	landed := make(crdt.StateVector)
+	for rows.Next() {
+		var update []byte
+		if err := rows.Scan(&update); err != nil {
+			return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+		}
+		if len(update) == 0 {
+			continue
+		}
+		content, err := crdt.ContentIDsFromUpdateV1(update)
+		if err != nil {
+			return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+		}
+		for _, span := range guardedRangesOf(crdt.ExcludeIDSet(content.Inserts, marked)) {
+			landed[span.client] = max(landed[span.client], span.clock+span.length)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the clocks that the document holds: %w", err)
+	}
+	return landed, nil
+}
+
+func rangesFrom(ranges []guardedRange, clocks crdt.StateVector) []guardedRange {
+	var left []guardedRange
+	for _, span := range ranges {
+		start := max(span.clock, clocks[span.client])
+		if end := span.clock + span.length; start < end {
+			left = append(left, guardedRange{client: span.client, clock: start, length: end - start})
+		}
+	}
+	return left
+}
+
+// storedCause is what doc_refused_clients keeps of cause. Its first word tells a refusal for size.
+func storedCause(cause error) error {
+	if size := textLimitRefusalIn(cause); size != nil {
+		return size
+	}
+	var again *refusedSuffixError
+	if errors.As(cause, &again) {
+		return again
+	}
+	return cause
+}
+
+type storedRefusal struct {
+	// won is the clients that this call refused, or refused from an earlier clock.
+	won []crdt.ID
+	// refused is what doc_refused_clients now holds of each client of the decision, and tooLarge the
+	// ones among them that it holds for size.
+	refused  []crdt.ID
+	tooLarge []crdt.ClientID
+}
+
 func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) (won, refused []crdt.ID, err error) {
+	stored, err := p.refuseDecided(ctx, room, refusalDecision{items: items, cause: cause})
+	return stored.won, stored.refused, err
+}
+
+// refuseDecided stores decision in one transaction, under the same advisory lock as the appends. With
+// the markers of a refused client goes the only record that the rest of its message needs it, so the
+// other clients of the message are refused here too. A client keeps the cause of its first refusal.
+// Rewriting a folded row changes xmin, invalidating any compaction that read it before this.
+func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision refusalDecision) (storedRefusal, error) {
 	tx, err := p.pool().Begin(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("begin refusing a guarded document part: %w", err)
+		return storedRefusal{}, fmt.Errorf("begin refusing a guarded document part: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return nil, nil, err
+		return storedRefusal{}, err
 	}
-	from := refusedClocks(items)
+	_, known, err := readRefusedSuffixes(ctx, tx, room)
+	if err != nil {
+		return storedRefusal{}, err
+	}
+	stored, err := queryGuardedCuts(ctx, tx, `
+		select 0::bigint, `+markerColumns+`
+		from doc_guarded_ranges g where g.artifact_id = $1::uuid
+	`, room)
+	if err != nil {
+		return storedRefusal{}, err
+	}
+	direct, cause := refusedClocks(decision.items), fmt.Sprint(storedCause(decision.cause))
+	tooLarge := storedForSize(cause) || slices.ContainsFunc(known, func(client crdt.ClientID) bool {
+		_, listed := direct[client]
+		return listed
+	})
+	withThem := fmt.Sprint(&refusedSuffixError{pairs: refusedClientClocks(decision.items), tooLarge: tooLarge})
+	waiting := stored.waiting(0)
+	var landed crdt.StateVector
+	if len(decision.rest) > 0 || len(decision.waits) > 0 {
+		if landed, err = landedClocks(ctx, tx, room, waiting); err != nil {
+			return storedRefusal{}, err
+		}
+	}
+	from := decision.refused(waiting, landed)
+	var won []crdt.ID
 	for _, client := range slices.Sorted(maps.Keys(from)) {
-		clock := from[client]
+		clock, why := from[client], withThem
+		if _, listed := direct[client]; listed {
+			why = cause
+		}
 		result, err := tx.Exec(ctx, `
-			insert into doc_refused_clients (artifact_id, client, from_clock, cause)
-			values ($1, $2, $3, $4) on conflict do nothing
-		`, room, int64(uint64(client)), int64(clock), fmt.Sprint(cause))
+			insert into doc_refused_clients as known (artifact_id, client, from_clock, cause)
+			values ($1, $2, $3, $4)
+			on conflict (artifact_id, client) do update set from_clock = excluded.from_clock
+			where known.from_clock > excluded.from_clock
+		`, room, int64(uint64(client)), int64(clock), why)
 		if err != nil {
-			return nil, nil, fmt.Errorf("record the document's refused client: %w", err)
+			return storedRefusal{}, fmt.Errorf("record the document's refused client: %w", err)
 		}
 		if result.RowsAffected() > 0 {
 			won = append(won, crdt.ID{Client: client, Clock: clock})
@@ -1009,13 +1201,13 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			if _, err := tx.Exec(ctx, `
 				delete from doc_guarded_ranges where artifact_id = $1 and client = $2 and clock >= $3
 			`, room, int64(uint64(id.Client)), int64(id.Clock)); err != nil {
-				return nil, nil, fmt.Errorf("delete refused document markers: %w", err)
+				return storedRefusal{}, fmt.Errorf("delete refused document markers: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `
 				update doc_guarded_ranges set length = $3 - clock
 				where artifact_id = $1 and client = $2 and clock < $3 and clock + length > $3
 			`, room, int64(uint64(id.Client)), int64(id.Clock)); err != nil {
-				return nil, nil, fmt.Errorf("trim a refused document marker: %w", err)
+				return storedRefusal{}, fmt.Errorf("trim a refused document marker: %w", err)
 			}
 		}
 		rows, err := tx.Query(ctx, `
@@ -1024,7 +1216,7 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			union all select 'snapshot', version, name, state from doc_snapshots where artifact_id = $1
 		`, room)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
+			return storedRefusal{}, fmt.Errorf("read document blobs to remove a refused part: %w", err)
 		}
 		type rewrite struct {
 			kind, name string
@@ -1037,7 +1229,7 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			var update []byte
 			if err := rows.Scan(&write.kind, &write.version, &write.name, &update); err != nil {
 				rows.Close()
-				return nil, nil, fmt.Errorf("read a document blob to remove a refused part: %w", err)
+				return storedRefusal{}, fmt.Errorf("read a document blob to remove a refused part: %w", err)
 			}
 			if len(update) == 0 {
 				continue
@@ -1045,7 +1237,7 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			kept, cut, err := cutRanges(update, ranges)
 			if err != nil {
 				rows.Close()
-				return nil, nil, fmt.Errorf("remove a refused part from a stored document blob: %w", err)
+				return storedRefusal{}, fmt.Errorf("remove a refused part from a stored document blob: %w", err)
 			}
 			if cut != nil {
 				write.kept = kept
@@ -1054,7 +1246,7 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
+			return storedRefusal{}, fmt.Errorf("read document blobs to remove a refused part: %w", err)
 		}
 		for _, write := range writes {
 			var err error
@@ -1067,45 +1259,58 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 				_, err = tx.Exec(ctx, `update doc_snapshots set state = $3 where artifact_id = $1 and name = $2`, room, write.name, write.kept)
 			}
 			if err != nil {
-				return nil, nil, fmt.Errorf("rewrite a document blob without its refused part: %w", err)
+				return storedRefusal{}, fmt.Errorf("rewrite a document blob without its refused part: %w", err)
 			}
 		}
 	}
-	if refused, err = storedRefusals(ctx, tx, room, from); err != nil {
-		return nil, nil, err
+	refusal := storedRefusal{won: won}
+	lowerRefusedClocks(from, decision.items)
+	if refusal.refused, refusal.tooLarge, err = storedRefusals(ctx, tx, room, from); err != nil {
+		return storedRefusal{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, fmt.Errorf("commit refusing a guarded document part: %w", err)
+		return storedRefusal{}, fmt.Errorf("commit refusing a guarded document part: %w", err)
 	}
-	return won, refused, nil
+	return refusal, nil
 }
 
-func storedRefusals(ctx context.Context, q store.Queryer, room string, from map[crdt.ClientID]uint64) ([]crdt.ID, error) {
+func storedRefusals(ctx context.Context, q store.Queryer, room string, from map[crdt.ClientID]uint64) (refused []crdt.ID, tooLarge []crdt.ClientID, err error) {
 	clients := make([]int64, 0, len(from))
 	for _, client := range slices.Sorted(maps.Keys(from)) {
 		clients = append(clients, int64(uint64(client)))
 	}
 	rows, err := q.Query(ctx, `
-		select client, from_clock from doc_refused_clients
+		select client, from_clock, cause from doc_refused_clients
 		where artifact_id = $1 and client = any($2::bigint[])
 		order by client
 	`, room, clients)
 	if err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+		return nil, nil, fmt.Errorf("read the document's refused clients: %w", err)
 	}
 	defer rows.Close()
-	var refused []crdt.ID
 	for rows.Next() {
 		var client, clock int64
-		if err := rows.Scan(&client, &clock); err != nil {
-			return nil, fmt.Errorf("read the document's refused clients: %w", err)
+		var cause string
+		if err := rows.Scan(&client, &clock, &cause); err != nil {
+			return nil, nil, fmt.Errorf("read the document's refused clients: %w", err)
 		}
 		refused = append(refused, crdt.ID{Client: crdt.ClientID(uint64(client)), Clock: uint64(clock)})
+		if storedForSize(cause) {
+			tooLarge = append(tooLarge, crdt.ClientID(uint64(client)))
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+		return nil, nil, fmt.Errorf("read the document's refused clients: %w", err)
 	}
-	return refused, nil
+	return refused, tooLarge, nil
+}
+
+func refusedRanges(from map[crdt.ClientID]uint64) []guardedRange {
+	ranges := make([]guardedRange, 0, len(from))
+	for client, clock := range from {
+		ranges = append(ranges, guardedRange{client: client, clock: clock, length: yjsClockEnd - clock})
+	}
+	return ranges
 }
 
 func refusedClocks(items []crdt.ID) map[crdt.ClientID]uint64 {

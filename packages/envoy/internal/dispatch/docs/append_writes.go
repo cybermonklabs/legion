@@ -216,7 +216,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 			refused = update.refused
 		}
 		if waiting || len(arrivals) > 0 || slices.ContainsFunc(update.partial, func(message waitingMessage) bool {
-			return message.before != nil && message.before.unfinished()
+			return message.before != nil && (message.before.unfinished() || update.refused != nil)
 		}) {
 			ranges, err := insertedRanges(update.Update)
 			if err != nil {

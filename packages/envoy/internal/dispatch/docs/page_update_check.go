@@ -47,20 +47,11 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	if judge.recordsFacts && judge.instance != nil {
 		s.replayInStages(doc, judge)
 	}
-	doc.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, cause error) {
-		rest := judge.restOfRefused(items)
-		judge.knowRefused(items, cause)
-		judge.dropRefused(items)
-		if len(rest) > 0 {
-			judge.knowRefused(rest, cause)
-			judge.dropRefused(rest)
-			s.refuseGuardedLater(room, rest, cause)
-		}
+	doc.SetGuardedRefusalNote(func(view *crdt.ApplyView, items []crdt.ID, cause error) {
+		s.refuseMessages(room, judge, judge.refusedBy(items, nil),
+			refusalDecision{items: items, cause: cause, alone: refusesOnlyItems(cause), applied: view.StateVector()})
 		judge.messages.shrank = true
 		judge.reportProgress()
-	})
-	doc.OnGuardedRefused(func(items []crdt.ID, cause error) {
-		s.refuseGuardedLater(room, items, cause)
 	})
 	return holds
 }
@@ -70,13 +61,25 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 // for each frame and landing under the lock.
 func refusedSuffixCheck(judge *roomRendering, check func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
 	return func(origin any, view *crdt.ApplyView) error {
-		if !view.Drained() {
-			if err := judge.refusedAgain(view); err != nil {
-				return err
-			}
+		if view.Drained() {
+			return check(origin, view)
 		}
-		return check(origin, view)
+		err := judge.refusedAgain(origin, view)
+		if err == nil {
+			err = check(origin, view)
+		}
+		if landing, lands := origin.(*crdt.GuardedLanding); lands {
+			judge.noteLosses(landing, err)
+		}
+		return err
 	}
+}
+
+// refusesOnlyItems is whether cause is of the items that it names, as where they break the schema. A
+// refusal for size, or for an earlier refusal, is of a whole message.
+func refusesOnlyItems(cause error) bool {
+	var again *refusedSuffixError
+	return textLimitRefusalIn(cause) == nil && !errors.As(cause, &again)
 }
 
 type refusedSuffixError struct {
@@ -94,8 +97,9 @@ func (r *refusedSuffixError) Error() string {
 	return text
 }
 
-func (r *roomRendering) refusedAgain(view *crdt.ApplyView) error {
-	if r.instance == nil || !r.instance.refusesAny() {
+func (r *roomRendering) refusedAgain(origin any, view *crdt.ApplyView) error {
+	landing, lands := origin.(*crdt.GuardedLanding)
+	if losing := lands && r.messages.losses.landing == landing; !losing && !r.instance.refusesAny() {
 		return nil
 	}
 	var ranges []guardedRange
@@ -103,6 +107,11 @@ func (r *roomRendering) refusedAgain(view *crdt.ApplyView) error {
 		ranges = append(ranges, guardedRange{client: item.ID.Client, clock: item.ID.Clock, length: insertedLength(item)})
 		return true
 	})
+	if lands {
+		if err := r.messageRefusedAgain(landing, ranges); err != nil {
+			return err
+		}
+	}
 	pairs := r.instance.refusedSuffixesOf(ranges)
 	if len(pairs) == 0 {
 		return nil
@@ -118,6 +127,42 @@ func (r *roomRendering) refusedAgain(view *crdt.ApplyView) error {
 		}
 	}
 	return &crdt.RefusedItemsError{Items: items, Cause: &refusedSuffixError{pairs: pairs, tooLarge: r.refusedForSize(pairs)}}
+}
+
+// messageRefusedAgain refuses all that waits of a message that has a part of a refused client. In a
+// landing of several messages the library drops only the items that a refusal names, and offers the
+// message's other clients again. So such a landing is held, and each message lands alone.
+func (r *roomRendering) messageRefusedAgain(landing *crdt.GuardedLanding, ranges []guardedRange) error {
+	r.messages.mu.Lock()
+	defer r.messages.mu.Unlock()
+	if landing.Message == nil {
+		for _, message := range r.messages.waiting {
+			if r.refusalOf(landing, message) != nil && rangesMeet(message.ranges, ranges) {
+				return holdMessages(r.waitingInOrder())
+			}
+		}
+		return nil
+	}
+	message := landingMessage(landing)
+	if message == nil {
+		return nil
+	}
+	cause := r.refusalOf(landing, message)
+	if cause == nil {
+		return nil
+	}
+	return &crdt.RefusedItemsError{Items: firstClocks(message.ranges), Cause: cause}
+}
+
+// refusalOf is why message is refused whole when landing offers it, and nil where it is not.
+func (r *roomRendering) refusalOf(landing *crdt.GuardedLanding, message *waitingMessage) *refusedSuffixError {
+	if pairs := r.instance.refusedSuffixesOf(message.ranges); len(pairs) > 0 {
+		return &refusedSuffixError{pairs: pairs, tooLarge: r.refusedForSize(pairs)}
+	}
+	if r.messages.losses.landing != landing {
+		return nil
+	}
+	return r.messages.losses.messages[message]
 }
 
 func (r *roomRendering) knowRefused(items []crdt.ID, cause error) {
@@ -257,6 +302,14 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 		s.log().Error("dispatch: a part of a page's document update is saved and the check of the rest failed", "room", info.Room, "panic", partial.Panic)
 	}
 	err := frameRefusal(answer)
+	var decided *decidedRefusal
+	if errors.As(err, &decided) {
+		if err := <-decided.stored; err != nil {
+			// Nothing stored shows this refusal, so the page keeps its edit and the room starts again.
+			s.failInstance(info.Room, s.instanceOf(info.Doc), err)
+			return fmt.Errorf("store the refusal of a page's document update: %w", err)
+		}
+	}
 	var again *refusedSuffixError
 	if errors.As(err, &again) {
 		return s.refusedSuffixClose(info, again.pairs)
@@ -318,34 +371,37 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 }
 
 func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
+	s.storeRefusal(room, refusalDecision{items: slices.Clone(items), cause: cause})
+}
+
+// storeRefusal stores decision, and what it returns answers once that has ended.
+func (s *Service) storeRefusal(room string, decision refusalDecision) <-chan error {
+	done := make(chan error, 1)
 	if !s.admit(&s.refusals) {
-		return
-	}
-	items = slices.Clone(items)
-	sizeRefusal, stored := textLimitRefusalIn(cause), cause
-	var again *refusedSuffixError
-	switch {
-	case sizeRefusal != nil:
-		stored = sizeRefusal
-	case errors.As(cause, &again):
-		stored = again
+		done <- fmt.Errorf("%w: the document service is closing", ErrServiceUnavailable)
+		return done
 	}
 	go func() {
 		defer s.refusals.Done()
 		if s.beforeGuardedRefusal != nil {
 			s.beforeGuardedRefusal(room)
 		}
-		won, refused, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, stored)
+		stored, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision)
+		done <- err
 		if err != nil {
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
-		for _, id := range won {
+		cause, direct := decision.cause, refusedClocks(decision.items)
+		var again *refusedSuffixError
+		withAnother := errors.As(cause, &again)
+		for _, id := range stored.won {
+			_, listed := direct[id.Client]
 			switch {
-			case sizeRefusal != nil:
+			case listed && textLimitRefusalIn(cause) != nil:
 				s.log().Warn("dispatch: refuse a parked part of a page's document update that takes the document past its size limit",
 					"room", room, "client", uint64(id.Client), "clock", id.Clock, "error", LoggedError(cause))
 				continue
-			case again != nil:
+			case !listed || withAnother:
 				s.log().Warn("dispatch: refuse a parked part of a page's document update whose earlier part the document refused",
 					"room", room, "client", uint64(id.Client), "clock", id.Clock)
 				continue
@@ -356,14 +412,18 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
 		if instance := s.liveInstance(room); instance != nil {
-			for _, id := range refused {
+			if rendering := instance.rendering.Value(); rendering != nil {
+				rendering.noteRefusedForSize(stored.tooLarge)
+			}
+			for _, id := range stored.refused {
 				instance.refuseSuffix(id.Client, id.Clock)
 			}
 		}
 		if s.afterGuardedRefusal != nil {
-			s.afterGuardedRefusal(room, won, err)
+			s.afterGuardedRefusal(room, stored.won, err)
 		}
 	}()
+	return done
 }
 
 func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (refused map[crdt.ClientID]uint64, tooLarge []crdt.ClientID, err error) {
@@ -396,6 +456,9 @@ func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (ref
 }
 
 func (instance *roomInstance) refusesAny() bool {
+	if instance == nil {
+		return false
+	}
 	instance.refusedMu.Lock()
 	defer instance.refusedMu.Unlock()
 	return len(instance.refused) > 0
@@ -418,6 +481,9 @@ func (instance *roomInstance) refuseSuffix(client crdt.ClientID, from uint64) {
 }
 
 func (instance *roomInstance) refusedSuffixesOf(ranges []guardedRange) [][2]uint64 {
+	if instance == nil {
+		return nil
+	}
 	instance.refusedMu.Lock()
 	defer instance.refusedMu.Unlock()
 	return refusedSuffixesIn(instance.refused, ranges)

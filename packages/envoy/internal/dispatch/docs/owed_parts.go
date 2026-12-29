@@ -280,6 +280,15 @@ func (r *roomRendering) arrivingDeletes(view *crdt.ApplyView, content crdt.Conte
 	return deletes
 }
 
+// decidedRefusal is the cause of a refusal of a message that the database holds a part of. A page
+// drops the edit that it is told of, so it is told only once stored has answered.
+type decidedRefusal struct {
+	error
+	stored <-chan error
+}
+
+func (r *decidedRefusal) Unwrap() error { return r.error }
+
 // refuseWholeMessage makes a refusal of one part of a message a refusal of all that is left of it.
 // Otherwise a later and smaller part could pass on the sizes of the parts before it.
 func (s *Service) refuseWholeMessage(room string, judge *roomRendering, check func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
@@ -296,30 +305,134 @@ func (s *Service) refuseWholeMessage(room string, judge *roomRendering, check fu
 		judge.messages.mu.Lock()
 		items := slices.Concat(refused.Items, firstClocks(message.ranges))
 		judge.messages.mu.Unlock()
-		whole := &crdt.RefusedItemsError{Items: items, Cause: refused.Cause}
-		judge.knowRefused(items, whole)
-		judge.dropRefused(items)
-		s.refuseGuardedLater(room, items, whole)
-		return whole
+		stored := s.refuseMessages(room, judge, judge.refusedBy(refused.Items, message),
+			refusalDecision{items: refused.Items, cause: refused, applied: clocksBefore(view)})
+		return &crdt.RefusedItemsError{Items: items, Cause: &decidedRefusal{error: refused.Cause, stored: stored}}
 	}
 }
 
-// restOfRefused is what is left of each message that still has a part with its sender and that lost
-// one of items.
-func (r *roomRendering) restOfRefused(items []crdt.ID) []crdt.ID {
+// clocksBefore is the document's clocks without what the judged apply inserted.
+func clocksBefore(view *crdt.ApplyView) crdt.StateVector {
+	clocks := view.StateVector()
+	view.EachInserted(func(item crdt.InsertedItem) bool {
+		clocks[item.ID.Client] = min(clocks[item.ID.Client], item.ID.Clock)
+		return true
+	})
+	return clocks
+}
+
+// refusedBy is message, if it is not nil, and each other message that the refusal of items refuses
+// too: one that still has a part with its sender, or one that has later clocks of a refused client,
+// which cannot land without the refused ones. Of a complete message that has one of items, the
+// library keeps what passed the check.
+func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*waitingMessage {
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
-	refused := make([]guardedRange, 0, len(items))
-	for _, item := range items {
-		refused = append(refused, guardedRange{client: item.Client, clock: item.Clock, length: yjsClockEnd - item.Clock})
+	from := refusedClocks(items)
+	waiting := slices.Clone(r.messages.waiting)
+	var refused []*waitingMessage
+	take := func(message *waitingMessage) {
+		lowerRefusedClocks(from, firstClocks(message.ranges))
+		refused = append(refused, message)
 	}
+	if message != nil {
+		take(message)
+		waiting = slices.DeleteFunc(waiting, func(other *waitingMessage) bool { return other == message })
+	}
+	for more := true; more; {
+		more = false
+		waiting = slices.DeleteFunc(waiting, func(other *waitingMessage) bool {
+			if len(refusedSuffixesIn(from, other.ranges)) == 0 {
+				return false
+			}
+			if ids := idsForRanges(other.ranges); !other.unfinished() && slices.ContainsFunc(items, ids.HasID) {
+				return false
+			}
+			take(other)
+			more = true
+			return true
+		})
+	}
+	return refused
+}
+
+// refuseMessages refuses decision's items and all that waits of messages, and stores both as one
+// decision. What it returns answers once the database holds the decision.
+func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*waitingMessage, decision refusalDecision) <-chan error {
 	var rest []crdt.ID
-	for _, message := range r.messages.waiting {
-		if message.unfinished() && rangesMeet(message.ranges, refused) {
-			rest = append(rest, firstClocks(message.ranges)...)
+	judge.messages.mu.Lock()
+	for _, message := range messages {
+		rest = append(rest, firstClocks(message.ranges)...)
+		if version := message.record.version.Load(); version != 0 {
+			decision.versions = append(decision.versions, version)
+		} else {
+			decision.rest = append(decision.rest, message.ranges...)
 		}
 	}
-	return rest
+	decision.stored, decision.waits = make(map[crdt.ID]int64), make(map[crdt.ID][]guardedRange)
+	for _, message := range judge.messages.waiting {
+		ids, version, holds := idsForRanges(message.ranges), message.record.version.Load(), false
+		for _, item := range decision.items {
+			if !ids.HasID(item) {
+				continue
+			}
+			holds = true
+			if version != 0 {
+				decision.stored[item] = version
+			} else {
+				decision.waits[item] = rangesAfter(message.ranges, item)
+			}
+		}
+		if holds && decision.alone && !slices.Contains(messages, message) {
+			message.record.standBeside(refusedRanges(refusedClocks(decision.items)))
+		}
+	}
+	judge.messages.mu.Unlock()
+	judge.knowRefused(decision.items, decision.cause)
+	pairs := refusedClientClocks(decision.items)
+	judge.knowRefused(rest, &refusedSuffixError{pairs: pairs, tooLarge: judge.refusedForSize(pairs)})
+	judge.dropRefused(slices.Concat(decision.items, rest))
+	return s.storeRefusal(room, decision)
+}
+
+// landingLosses is what the attempts of one landing refuse beside the items that each names. The
+// library makes the next attempt in the same transaction, before it reports what the last one refused.
+type landingLosses struct {
+	landing  *crdt.GuardedLanding
+	messages map[*waitingMessage]*refusedSuffixError
+}
+
+// landingMessage is the waiting message that landing is of, and nil in a landing of all that is ready.
+func landingMessage(landing *crdt.GuardedLanding) *waitingMessage {
+	if landing.Message == nil {
+		return nil
+	}
+	message, _ := landing.Message.ID.(*waitingMessage)
+	return message
+}
+
+func (r *roomRendering) noteLosses(landing *crdt.GuardedLanding, err error) {
+	var refused *crdt.RefusedItemsError
+	if !errors.As(err, &refused) {
+		return
+	}
+	items := refused.Items
+	if message := landingMessage(landing); message != nil {
+		r.messages.mu.Lock()
+		items = slices.Concat(items, firstClocks(message.ranges))
+		r.messages.mu.Unlock()
+	}
+	pairs := refusedClientClocks(items)
+	cause := &refusedSuffixError{pairs: pairs, tooLarge: storedForSize(fmt.Sprint(storedCause(err))) || r.refusedForSize(pairs)}
+	lost := r.refusedBy(items, nil)
+	if r.messages.losses.landing != landing {
+		r.messages.losses = landingLosses{landing: landing, messages: make(map[*waitingMessage]*refusedSuffixError)}
+	}
+	for _, other := range lost {
+		if _, known := r.messages.losses.messages[other]; !known {
+			r.messages.losses.messages[other] = cause
+		}
+	}
 }
 
 func firstClocks(ranges []guardedRange) []crdt.ID {

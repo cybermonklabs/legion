@@ -234,6 +234,7 @@ type Service struct {
 	refusals                    duty.Work
 	pageApplies                 sync.Map
 	pageCheckJudged             func(crdt.InsertedItem)
+	recordsMessageFacts         bool
 	beforeGuardedRefusal        func(room string)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	gateMu                      sync.Mutex
@@ -640,6 +641,8 @@ func New(deps Deps) *Service {
 		logger:            deps.Logger,
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
+
+		recordsMessageFacts: recordNewMessageFacts,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
