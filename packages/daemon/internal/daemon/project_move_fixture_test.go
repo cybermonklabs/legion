@@ -295,6 +295,32 @@ func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
 	return m.unsettledStarts(t, held...) == ""
 }
 
+func (m *projectMove) unheldProcesses(t *testing.T, tokens []claim.Token) string {
+	t.Helper()
+	now := m.claimsNow()
+	behind := []string{}
+	for _, token := range tokens {
+		if token == m.controllerToken() {
+			continue
+		}
+		c := now[token]
+		if c.generation == 0 || c.session == "" {
+			behind = append(behind, fmt.Sprintf("%s runs generation %d in session %q", token, c.generation, c.session))
+			continue
+		}
+		var held int
+		if err := m.rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
+			where claim_token = $1 and session = $2 and process_generation = $3 and ended_at is null`,
+			string(token), c.session, int64(c.generation)).Scan(&held); err != nil {
+			t.Fatalf("read the task launch holding the process of %s: %v", token, err)
+		}
+		if held == 0 {
+			behind = append(behind, fmt.Sprintf("%s at generation %d in session %s", token, c.generation, c.session))
+		}
+	}
+	return strings.Join(behind, "; ")
+}
+
 func (m *projectMove) unsettledStarts(t *testing.T, held ...idleRigIssue) string {
 	t.Helper()
 	heldBack := func(key string) bool {

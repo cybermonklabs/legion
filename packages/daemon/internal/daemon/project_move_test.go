@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -250,19 +249,12 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	t.Helper()
 	r := m.rig
 	now := m.claimsNow()
-	readyFacts := make([]string, 0, len(rd.stopped))
-	readyOf := map[string]claim.Token{}
 	for _, token := range rd.stopped {
 		switch was := rd.before[token].session; {
 		case was == "" && now[token].session == "":
 			t.Errorf("the claim %s, which the release stopped before it had a session, runs on none after the restart", token)
 		case was != "" && now[token].session != was:
 			t.Errorf("the claim %s runs on session %q after the restart, want the %q it had", token, now[token].session, was)
-		}
-		if token != m.controllerToken() {
-			fact := terminalEventID(supervise.Claim{Token: token, Generation: now[token].generation}, supervise.StateReady)
-			readyFacts = append(readyFacts, fact)
-			readyOf[fact] = token
 		}
 	}
 	m.checkNoCharge(t, rd.before, "the restart after the "+rd.name+" release")
@@ -279,19 +271,9 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			t.Logf("what the moved claims left unsettled: %s", unsettled)
 		}
 	}()
-	moveEventually(t, "the moved claims' ready facts applied and their launches settled", func() bool {
-		applied, err := intake.Applied(t.Context(), r.pool, terminalSource, readyFacts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(applied) != len(readyFacts) {
-			missing := []string{}
-			for _, fact := range readyFacts {
-				if !applied[fact] {
-					missing = append(missing, fmt.Sprintf("%s at generation %d", readyOf[fact], m.claimsNow()[readyOf[fact]].generation))
-				}
-			}
-			unsettled = "the ready facts not applied: " + strings.Join(missing, "; ")
+	moveEventually(t, "the moved claims' processes held by their task launches and their starts settled", func() bool {
+		if unheld := m.unheldProcesses(t, rd.stopped); unheld != "" {
+			unsettled = "the restarted processes no open task launch holds: " + unheld
 			return false
 		}
 		if waiting := m.unsettledStarts(t); waiting != "" {
