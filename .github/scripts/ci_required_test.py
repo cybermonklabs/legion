@@ -12,6 +12,13 @@ SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 
 
+def load_tests(loader, tests, pattern):
+    separate = set(os.environ.get('CI_REQUIRED_SEPARATE', '').split())
+    if not separate:
+        return tests
+    return unittest.TestSuite(case for suite in tests for case in suite if case.id().rpartition('.')[0] not in separate)
+
+
 class RequiredFixture(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
