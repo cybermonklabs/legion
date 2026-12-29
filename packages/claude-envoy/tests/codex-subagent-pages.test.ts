@@ -6,6 +6,7 @@ import {
   AGENT_STREAM_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  type AgentStreamPart,
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -229,7 +230,7 @@ function host(where: Where) {
   }
 }
 
-async function drawnAsSession(text: string): Promise<Map<string, unknown>> {
+async function liveAsSession(text: string): Promise<RowFrame[]> {
   const directory = directories()
   const where = {
     codexHome: join(directory, "home"),
@@ -241,10 +242,14 @@ async function drawnAsSession(text: string): Promise<Map<string, unknown>> {
   const session = host(where)
   try {
     await session.watch()
-    return new Map(rows(session.frames()).map((frame) => [keyOf(frame), shown(frame)] as const))
+    return rows(session.frames())
   } finally {
     await session.stop()
   }
+}
+
+async function drawnAsSession(text: string): Promise<Map<string, unknown>> {
+  return new Map((await ownPage(text)).map((frame) => [keyOf(frame), shown(frame)] as const))
 }
 
 describe("a Codex subagent's own pages", () => {
@@ -587,6 +592,19 @@ describe("a Codex subagent's own pages", () => {
   })
 })
 
+type ToolCallPart = Extract<AgentStreamPart, { type: "tool-call" }>
+
+function toolCalls(frames: readonly RowFrame[]): Map<string, ToolCallPart> {
+  const found = new Map<string, ToolCallPart>()
+  for (const frame of frames) {
+    if (frame.kind !== "message") continue
+    for (const part of frame.message.parts) {
+      if (part.type === "tool-call") found.set(part.toolCallId, part)
+    }
+  }
+  return found
+}
+
 function said(frame: RowFrame): string[] {
   return frame.kind === "message"
     ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
@@ -718,5 +736,62 @@ describe("what a Codex subagent's page draws from its rollout", () => {
     const failure = child.findIndex((line) => line.includes('"status":"failed"'))
     const reordered = child.toSpliced(failure, 2, child[failure + 1] ?? "", child[failure] ?? "")
     expect(failedCall(await childPage(reordered))).toBe(true)
+  })
+
+  test("a subagent's page describes its calls from its own rollout, with the start time that its live frame lacks", async () => {
+    const child = lines(`${NESTED}/${CHILD}.jsonl`)
+    const page = await childPage(child)
+    const call = toolCalls(page).get("call_exec_command_4")
+    expect(call).toMatchObject({
+      kind: "execute",
+      startedAt: 1_798_574_274_702,
+      view: { command: "echo child ran; false", kind: "execute" },
+    })
+    expect(toolCalls(page).get("call_spawn_agent_5")).toMatchObject({
+      kind: "subagent",
+      view: { kind: "subagent", tasks: [{ title: "GRANDCHILD-TASK: say hi" }] },
+    })
+    const result = page.find((frame) => keyOf(frame) === "t:call_exec_command_4")
+    expect(result?.kind === "tool-result" && result.result).toMatchObject({
+      endedAt: 1_798_574_274_709,
+      status: "failed",
+      view: { exitCode: 1, kind: "execute" },
+    })
+    const live = toolCalls(await liveAsSession(body(own(child)))).get("call_exec_command_4")
+    expect(live?.kind).toBe("execute")
+    expect(live?.startedAt).toBeUndefined()
+  })
+
+  test("a call that two followed subagent rollouts both hold is described in neither, and a call only one holds is", async () => {
+    const directory = directories()
+    const first = join(directory, "first.jsonl")
+    const second = join(directory, "second.jsonl")
+    const child = lines(`${NESTED}/${CHILD}.jsonl`)
+    await writeFile(first, body(child))
+    await writeFile(
+      second,
+      body(child.map((line) => line.replaceAll("call_spawn_agent_5", "call_spawn_agent_9"))),
+    )
+    const rollouts = new CodexSubagentRollouts(
+      () => undefined,
+      () => SOURCES,
+    )
+    const children = new AgentStreamChildren({ describeTools: rollouts.describeTools })
+    const cursor = children.cursor(first, rollouts.source(first))
+    const described = async (): Promise<Map<string, ToolCallPart>> => {
+      const page = await children.history(SESSION, cursor)
+      return toolCalls(rows(page?.frames ?? []))
+    }
+    try {
+      expect((await described()).get("call_exec_command_4")?.kind).toBe("execute")
+      await rollouts.source(second).read()
+      const both = await described()
+      expect(both.get("call_exec_command_4")?.kind).toBeUndefined()
+      expect(both.get("call_exec_command_4")?.view).toBeUndefined()
+      expect(both.get("call_spawn_agent_5")?.kind).toBe("subagent")
+    } finally {
+      children.clear()
+      rollouts.clear()
+    }
   })
 })
