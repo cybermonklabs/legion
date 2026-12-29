@@ -622,6 +622,10 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
+		if cfg.NATS.ServerNames == nil {
+			slog.Info("NATS connection cut", "state", "off",
+				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
+		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 			fatal(err)

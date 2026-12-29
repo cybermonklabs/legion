@@ -520,6 +520,17 @@ untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is 
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
 
+### The cut of a connection
+
+The hub closes a connection when its login ends, 10 to 15 minutes after it began.
+To cut one sooner, once its right has ended, the auth service lists and ends connections by a login of its own in the hub's system account ([its rights](nats-permissions.md#connection-cut)).
+It needs two settings of the broker, and the broker refuses to start with one of them alone:
+
+- A `connection-cut` entry in `BROKER_NATS_SERVICES` for each service account that the broker runs under.
+
+- `BROKER_NATS_SERVER_NAMES`, the name of every server of this one hub, parted by commas, each as the server reports its `server_name`.
+  On `gcp:ClusteredNatsHub` these are the pods' names, `<n>-0,<n>-1,<n>-2`, and on `gcp:NatsHub` the hub's `hostname`.
+
 ### The login's own database
 
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with its
@@ -1873,7 +1884,7 @@ digest and the pods as they were, and the reloader applies it. A
 ### The account layout
 
 `accountLayout` names the layout step the hub's `auth.conf` declares.
-Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only the hold census's user sits apart, in `$SYS`, and only while the writer hold is held.
+Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A step needs `authCallout`, since it places every client the callout admits.
