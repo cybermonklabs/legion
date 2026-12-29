@@ -1756,3 +1756,5 @@ func sortStrings(texts []string) []string {
 	slices.Sort(texts)
 	return texts
 }
+
+var _ = g2RevocationProbeRed
