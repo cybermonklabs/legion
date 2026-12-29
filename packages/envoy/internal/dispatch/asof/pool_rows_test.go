@@ -113,13 +113,12 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"health": {refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
 			return served, pool.PingHealthWithin(ctx, testwait.Margin())
 		}},
-		"GitHub bulk GraphQL":        {refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
-		"GitHub targeted GraphQL":    {refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
-		"listener: hub":              {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
-		"listener: room-sync sender": {refusal: "Dedicated", count: listener(store.RoomSyncSenderApplicationPrefix + "cut")},
-		"listener: event relay":      {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
-		"listener: delivery hub":     {refusal: "Dedicated", count: listener(store.DeliveryHubListenerApplicationName)},
-		"listener: outbox LISTEN":    {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
+		"GitHub bulk GraphQL":     {refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
+		"GitHub targeted GraphQL": {refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
+		"listener: hub":           {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
+		"listener: event relay":   {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
+		"listener: delivery hub":  {refusal: "Dedicated", count: listener(store.DeliveryHubListenerApplicationName)},
+		"listener: outbox LISTEN": {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			present := func(when string) {

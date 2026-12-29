@@ -363,10 +363,6 @@ func (in *openDocsJudgeSeries) cadenceClause() openDocsJudgeClause {
 	return openDocsJudgeClauseOf("cadence", reading+", a run's", false, m)
 }
 
-func (in *openDocsJudgeSeries) endPasses(ended string) bool {
-	return ended == openDocsEndedRunning || (in.kind == openDocsKindDay && ended == openDocsEndedRollout)
-}
-
 func (in *openDocsJudgeSeries) processesClause() openDocsJudgeClause {
 	if len(in.processes) == 0 {
 		return openDocsJudgeClauseOf("processes", "no Dispatch process in the series", true, openDocsJudgeCountMeasure("open_docs.processes.ended", nil))
@@ -375,7 +371,7 @@ func (in *openDocsJudgeSeries) processesClause() openDocsJudgeClause {
 	ends := map[string]int{}
 	for _, p := range in.processes {
 		ends[p.ended]++
-		if !in.endPasses(p.ended) {
+		if p.ended != openDocsEndedRunning && p.ended != openDocsEndedRollout {
 			sample := "with no good sample"
 			if p.last != nil {
 				sample = "its last sample at " + openDocsJudgeStamp(*p.last)

@@ -87,13 +87,14 @@ func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (Room
 // row still records the stored history, and whether the document has been removed, are what
 // ReadRoomHead's statement answers and a resident room cannot.
 //
-// The room records the pair its load read and raises it from every head notification carrying a
-// generation - this process's own included - and from every catch-up read, each only where the
-// pair is greater, the generation first and then the head. The value is not where the room stands
-// either: another process's notification or a catch-up's read raises it before the room applies
-// anything, a catch-up's even where it finds the history replaced and the room is to be closed, so
-// the kept value can stand ahead of what the room has applied, and a kept value equal to what
-// ReadRoomHead answers does not mean the room holds that head.
+// The room records the pair its load read and raises it from every committed write of this process
+// that moves the head or replaces the history, from every signal and relay of another process, and
+// from every catch-up read, each only where the pair is greater, the generation first and then the
+// head. The value is not where the room stands either: another process's signal or a catch-up's
+// read raises it before the room applies anything, a catch-up's even where it finds the history
+// replaced and the room is to be closed, so the kept value can stand ahead of what the room has
+// applied, and a kept value equal to what ReadRoomHead answers does not mean the room holds that
+// head.
 func (s *Service) ResidentRoomHead(artifactID string) (RoomHead, bool) {
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {

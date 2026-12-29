@@ -5911,65 +5911,52 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		}
 	})
 
-	t.Run("33 conditional edits across A and B: 32 queue and one answers 429 EDIT_QUEUE_FULL", func(t *testing.T) {
-		_, artifactID := pair.a.createIssueIn(t, project, "Queued on both", "alpha")
+	t.Run("A refuses its 33rd conditional edit of a document with 429 EDIT_QUEUE_FULL while B admits its own", func(t *testing.T) {
+		issueKey, artifactID := pair.a.createIssueIn(t, project, "Queued on A", "alpha")
 		_, token := pair.a.textAndToken(t, artifactID)
-		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend)
-		first := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "alpha", "beta", token, false), asUser("alice"))
-		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterFirstAppend)
-		const queued = 32
-		later := make([]backgroundRequest, queued)
-		for index := range later {
-			process := pair.a
-			if index%2 == 1 {
-				process = pair.b
+		gate := lockIssue(t, pair.database, issueKey)
+		body := editBody(t, "alpha", "beta", token, false)
+		type outcome struct {
+			answer httpAnswer
+			err    error
+		}
+		const sent = 33
+		throughA := make(chan outcome, sent)
+		for range sent {
+			go func() {
+				answer, err := pair.a.trySend(http.MethodPost, editPath(artifactID), body, asUser("alice"))
+				throughA <- outcome{answer, err}
+			}()
+		}
+		refused := testwait.Receive(t, "A to refuse one of 33 conditional edits while the other 32 wait", throughA)
+		if refused.err != nil || refused.answer.status != http.StatusTooManyRequests || refused.answer.code() != "EDIT_QUEUE_FULL" {
+			t.Fatalf("the conditional edit past A's 32 answered %v, %v, want 429 EDIT_QUEUE_FULL", refused.answer, refused.err)
+		}
+
+		throughB := pair.b.requestInBackground(http.MethodPost, editPath(artifactID), body, asUser("alice"))
+		reading := testwait.ReadingContext(t)
+		testwait.UntilBeforeAnswer(t, "B's conditional edit to wait for the issue beside A's first", "B's conditional edit", throughB.answered, func() (int, bool) {
+			waiting, err := storetest.LockWaiters(reading, gate)
+			if err != nil {
+				t.Fatalf("read the edits that wait for the issue: %v", err)
 			}
-			later[index] = process.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "alpha", "gamma", token, false), asUser("alice"))
+			return waiting, waiting >= 2
+		})
+		if early := len(throughA); early != 0 {
+			t.Errorf("%d more of A's conditional edits answered while the issue was held, want the 32 to wait", early)
 		}
-		answered := make([]*httpAnswer, queued)
-		refused := 0
-		deadline := time.Now().Add(15 * time.Second)
-		for refused == 0 && time.Now().Before(deadline) {
-			for index, request := range later {
-				if answered[index] != nil {
-					continue
-				}
-				select {
-				case answer := <-request.answered:
-					answered[index] = &answer
-					if answer.status == http.StatusTooManyRequests {
-						refused++
-					}
-				case err := <-request.failed:
-					t.Fatalf("conditional edit %d: %v", index+2, err)
-				default:
-				}
+
+		if err := gate.Rollback(context.Background()); err != nil {
+			t.Fatalf("release the issue: %v", err)
+		}
+		if answer := throughB.await(t, "B's conditional edit", pair.b); answer.status == http.StatusTooManyRequests {
+			t.Errorf("B's conditional edit answered %v, want it admitted beside A's full queue", answer)
+		}
+		for range sent - 1 {
+			admitted := testwait.Receive(t, "a conditional edit that A admitted to answer", throughA)
+			if admitted.err != nil || admitted.answer.status == http.StatusTooManyRequests {
+				t.Errorf("a conditional edit within A's 32 answered %v, %v, want no refusal of the queue", admitted.answer, admitted.err)
 			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if refused == 0 {
-			t.Errorf("33 conditional edits of one document were in flight at once - the first parked holding it, 16 queued behind it on A and 16 on B - and none answered 429 EDIT_QUEUE_FULL within 15 s: each process held its own queue to 32, so the two together queued 33")
-		}
-		if !pair.a.releaseLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend) {
-			t.Fatalf("the release found no edit parked")
-		}
-		first.await(t, "the first conditional edit", pair.a)
-		refused = 0
-		for index, request := range later {
-			answer := answered[index]
-			if answer == nil {
-				awaited := request.await(t, fmt.Sprintf("conditional edit %d", index+2), pair.a)
-				answer = &awaited
-			}
-			if answer.status == http.StatusTooManyRequests {
-				if answer.code() != "EDIT_QUEUE_FULL" {
-					t.Errorf("conditional edit %d answered %v, want the 429 to be EDIT_QUEUE_FULL", index+2, answer)
-				}
-				refused++
-			}
-		}
-		if refused != 1 {
-			t.Errorf("%d of the 33 conditional edits answered 429 EDIT_QUEUE_FULL, want exactly one: 32 may queue across both processes", refused)
 		}
 	})
 

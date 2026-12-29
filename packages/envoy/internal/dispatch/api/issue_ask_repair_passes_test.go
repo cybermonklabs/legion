@@ -34,6 +34,7 @@ type repairFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
+	rooms     *docstest.SignalWire
 	deps      Deps
 	served    *server
 }
@@ -61,7 +62,8 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documentDeps := docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut, TestHooks: true}
+	rooms := docstest.NewSignalWire()
+	documentDeps := docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut, Rooms: rooms, TestHooks: true}
 	if documentClock != nil {
 		if settle != 0 {
 			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
@@ -77,6 +79,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		_ = docstest.Shutdown(t, context.Background(), documents)
 	})
 	runDocumentRoomSync(t, database, documents)
+	rooms.AwaitReceiver(t, documents.ProcessID())
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
@@ -93,7 +96,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	served := register(mux, t.Context(), deps)
 	registerQuietServerUntil(cleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, served.waitBackground)
-	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
+	return repairFixture{handler: mux, database: database, documents: documents, rooms: rooms, deps: deps, served: served}
 }
 
 func eventCount(t *testing.T, database *store.Store, issue string) int {

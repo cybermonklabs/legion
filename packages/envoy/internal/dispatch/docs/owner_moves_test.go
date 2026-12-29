@@ -34,7 +34,7 @@ func takeFromAnyOwner(versioned *PgVersioned) *PgVersioned {
 }
 
 func newTakingProcess(database *store.Store) *PgVersioned {
-	return takeFromAnyOwner(NewPgVersioned(database))
+	return takeFromAnyOwner(storeOfAnotherProcess(database))
 }
 
 func compactAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string) int {

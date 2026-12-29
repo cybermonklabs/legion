@@ -18,7 +18,6 @@ const (
 	OutboxListenerApplicationName      = "dispatch-outbox-listen"
 	TestHooksListenerApplicationName   = "dispatch-test-hooks"
 	ListenerApplicationPrefix          = "dispatch-listener "
-	RoomSyncSenderApplicationPrefix    = "dispatch-sender "
 )
 
 type PoolRow struct {
@@ -53,7 +52,6 @@ const (
 	githubGraphQLTargetedPool
 	hnswFreezeConnection
 	hubListener
-	roomSyncSenderListener
 	relayListener
 	deliveryHubListener
 	outboxListener
@@ -77,7 +75,6 @@ var poolTable = [poolKindCount]PoolRow{
 	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
 	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
 	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
-	roomSyncSenderListener:    {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
 	relayListener:             {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
 	deliveryHubListener:       {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", "", DeliveryHubListenerApplicationName},
 	outboxListener:            {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", "", OutboxListenerApplicationName},
@@ -251,8 +248,6 @@ func listenerKind(name string) (poolKind, bool) {
 	switch {
 	case strings.HasPrefix(name, ListenerApplicationPrefix):
 		return hubListener, true
-	case strings.HasPrefix(name, RoomSyncSenderApplicationPrefix):
-		return roomSyncSenderListener, true
 	case name == RelayListenerApplicationName:
 		return relayListener, true
 	case name == DeliveryHubListenerApplicationName:

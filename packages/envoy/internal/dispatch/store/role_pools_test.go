@@ -28,7 +28,6 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	var listeners = map[string]string{
 		"dispatch-listener test": "listener: hub",
-		"dispatch-sender test":   "listener: room-sync sender",
 		"dispatch-event-relay":   "listener: event relay",
 		"dispatch-delivery-hub":  "listener: delivery hub",
 		"dispatch-outbox-listen": "listener: outbox LISTEN",
@@ -52,8 +51,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize}
 	rows := PoolTable()
-	if len(rows) != 20 {
-		t.Errorf("pool inventory has %d rows, want 20", len(rows))
+	if len(rows) != 19 {
+		t.Errorf("pool inventory has %d rows, want 19", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -95,13 +94,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 81, 3},
-		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 134, 44},
-		{roles.Of(roles.API, roles.Rooms), 81, 3},
-		{roles.Of(roles.API, roles.Worker), 139, 47},
-		{roles.Of(roles.Rooms, roles.Worker), 134, 44},
-		{roles.All, 139, 47},
+		{roles.Of(roles.API), 80, 3},
+		{roles.Of(roles.Rooms), 69, 0},
+		{roles.Of(roles.Worker), 133, 44},
+		{roles.Of(roles.API, roles.Rooms), 80, 3},
+		{roles.Of(roles.API, roles.Worker), 138, 47},
+		{roles.Of(roles.Rooms, roles.Worker), 133, 44},
+		{roles.All, 138, 47},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -407,7 +406,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
 				{TestHooksListenerApplicationName, prefixed("dispatch-test-hooks")},
 				{"dispatch-listener test", "dispatch-listener test"},
-				{"dispatch-sender test", "dispatch-sender test"},
 				{"custom test", "custom test"},
 			} {
 				t.Run(listener.name, func(t *testing.T) {

@@ -1196,11 +1196,8 @@ for reading where the event log is safe to stream from (the event horizon), and 
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
-The other servers on the same database find each server by the name of that shared connection when they count the conditional edits that wait for one document.
-A separate connection sends the cursors of the server's document sessions, and its answers when a server of the version before asks about a document.
-It opens the first time the server has one to send.
-A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
+While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
@@ -1222,7 +1219,8 @@ What a reader sees while two servers are serving:
   When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
 
 - Two people on one document see each other's typing, cursors and presence, whichever server each one is on.
-  The servers tell each other over NATS and through Postgres, so this works while the message bus is down.
+  The servers tell each other over NATS.
+  While a server has no NATS connection, cursors and presence cross through Postgres, and each server reads the others' edits from the stored text, within 15 seconds.
   A read never returns text older than what is stored.
 
 - When another server owns the document, an agent's edit is also checked against what people on that server have typed and it has not stored yet.
@@ -1249,9 +1247,10 @@ What a reader sees while two servers are serving:
   took later than that, and the session reconnects read-only.
 - When a server's listener connection to the database drops, the server reconnects. Its first
   wait is 1 second, plus up to half again. Each next wait doubles, up to 30 seconds plus up to half
-  again, so one wait can last 45 seconds. Until it reconnects, the editors open on that server do
-  not receive the other servers' edits and cursors. They catch up when the connection is back. In
-  that time a read through the API still returns the stored text. Nothing anyone writes is lost
+  again, so one wait can last 45 seconds.
+  Edits and cursors that cross over NATS keep arriving in that time.
+  The editors open on that server do not receive the cursors of a server that has lost NATS until the connection is back.
+  Nothing anyone writes is lost
   unless Dispatch refuses it, as for a document whose issue closed more than 2 seconds before (above) or whose
   project the writer can no longer reach.
 
@@ -1353,21 +1352,20 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
-| Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
-The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
+The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 81 | 3 |
-| `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 134 | 44 |
-| `api,worker` or `all` | 139 | 47 |
+| `api` or `api,rooms` | 80 | 3 |
+| `rooms` | 69 | 0 |
+| `worker` or `rooms,worker` | 133 | 44 |
+| `api,worker` or `all` | 138 | 47 |
 
 The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
@@ -1808,6 +1806,7 @@ lock of an issue that a write names before it looks for that issue
 Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): #13801 makes a create take its project's rank lock before its project-owner locks.
 Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
 PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Do not roll back past the first release that holds the room bus bridge either: an older build does not hear on the bus that an issue closed or reopened, or that a document changed.
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to

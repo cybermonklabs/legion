@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -40,6 +41,7 @@ type Ledger struct {
 	versions        []ledgerVersion
 	seeds           map[string]ledgerSeed
 	rebuilds        []string
+	ownerTakes      []roomowner.Held
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
 	owedSettlements []string
@@ -548,10 +550,10 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	l.announced = nil
 	return write(ctx, l.tx, func(b *store.WriteBatch) error {
 		b.Queue(writeRoomStateWhat+" of the documents the transaction appended to", announceAppendsStatement,
-			rooms, heads, l.service.processID).Query(func(rows pgx.Rows) error {
+			rooms, heads).Query(func(rows pgx.Rows) error {
 			var room string
 			var generation, head int64
-			_, err := pgx.ForEachRow(rows, []any{nil, nil, &room, &generation, &head}, func() error {
+			_, err := pgx.ForEachRow(rows, []any{&room, &generation, &head}, func() error {
 				l.signals = append(l.signals, headSignal(room, generation, head))
 				return nil
 			})
@@ -561,7 +563,7 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	})
 }
 
-var announceAppendsStatement = `
+const announceAppendsStatement = `
 	with announced as (
 		select room, head, position
 		from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
@@ -571,7 +573,7 @@ var announceAppendsStatement = `
 		on conflict (artifact_id) do update set head = excluded.head
 		returning artifact_id, generation, head
 	)
-	select ` + announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation") + `, announced.room, state.generation, state.head
+	select announced.room, state.generation, state.head
 	from announced join state on state.artifact_id = announced.room::uuid
 	order by announced.position`
 
@@ -685,6 +687,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}()
 	l.takeRoomCursors()
 	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+		l.ownerTakes = nil
 		l.endRebuilds()
 	})
 	if err == nil {
@@ -843,6 +846,7 @@ func (l *Ledger) release() {
 	l.events = nil
 	l.signals = nil
 	l.Asks = asks.NewUnsent(l.writes)
+	l.forgetOwnerTakes()
 	l.endRebuilds()
 }
 
@@ -855,6 +859,20 @@ func (l *Ledger) endRebuilds() {
 		l.service.rebuilding.Delete(artifactID)
 	}
 	l.rebuilds = nil
+}
+
+func (l *Ledger) tookOwnership(tx pgx.Tx, held roomowner.Held) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.ownerTakes = append(l.ownerTakes, held)
+}
+
+func (l *Ledger) forgetOwnerTakes() {
+	for _, held := range l.ownerTakes {
+		l.service.roomOwners.ForgetTake(held)
+	}
+	l.ownerTakes = nil
 }
 
 func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {

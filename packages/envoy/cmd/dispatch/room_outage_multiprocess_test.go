@@ -53,9 +53,6 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 	awaitNoSettlementOwed(t, pair, artifactID)
 	alice := openOutageBrowser(t, pair.a, "alice", aliceAwarenessClient, artifactID)
 	bob := openOutageBrowser(t, pair.b, "bob", bobAwarenessClient, artifactID)
-	for _, process := range []*dispatchProcess{pair.a, pair.b} {
-		setProcessRoomFaults(t, process, processRoomFaults{DropLegacy: legacyRoomStateChannels})
-	}
 	pair.natsServer.Stop(t)
 
 	for at := range outageCursors {

@@ -507,7 +507,7 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	}
 }
 
-func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testing.T) {
+func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	rig := newPremortemRigOn(t, testServerOptions{metrics: registry})
@@ -515,14 +515,10 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	path := "/api/v1/issues/" + rig.issue + "/artifacts/" + rig.slug + "/premortem-convert"
 	rig.deps.Events.Count(registry)
 	beforeRows := eventTypeRows(t, rig.database)
-	before := roomSyncRemovals(t, registry)
 
 	previewed := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"prevented_by": rig.premortemMap(), "dry_run": true}, "alice")
 	if previewed.Code != http.StatusOK {
 		t.Fatalf("the dry run: status=%d body=%s", previewed.Code, previewed.Body.String())
-	}
-	if rose := roomSyncRemovals(t, registry) - before; rose != 0 {
-		t.Fatalf("the dry run raised the dispatch_doc_removed sends by %d, want 0", rose)
 	}
 	if rows, counted := gainedSince(beforeRows, eventTypeRows(t, rig.database)), committedCounts(t, registry); len(rows) != 0 || len(counted) != 0 {
 		t.Fatalf("the dry run persisted %v and counted %v, want neither after its savepoint rolled back and outer transaction committed", rows, counted)
@@ -533,9 +529,6 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	}
 	if report := decodeBody[PremortemReport](t, converted); report.DryRun || report.AlreadyConverted || report.Lens.Address == nil {
 		t.Fatalf("the conversion answers %+v, want the document converted", report)
-	}
-	if rose := roomSyncRemovals(t, registry) - before; rose != 1 {
-		t.Errorf("the conversion raised the dispatch_doc_removed sends by %d, want 1", rose)
 	}
 	want := map[string]int64{"document.retired": 1}
 	if rows, counted := gainedSince(beforeRows, eventTypeRows(t, rig.database)), committedCounts(t, registry); !maps.Equal(rows, want) || !maps.Equal(counted, want) {

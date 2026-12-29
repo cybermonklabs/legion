@@ -9,6 +9,10 @@ import (
 
 const RoomSubjectPrefix string = bus.RoomSubjectPrefix
 
+// RoomSealWindow is how far a room message's seal time can be from its receiver's clock, on either
+// side, for the message to open.
+const RoomSealWindow = bus.RoomSealWindow
+
 const roomWriteDeadline = 5 * time.Second
 
 var (
@@ -42,13 +46,14 @@ type QueueBound struct {
 type RoomMessage struct {
 	Subject string
 	Data    []byte
+	Sent    time.Time
 	request bus.RoomMessage
 }
 
 func roomMessage(m bus.RoomMessage) RoomMessage {
 	subject, data := m.Subject, m.Data
 	m.Subject, m.Data = "", nil
-	return RoomMessage{Subject: subject, Data: data, request: m}
+	return RoomMessage{Subject: subject, Data: data, Sent: m.Sent, request: m}
 }
 
 type RoomSubscription struct {

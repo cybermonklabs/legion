@@ -1,0 +1,14 @@
+-- 20261229101900_drop_issues_open_notify.up.sql
+--
+-- The bridge release sends each committed close or reopen on the room bus and rereads stored room
+-- state every 10 seconds, so it can serve beside this release without the trigger.
+--
+-- Builds older than the bridge need the trigger and must stop before this migration runs.
+--
+-- Its own migration, so its transaction holds ACCESS EXCLUSIVE on issues alone, for a catalog-only
+-- change, and never while it waits for another table's lock. Open transactions can delay the lock
+-- and queue later readers and writers behind it; the runner bounds each wait.
+--
+-- No .down.sql: no release that can serve this schema needs the trigger.
+drop trigger issues_open_notify on issues;
+drop function issues_open_notify();

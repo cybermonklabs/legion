@@ -18,18 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var legacyRoomChannels = []string{
-	"dispatch_doc_head",
-	"dispatch_doc_changed",
-	"dispatch_doc_removed",
-	"dispatch_doc_query",
-	"dispatch_doc_answer",
-	"dispatch_issue_open_changed",
-}
-
 func relayAlone(t *testing.T, service *Service, faults roombus.FaultSettings) {
 	t.Helper()
-	faults.DropLegacy, faults.RereadOff = legacyRoomChannels, true
+	faults.RereadOff = true
 	faults.DropReceived = append(faults.DropReceived, roombus.KindSignal)
 	if err := service.roomFaults.Set(faults); err != nil {
 		t.Fatalf("leave the relay as the only path between the rooms: %v", err)

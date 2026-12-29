@@ -372,19 +372,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
-		for raw, want := range map[string][]string{
-			"": nil,
-			"dispatch_doc_head, dispatch_issue_open_changed": {"dispatch_doc_head", "dispatch_issue_open_changed"},
-		} {
+		for raw, want := range map[string][]string{"": nil, " dispatch_doc_awareness ": {"dispatch_doc_awareness"}} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw})
 			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomDropLegacy; !slices.Equal(got, want) {
 				t.Errorf("%s=%q: the document service's RoomDropLegacy = %q, want %q", name, raw, got, want)
 			}
 		}
-		for _, invalid := range []string{"dispatch_events", "dispatch_doc_head,"} {
+		for _, invalid := range []string{
+			"dispatch_events", "dispatch_doc_awareness,",
+			"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed",
+			"dispatch_doc_query", "dispatch_doc_answer", "dispatch_issue_open_changed",
+		} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid}, fmt.Sprintf("%s=%q", name, invalid))
 		}
-		refusedWith(t, map[string]string{name: "dispatch_doc_head"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{name: "dispatch_doc_awareness"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT": func(t *testing.T) {
 		const name = "DISPATCH_TEST_STORE_DELIVERY_LIMIT"

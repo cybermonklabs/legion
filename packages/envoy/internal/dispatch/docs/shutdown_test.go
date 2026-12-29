@@ -182,6 +182,41 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 }
 
+func TestARoomThatShutdownKeepsHasNoSettlementToAwait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+	service := newShutdownTestService(t, database, appends)
+	testcleanup.Add(t, appends.let)
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	appends.armed.Store(true)
+	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	testwait.Receive(t, "the append to reach its hold", appends.entered)
+
+	state := service.room(artifactID)
+	ctx := testwait.Context(t)
+	drainToGiveUp(t, service)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	testwait.UntilBeforeAnswer(t, "Shutdown to wait for the held append", "Shutdown", shutdown, func() (int, bool) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.appendWaiters, service.shuttingDown(artifactID) && state.appendWaiters > 0
+	})
+
+	unlock := holdDocumentLock(t, database, artifactID)
+	testwait.Returns(t, "the wait for a settlement that does not run, while another transaction holds the document's lock", func() {
+		service.awaitSettlement(ctx, artifactID)
+	})
+	unlock()
+	appends.let()
+	if err := testwait.Receive(t, "Shutdown to return after draining the held append", shutdown); err != nil {
+		t.Fatalf("shutdown with an append in flight: %v", err)
+	}
+}
+
 func TestShutdownGivesUpOwnershipBeforeAnotherProcessTakesIt(t *testing.T) {
 	t.Parallel()
 	for _, leaveOwed := range []bool{false, true} {

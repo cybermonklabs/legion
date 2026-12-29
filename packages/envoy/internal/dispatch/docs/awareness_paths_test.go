@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -27,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -168,15 +171,29 @@ func awaitRelayedState(t *testing.T, payloads <-chan string, sender *Service, cl
 
 func lastStateOnOnePath(t *testing.T, pair processPair, client uint64) string {
 	t.Helper()
-	payload, err := json.Marshal(earlierAwarenessMessage{
+	payload, err := json.Marshal(awarenessMessage{
 		Sender: pair.taskA.processID,
 		Room:   pair.artifactID,
 		Data:   base64.StdEncoding.EncodeToString(awarenessStates(client, 1, 1, `{"user":{"name":"last"}}`)),
+		Order:  1,
 	})
 	if err != nil {
 		t.Fatalf("encode the last state of client %d: %v", client, err)
 	}
 	return string(payload)
+}
+
+func askInAnOutage(t *testing.T, pair processPair) {
+	t.Helper()
+	query := fmt.Sprintf(`{"s":"a-process-with-no-bus","r":%q,"q":true,"o":true}`, pair.artifactID)
+	if err := pair.taskA.notifyPostgresAwareness(testwait.Context(t), query); err != nil {
+		t.Fatalf("ask for the document's awareness as a process with no bus: %v", err)
+	}
+	for name, task := range map[string]*Service{"task A": pair.taskA, "task B": pair.taskB} {
+		testwait.Eventually(t, name+" to answer the outage on Postgres", func() bool {
+			return task.awarenessRelay.answersOutage(pair.artifactID)
+		})
+	}
 }
 
 func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
@@ -185,6 +202,7 @@ func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
 	postgres, bus := tapPostgresAwareness(t, pair), tapBusAwareness(t, pair)
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
+	askInAnOutage(t, pair)
 
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	onPostgres := awaitRelayedState(t, postgres, pair.taskA, aliceClient, documentAwarenessChannel)
@@ -197,7 +215,7 @@ func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
 	}
 
 	const lastOnPostgres, lastOnBus uint64 = 7_001, 7_002
-	if err := pair.taskA.roomSyncSender.Notify(testwait.Context(t), documentAwarenessChannel, lastStateOnOnePath(t, pair, lastOnPostgres)); err != nil {
+	if err := pair.taskA.notifyPostgresAwareness(testwait.Context(t), lastStateOnOnePath(t, pair, lastOnPostgres)); err != nil {
 		t.Fatalf("send the last state on Postgres: %v", err)
 	}
 	pair.taskA.roomBus.PublishAwareness(pair.artifactID, []byte(lastStateOnOnePath(t, pair, lastOnBus)))
@@ -227,6 +245,7 @@ func TestACursorThatLeftStaysGoneUntilItsBrowserReturns(t *testing.T) {
 	if err := pair.taskA.SetRoomFaults(roombus.FaultSettings{Hold: []roombus.Kind{roombus.KindAwareness}}); err != nil {
 		t.Fatalf("hold task A's awareness back from the bus: %v", err)
 	}
+	askInAnOutage(t, pair)
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor reaching bob on Postgres")
 	alice.Close()
@@ -281,6 +300,7 @@ func TestEachChangeOfTheBusConnectionAsksForTheOpenRoomsAwareness(t *testing.T) 
 
 	pair.busServer.Stop(t)
 	requireAwarenessQueries(t, postgres, pair, true, "once their bus connections ended")
+	askInAnOutage(t, pair)
 	pair.busServer.Start(t)
 	requireAwarenessQueries(t, postgres, pair, false, "once their bus connections were back")
 }
@@ -299,6 +319,319 @@ func requireAwarenessQueries(t *testing.T, payloads <-chan string, pair processP
 			asked[message.Sender] = true
 		}
 	}
+}
+
+func newCutProcessPair(t *testing.T, serviceClock clock.Clock) (pair processPair, busOfA *testnats.Proxy) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	busServer, url := testnats.Start(t)
+	busOfA = testnats.StartProxy(t, url)
+	roomsA, roomsB := newBusRooms(t, busOfA.URL(), "process-a"), newBusRooms(t, url, "process-b")
+	taskA := newBusServiceOnClock(t, database, roomsA, serviceClock)
+	taskB := newBusServiceOnClock(t, storetest.SecondProcess(t, database), roomsB, serviceClock)
+	pair = processPair{
+		database: database, artifactID: artifactID,
+		taskA: taskA, serverA: newTestServer(t, taskA),
+		taskB: taskB, serverB: newTestServer(t, taskB),
+		roomsA: roomsA, roomsB: roomsB, busServer: busServer,
+	}
+	seedServiceText(t, taskA, artifactID, "First.\n\nSecond.\n")
+	settleCurrentGeneration(t, taskA, artifactID)
+	pair.runRoomSync(t)
+	awaitRoomBuses(t, pair)
+	return pair, busOfA
+}
+
+func awaitRoomBuses(t *testing.T, pair processPair) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Eventually(t, "each process's room bus to answer the other", func() bool {
+		return pair.taskA.roomBus.Probe(ctx, pair.taskB.ProcessID()) == nil && pair.taskB.roomBus.Probe(ctx, pair.taskA.ProcessID()) == nil
+	})
+}
+
+func sentOnPostgresBefore(t *testing.T, pair processPair, payloads <-chan string, last uint64) (sent []string) {
+	t.Helper()
+	if err := pair.taskA.notifyPostgresAwareness(testwait.Context(t), lastStateOnOnePath(t, pair, last)); err != nil {
+		t.Fatalf("send the last state on Postgres: %v", err)
+	}
+	for {
+		payload := testwait.Receive(t, fmt.Sprintf("the last state, of client %d, on Postgres", last), payloads)
+		if message, _ := readAwarenessPayload(t, payload); !message.Query {
+			if _, clients := relayedOf(t, payload); slices.Contains(clients, last) {
+				return sent
+			}
+		}
+		sent = append(sent, payload)
+	}
+}
+
+func TestAConnectedProcessAnswersAnOutageOnPostgres(t *testing.T) {
+	t.Parallel()
+	var later atomic.Int64
+	pair, busOfA := newCutProcessPair(t, clocktest.WithNow(clock.Real(), func() time.Time {
+		return time.Now().Add(time.Duration(later.Load()))
+	}))
+	postgres := tapPostgresAwareness(t, pair)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	bob := pair.openReader(t, pair.serverB, "bob")
+	at := 0
+	aliceMoves := func(when string) {
+		t.Helper()
+		at++
+		setAwareness(t, alice, aliceClient, cursorOf("alice", at))
+		requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", at)), "alice's cursor on task A reaching bob on task B "+when)
+	}
+	bobMoves := func(when string) {
+		t.Helper()
+		at++
+		setAwareness(t, bob, bobClient, cursorOf("bob", at))
+		requireAwareness(t, alice, holdsAwareness(bobClient, cursorOf("bob", at)), "bob's cursor on task B reaching alice on task A "+when)
+	}
+	requireBusAlone := func(last uint64, when string) {
+		t.Helper()
+		for range 2 {
+			aliceMoves(when)
+			bobMoves(when)
+		}
+		if sent := sentOnPostgresBefore(t, pair, postgres, last); len(sent) != 0 {
+			t.Fatalf("%s, the processes sent %q on Postgres, want nothing there", when, sent)
+		}
+	}
+	requireBusAlone(7_001, "with both buses up")
+
+	busOfA.Cut()
+	testwait.Eventually(t, "task A to lose its connection to the bus", func() bool { return !pair.taskA.roomBus.Connected() })
+	aliceMoves("with task A's bus down")
+	bobMoves("with task A's bus down")
+	fromA := awaitRelayedState(t, postgres, pair.taskA, aliceClient, documentAwarenessChannel)
+	if _, mark := readAwarenessPayload(t, fromA); !mark.Outage {
+		t.Fatalf("task A, whose bus is down, sent %s with no outage mark", fromA)
+	}
+	fromB := awaitRelayedState(t, postgres, pair.taskB, bobClient, documentAwarenessChannel)
+	if _, mark := readAwarenessPayload(t, fromB); mark.Outage {
+		t.Fatalf("task B, whose bus is up, answered with %s, which has the outage mark", fromB)
+	}
+	later.Add(int64(15 * time.Second))
+	aliceMoves("at her browser's renewal, 15 s into the outage")
+	later.Add(int64(15 * time.Second))
+	bobMoves("30 s into the outage, 15 s after its last mark")
+
+	busOfA.Restore()
+	awaitRoomBuses(t, pair)
+	testwait.Eventually(t, "task A to end the queries of its bus connection's changes", func() bool {
+		return pair.taskA.awarenessRelay.busChanges.Load() == 0
+	})
+	const heard uint64 = 7_002
+	sentOnPostgresBefore(t, pair, postgres, heard)
+	requireAwareness(t, bob, holdsAwareness(heard, map[string]any{"user": map[string]any{"name": "last"}}), "the state sent after task A's last mark reaching bob")
+	later.Add(int64(30 * time.Second))
+	aliceMoves("once task A's bus is back")
+	bobMoves("once task A's bus is back")
+	sentOnPostgresBefore(t, pair, postgres, 7_003)
+	requireBusAlone(7_004, "30 s after task A's bus came back")
+}
+
+type pathRelayHost struct {
+	hearingRelayHost
+	down  bool
+	paths []string
+}
+
+func (h *pathRelayHost) roomBusDown() bool { return h.down }
+
+func (h *pathRelayHost) publishAwareness(string, string) { h.paths = append(h.paths, "bus") }
+
+func (h *pathRelayHost) notifyPostgresAwareness(context.Context, string) error {
+	h.paths = append(h.paths, "postgres")
+	return nil
+}
+
+type outageRelayHost struct {
+	hearingRelayHost
+	room    string
+	peer    *awarenessRelay
+	down    atomic.Bool
+	readers atomic.Bool
+	sent    atomic.Int64
+}
+
+func (h *outageRelayHost) roomBusDown() bool { return h.down.Load() }
+
+func (h *outageRelayHost) roomsWithReaders() []string {
+	if h.readers.Load() {
+		return []string{h.room}
+	}
+	return nil
+}
+
+func (h *outageRelayHost) hasLocalConnection(room string) bool {
+	return room == h.room && h.readers.Load()
+}
+
+func (h *outageRelayHost) relaySender() string { return "cut-off-process" }
+
+func (h *outageRelayHost) publishAwareness(string, string) {}
+
+func (h *outageRelayHost) notifyPostgresAwareness(ctx context.Context, payload string) error {
+	h.peer.received(ctx, payload)
+	h.sent.Add(1)
+	return nil
+}
+
+func TestAnOutageIsAnsweredFor25SecondsAfterItsLastMark(t *testing.T) {
+	t.Parallel()
+	const room, other = "00000000-0000-0000-0000-000000000008", "00000000-0000-0000-0000-000000000009"
+	now := clocktest.New(time.Unix(1_800_000_000, 0))
+	host := &pathRelayHost{hearingRelayHost: hearingRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 1)}, clock: now}}
+	relay := newAwarenessRelay(host)
+	hear := func(mark string) {
+		relay.received(context.Background(), `{"s":"another-process","r":"`+room+`","q":true`+mark+`}`)
+	}
+	var changes uint64
+	require := func(room string, want []string, when string) {
+		t.Helper()
+		host.paths = nil
+		changes++
+		relay.record(room, nil, awarenessRemovalOf(t, aliceClient, changes))
+		testwait.Receive(t, "the window that a change armed for its room's batch", host.flushes)()
+		if !slices.Equal(host.paths, want) {
+			t.Fatalf("%s, the relay sent a change on %q, want %q", when, host.paths, want)
+		}
+	}
+	both := []string{"bus", "postgres"}
+
+	require(room, []string{"bus"}, "before an outage")
+	hear(`,"o":true`)
+	require(room, both, "after another process's mark")
+	require(other, []string{"bus"}, "in a room that no mark named")
+	require(room, both, "after the marked room sent a batch")
+	host.down = true
+	require(room, []string{"postgres"}, "with its own bus down")
+	host.down = false
+
+	now.Advance(15 * time.Second)
+	hear(`,"o":true`)
+	now.Advance(25*time.Second - time.Nanosecond)
+	require(room, both, "just before 25 s after the last mark")
+	hear("")
+	now.Advance(time.Nanosecond)
+	require(room, []string{"bus"}, "25 s after the last mark, with an unmarked query since")
+
+	cutHost := &outageRelayHost{hearingRelayHost: hearingRelayHost{clock: now}, room: room, peer: relay}
+	cutHost.down.Store(true)
+	cutHost.readers.Store(true)
+	cut := newAwarenessRelay(cutHost)
+	if err := cut.Start(context.Background(), nil); err != nil {
+		t.Fatalf("start the relay of the process whose bus is down: %v", err)
+	}
+	defer cut.Close()
+	asked := func() {
+		t.Helper()
+		testwait.Eventually(t, "the process to end its queries for rooms with readers", func() bool {
+			return cut.busChanges.Load() == 0
+		})
+	}
+	cut.busConnectionChanged()
+	asked()
+	if cutHost.sent.Load() != 1 {
+		t.Fatal("the process sent no marked query when its bus went down")
+	}
+	step := func() {
+		t.Helper()
+		due := now.Now().Add(15 * time.Second)
+		now.AwaitArmedAt(t, "the process's next outage renewal", due)
+		now.Advance(15 * time.Second)
+		now.AwaitArmedAt(t, "the process's following outage renewal", due.Add(15*time.Second))
+		asked()
+	}
+	for renewal := range 4 {
+		step()
+		if sent := cutHost.sent.Load(); sent != int64(renewal+2) {
+			t.Fatalf("after %d s with readers and no local awareness state, the process sent %d marked queries, want %d",
+				(renewal+1)*15, sent, renewal+2)
+		}
+		require(room, both, "through an outage whose readers have no awareness state of their own")
+	}
+	cutHost.readers.Store(false)
+	before := cutHost.sent.Load()
+	for range 2 {
+		step()
+	}
+	if sent := cutHost.sent.Load(); sent != before {
+		t.Fatalf("after the last reader left, the process sent %d more queries, want none", sent-before)
+	}
+	require(room, []string{"bus"}, "30 s after the last reader left the cut-off process")
+
+	cutHost.readers.Store(true)
+	step()
+	require(room, both, "after a reader without awareness state returned during the outage")
+	cutHost.down.Store(false)
+	cut.busConnectionChanged()
+	asked()
+	before = cutHost.sent.Load()
+	for range 2 {
+		step()
+	}
+	if sent := cutHost.sent.Load(); sent != before {
+		t.Fatalf("after its bus recovered, the process sent %d more queries on Postgres, want none", sent-before)
+	}
+	require(room, []string{"bus"}, "30 s after the bus recovered")
+
+	cutHost.down.Store(true)
+	cut.busConnectionChanged()
+	asked()
+	before = cutHost.sent.Load()
+	if err := cut.Close(); err != nil {
+		t.Fatalf("close the relay during an outage: %v", err)
+	}
+	if armed := now.Armed(); len(armed) != 0 {
+		t.Fatalf("the closed relay left timers armed at %v", armed)
+	}
+	now.Advance(30 * time.Second)
+	if sent := cutHost.sent.Load(); sent != before {
+		t.Fatalf("the closed relay sent %d more queries on Postgres, want none", sent-before)
+	}
+}
+
+type turnRelayHost struct {
+	closingRelayHost
+	sending atomic.Int32
+}
+
+func (h *turnRelayHost) roomBusDown() bool { return true }
+
+func (h *turnRelayHost) notifyPostgresAwareness(context.Context, string) error {
+	h.sending.Add(1)
+	defer h.sending.Add(-1)
+	<-h.sendOn
+	return nil
+}
+
+func TestAnOutagesAwarenessTakesOnePoolConnectionAtATime(t *testing.T) {
+	t.Parallel()
+	rooms := []string{
+		"00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b", "00000000-0000-0000-0000-00000000000c",
+	}
+	change := awarenessRemovalOf(t, aliceClient, 1)
+	testwait.Bubble(t, func(t testing.TB) {
+		host := &turnRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 1), sendOn: make(chan struct{})}}
+		defer close(host.sendOn)
+		relay := newAwarenessRelay(host)
+		for _, room := range rooms {
+			relay.record(room, nil, change)
+			flush := <-host.flushes
+			go flush()
+		}
+		for sent := range rooms {
+			synctest.Wait()
+			if sending := host.sending.Load(); sending != 1 {
+				t.Fatalf("after %d of %d rooms' sends, %d are on Postgres at once, want one", sent, len(rooms), sending)
+			}
+			host.sendOn <- struct{}{}
+		}
+	})
 }
 
 func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
@@ -442,6 +775,52 @@ func TestARoomReloadedUnderARelayedCursorDoesNotStopAnEditorInAnotherDocument(t 
 	})
 }
 
+func TestARoomClosedUnderARelayedCursorIsNotLoadedAgain(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	host := &reloadingRelayHost{Service: pair.taskB, room: pair.artifactID, reached: make(chan struct{}), resume: make(chan struct{})}
+	pair.taskB.awarenessRelay.host = host
+	var loads atomic.Int32
+	load := pair.taskB.srv.OnLoadDocument
+	pair.taskB.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+		if room == pair.artifactID {
+			loads.Add(1)
+		}
+		return load(ctx, room, doc)
+	}
+	runAwareness(t, pair.taskA)
+	handled := runAwareness(t, pair.taskB)
+	resume := sync.OnceFunc(func() { close(host.resume) })
+	testcleanup.Add(t, resume)
+	otherRoom, _, observer := openTypingRoom(t, pair)
+	dave := connectWriter(t, pair.serverA.URL, otherRoom, "dave")
+	bob := pair.openReader(t, pair.serverB, "bob")
+	carol := pair.openReader(t, pair.serverA, "carol")
+	before := loads.Load()
+	host.armed.Store(true)
+	setAwareness(t, carol, carolClient, cursorOf("carol", 1))
+	testwait.Receive(t, "task B to find bob's room resident and start on carol's cursor", host.reached)
+	if err := pair.taskB.srv.CloseRoom(pair.artifactID, true); err != nil {
+		t.Fatalf("close bob's room under carol's cursor: %v", err)
+	}
+	requireEnds(t, bob, "task B closing bob's room")
+	setAwareness(t, dave, bobClient, cursorOf("dave", 1))
+	resume()
+	waitForAwarenessState(t, handled, pair.artifactID, "task B to be done with carol's cursor")
+	if after := loads.Load(); after != before {
+		t.Fatalf("carol's cursor loaded the room that closed under it %d times, want none", after-before)
+	}
+	if slices.Contains(pair.taskB.srv.Rooms(), pair.artifactID) {
+		t.Fatal("carol's cursor left task B a room of the document whose room closed")
+	}
+	requireAwareness(t, observer, holdsAwareness(bobClient, cursorOf("dave", 1)),
+		"dave's cursor in another document, sent behind carol's, reaching a reader on task B")
+
+	returned := pair.openReader(t, pair.serverB, "bob")
+	requireAwareness(t, returned, holdsAwareness(carolClient, cursorOf("carol", 1)),
+		"a reader reopening the room receiving carol's cursor from the awareness query")
+}
+
 type lockedRoomRelayHost struct {
 	oneRoomRelayHost
 	asked, unlock chan struct{}
@@ -524,7 +903,7 @@ func answersFor(service *Service, room string, client uint64) bool {
 	relay := service.awarenessRelay
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
-	_, listed := relay.local[room][client]
+	_, listed := relay.roomIn(room).local[client]
 	return listed
 }
 
@@ -606,7 +985,7 @@ func numberedAwareness(t *testing.T, sender, room string, order uint64, came boo
 
 func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
 	t.Parallel()
-	const room, silent = "00000000-0000-0000-0000-000000000005", "00000000-0000-0000-0000-000000000006"
+	const room, silent, marked = "00000000-0000-0000-0000-000000000005", "00000000-0000-0000-0000-000000000006", "00000000-0000-0000-0000-00000000000d"
 	now := clocktest.New(time.Unix(1_800_000_000, 0))
 	relay := newAwarenessRelay(&hearingRelayHost{clock: now})
 	hear := func(room string, order uint64, entry []byte) {
@@ -641,14 +1020,15 @@ func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
 	require(false, "at the expiry of the browser's last renewal")
 	hear(room, 99, relayStateEntry(0, 2, live))
 	require(false, "after the browser expired and only the room's own client was announced")
+	relay.received(context.Background(), `{"s":"another-process","r":"`+marked+`","q":true,"o":true}`)
 
 	now.Advance(2 * time.Minute)
 	hear(silent, 6, relayStateEntry(aliceClient, 1, live))
 	relay.mu.Lock()
-	kept := len(relay.heard)
+	kept := len(relay.rooms)
 	relay.mu.Unlock()
 	if kept != 1 {
-		t.Fatalf("the relay keeps what it heard of %d rooms, want the one heard since a replay of the other's messages ended", kept)
+		t.Fatalf("the relay keeps the state of %d rooms, want only the one heard since the other's replays and the outage's mark ended", kept)
 	}
 }
 
@@ -718,8 +1098,9 @@ func TestAnAwarenessMessageHeardAgainChangesNothing(t *testing.T) {
 			[]string{"2002 at 1, removed false"},
 		},
 		{"the first message of another process", 0, "b", 1, false, [][]byte{relayStateEntry(1001, 7, live)}, []string{"1001 at 7, removed false"}},
-		{"a message of the build before, which has no number", 0, "c", 0, false, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
-		{"the next message of the build before", 0, "c", 0, false, [][]byte{relayStateEntry(1001, 9, live)}, []string{"1001 at 9, removed false"}},
+		{"an unnumbered state from another process", 0, "c", 0, false, [][]byte{relayStateEntry(1001, 8, live)}, nil},
+		{"another unnumbered state from that process", 0, "c", 0, false, [][]byte{relayStateEntry(1001, 9, live)}, nil},
+		{"an unnumbered state from a known process", 0, "b", 0, false, [][]byte{relayStateEntry(1001, 8, live)}, nil},
 	})
 }
 
@@ -822,7 +1203,7 @@ func TestAwarenessAtTheRecordBoundKeepsKnownChangesAndReplaySafety(t *testing.T)
 	if len(host.applied) != 0 {
 		t.Fatal("a replay at the record bound reapplied a client whose later removal was already heard")
 	}
-	if kept := len(relay.heard[room].states); kept != maxAwarenessRecordsPerRoom {
+	if kept := len(relay.roomIn(room).states); kept != maxAwarenessRecordsPerRoom {
 		t.Fatalf("the room keeps %d replay records, want the admitted bound's %d", kept, maxAwarenessRecordsPerRoom)
 	}
 	now.Advance(awarenessOrderKept + time.Nanosecond)
@@ -830,7 +1211,7 @@ func TestAwarenessAtTheRecordBoundKeepsKnownChangesAndReplaySafety(t *testing.T)
 	if state, held := host.aw.GetStates()[bobClient]; !held || state.Clock != 2 {
 		t.Fatalf("a new client after the replay records expired was not admitted: held %t at clock %d", held, state.Clock)
 	}
-	if kept := len(relay.heard[room].states); kept != 1 {
+	if kept := len(relay.roomIn(room).states); kept != 1 {
 		t.Fatalf("the room keeps %d replay records after expiry, want the new client's one", kept)
 	}
 }
@@ -866,7 +1247,7 @@ func TestARoomAtTheAwarenessRecordBoundStillHearsADroppedBrowser(t *testing.T) {
 	}
 	now.Advance(awarenessOrderKept - awarenessExpiry + time.Nanosecond)
 	relay.received(context.Background(), numberedAwareness(t, "another-process", other, 4, false, awarenessRemoval(bobClient, 3)))
-	if _, kept := relay.heard[room]; kept {
+	if _, kept := relay.rooms[room]; kept {
 		t.Fatal("the room still has coordination records after its replay records and refused browser expired")
 	}
 }
@@ -894,6 +1275,11 @@ func TestARefusedBrowserStaysGoneWhenItsFirstMessageIsReplayedAfterSpaceFrees(t 
 		t.Fatalf("the refused message is heard: %t, applied %v, drops %d; want heard, no application and two drops",
 			relay.hearsRemote(room), host.applied, relay.recordDrops.Load())
 	}
+	hear("another-process", 0, first...)
+	if len(host.applied) != 0 || relay.recordDrops.Load() != 2 {
+		t.Fatalf("an unnumbered replay at the full bound applied %v and counted %d drops, want no application and two drops",
+			host.applied, relay.recordDrops.Load())
+	}
 	now.Advance(time.Second)
 	hear("another-process", 3, awarenessRemoval(aliceClient, 1))
 	now.Advance(awarenessExpiry/2 - 2*time.Second)
@@ -912,8 +1298,8 @@ func TestARefusedBrowserStaysGoneWhenItsFirstMessageIsReplayedAfterSpaceFrees(t 
 		t.Fatalf("replaying a refused browser after space frees left states %v, applied %v, heard %t; want none",
 			states, host.applied, relay.hearsRemote(room))
 	}
-	if dropped := relay.recordDrops.Load(); dropped != 7 {
-		t.Fatalf("the refused arrivals, removals and replay counted %d drops, want seven", dropped)
+	if dropped := relay.recordDrops.Load(); dropped != 5 {
+		t.Fatalf("the fresh refused arrivals and removals counted %d drops, want five; replay adds none", dropped)
 	}
 	hear("another-process", 7, relayStateEntry(aliceClient, 3, floodState))
 	if state, held := host.aw.GetStates()[aliceClient]; !held || state.Clock != 3 || !relay.hearsRemote(room) {
@@ -923,35 +1309,5 @@ func TestARefusedBrowserStaysGoneWhenItsFirstMessageIsReplayedAfterSpaceFrees(t 
 	hear("a-different-process", 2, relayStateEntry(bobClient, 1, floodState))
 	if state, held := host.aw.GetStates()[bobClient]; !held || state.Clock != 1 {
 		t.Fatalf("another sender's lower order is held: %t at clock %d, want held at clock 1", held, state.Clock)
-	}
-}
-
-func TestUnnumberedAwarenessCanReturnAfterTheRecordBoundFrees(t *testing.T) {
-	t.Parallel()
-	const room = "00000000-0000-0000-0000-000000000007"
-	now := clocktest.New(time.Unix(1_800_000_000, 0))
-	host := &readingRelayHost{hearingRelayHost: hearingRelayHost{clock: now}, aw: awareness.New(0)}
-	relay := newAwarenessRelay(host)
-	hear := func(entries ...[]byte) {
-		t.Helper()
-		relay.received(context.Background(), numberedAwareness(t, "another-process", room, 0, false, entries...))
-	}
-	removed := make([][]byte, maxAwarenessRecordsPerRoom)
-	for i := range removed {
-		removed[i] = awarenessRemoval(uint64(10_000+i), 1)
-	}
-	hear(removed...)
-	now.Advance(awarenessOrderKept - awarenessExpiry/2)
-	hear(relayStateEntry(aliceClient, 1, floodState))
-	if !relay.hearsRemote(room) {
-		t.Fatal("the unnumbered browser refused at the record bound is not heard")
-	}
-	now.Advance(time.Second)
-	hear(awarenessRemoval(aliceClient, 1))
-	now.Advance(awarenessExpiry)
-	hear(relayStateEntry(aliceClient, 2, floodState))
-	if state, held := host.aw.GetStates()[aliceClient]; !held || state.Clock != 2 || !relay.hearsRemote(room) {
-		t.Fatalf("the unnumbered browser after space frees is held: %t at clock %d, heard %t; want held at clock 2 and heard",
-			held, state.Clock, relay.hearsRemote(room))
 	}
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -59,6 +60,7 @@ func closeWithoutWithdrawing(t *testing.T, f repairFixture, issue string, actor 
 	if actor != nil {
 		appendIssueEvent(t, f, issue, "issue.closed", "done", *actor)
 	}
+	signalIssueChange(t, f, issue)
 	awaitIssueWake(t, f, issue, handled)
 }
 
@@ -70,7 +72,15 @@ func reopenWithoutRestoring(t *testing.T, f repairFixture, issue, status string,
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
 	appendIssueEvent(t, f, issue, "issue.updated", status, actor)
+	signalIssueChange(t, f, issue)
 	awaitIssueWake(t, f, issue, handled)
+}
+
+func signalIssueChange(t *testing.T, f repairFixture, issue string) {
+	t.Helper()
+	other := roombus.New(f.rooms, "another process", roombus.Options{})
+	other.PublishSignal(roombus.Signal{Change: roombus.ChangeIssue, Issue: issue})
+	other.Flush(testwait.Context(t))
 }
 
 func handledIssueWakes(t *testing.T, f repairFixture, issue string) map[string]int64 {
@@ -119,27 +129,10 @@ func awaitIssueWake(t *testing.T, f repairFixture, issue string, before map[stri
 
 func closeIssueUnheard(t *testing.T, f repairFixture, issue string) {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	tx, err := f.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the close of %s: %v", issue, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `alter table issues disable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn off the issue-open notification: %v", err)
-	}
-	closed, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue)
+	closed, err := f.database.Pool.Exec(poolguard.WithTransactionTracking(context.Background()),
+		`update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue)
 	if err != nil || closed.RowsAffected() != 1 {
 		t.Fatalf("close %s: %v (%d rows)", issue, err, closed.RowsAffected())
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatalf("run the deferred triggers of the close of %s: %v", issue, err)
-	}
-	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn on the issue-open notification: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the close of %s: %v", issue, err)
 	}
 }
 
@@ -166,7 +159,7 @@ func TestTheIssueWakeWaitNeedsEachWakeHandledAndNoRoomGone(t *testing.T) {
 		if handled, every := issueWakeHandledSince(t, f, before); every {
 			t.Fatalf("the wait for the %s wake ends before it is sent: counts %v past %v", wake, handled, before)
 		}
-		notifyChannel(t, f.database, "dispatch_issue_open_changed", issue.Key)
+		signalIssueChange(t, f, issue.Key)
 		awaitIssueWake(t, f, issue.Key, before)
 		if rooms := f.documents.ResidentRooms(); !slices.Contains(rooms, document) {
 			t.Fatalf("the %s wake left the rooms %v, want the spec's %s among them", wake, rooms, document)

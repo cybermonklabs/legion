@@ -42,10 +42,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		return err
 	}
 
-	gone := registerProcess(t, service.store, service.buildCommit+"-next")
-	refused("a live process of another build", upload(func() {}), roomOtherBuild, uploadAfterDeploy)
-	gone()
-
+	registerProcess(t, service.store, service.buildCommit+"-next")
 	refused("another rebuild of the document", upload(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
 
@@ -97,26 +94,51 @@ func TestAnUploadsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	}
 }
 
-func TestAnUploadsRebuildIgnoresASilentLegacyListener(t *testing.T) {
+func TestAWriteWhoseRebuildLosesTheDocumentIsRefusedAsTooLarge(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	service.roomQueries.wait = roomQueryWait
-	seedServiceText(t, service, artifactID, "Text.\n")
-	runRoomSync(t, newRoomSync(service))
-	history := historyCountOf(t, service, artifactID)
-	silentMember(t, service)
+	for _, test := range []struct {
+		name string
+		kind capRebuildKind
+		next string
+	}{
+		{"an upload", capRebuildUpload, readThenUpload},
+		{"an edit", capRebuildEdit, readThenEdit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, room := newTestService(t)
+			ctx := testwait.Context(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, room, "Text.\n")
+			if err := service.Evict(ctx, room); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+				t.Fatalf("give up the document before the rebuild: %v", err)
+			}
+			other, _ := newTestServiceInstance(t, storetest.SecondProcess(t, service.store))
+			persist := &rebuildCaptureStore{VersionedStore: service.persistence}
+			persist.beforeRebuild = func() { takeQueryOwner(t, other, room) }
+			service.persistence = persist
+			history := historyCountOf(t, service, room)
 
-	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
-	if err != nil {
-		t.Fatalf("rebuild beside a silent legacy listener: %v", err)
-	}
-	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
-		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+			_, err := attemptRebuild(service, room, test.kind, func() {})
+
+			if persist.rebuilds != 1 {
+				t.Fatalf("%s tried to replace the history %d times (%v), want once", test.name, persist.rebuilds, err)
+			}
+			if errors.Is(err, ErrDocumentLive) {
+				t.Errorf("%s whose document another process took answered %v, which the route serves as DOCUMENT_LIVE", test.name, err)
+			}
+			rebuildRefused(t, service, room, test.name, err, roomRebuilding, test.next, history)
+			if standing, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || standing.Owner != other.processID {
+				t.Fatalf("after the refusal the ownership is %+v (%v), want the process that took the document", standing, err)
+			}
+		})
 	}
 }
 
-func TestAnUploadsRebuildIgnoresDuplicateLegacyListenerConnections(t *testing.T) {
+func TestAnUploadsRebuildIgnoresDuplicateListenerConnections(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -182,7 +204,7 @@ func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testin
 	room := createDocument(t, database, "Text.\n")
 	ctx := testwait.Context(t)
 	service.settle = time.Hour
-	service.roomQueries.wait = roomQueryWait
+	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	seedServiceText(t, service, room, "Text.\n")
 	first, second := uuid.NewString(), uuid.NewString()
 	if _, err := service.store.Pool.Exec(ctx, `

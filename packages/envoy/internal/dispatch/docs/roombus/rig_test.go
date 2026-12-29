@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -42,16 +43,17 @@ type process struct {
 
 func startProcess(t *testing.T, url, name string, hears receiver) *process {
 	t.Helper()
-	return startProcessWith(t, url, name, hears, roombus.Options{})
+	return startProcessWithClock(t, url, name, hears, clock.Real())
 }
 
-func startProcessWith(t *testing.T, url, name string, hears receiver, options roombus.Options) *process {
+func startProcessWithClock(t *testing.T, url, name string, hears receiver, runs clock.Clock) *process {
 	t.Helper()
 	faults, err := roombus.NewFaults(roombus.FaultSettings{})
 	require.NoError(t, err)
 	p := &process{rooms: connectRooms(t, url, name), faults: faults, registry: metrics.New()}
-	options.Faults, options.Metrics, options.Logger = faults, p.registry, slog.New(slog.DiscardHandler)
-	p.bus = roombus.New(roombus.Over(p.rooms), name, options)
+	p.bus = roombus.New(roombus.Over(p.rooms), name, roombus.Options{
+		Faults: faults, Metrics: p.registry, Logger: slog.New(slog.DiscardHandler), Clock: runs,
+	})
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	ended := make(chan error, 1)
 	go func() { ended <- p.bus.Run(ctx, hears) }()

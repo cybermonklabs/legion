@@ -21,6 +21,11 @@ import (
 
 const RoomSubjectPrefix = "dispatch.rooms."
 
+// RoomSealWindow is how far a room message's seal time can be from its receiver's clock, on either
+// side, for the message to open. A replay can arrive for twice as long, since a sender's clock can be
+// ahead.
+const RoomSealWindow = time.Minute
+
 var (
 	ErrNotRoomSubject = errors.New("not a room subject")
 	ErrRoomsClosed    = errors.New("bus: rooms are closed")
@@ -32,6 +37,7 @@ var (
 type RoomMessage struct {
 	Subject string
 	Data    []byte
+	Sent    time.Time
 	reply   string
 }
 
@@ -104,7 +110,6 @@ const (
 	roomStampSize   = 1 + 8
 	roomHeaderSize  = roomStampSize + chacha20poly1305.NonceSizeX
 	roomOverhead    = roomHeaderSize + chacha20poly1305.Overhead
-	roomSealWindow  = time.Minute
 )
 
 type roomSeal []cipher.AEAD
@@ -139,7 +144,7 @@ func (s roomSeal) open(subject string, wire []byte, now time.Time) ([]byte, bool
 		return nil, false
 	}
 	sent := time.UnixMilli(int64(binary.BigEndian.Uint64(wire[1:roomStampSize])))
-	if age := now.Sub(sent); age < -roomSealWindow || age > roomSealWindow {
+	if age := now.Sub(sent); age < -RoomSealWindow || age > RoomSealWindow {
 		return nil, false
 	}
 	aad := roomAssociatedData(wire, subject)

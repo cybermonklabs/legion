@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -201,9 +202,17 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		}
 	})
 
+	setOwner := func(owner *string) {
+		t.Helper()
+		if _, err := issue.database.Pool.Exec(ctx, `update doc_room_state set owner = $2::uuid, owner_fence = owner_fence + 1 where artifact_id = $1`, issue.spec, owner); err != nil {
+			t.Fatalf("write the owner of the spec: %v", err)
+		}
+	}
+	silentOwner := uuid.NewString()
 	t.Run("a room that may be open rolls back the pass and keeps its debt", func(t *testing.T) {
 		service.afterForkRead = onFirst(issue.spec, func() {
 			registerProcess(t, service.store, service.buildCommit+"-next")
+			setOwner(&silentOwner)
 		})
 		defer func() { service.afterForkRead = nil }()
 		step := NewDecisionStep(issue.database, "", nil)
@@ -230,9 +239,10 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		if after := historyCountOf(t, service, issue.spec); after != historyBefore {
 			t.Errorf("the refused pass leaves spec history %+v, want unchanged %+v", after, historyBefore)
 		}
-		rebuildRefused(t, service, issue.spec, "the decisions step beside another build", pass.Failed[0].Err,
-			roomOtherBuild, "The decisions step will try again on its next tick", historyBefore)
+		rebuildRefused(t, service, issue.spec, "the decisions step beside a silent owner", pass.Failed[0].Err,
+			roomOwnerUnanswered, "The decisions step will try again on its next tick", historyBefore)
 	})
+	setOwner(nil)
 
 	result := issue.run(true)
 	if len(result.Restored) != 0 || result.Decisions != 2 || result.Dropped != 0 || result.Readings != 0 || result.Left != 0 || !result.Retired {

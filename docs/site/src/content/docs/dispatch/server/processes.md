@@ -15,6 +15,11 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
+Before deploying this version, deploy the room bus bridge to every serving Dispatch process.
+The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
+Check each process's commit through `/healthz` to confirm that every process runs the bridge.
+This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
+
 Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
 A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
@@ -105,13 +110,17 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 - **Edits.**
   A browser's append offers its stored rows to the other processes on the bus; an API write, a settlement, a prune, a rebuild and a history delete announce the new head and generation there.
   A room applies offered rows that follow the rows it holds at the same generation, and otherwise reads the rows it lacks from `doc_updates` and applies them as one batch, or closes the room where the stored history was replaced.
-  Every durable change that moves a document's head or replaces its history also notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
-  A compaction or a snapshot, which moves neither, notifies nothing.
+  The transaction that moves a document's head or replaces its history also writes its `doc_room_state` row.
+  A prune, rebuild or history delete raises the generation once; an append keeps it.
+  A removal marks the row removed, while a retirement writes its separate retirement state without the removal mark.
+  Each signal leaves only after its transaction commits.
+  A compaction or a snapshot, which moves neither the head nor the generation, sends no head signal.
 
 - **Lost messages.**
-  Every process rereads the stored state of its rooms in one statement every 10 seconds (`roomRereadInterval`): the head, the generation, the owner, whether the document still stands and whether its issue is open.
+  Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the generation, the owner, whether the document still stands and whether its issue is open.
   It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
   So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails waits for the next interval.
+  The signal and the reread apply an issue's current state through the same admission rule; neither writes the document's editor.
   Awareness is not stored, so no reread repairs it.
 
 - **The owner.**
@@ -134,16 +143,25 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   The question names the ownership fence the asker read, so a late copy gives up no later ownership.
 
 - **The Postgres channels.**
-  The build before hears only Postgres, so this build also sends and hears each room change there, keeps the trigger `issues_open_notify`, and answers the questions that the build before asks on `dispatch_doc_query`.
-  Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
+  Room state and query traffic uses the room bus alone: Dispatch neither sends nor listens on `dispatch_doc_head`, `dispatch_doc_changed`, `dispatch_doc_removed`, `dispatch_doc_query`, `dispatch_doc_answer` or `dispatch_issue_open_changed`.
+  Room coordination reads no membership from `pg_stat_activity` and opens no dedicated PostgreSQL sender connection.
+  Each process admits at most 32 conditional edits of a document, counts only its own requests, and runs one at a time.
+  It answers the next one `429 EDIT_QUEUE_FULL`.
+  This version neither reads nor writes the table `doc_conditional_edit_queue`, which stays because the bridge still counts its own edits there.
+  The migrated schema has neither the `issues_open_notify` trigger nor its function.
+  A close or reopen written by SQL alone reaches the rooms through their stored-state reread.
 
-Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
+Awareness uses the bus alone while connected, except when answering another process's marked outage.
+A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
+A connected process that hears a mark for a room sends that room's states and awareness queries on both paths, without `o`, for 25 seconds after the last marked message.
+Those replies include subsequent local cursor and presence changes and do not extend the outage window.
+Each process sends its Postgres awareness one message at a time, using at most one shared-pool connection for it.
+Browsers renew their states every 15 seconds, so an outage keeps its mark fresh and Postgres awareness falls silent within 30 seconds after recovery.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
-A process with no bus connection marks what it sends with `o`.
 A process marks with `c` the browsers that have just come to one of its sockets.
 The others then ignore a removal from the process that such a browser left, unless it names a newer state than the last one they heard from where the browser came to.
-Only one message carries the mark, on both paths: where both copies are lost, that removal can hide the browser's cursor until its next state.
-The build before ignores the keys `n`, `o` and `c`.
+Only one message carries the browser-move mark; where that message goes on both paths, both copies carry it.
+Where every copy is lost, the removal can hide the browser's cursor until its next state.
 A process whose bus connection changed asks again for the readers of each room that a browser has open there.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
@@ -295,17 +313,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
-- **Stored documents: the room state row and the head notification.**
-  This build writes each document's room state row (`doc_room_state`: the history generation, the head and whether the document was removed) in each transaction that moves the document's head or replaces its history, and marks it removed in the removal's; the build before reads nothing of it and writes nothing to it.
-  So while both serve, the build before's appends and rebuilds (a rebuild seeds one version past the head) leave the row's head behind the stored history's, and its prunes and history deletes leave it above, each with the generation unraised.
-  This build's readers read the stored history wherever the row's head is not the head of the stored history (`docs.ReadRoomHead` answers `Recorded` false there), and keep the bounds rule beside the generation, which catches the build before's rebuilds and history deletes, and its prunes while the head stays below a room's.
-  One case stays: the build before prunes and appends back to exactly the row's head, and the row then reads as recording the history at a generation that is no longer the history's.
-  The bounds rule cannot see it either: for a room at that head or behind it, the head is not below the room's and the rows at and below the prune's target remain, the case no bound can tell (`historyReplaced`).
-  An append of this build keeps the generation, so it does not end the case; a prune, a rebuild or a history delete of this build raises the generation and does.
-  The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
-  The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
-  The build before compacts, prunes and rebuilds without reading the row's `owner` or `owner_fence`, so only the room lock orders its writes with this build's.
-  This build refuses a rebuild while a process of another build is live.
+- **Stored documents: the room bus and owner fence.**
+  Both builds in a roll must read and write the document's room state row (`doc_room_state`) and enforce its `owner` and `owner_fence` when compacting, pruning or rebuilding.
+  Each transaction that moves the head or replaces the history writes the row, and publishes on the room bus after commit.
+  A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
+  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head (`docs.ReadRoomHead`).
+  The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
+  Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 
 - **Stored versions.**
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.

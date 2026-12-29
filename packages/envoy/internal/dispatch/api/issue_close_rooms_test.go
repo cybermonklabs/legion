@@ -122,9 +122,10 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	const margin = 50 * time.Millisecond
 	wrapper := &peerInsertDocs{}
 	settles, otherClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+	rooms := docstest.NewSignalWire()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: settles})
+		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: settles, Rooms: rooms})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		wrapper.API = documentService
 		return wrapper
@@ -136,9 +137,10 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 
 	second := storetest.SecondProcess(t, database)
-	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin, Clock: otherClock})
+	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin, Clock: otherClock, Rooms: rooms})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	runDocumentRoomSync(t, second, other)
+	rooms.AwaitReceiver(t, other.ProcessID())
 	peer := connectBrowserPeer(t, other, issue.PrimaryArtifactID)
 	wrapper.insert = func() {
 		waitPastOnTheDatabasesClock(t, database, margin)

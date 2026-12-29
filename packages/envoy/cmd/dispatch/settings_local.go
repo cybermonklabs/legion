@@ -87,7 +87,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_TEST_ROOM_REREAD", Default: "`on`", Required: "no",
 			Description: "`off` stops a test process's periodic check of its live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the check repairs. `on` or `off`; any other value refuses startup. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 		{Name: "DISPATCH_TEST_ROOM_DROP_LEGACY", Required: "no",
-			Description: "Comma-separated PostgreSQL channels of the document rooms, such as `dispatch_doc_head`, whose notifications a test process ignores from its start, so a test can show what the room bus carries. It serves a process without the `api` role, which has no route to set this. Any other name refuses startup. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
+			Description: "Set to `dispatch_doc_awareness`, the one PostgreSQL channel of the document rooms, so a test process ignores its notifications from its start and a test can show what the room bus carries. It serves a process without the `api` role, which has no route to set this. Any other name refuses startup. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 		{Name: "DISPATCH_TEST_STORE_DELIVERY_LIMIT", Default: "`10s`", Required: "no",
 			Description: "How long a test process's document room waits for the store to hold an edit before the room fails and closes its connections; a positive Go duration. A test that checks something else sets the time it has left, so a slow save does not close its connections. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_ROUTE_ROSTER_TTL", Default: "`5s`", Required: "no",

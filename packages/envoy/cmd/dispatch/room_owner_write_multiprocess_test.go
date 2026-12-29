@@ -3,9 +3,6 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,11 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,19 +35,10 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 	_, artifactID := pair.b.createIssueIn(t, project, "Only the owner answers", "Initial paragraph.")
 	browserA := currentRoomProofBrowser(t, pair.a, artifactID, dispatchTestLogin)
 	aID, bID, cID := roleProcessID(t, pair.a), roleProcessID(t, pair.b), roleProcessID(t, c)
-	var fenced bool
-	if err := pair.database.Pool.QueryRow(testwait.Context(t), `select exists(select from pg_attribute where attrelid = 'doc_room_state'::regclass and attname = 'owner' and not attisdropped)`).Scan(&fenced); err != nil {
-		t.Fatal(err)
-	}
-	if fenced {
-		testwait.Until(t, "A to own the document before C opens it", func() (string, bool) {
-			var owner string
-			if err := pair.database.Pool.QueryRow(testwait.Context(t), `select coalesce(to_jsonb(state)->>'owner', '') from doc_room_state state where artifact_id = $1`, artifactID).Scan(&owner); err != nil {
-				t.Fatal(err)
-			}
-			return owner, owner == aID
-		})
-	}
+	testwait.Until(t, "A to own the document before C opens it", func() (string, bool) {
+		owner, _ := roomProofOwner(t, pair, artifactID)
+		return owner, owner == aID
+	})
 	browserC := currentRoomProofBrowser(t, c, artifactID, "bob")
 	browsers := []*roomProofBrowser{browserA, browserC}
 	var markers []string
@@ -69,21 +56,10 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 	}
 	pair.b.documentText(t, artifactID)
 
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, auth.SingleSigningKey(multiprocessSigningKey).Derive("dispatch document rooms v1"))
-	if err != nil {
-		t.Fatalf("connect the room bus tap: %v", err)
-	}
+	rooms := connectRoomBus(t, pair.nats, "tap", auth.SingleSigningKey(multiprocessSigningKey))
 	defer rooms.Close()
-	testwait.Eventually(t, "the room bus tap to connect", rooms.Connected)
-	type question struct {
-		subject string
-		Sender  string `json:"s"`
-		Room    string `json:"r"`
-		Owner   string `json:"o"`
-		Kind    string `json:"k"`
-	}
 	var mu sync.Mutex
-	var questions []question
+	var questions []envoybus.RoomMessage
 	barrierSubject, err := envoybus.RoomSubject(artifactID, "observed")
 	if err != nil {
 		t.Fatal(err)
@@ -98,12 +74,8 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 			barrier <- struct{}{}
 		}
 		if strings.HasSuffix(message.Subject, ".query") || strings.HasSuffix(message.Subject, ".owner") {
-			asked := question{subject: message.Subject}
-			if err := json.Unmarshal(message.Data, &asked); err != nil {
-				t.Errorf("decode the room question on %s: %v", message.Subject, err)
-			}
 			mu.Lock()
-			questions = append(questions, asked)
+			questions = append(questions, message)
 			mu.Unlock()
 		}
 	}, nil)
@@ -111,15 +83,7 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 		t.Fatalf("subscribe the room bus tap: %v", err)
 	}
 	defer subscription.Close()
-	observer, err := pgx.Connect(testwait.Context(t), pair.databaseURL(t))
-	if err != nil {
-		t.Fatalf("connect the legacy query observer: %v", err)
-	}
-	defer observer.Close(context.Background())
-	if _, err := observer.Exec(testwait.Context(t), `listen dispatch_doc_query; listen dispatch_doc_answer; listen owner_write_barrier`); err != nil {
-		t.Fatalf("listen for legacy questions and answers: %v", err)
-	}
-	takeQuestions := func() []question {
+	takeQuestions := func() []envoybus.RoomMessage {
 		t.Helper()
 		if err := rooms.Publish(barrierSubject, []byte(`{}`)); err != nil {
 			t.Fatal(err)
@@ -131,52 +95,49 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 		questions = nil
 		return taken
 	}
-	ownerSubject, err := envoybus.RoomSubject(aID, "owner")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ownerSubject := roomSubject(t, aID, roombus.KindOwner)
 
 	c.signal(t, syscall.SIGSTOP)
 	defer func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) }()
 	waitFrozen(t, c, time.Second)
 	takeQuestions()
-	ctx := testwait.Context(t)
 	for _, marker := range []string{"owner-write-first-marker", "owner-write-second-marker"} {
 		body := fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, marker+"\n")
-		written := make(chan error, 1)
-		started := time.Now()
+		type timedAnswer struct {
+			answer  httpAnswer
+			err     error
+			elapsed time.Duration
+		}
+		answered := make(chan timedAnswer, 1)
+		path, header := editPath(artifactID), asUser(dispatchTestLogin)
 		go func() {
-			answer, err := pair.b.trySend(http.MethodPost, editPath(artifactID), body, asUser(dispatchTestLogin))
-			if err == nil && answer.status != http.StatusOK {
-				err = fmt.Errorf("the write answered %s, want 200", answer)
-			}
-			_, notifyErr := pair.database.Pool.Exec(ctx, `select pg_notify('owner_write_barrier', '')`)
-			written <- errors.Join(err, notifyErr)
+			started := time.Now()
+			answer, err := pair.b.trySend(http.MethodPost, path, body, header)
+			elapsed := time.Since(started)
+			answered <- timedAnswer{answer: answer, err: err, elapsed: elapsed}
 		}()
-		notification, err := observer.WaitForNotification(ctx)
-		if err != nil {
-			t.Fatalf("the HTTP write through B did not answer while non-owner C was stopped: %v", err)
+		sent := testwait.Receive(t, "the HTTP write through B while non-owner C is stopped", answered)
+		if sent.err != nil {
+			t.Fatalf("HTTP write through B while C is stopped: %v", sent.err)
 		}
-		if notification.Channel != "owner_write_barrier" {
-			t.Fatalf("the HTTP write through B sent a legacy room message on %s: %s", notification.Channel, notification.Payload)
-		}
-		if err := testwait.Receive(t, "the HTTP write's result", written); err != nil {
-			t.Fatalf("HTTP write through B while C is stopped: %v", err)
-		}
-		elapsed := time.Since(started)
+		answer, elapsed := sent.answer, sent.elapsed
 		if elapsed >= 500*time.Millisecond {
 			t.Errorf("HTTP write through B took %s while C was stopped, want less than the 500 ms room query wait", elapsed)
 		}
+		if answer.status != http.StatusOK {
+			t.Fatalf("HTTP write through B while C is stopped: %v, want 200", answer)
+		}
 		waitFrozen(t, c, time.Second)
 		asked := 0
-		for _, query := range takeQuestions() {
+		for _, message := range takeQuestions() {
+			query := decodeRoomMessage[roombus.Query](t, message.Data)
 			if query.Room != artifactID || query.Kind == "probe" {
 				continue
 			}
-			if query.Owner != aID || strings.Contains(query.subject, "."+cID+".") {
-				t.Errorf("HTTP write asked %s with owner %s, want owner A (%s)", query.subject, query.Owner, aID)
+			if query.Owner != aID || strings.Contains(message.Subject, "."+cID+".") {
+				t.Errorf("HTTP write asked %s with owner %s, want owner A (%s)", message.Subject, query.Owner, aID)
 			}
-			if query.subject == ownerSubject && query.Sender == bID && query.Kind == "share" {
+			if message.Subject == ownerSubject && query.Sender == bID && query.Kind == roombus.QueryShare {
 				asked++
 			}
 		}

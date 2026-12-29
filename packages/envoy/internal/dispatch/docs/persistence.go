@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -53,7 +52,7 @@ type PgVersioned struct {
 	closeMargin             time.Duration
 	logger                  *slog.Logger
 	noteStored              atomic.Pointer[func(room string, head int64)]
-	roomSyncSends           atomic.Pointer[metrics.Counter]
+	headCommitted           func(room string, generation, head int64)
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {
@@ -647,7 +646,7 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	`, room, head, rolledBack); err != nil {
 		return fmt.Errorf("checkpoint document prune: %w", err)
 	}
-	generation, err := announceDocumentReplacement(ctx, tx, room, head, p.processID)
+	generation, err := announceDocumentReplacement(ctx, tx, room, head)
 	if err != nil {
 		return err
 	}
@@ -674,9 +673,6 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	if _, err := tx.Exec(ctx, `delete from doc_checkpoints where artifact_id = $1`, room); err != nil {
 		return fmt.Errorf("clear document prune checkpoint: %w", err)
 	}
-	if err := announceRoomState(ctx, tx, room, p.processID); err != nil {
-		return err
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit document prune: %w", err)
 	}
@@ -700,7 +696,9 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			loaded, generation, current.head, current.generation)
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
-	if _, err := p.owners.Take(ctx, tx, claim); errors.Is(err, roomowner.ErrFenced) {
+	held, err := p.owners.Take(ctx, tx, claim)
+	ledgerFrom(ctx).tookOwnership(tx, held)
+	if errors.Is(err, roomowner.ErrFenced) {
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row", readAgainFirst)
 	} else if err != nil {
 		return RebuildReport{}, err
@@ -728,7 +726,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
 		`, room, report.Head, seed)
-		queueAnnounceDocumentReplacement(b, room, report.Head, p.processID)
+		queueAnnounceDocumentReplacement(b, room, report.Head)
 		return nil
 	}); err != nil {
 		return RebuildReport{}, err
@@ -776,7 +774,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 				return fmt.Errorf("delete document data: %w", err)
 			}
 		}
-		generation, err := announceDocumentReplacement(ctx, tx, room, 0, p.processID)
+		generation, err := announceDocumentReplacement(ctx, tx, room, 0)
 		if err != nil {
 			return err
 		}

@@ -2,22 +2,19 @@ package docs
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func newListenerHub(service *Service) *pglisten.Hub {
@@ -66,106 +63,99 @@ func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
 	t.Helper()
 	listening, stop := startRoomSync(t, newListenerHub(rs.service), rs)
 	testwait.Receive(t, "the room sync's listener hub to listen", listening)
+	awaitSignals(t, rs.service)
 	return stop
 }
 
-func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
-	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, second)
-	if taskA.processID == "" || taskA.processID == taskB.processID {
-		t.Fatalf("the two services' process ids are %q and %q, want two distinct ids", taskA.processID, taskB.processID)
+func awaitSignals(t *testing.T, service *Service) {
+	t.Helper()
+	if !service.roomBus.Connected() {
+		signalWireOf(service.store).AwaitReceiver(t, service.processID)
 	}
-
-	runRoomSync(t, newRoomSync(taskA))
-	stopB := runRoomSync(t, newRoomSync(taskB))
-	if err := taskA.roomSyncSender.Notify(ctx, documentAwarenessChannel, "{}"); err != nil {
-		t.Fatalf("send through task A's sender: %v", err)
-	}
-
-	want := []string{taskA.processID, taskB.processID}
-	slices.Sort(want)
-	for _, process := range []struct {
-		name     string
-		database *store.Store
-	}{{"task A", database}, {"task B", second}} {
-		members, err := roomSyncMembers(ctx, process.database.Pool)
-		if err != nil {
-			t.Fatalf("%s reads the members: %v", process.name, err)
-		}
-		if !slices.Equal(members, want) {
-			t.Fatalf("%s reads the members %v, want %v: both listeners, and not the sender", process.name, members, want)
-		}
-	}
-
-	stopB()
-	testwait.Until(t, "task B to leave the members once its listener stopped", func() ([]string, bool) {
-		members, err := roomSyncMembers(ctx, database.Pool)
-		if err != nil {
-			t.Fatalf("read the members: %v", err)
-		}
-		return members, slices.Equal(members, []string{taskA.processID})
-	})
 }
 
-func TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	heard := make(chan string, 4)
-	listenerB := newRoomSync(taskB)
-	listenerB.awareness = func(_ context.Context, payload string) { heard <- payload }
-	runRoomSync(t, listenerB)
-
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	tx, err := database.Pool.Begin(ctx)
+func hearRoomNotifications(t *testing.T, database *store.Store) (requireSilence func(what string)) {
+	t.Helper()
+	const fence = "test_room_notification_fence"
+	ctx := testwait.Context(t)
+	listener, err := database.Pool.Listener(ctx)
 	if err != nil {
-		t.Fatalf("begin the request's transaction: %v", err)
+		t.Fatalf("connect a listener for the rooms' channels: %v", err)
 	}
-	defer tx.Rollback(ctx)
-	if _, err := database.Pool.Exec(ctx, `select 1`); !errors.Is(err, poolguard.ErrNestedAcquire) {
-		t.Fatalf("a second shared connection inside the transaction = %v, want ErrNestedAcquire: the guard this test leans on is not armed", err)
+	testcleanup.Add(t, func() { _ = listener.Close(context.Background()) })
+	for _, channel := range []string{
+		"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed", "dispatch_doc_query", "dispatch_doc_answer",
+		"dispatch_doc_awareness", "dispatch_issue_open_changed", fence,
+	} {
+		if _, err := listener.Exec(ctx, "listen "+channel); err != nil {
+			t.Fatalf("listen on %s: %v", channel, err)
+		}
 	}
-	send := func(when, payload string) {
+	return func(what string) {
 		t.Helper()
-		if err := taskA.roomSyncSender.Notify(ctx, documentAwarenessChannel, payload); err != nil {
-			t.Fatalf("%s: %v", when, err)
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, fence); err != nil {
+			t.Fatalf("send the notification that ends the listener's reading: %v", err)
 		}
-		if got := testwait.Receive(t, when+": task B's handler to hear the send while the sender's caller holds its transaction", heard); got != payload {
-			t.Fatalf("%s: task B's handler heard %q, want %q", when, got, payload)
+		for {
+			heard, err := listener.WaitForNotification(ctx)
+			if err != nil {
+				t.Fatalf("read the rooms' channels after %s: %v", what, err)
+			}
+			if heard.Channel == fence {
+				return
+			}
+			t.Errorf("with the bus up, %s sent %q on %s, want no notification", what, heard.Payload, heard.Channel)
 		}
 	}
-	send("the first send", "first")
+}
 
-	senderName := roomSyncSenderApplicationPrefix + taskA.processID
-	var terminated int
-	if err := tx.QueryRow(ctx, `
-		select count(*) from (
-			select pg_terminate_backend(pid) from pg_stat_activity
-			where datname = current_database() and application_name = $1
-		) killed
-	`, senderName).Scan(&terminated); err != nil {
-		t.Fatalf("terminate the sender's connection: %v", err)
+func TestNoRoomNotificationIsSentWhileTheBusIsUp(t *testing.T) {
+	t.Parallel()
+	for _, change := range lostChanges {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			rig := &lostSignalRig{processPair: newBusProcessPair(t)}
+			requireSilence := hearRoomNotifications(t, rig.database)
+			watched := rig.watchRoom(t, change)
+			rig.apply(t, change)
+			testwait.Until(t, "the bus to bring task A to the stored state", watched.reached)
+			rig.requireStoredState(t, change, watched)
+			requireSilence("the " + change.name)
+		})
 	}
-	if terminated != 1 {
-		t.Fatalf("terminated %d connections named %q, want the sender's one", terminated, senderName)
-	}
-	testwait.Until(t, "the sender's terminated connection to leave pg_stat_activity", func() (string, bool) {
-		var alive bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from pg_stat_activity where datname = current_database() and application_name = $1)
-		`, senderName).Scan(&alive); err != nil {
-			t.Fatalf("read the sender's connection: %v", err)
+	t.Run("awareness and an owner query", func(t *testing.T) {
+		t.Parallel()
+		pair := newBusProcessPair(t)
+		requireSilence := hearRoomNotifications(t, pair.database)
+		alice := pair.openReader(t, pair.serverA, "alice")
+		bob := pair.openReader(t, pair.serverB, "bob")
+		for at := range 2 {
+			setAwareness(t, alice, aliceClient, cursorOf("alice", at))
+			requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", at)), "alice's cursor on task A reaching bob on task B")
 		}
-		return fmt.Sprintf("a connection named %s is alive: %t", senderName, alive), !alive
+		answers, err := pair.taskB.askRoomOwner(testwait.Context(t), queryStanding(t, pair), roombus.QueryHolds)
+		if err != nil || len(answers) != 1 || !answers[0].Holds {
+			t.Fatalf("task A answered task B's query with %+v, %v, want that it holds a room", answers, err)
+		}
+		requireSilence("a cursor and a query")
 	})
-	send("the send after the sender's connection died", "second")
-
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll back the request's transaction: %v", err)
-	}
+	t.Run("close and reopen by SQL alone", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Now())
+		pair, _ := newCutProcessPair(t, fake)
+		requireSilence := hearRoomNotifications(t, pair.database)
+		alice := pair.openReader(t, pair.serverA, "alice")
+		for _, turn := range []struct {
+			closed bool
+			grants string
+		}{{true, "readonly"}, {false, "read-write"}} {
+			waitForCatchUpsIdle(t, pair.taskA, pair.artifactID)
+			awaitRereadIdle(t, pair.taskA)
+			committed := fake.Now()
+			storeIssueClosed(t, pair.database, "DOC-1", turn.closed)
+			passBoundUntil(t, fake, committed, "alice's idle room to end her socket", socketReading(alice))
+			alice = connectWithScope(t, pair.serverA.URL, pair.artifactID, "alice", turn.grants, storedMarkdown(t, pair.database, pair.artifactID))
+		}
+		requireSilence("a close and a reopen by SQL alone")
+	})
 }

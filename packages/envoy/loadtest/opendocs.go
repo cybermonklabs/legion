@@ -12,6 +12,9 @@ import (
 	"io"
 	"maps"
 	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -24,24 +27,33 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
-	openDocsReportName     = "open-docs.json"
-	openDocsSeedWorkers    = 8
-	openDocsCloseWait      = 5 * time.Second
-	openDocsHoldPoll       = 20 * time.Millisecond
-	openDocsHoldPastWindow = time.Second
-	openDocsTimeLayout     = "2006-01-02T15:04:05.000000Z07:00"
+	openDocsReportName        = "open-docs.json"
+	openDocsMarkersName       = "markers.json"
+	openDocsStoredTextName    = "stored-text.jsonl"
+	openDocsSeedWorkers       = 8
+	openDocsCloseWait         = 5 * time.Second
+	openDocsHoldPoll          = 20 * time.Millisecond
+	openDocsHoldPastWindow    = time.Second
+	openDocsTargetsRefresh    = 5 * time.Second
+	openDocsMarkersPoll       = time.Second
+	openDocsMarkersDeadline   = 2 * time.Minute
+	openDocsMarkerFaultsNamed = 20
+	openDocsTimeLayout        = "2006-01-02T15:04:05.000000Z07:00"
 )
 
 var openDocsNewestVersion = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 
 type openDocsReport struct {
 	URL               string                   `json:"url"`
+	URLs              []string                 `json:"urls"`
+	Markers           bool                     `json:"markers"`
 	Multiple          int                      `json:"multiple"`
 	MixFile           string                   `json:"mix_file"`
 	MixSHA256         string                   `json:"mix_sha256"`
@@ -88,10 +100,13 @@ type openDocsReportUpdates struct {
 
 type openDocsDriveDeps struct {
 	stdout, stderr io.Writer
+	lookup         openDocsLookup
 }
 
 type openDocsDrive struct {
 	api              *api
+	targets          *openDocsTargets
+	markers          *openDocsMarkers
 	project, prefix  string
 	docsFile, out    string
 	multiple, dials  int
@@ -116,8 +131,9 @@ type openDocsDocument struct {
 
 type openDocsDriveSocket struct {
 	doc     int
+	place   int
 	login   string
-	url     string
+	path    string
 	ed      *editorDoc
 	current atomic.Pointer[editorConn]
 }
@@ -125,12 +141,16 @@ type openDocsDriveSocket struct {
 func openDocsDriveRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return openDocsDriveRunWith(ctx, args, openDocsDriveDeps{stdout: os.Stdout, stderr: os.Stderr})
+	return openDocsDriveRunWith(ctx, args, openDocsDriveDeps{stdout: os.Stdout, stderr: os.Stderr, lookup: net.DefaultResolver.LookupHost})
 }
 
 func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
 	fs := flag.NewFlagSet("open-docs", flag.ExitOnError)
-	baseURL := fs.String("url", "", "Dispatch's base URL, http://host:port (required)")
+	var urls []string
+	fs.Func("url", "Dispatch's base URL, http://host:port (required); repeat it to spread each document's sockets over several", func(v string) error {
+		urls = append(urls, strings.TrimRight(v, "/"))
+		return nil
+	})
 	multiple := fs.Int("multiple", 0, "copies of each row of the mix to hold open, a whole number from 1 to 100 (required)")
 	mixPath := fs.String("mix", "", "the reading file whose rows the drive holds open (open-docs-day -mix-out); empty: the committed "+
 		openDocsDefaultMixName+", which the binary carries")
@@ -144,6 +164,10 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	perMinute := fs.Float64("updates-per-minute", 1, "each socket's typing rate, open-loop Poisson; 0 types nothing")
 	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the specs' text and of every socket's typing schedule")
+	markers := fs.Bool("markers", false, "type a unique marker at a paragraph's end in each edit, spread each document's sockets over every address "+
+		"that an http -url's host resolves to, and at the end count each marker in the stored text and compare the copies' state vectors "+
+		"(needs a Dispatch with DISPATCH_TEST_HOOKS=1); writes markers.json and stored-text.jsonl")
+	recount := fs.String("recount", "", "count the markers of an earlier run again from the markers.json and stored-text.jsonl of this directory, and drive nothing")
 	out := fs.String("out", "", "directory to write open-docs.json in (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -151,11 +175,20 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
+	if *recount != "" {
+		return openDocsCheckMarkers(*recount, deps.stdout)
+	}
+	if len(urls) == 0 {
+		return fmt.Errorf("-url is required")
+	}
+	for _, base := range urls {
+		if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+			return fmt.Errorf("-url must be Dispatch's http:// or https:// base URL, not %q", base)
+		}
+	}
 	switch {
 	case *multiple < 1 || *multiple > 100:
 		return fmt.Errorf("-multiple must be a whole number from 1 to 100, not %d", *multiple)
-	case !strings.HasPrefix(*baseURL, "http://") && !strings.HasPrefix(*baseURL, "https://"):
-		return fmt.Errorf("-url must be Dispatch's http:// or https:// base URL, not %q", *baseURL)
 	case *out == "":
 		return fmt.Errorf("-out is required")
 	case *tokenFile == "":
@@ -168,6 +201,8 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 		return fmt.Errorf("-warmup must be 0 or more and -duration more than 0")
 	case *perMinute < 0 || !finite(*perMinute):
 		return fmt.Errorf("-updates-per-minute must be a finite 0 or more")
+	case *markers && *perMinute == 0:
+		return fmt.Errorf("-markers needs an -updates-per-minute above 0")
 	case *dials < 1:
 		return fmt.Errorf("-dial-concurrency must be at least 1")
 	}
@@ -198,11 +233,12 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	}
 	sum := sha256.Sum256(mixBytes)
 	dr := &openDocsDrive{
-		api: newAPI(*baseURL, token, openDocsSeedWorkers), project: *project, prefix: *prefix, docsFile: *docsFrom, out: *out,
+		api: newAPI(urls[0], token, openDocsSeedWorkers), targets: newOpenDocsTargets(urls),
+		project: *project, prefix: *prefix, docsFile: *docsFrom, out: *out,
 		multiple: *multiple, dials: *dials, warmup: *warmup, duration: *duration, perMinute: *perMinute, rngSeed: *rngSeed,
 		rows: mix.Rows, stdout: deps.stdout, stderr: deps.stderr,
 		report: openDocsReport{
-			URL: *baseURL, Multiple: *multiple, MixFile: mixName, MixSHA256: hex.EncodeToString(sum[:]),
+			URL: urls[0], URLs: urls, Markers: *markers, Multiple: *multiple, MixFile: mixName, MixSHA256: hex.EncodeToString(sum[:]),
 			RatePerMinute: *perMinute, RateChosenByDrive: true, WarmupS: warmup.Seconds(), DurationS: duration.Seconds(),
 			PersonPrefix: *prefix, Documents: []openDocsReportDocument{}, Sockets: []openDocsReportSocket{},
 			ConnectFailures: map[string]int{}, Closes: map[string]int{}, Updates: openDocsReportUpdates{NotSent: map[string]int{}},
@@ -212,6 +248,10 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 		for r, row := range mix.Rows {
 			dr.docs = append(dr.docs, &openDocsDocument{row: r, target: row.Bytes, sockets: row.Sockets})
 		}
+	}
+	if *markers {
+		dr.targets.lookup = deps.lookup
+		dr.markers = newOpenDocsMarkers(len(dr.docs))
 	}
 	dr.report.SeedingStarted = openDocsStamp(time.Now())
 	if ids == nil {
@@ -223,8 +263,7 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 		return errors.Join(err, dr.write())
 	}
 	dr.report.SeededAt = openDocsStamp(time.Now())
-	dr.hold(ctx)
-	return dr.write()
+	return errors.Join(dr.hold(ctx), dr.write())
 }
 
 func openDocsReadIDs(path string) ([]string, error) {
@@ -427,32 +466,61 @@ func openDocsTypingSchedule(rngSeed uint64, i int, perMinute float64, from, to t
 	})
 }
 
-func (dr *openDocsDrive) hold(ctx context.Context) {
+func (dr *openDocsDrive) hold(ctx context.Context) error {
 	schema := strconv.Itoa(pmdoc.SchemaVersion())
-	base := "ws" + strings.TrimPrefix(dr.api.base, "http")
 	var sockets []*openDocsDriveSocket
 	for d, doc := range dr.docs {
 		ed := &editorDoc{key: doc.id, artifactID: doc.id, editors: doc.sockets, anyParagraph: true}
-		url := base + "/ws/doc/" + doc.id + "?schema_version=" + schema
+		if dr.markers != nil {
+			ed.atEnd = true
+			ed.answered = func(marker int64, applied bool) { dr.markers.answer(d, marker, applied) }
+		}
+		path := "/ws/doc/" + doc.id + "?schema_version=" + schema
 		for k := range doc.sockets {
-			sockets = append(sockets, &openDocsDriveSocket{doc: d, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), url: url, ed: ed})
+			sockets = append(sockets, &openDocsDriveSocket{doc: d, place: d + k, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), path: path, ed: ed})
 		}
 	}
 	stats := newEditorStats()
+	if dr.markers != nil {
+		if err := dr.checkTargets(ctx); err != nil {
+			return err
+		}
+	}
 	started := time.Now()
 	end := started.Add(dr.warmup + dr.duration + openDocsHoldPastWindow)
 	dr.report.Started = openDocsStamp(started)
-	holdCtx, cancel := context.WithDeadline(ctx, end)
+	limit := end
+	if dr.markers != nil {
+		limit = end.Add(2 * openDocsMarkersDeadline)
+	}
+	holdCtx, cancel := context.WithDeadline(ctx, limit)
 	defer cancel()
 	inFlight := make(chan struct{}, dr.dials)
-	var wg sync.WaitGroup
+	var typing, wg sync.WaitGroup
 	for i, s := range sockets {
 		wg.Go(func() { dr.keepOpen(holdCtx, s, schema, inFlight, stats) })
 		if dr.perMinute > 0 {
-			wg.Go(func() { dr.typeOn(holdCtx, i, s, started, end, stats) })
+			typing.Go(func() { dr.typeOn(holdCtx, i, s, started, end, stats) })
 		}
 	}
 	wg.Go(func() { dr.watchHolding(holdCtx, sockets, started.Add(dr.warmup)) })
+	var checked error
+	if dr.markers != nil {
+		wg.Go(func() {
+			for sleepUntil(holdCtx, time.Now().Add(openDocsTargetsRefresh)) {
+				if err := dr.targets.refresh(holdCtx); err != nil && holdCtx.Err() == nil {
+					fmt.Fprintf(dr.stderr, "open-docs: look up Dispatch's addresses: %v; keeping the last ones\n", err)
+				}
+			}
+		})
+		wg.Go(func() {
+			defer cancel()
+			typing.Wait()
+			sleepUntil(holdCtx, end)
+			checked = dr.checkMarkers(holdCtx, sockets)
+		})
+	}
+	typing.Wait()
 	wg.Wait()
 	ended := time.Now()
 	dr.report.Ended = openDocsStamp(ended)
@@ -465,18 +533,22 @@ func (dr *openDocsDrive) hold(ctx context.Context) {
 	dr.report.Closes = stats.closes
 	dr.report.Updates = openDocsReportUpdates{Sent: stats.sent, Acknowledged: stats.acked, Refused: stats.refused, NotSent: stats.notSent}
 	stats.mu.Unlock()
+	return checked
 }
 
 func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, schema string, inFlight chan struct{}, stats *editorStats) {
+	shift := 0
 	for ctx.Err() == nil {
 		select {
 		case inFlight <- struct{}{}:
 		case <-ctx.Done():
 			return
 		}
-		c, err := dialEditor(ctx, s.url, s.login, schema, s.ed, stats)
+		base, changed := dr.targets.at(s.place + shift)
+		c, err := dialEditor(ctx, "ws"+strings.TrimPrefix(base, "http")+s.path, s.login, schema, s.ed, stats)
 		<-inFlight
 		if err != nil {
+			shift++
 			if ctx.Err() == nil {
 				stats.recordDialFailure(err)
 			}
@@ -486,14 +558,33 @@ func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, s
 		record := dr.opened(s, c.process)
 		stats.add(func(st *editorStats) { st.connects++ })
 		s.current.Store(c)
-		select {
-		case <-c.ended:
-		case <-ctx.Done():
-			openDocsCloseCleanly(c)
+		shift = 1
+		if dr.holdOpen(ctx, s, c, base, changed) {
+			shift = 0
 		}
 		s.current.Store(nil)
 		dr.closed(record)
 		sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
+	}
+}
+
+func (dr *openDocsDrive) holdOpen(ctx context.Context, s *openDocsDriveSocket, c *editorConn, base string, changed <-chan struct{}) (moved bool) {
+	for {
+		select {
+		case <-c.ended:
+			return false
+		case <-ctx.Done():
+			openDocsCloseCleanly(c)
+			return false
+		case <-changed:
+			var place string
+			if place, changed = dr.targets.at(s.place); place != base {
+				s.current.Store(nil)
+				openDocsAwaitAnswers(ctx, time.Now().Add(openDocsCloseWait), c.awaitsAnswer)
+				openDocsCloseCleanly(c)
+				return true
+			}
+		}
 	}
 }
 
@@ -537,7 +628,12 @@ func (dr *openDocsDrive) typeOn(ctx context.Context, i int, s *openDocsDriveSock
 			stats.add(func(st *editorStats) { st.notSent["disconnected"]++ })
 			return true
 		}
-		stats.recordSend(c.send(positions, " "+word, 0, true, nil), false)
+		text, marker := " "+word, int64(0)
+		if dr.markers != nil {
+			marker = dr.markers.next(s.doc)
+			text = " " + markerTag(dr.markers.nonce, marker)
+		}
+		stats.recordSend(c.send(positions, text, marker, true, nil), false)
 		return true
 	})
 }
@@ -575,6 +671,367 @@ func (dr *openDocsDrive) watchHolding(ctx context.Context, sockets []*openDocsDr
 		case <-tick.C:
 		}
 	}
+}
+
+type openDocsLookup func(ctx context.Context, host string) ([]string, error)
+
+type openDocsTargets struct {
+	urls   []string
+	lookup openDocsLookup
+
+	mu      sync.Mutex
+	bases   []string
+	changed chan struct{}
+}
+
+func newOpenDocsTargets(urls []string) *openDocsTargets {
+	return &openDocsTargets{urls: urls, bases: urls, changed: make(chan struct{})}
+}
+
+func (t *openDocsTargets) at(place int) (base string, changed <-chan struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.bases[place%len(t.bases)], t.changed
+}
+
+func (t *openDocsTargets) all() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.bases)
+}
+
+func (t *openDocsTargets) refresh(ctx context.Context) error {
+	var bases []string
+	for _, base := range t.urls {
+		u, err := url.Parse(base)
+		if err != nil {
+			return err
+		}
+		if u.Scheme != "http" {
+			bases = append(bases, base)
+			continue
+		}
+		addresses, err := t.lookup(ctx, u.Hostname())
+		if err != nil {
+			return err
+		}
+		if len(addresses) == 0 {
+			return fmt.Errorf("%s has no address", u.Hostname())
+		}
+		for _, address := range addresses {
+			at := *u
+			at.Host = net.JoinHostPort(address, cmp.Or(u.Port(), "80"))
+			bases = append(bases, at.String())
+		}
+	}
+	slices.Sort(bases)
+	bases = slices.Compact(bases)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !slices.Equal(bases, t.bases) {
+		t.bases = bases
+		close(t.changed)
+		t.changed = make(chan struct{})
+	}
+	return nil
+}
+
+func (dr *openDocsDrive) checkTargets(ctx context.Context) error {
+	if err := dr.targets.refresh(ctx); err != nil {
+		return fmt.Errorf("look up Dispatch's addresses: %w", err)
+	}
+	for _, base := range dr.targets.all() {
+		if _, err := dr.yjsState(ctx, base, dr.docs[0].id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type openDocsMarkers struct {
+	nonce int64
+
+	mu   sync.Mutex
+	last int64
+	docs []openDocsSentMarkers
+}
+
+type openDocsSentMarkers struct {
+	waiting               map[int64]bool
+	acknowledged, refused []int64
+}
+
+func newOpenDocsMarkers(docs int) *openDocsMarkers {
+	m := &openDocsMarkers{nonce: newMarkerNonce(), docs: make([]openDocsSentMarkers, docs)}
+	for d := range m.docs {
+		m.docs[d].waiting = map[int64]bool{}
+	}
+	return m
+}
+
+func (m *openDocsMarkers) next(d int) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.last++
+	m.docs[d].waiting[m.last] = true
+	return m.last
+}
+
+func (m *openDocsMarkers) answer(d int, marker int64, applied bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sent := &m.docs[d]
+	delete(sent.waiting, marker)
+	if applied {
+		sent.acknowledged = append(sent.acknowledged, marker)
+	} else {
+		sent.refused = append(sent.refused, marker)
+	}
+}
+
+func (m *openDocsMarkers) document(d int, id string) openDocsMarkersDocument {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sent := m.docs[d]
+	return openDocsMarkersDocument{
+		ID: id, Acknowledged: append([]int64{}, sent.acknowledged...), Refused: append([]int64{}, sent.refused...),
+		Unanswered: slices.AppendSeq([]int64{}, maps.Keys(sent.waiting)),
+	}
+}
+
+type openDocsMarkersFile struct {
+	Nonce     int64                     `json:"nonce"`
+	Documents []openDocsMarkersDocument `json:"documents"`
+}
+
+type openDocsMarkersDocument struct {
+	ID           string               `json:"id"`
+	Acknowledged []int64              `json:"acknowledged"`
+	Refused      []int64              `json:"refused"`
+	Unanswered   []int64              `json:"unanswered"`
+	Copies       []openDocsMarkerCopy `json:"copies"`
+}
+
+type openDocsMarkerCopy struct {
+	Source      string            `json:"source"`
+	StateVector map[string]uint64 `json:"state_vector"`
+}
+
+type openDocsStoredText struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+type openDocsYjsState struct {
+	Live   []byte `json:"live"`
+	Stored []byte `json:"stored"`
+}
+
+func (dr *openDocsDrive) yjsState(ctx context.Context, base, id string) (openDocsYjsState, error) {
+	var state openDocsYjsState
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/artifacts/"+url.PathEscape(id)+"/_test/yjs-state", nil)
+	if err != nil {
+		return state, err
+	}
+	req.Header.Set("Authorization", "Bearer "+dr.api.token)
+	resp, err := dr.api.client.Do(req)
+	if err != nil {
+		return state, fmt.Errorf("read document %s's state: %w", id, err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return state, fmt.Errorf("read document %s's state: %w", id, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return state, fmt.Errorf("read document %s's state at %s, which needs DISPATCH_TEST_HOOKS=1: status %d: %s", id, base, resp.StatusCode, trunc(body))
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		return state, fmt.Errorf("decode document %s's state: %w", id, err)
+	}
+	return state, nil
+}
+
+func (dr *openDocsDrive) checkMarkers(ctx context.Context, sockets []*openDocsDriveSocket) error {
+	deadline := time.Now().Add(openDocsMarkersDeadline)
+	openDocsAwaitAnswers(ctx, deadline, func() bool {
+		return slices.ContainsFunc(sockets, func(s *openDocsDriveSocket) bool {
+			c := s.current.Load()
+			return c != nil && c.awaitsAnswer()
+		})
+	})
+	file := openDocsMarkersFile{Nonce: dr.markers.nonce, Documents: make([]openDocsMarkersDocument, len(dr.docs))}
+	texts := make([]openDocsStoredText, len(dr.docs))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(openDocsSeedWorkers)
+	for d, doc := range dr.docs {
+		g.Go(func() error {
+			document := dr.markers.document(d, doc.id)
+			for {
+				copies, text, err := dr.copies(gctx, d, sockets)
+				if err != nil || len(copies) < 2 || len(openDocsDiffering(copies)) > 0 {
+					if time.Now().Before(deadline) && sleepUntil(gctx, time.Now().Add(openDocsMarkersPoll)) {
+						continue
+					}
+				}
+				document.Copies = copies
+				file.Documents[d], texts[d] = document, openDocsStoredText{ID: doc.id, Text: text}
+				return err
+			}
+		})
+	}
+	if err := errors.Join(g.Wait(), ctx.Err()); err != nil {
+		return fmt.Errorf("the run ended before its markers were counted: %w", err)
+	}
+	if err := openDocsWriteJSON(filepath.Join(dr.out, openDocsMarkersName), file); err != nil {
+		return err
+	}
+	var stored strings.Builder
+	lines := json.NewEncoder(&stored)
+	lines.SetEscapeHTML(false)
+	for _, text := range texts {
+		if err := lines.Encode(text); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dr.out, openDocsStoredTextName), []byte(stored.String()), 0o644); err != nil {
+		return err
+	}
+	return openDocsCheckMarkers(dr.out, dr.stdout)
+}
+
+func openDocsAwaitAnswers(ctx context.Context, until time.Time, awaited func() bool) {
+	for awaited() && time.Now().Before(until) {
+		if !sleepUntil(ctx, time.Now().Add(openDocsHoldPoll)) {
+			return
+		}
+	}
+}
+
+func (dr *openDocsDrive) copies(ctx context.Context, d int, sockets []*openDocsDriveSocket) ([]openDocsMarkerCopy, string, error) {
+	id := dr.docs[d].id
+	var stored []byte
+	var live []openDocsMarkerCopy
+	for _, base := range dr.targets.all() {
+		state, err := dr.yjsState(ctx, base, id)
+		if err != nil {
+			return nil, "", err
+		}
+		stored = state.Stored
+		if state.Live != nil {
+			doc, err := openDocsDecodeState(state.Live)
+			if err != nil {
+				return nil, "", fmt.Errorf("decode document %s's live state at %s: %w", id, base, err)
+			}
+			live = append(live, openDocsMarkerCopy{Source: "live " + base, StateVector: openDocsStateVector(doc)})
+		}
+	}
+	doc, err := openDocsDecodeState(stored)
+	if err != nil {
+		return nil, "", fmt.Errorf("decode document %s's stored state: %w", id, err)
+	}
+	copies := append([]openDocsMarkerCopy{{Source: "stored", StateVector: openDocsStateVector(doc)}}, live...)
+	for _, s := range sockets {
+		if c := s.current.Load(); s.doc == d && c != nil && c.synced.Load() && !c.refused.Load() && !c.awaitsAnswer() {
+			copies = append(copies, openDocsMarkerCopy{Source: "socket " + s.login, StateVector: openDocsStateVector(c.ydoc)})
+		}
+	}
+	return copies, doc.GetXmlFragment(proofFragment).ToXML(), nil
+}
+
+func openDocsDecodeState(update []byte) (*crdt.Doc, error) {
+	doc := crdt.New()
+	if update == nil {
+		return doc, nil
+	}
+	return doc, crdt.ApplyUpdateV1(doc, update, nil)
+}
+
+func openDocsStateVector(doc *crdt.Doc) map[string]uint64 {
+	vector := map[string]uint64{}
+	for client, clock := range doc.StateVector() {
+		if clock > 0 {
+			vector[strconv.FormatUint(uint64(client), 10)] = clock
+		}
+	}
+	return vector
+}
+
+func openDocsDiffering(copies []openDocsMarkerCopy) []string {
+	var sources []string
+	for _, c := range copies {
+		if !maps.Equal(c.StateVector, copies[0].StateVector) {
+			sources = append(sources, c.Source)
+		}
+	}
+	return sources
+}
+
+func openDocsCheckMarkers(dir string, stdout io.Writer) error {
+	var file openDocsMarkersFile
+	if err := readJSONFile(filepath.Join(dir, openDocsMarkersName), &file); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, openDocsStoredTextName)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	texts := map[string]string{}
+	for line := range strings.Lines(string(b)) {
+		var text openDocsStoredText
+		if err := json.Unmarshal([]byte(line), &text); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		texts[text.ID] = text.Text
+	}
+	var faults []string
+	acknowledged, refused, unanswered := 0, 0, 0
+	for _, doc := range file.Documents {
+		acknowledged += len(doc.Acknowledged)
+		refused += len(doc.Refused)
+		unanswered += len(doc.Unanswered)
+		fault := func(format string, args ...any) {
+			faults = append(faults, "document "+doc.ID+": "+fmt.Sprintf(format, args...))
+		}
+		stored := map[int64]int{}
+		for _, m := range markerPattern.FindAllString(texts[doc.ID], -1) {
+			if n, ok := parseMarker(m, file.Nonce); ok {
+				stored[n]++
+			}
+		}
+		for _, n := range doc.Acknowledged {
+			if stored[n] == 0 {
+				fault("acknowledged edit %s is not stored", markerTag(file.Nonce, n))
+			}
+		}
+		sent := slices.Concat(doc.Acknowledged, doc.Refused, doc.Unanswered)
+		for _, n := range slices.Sorted(maps.Keys(stored)) {
+			if stored[n] > 1 {
+				fault("edit %s is stored %d times", markerTag(file.Nonce, n), stored[n])
+			}
+			if !slices.Contains(sent, n) {
+				fault("%s is stored and is no edit of this document", markerTag(file.Nonce, n))
+			}
+		}
+		if len(doc.Copies) < 2 {
+			fault("%d copies, so nothing to compare", len(doc.Copies))
+		} else if sources := openDocsDiffering(doc.Copies); len(sources) > 0 {
+			fault("the state vectors of %s differ from that of %s", strings.Join(sources, ", "), doc.Copies[0].Source)
+		}
+	}
+	if acknowledged == 0 {
+		faults = append(faults, "no edit was acknowledged")
+	}
+	fmt.Fprintf(stdout, "open-docs: markers: %d documents, %d edits acknowledged, %d refused, %d unanswered, %d faults\n",
+		len(file.Documents), acknowledged, refused, unanswered, len(faults))
+	if len(faults) == 0 {
+		return nil
+	}
+	if more := len(faults) - openDocsMarkerFaultsNamed; more > 0 {
+		faults = append(faults[:openDocsMarkerFaultsNamed], fmt.Sprintf("and %d more", more))
+	}
+	return fmt.Errorf("markers: %s", strings.Join(faults, "; "))
 }
 
 func (dr *openDocsDrive) write() error {

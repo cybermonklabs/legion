@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +23,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
-	previous := builds.startPrevious(t, nil)
+	previous := builds.startPrevious(t, map[string]string{"DISPATCH_TEST_ROOM_REREAD": "off"})
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_ROOM_REREAD": "off"})
 	project := uniqueProjectKey(t, "BRDG")
 	current.createProject(t, project, "Two builds share rooms")
@@ -145,6 +143,8 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 			t.Fatalf("a rolled-back write through build %d changed a room", side)
 		}
 	}
+	rooms := connectRoomBus(t, builds.nats, "repeat", auth.SingleSigningKey(multiprocessSigningKey))
+	repeat := roombus.New(roombus.Over(rooms), "repeat", roombus.Options{})
 	for side, writer := range []*dispatchProcess{previous, current} {
 		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"done"}`, http.StatusOK)
 		committed := time.Now()
@@ -160,9 +160,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 			beforeCounters[index] = counters.NotifiedIssueCloses
 			beforeCloses[index] = counters.RoomCloses
 		}
-		if _, err := builds.database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_issue_open_changed', $1)`, issue); err != nil {
-			t.Fatalf("repeat the closed issue's wake: %v", err)
-		}
+		repeat.PublishSignal(roombus.Signal{Change: roombus.ChangeIssue, Issue: issue})
 		for index, process := range processes {
 			testwait.Until(t, "the "+builds.buildName(process)+" to apply the repeated issue-close wake", func() (string, bool) {
 				counters := processRoomCounters(t, process, artifactID)
@@ -187,6 +185,53 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		older.append(t, marker)
 		newer.contains(t, marker)
 	}
+	for side, writer := range []*dispatchProcess{previous, current} {
+		receiver := []*dispatchProcess{current, previous}[side]
+		faults := processRoomFaults{DropReceived: []string{"relay", "signal"}, RereadOff: true}
+		setProcessRoomFaults(t, receiver, faults)
+		_, id := createDocument(t, writer, project, "An idle room recovers a lost HTTP signal", "Before the lost signal.\n")
+		waitForSettled(t, builds, id)
+		source, idle := open(side, id, "read-write"), open(1-side, id, "read-write")
+		before := processRoomCounters(t, receiver, id)
+		marker := fmt.Sprintf("bridge-lost-http-%d", side)
+		roomProofHTTPAppend(t, writer, id, marker)
+		committed := time.Now()
+		barrier := map[string]any{"after": marker}
+		source.setAwareness(t, uint64(8400+side), 1, barrier)
+		idle.awaitAwareness(t, uint64(8400+side), barrier)
+		state := processRoomState(t, receiver, id)
+		if !strings.Contains(renderDocument(decodedRoomState(t, state.Stored)), marker) {
+			t.Fatalf("the HTTP write through %s did not store %s", builds.buildName(writer), marker)
+		}
+		if strings.Contains(renderDocument(decodedRoomState(t, state.Live)), marker) ||
+			strings.Contains(renderDocument(idle.doc), marker) {
+			t.Fatalf("%s received %s while every relay and signal was dropped and reread was off",
+				builds.buildName(receiver), marker)
+		}
+		roomProofRequireOpen(t, idle)
+		faults.RereadOff = false
+		setProcessRoomFaults(t, receiver, faults)
+		idle.contains(t, marker)
+		after := testwait.Until(t, builds.buildName(receiver)+" to record its reread of the lost HTTP write", func() (docs.RoomCounters, bool) {
+			now := processRoomCounters(t, receiver, id)
+			return now, now.SweptHead > before.SweptHead || time.Since(committed) > 15*time.Second
+		})
+		if took := time.Since(committed); took > 15*time.Second {
+			t.Fatalf("%s recovered %s %s after the HTTP commit returned, want within 15s",
+				builds.buildName(receiver), marker, took)
+		} else {
+			t.Logf("%s recovered %s %s after the HTTP commit returned", builds.buildName(receiver), marker, took)
+		}
+		if after.SweptHead <= before.SweptHead || after.NotifiedHead != before.NotifiedHead ||
+			len(after.SettlementResumptions) != len(before.SettlementResumptions) {
+			t.Fatalf("%s recovered the lost HTTP write outside its own reread: before=%+v after=%+v",
+				builds.buildName(receiver), before, after)
+		}
+		setProcessRoomFaults(t, receiver, processRoomFaults{RereadOff: true})
+	}
+	for _, process := range []*dispatchProcess{previous, current} {
+		setProcessRoomFaults(t, process, processRoomFaults{})
+	}
 	for _, closed := range []bool{true, false} {
 		status, scope := "todo", "read-write"
 		if closed {
@@ -196,9 +241,12 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 			t.Fatalf("change issue state by SQL alone: %v", err)
 		}
 		committed := time.Now()
-		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, "SQL-only issue state at the previous build")
-		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, "SQL-only issue state at the current build, with reread off")
+		requireRoomEndedBy(t, older.ended, committed, 15*time.Second, "SQL-only issue state at the previous build")
+		requireRoomEndedBy(t, newer.ended, committed, 15*time.Second, "SQL-only issue state at the current build")
 		older, newer = open(0, artifactID, scope), open(1, artifactID, scope)
+	}
+	for _, process := range []*dispatchProcess{previous, current} {
+		setProcessRoomFaults(t, process, processRoomFaults{RereadOff: true})
 	}
 	for side, writer := range []*dispatchProcess{previous, current} {
 		untouched := makeTypedDocument(t, writer, builds.buildName(writer), issue, fmt.Sprintf("Removed through build %d.md", side))
@@ -224,6 +272,7 @@ type cursorMessage struct {
 	Sender string `json:"s"`
 	Room   string `json:"r,omitempty"`
 	Data   []byte `json:"d,omitempty"`
+	Order  uint64 `json:"n,omitempty"`
 }
 
 type cursorFence struct {
@@ -232,31 +281,20 @@ type cursorFence struct {
 	rooms      *envoybus.Rooms
 	subject    string
 	relayed    testwait.Stream[cursorMessage]
+	order      uint64
 }
 
 func newCursorFence(t *testing.T, builds *twoBuilds, artifactID string) *cursorFence {
 	t.Helper()
-	fence := &cursorFence{builds: builds, artifactID: artifactID}
-	answer := builds.previous().send(t, http.MethodGet, "/api/v1/artifacts/_test/room-faults", "", asUser(dispatchTestLogin))
-	switch answer.status {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		t.Log("cursor routes between the two builds: Postgres")
-		return fence
-	default:
-		t.Fatalf("ask the previous build for its room bus's test seam: %s", answer)
-	}
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/cursors", []string{builds.nats}, func(string) (string, bool) { return "", false }, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
+	subject, err := envoybus.RoomSubject(artifactID, string(roombus.KindAwareness))
 	if err != nil {
-		t.Fatalf("connect the cursor fence to the room bus: %v", err)
-	}
-	t.Cleanup(func() { _ = rooms.Close() })
-	testwait.Eventually(t, "the cursor fence to connect to the room bus", rooms.Connected)
-	fence.rooms = rooms
-	if fence.subject, err = envoybus.RoomSubject(artifactID, string(roombus.KindAwareness)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rooms.Subscribe(fence.subject, envoybus.QueueBound{Messages: 1024, Bytes: 1 << 20}, func(message envoybus.RoomMessage) {
+	fence := &cursorFence{
+		builds: builds, artifactID: artifactID, subject: subject,
+		rooms: connectRoomBus(t, builds.nats, "cursors", auth.SingleSigningKey(multiprocessSigningKey)),
+	}
+	if _, err := fence.rooms.Subscribe(subject, envoybus.QueueBound{Messages: 1024, Bytes: 1 << 20}, func(message envoybus.RoomMessage) {
 		var relayed cursorMessage
 		if json.Unmarshal(message.Data, &relayed) == nil {
 			fence.relayed.Add(relayed)
@@ -264,13 +302,12 @@ func newCursorFence(t *testing.T, builds *twoBuilds, artifactID string) *cursorF
 	}, nil); err != nil {
 		t.Fatalf("subscribe the cursor fence: %v", err)
 	}
-	if err := rooms.Publish(fence.subject, []byte(`{"s":"cursor-fence"}`)); err != nil {
+	if err := fence.rooms.Publish(subject, []byte(`{"s":"cursor-fence"}`)); err != nil {
 		t.Fatalf("publish the cursor fence's own message: %v", err)
 	}
 	testwait.Next(t, "the cursor fence to hear its own message", &fence.relayed, func(message cursorMessage) bool {
 		return message.Sender == "cursor-fence"
 	})
-	t.Log("cursor routes between the two builds: Postgres and the room bus")
 	return fence
 }
 
@@ -283,9 +320,6 @@ func (f *cursorFence) pass(t *testing.T, follower, receiver *roomProofBrowser, c
 		_, err := f.builds.database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_doc_awareness', $1)`, string(body))
 		return err
 	})
-	if f.rooms == nil {
-		return
-	}
 	testwait.Next(t, "the follower's cursor on the room bus", &f.relayed, func(message cursorMessage) bool {
 		return slices.ContainsFunc(roomProofAwarenessStates(message.Data), func(held roomProofAwareness) bool { return held.client == client })
 	})
@@ -295,7 +329,10 @@ func (f *cursorFence) pass(t *testing.T, follower, receiver *roomProofBrowser, c
 func (f *cursorFence) probe(t *testing.T, route string, receiver *roomProofBrowser, client uint64, send func(body []byte) error) {
 	t.Helper()
 	state := map[string]any{"fence": route}
-	body, err := json.Marshal(cursorMessage{Sender: "cursor-fence", Room: f.artifactID, Data: roomProofAwarenessUpdate(t, client, 1, state)})
+	f.order++
+	body, err := json.Marshal(cursorMessage{
+		Sender: "cursor-fence", Room: f.artifactID, Data: roomProofAwarenessUpdate(t, client, 1, state), Order: f.order,
+	})
 	if err != nil {
 		t.Fatalf("encode the cursor probe for %s: %v", route, err)
 	}
@@ -306,12 +343,7 @@ func (f *cursorFence) probe(t *testing.T, route string, receiver *roomProofBrows
 }
 
 func roomProofSharedPage(one, other blockManifest) pageParameters {
-	version, creatable := max(one.Version, other.Version), min(one.creatable(), other.creatable())
-	token := strconv.Itoa(version)
-	return pageParameters{
-		query: url.Values{"schema_version": {token}, "schema_creatable": {strconv.Itoa(creatable)}},
-		token: token, version: version, creatable: creatable,
-	}
+	return newPageParameters(max(one.Version, other.Version), min(one.creatable(), other.creatable()), true)
 }
 
 func roomProofRequireOpen(t *testing.T, browsers ...*roomProofBrowser) {

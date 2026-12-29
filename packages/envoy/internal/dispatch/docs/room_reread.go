@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
@@ -24,10 +22,7 @@ import (
 const (
 	roomRereadInterval = 10 * time.Second
 	roomWorkLimit      = 1_024
-	lockWaitPlaces     = 8
-	lockRetryPlaces    = 6
-	lockWaitSlice      = 10 * time.Millisecond
-	lockWaitSliceMax   = 2 * time.Second
+	issueWorkPlaces    = 24
 )
 
 const currentRoomsStatement = `
@@ -86,6 +81,7 @@ type roomReread struct {
 	keeper    *roomKeeper
 	lockWaits *semaphore.Weighted
 	retries   *semaphore.Weighted
+	retrying  atomic.Int64
 }
 
 func newRoomReread(service *Service) *roomReread {
@@ -94,7 +90,7 @@ func newRoomReread(service *Service) *roomReread {
 		lockWaits: semaphore.NewWeighted(lockWaitPlaces),
 		retries:   semaphore.NewWeighted(lockRetryPlaces),
 	}
-	r.work = roomwork.New(roomWorkLimit, mergeRoomWork, r.perform)
+	r.work = roomwork.New(max(roomWorkLimit, service.roomCap+issueWorkPlaces), mergeRoomWork, r.perform)
 	return r
 }
 
@@ -218,74 +214,9 @@ func (r *roomReread) perform(ctx context.Context, key roomWorkKey, work roomWork
 }
 
 func (s *Service) documentRemoved(ctx context.Context, room string) {
-	if err := s.closeRemovedRoom(ctx, room); err != nil && ctx.Err() == nil {
+	if err := s.CloseDeletedRoom(ctx, room); err != nil && ctx.Err() == nil {
 		s.log().Error("dispatch: close the editor room of a removed document", "artifact", room, "error", err)
 	}
-}
-
-func (s *Service) closeRemovedRoom(ctx context.Context, room string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !s.roomHeld(room) {
-		return nil
-	}
-	var owner artifactOwner
-	var ownerErr error
-	return s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
-		owner, _, ownerErr = lockArtifactOwner(ctx, tx, room)
-		if errors.Is(ownerErr, pgx.ErrNoRows) {
-			return nil
-		}
-		return ownerErr
-	}, func(pgx.Tx) error {
-		return s.closeDeletedRoomLocked(ctx, room, owner, ownerErr)
-	})
-}
-
-func (r *roomReread) underLock(ctx context.Context, lock, held func(tx pgx.Tx) error) error {
-	return roomwork.Wait(ctx, func() error {
-		for wait := lockWaitSlice; ; wait = min(2*wait, lockWaitSliceMax) {
-			if locked, err := r.tryUnderLock(ctx, wait, lock, held); locked || err != nil {
-				return err
-			}
-		}
-	})
-}
-
-func (r *roomReread) tryUnderLock(ctx context.Context, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
-	if wait > lockWaitSlice {
-		if err := r.retries.Acquire(ctx, 1); err != nil {
-			return false, err
-		}
-		defer r.retries.Release(1)
-	}
-	if err := r.lockWaits.Acquire(ctx, 1); err != nil {
-		return false, err
-	}
-	defer r.lockWaits.Release(1)
-	tx, err := r.service.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", wait.Milliseconds())); err != nil {
-		return false, fmt.Errorf("bound a wait for a document's lock: %w", err)
-	}
-	err = lock(tx)
-	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, held(tx)
-}
-
-func (s *Service) waitRoomSettlement(ctx context.Context, room string) error {
-	return s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
-		return lockDocumentRoom(ctx, tx, room)
-	}, func(pgx.Tx) error { return nil })
 }
 
 type roomKeeper struct {

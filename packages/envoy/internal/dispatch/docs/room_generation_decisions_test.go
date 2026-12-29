@@ -347,7 +347,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	})
 
 	t.Run("historyReplacedUnderLock", func(t *testing.T) {
-		pair, alice, notes, _ := setupResident(t)
+		pair, alice, notes, V := setupResident(t)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		replaced, err := pair.taskA.historyReplacedUnderLock(ctx, pair.artifactID, live)
 		if err != nil {
@@ -356,15 +356,11 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if !replaced {
 			t.Fatalf("historyReplacedUnderLock = false for room at generation %d vs row at %d (same head), want true", genOld, genNew)
 		}
-		drain(notes.decided)
 		drain(notes.reads)
-		if _, err := pair.database.Pool.Exec(ctx, `select pg_notify('`+documentChangedChannel+`', $1)`, pair.artifactID); err != nil {
-			t.Fatalf("send the bare change notification: %v", err)
-		}
-		waitNote(t, notes.decided, pair.artifactID, "the bare change notification to be decided")
+		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, genNew, V))
 		awaitCatchUpLane(t, pair.taskA)
 		if countNotes(notes.reads, pair.artifactID) == 0 {
-			t.Fatal("historyReplacedUnderLock: the bare change notification asked no catch-up of the room")
+			t.Fatal("historyReplacedUnderLock: the new generation's head signal asked no catch-up of the room")
 		}
 		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "historyReplacedUnderLock", newText, "Old branch")
 	})
@@ -409,17 +405,10 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "lostAtStoredHead", newText, "Old branch")
 	})
 
-	t.Run("headNotified with v at cursor and g+1", func(t *testing.T) {
-		pair, alice, notes, V := setupResident(t)
-		drain(notes.decided)
-		if _, err := pair.database.Pool.Exec(ctx,
-			`select pg_notify('`+documentHeadChannel+
-				`', json_build_object('r', $1::text, 'v', $2::bigint, 'p', 'other-process', 'g', $3::bigint)::text)`,
-			pair.artifactID, V, genNew); err != nil {
-			t.Fatalf("send the head notification: %v", err)
-		}
-		waitNote(t, notes.decided, pair.artifactID, "headNotified to decide {v:V, g:g+1}")
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "headNotified", newText, "Old branch")
+	t.Run("headSignalled with the head at the cursor and the next generation", func(t *testing.T) {
+		pair, alice, _, V := setupResident(t)
+		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, genNew, V))
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "headSignalled", newText, "Old branch")
 	})
 
 	t.Run("preload of an older generation at reused version V", func(t *testing.T) {

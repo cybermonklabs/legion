@@ -172,7 +172,7 @@ same step before and after its change, and compares the two rows.
 | `cluster/manifests/drive.yaml` | The Job the open-documents drive runs in on the cluster copy: one pod of 4 CPUs and 8Gi, apart from the runner (Open documents, below) |
 | `cluster/render-nats.sh`, `cluster/nats-values.yaml`, `cluster/nats-2.15.1.tgz` | The render of `manifests/nats.yaml` from the chart's archive, vendored here so that no render downloads it and checked against its published sha256 before helm reads it, and from its values, with every image pinned by digest |
 | `cluster/replay-residual.md` | What the replay on the copy does not reproduce: `loadgen codepaths -residual-notes` lists it under each replay's residual |
-| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. The `render` part runs the real `helm`; `module-archives` and `stored-order-overlays` build fixture commits with the real `git` and `go`, and `stored-order-overlays` needs `python3` 3.9 or later too. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists `refusals`, `path`, `typing`, `open-docs`, `units`, `daemons`, `waits`, `render`, `module-archives` and `stored-order-overlays`. With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
+| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. The `render` part runs the real `helm`; `module-archives` and `stored-order-overlays` build fixture commits with the real `git` and `go`, and `stored-order-overlays` needs `python3` 3.9 or later too. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists `refusals`, `path`, `typing`, `open-docs`, `units`, `daemons`, `waits`, `render`, `module-archives`, `stored-order-overlays`, `replicas`, `roll`, `outage` and `counts`. With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
 | `vm/vm.sh` | The load test on the deployment of virtual machines (Running on the deployment, below) |
 | `vm/sample.sh` | The sampler that runs on a load-test VM: one reading per watched container from its cgroup v2 files, and one for the machine from `/proc`, every `-i` seconds. `loadgen vm-sample` embeds it and sends it on ssh's standard input, so a VM needs nothing installed. |
 | `vm/vm.test.sh` | Credential and private-name protection tests of `vm.sh`. It fakes `ssh`, `docker`, `curl`, `psql`, `nc`, `loadgen`, `sleep` and the profiling tunnel's `ssh -N -L`, and needs no VM, no instance and no network. It runs in parts: `bash loadtest/vm/vm.test.sh --parts` prints them, and `bash loadtest/vm/vm.test.sh` with no part prints the loop that runs them all, each alone. A part runs the shared setup and its own cases in a temporary directory of its own, so parts can run beside each other: `cd packages/envoy && bash loadtest/vm/vm.test.sh <part>` |
@@ -2825,7 +2825,8 @@ copy of another is dropped: in Cloud Logging, one with the same timestamp, pod a
 
 ```text
 "$LOADTEST_ROOT/bin/loadgen" open-docs -url <Dispatch's URL> -multiple <M> (-project <KEY> | -docs <file>) \
-  -token-file <file> [-warmup 5m] [-duration 1h] [-updates-per-minute 1] -out <dir>
+  -token-file <file> [-warmup 5m] [-duration 1h] [-updates-per-minute 1] [-markers] -out <dir>
+"$LOADTEST_ROOT/bin/loadgen" open-docs -recount <dir>
 ```
 
 Copy c of row r of the reading is document c × R + r, where R is the reading's count of rows (35).
@@ -2865,20 +2866,44 @@ waits at most 5 s for the room's close, and writes `open-docs.json`. A
 SIGINT or SIGTERM ends the hold early the same way, and the report is written all the same. A
 refusal of the seed or of the pick writes the report with the documents the drive has, and exits 1.
 
+With `-markers` the drive also proves that no acknowledged edit is lost or stored twice.
+Each update is a text of its own, `lgm<nonce><n>x`, typed at the end of a paragraph, so that no later update splits it.
+The room's answer to an update is counted for that update's marker.
+The sockets of a document are spread over every Dispatch address: each `-url`, and for an `http://` one each address its host name has, read again every 5 s.
+A socket whose address leaves dials another one.
+At the end the drive waits up to 2 min for the last answers and for the copies of each document to agree.
+A copy is the live room of each Dispatch process, the state that a fresh load of the stored history gives, and each open socket whose every update was applied.
+It reads the first two from `GET /api/v1/artifacts/{id}/_test/yjs-state`, so Dispatch needs `DISPATCH_TEST_HOOKS=1`; the drive refuses to start without it.
+It then writes `markers.json` and `stored-text.jsonl`, and exits 1, naming each document and marker, when
+
+- an acknowledged marker is not in the stored text,
+
+- a marker is in it twice, or in the text of another document,
+
+- the state vectors of a document's copies differ, or it has no copy beside the stored one, or
+
+- no update of the run was acknowledged.
+
+An unanswered marker can be in the text or not.
+`-recount <dir>` makes the same count from the two files of an earlier run, with no Dispatch.
+As a control of the count, delete one acknowledged marker from a copy of `stored-text.jsonl`: `-recount` then names it.
+
 | Flag | Default | What it sets |
 | --- | --- | --- |
 | `-dial-concurrency` | `16` | Socket dials in flight at most, 1 or more. |
 | `-docs` | `seed` | `seed` creates each document as an issue of `-project`; any other value is a file of artifact ids, one a line, from which the drive picks each document by its stored size. |
 | `-duration` | `1h0m0s` | The measured time, after the warm-up. More than 0. |
+| `-markers` | `false` | Types markers and counts them at the end (above). Needs an `-updates-per-minute` above 0. |
 | `-mix` | (none) | The reading file whose rows the drive holds open (`open-docs-day -mix-out`). Without it, the committed `open-docs-2026-11-30.json`, which the binary carries, so the drive runs from any directory; the report's `mix_file` then reads `open-docs-2026-11-30.json (embedded)`. |
 | `-multiple` | (required) | Copies of each row of the reading to hold open, a whole number from 1 to 100. |
 | `-out` | (required) | The directory `open-docs.json` is written in. |
 | `-person-prefix` | `opendocs` | The start of each socket's login: socket k of document d logs in as `<prefix>-<d>-<k>` (`X-Dispatch-User`). |
 | `-project` | (none) | The project the drive creates its issues in. Required with `-docs seed`. |
+| `-recount` | (none) | A directory with an earlier run's `markers.json` and `stored-text.jsonl`, to count again. No other flag is read. |
 | `-rng-seed` | `1` | The seed of the specs' text and of every socket's typing schedule. |
 | `-token-file` | (required) | A file holding Dispatch's agent bearer, for the issue creates and the size reads. It is never printed. |
 | `-updates-per-minute` | `1` | Each socket's typing rate, open-loop Poisson; `0` types nothing. |
-| `-url` | (required) | Dispatch's base URL, `http://host:port` or `https://...`; the sockets dial its `ws://` or `wss://` form. |
+| `-url` | (required) | Dispatch's base URL, `http://host:port` or `https://...`; the sockets dial its `ws://` or `wss://` form. Repeat it to spread the sockets of each document over several; the issue creates and the size reads go to the first. |
 | `-warmup` | `5m0s` | The hold before the measured time, from the first dial. 0 or more. |
 
 #### `loadgen open-docs-series`
@@ -2916,7 +2941,8 @@ A process's end (`ended`) comes first from the container snapshots, when `-snaps
 `-snapshot-after` name them (`cluster.sh`'s `containers-before.tsv` and `containers-after.tsv`): a
 `restartCount` that rose is `oom_killed` when the second snapshot's `lastState.terminated.reason`
 is `OOMKilled`, and `restart` otherwise, and a pod in the first snapshot and not in the second is
-`gone`. Then a process whose good samples stop more than 30 s before the drive's `ended` is `gone`,
+`gone`, or `rollout` when `-snapshot-rolled` names it and its `restartCount` there had not risen.
+Then a process whose good samples stop more than 30 s before the drive's `ended` is `gone`,
 and any other is `running`.
 
 | Flag | Default | What it sets |
@@ -2935,6 +2961,7 @@ and any other is `running`.
 | `-run` | (none) | The run id of the copy's pods (the label `dispatch-loadtest/run`), for Cloud Logging. |
 | `-snapshot-after` | (none) | `cluster.sh`'s container snapshot at the run's end, with `-snapshot-before`. |
 | `-snapshot-before` | (none) | `cluster.sh`'s container snapshot at the run's start, with `-snapshot-after`. |
+| `-snapshot-rolled` | (none) | The pods that a roll of the run replaced, as `cluster.sh` saw them removed, in the form of its container snapshots (`containers-rolled.tsv`), with `-snapshot-before`. |
 | `-to` | the window's start + the drive's `duration_s` | The measured window's end, RFC 3339, with `-from`. |
 
 #### `loadgen open-docs-day`
@@ -3000,7 +3027,8 @@ drive never reached is `null`.
 
 | Field | What it holds |
 | --- | --- |
-| `url`, `multiple`, `mix_file`, `mix_sha256` | `-url`, `-multiple`, `-mix` (`open-docs-2026-11-30.json (embedded)` without it) and the reading file's sha256. |
+| `urls`, `markers` | Each `-url`, and whether the drive typed markers. |
+| `url`, `multiple`, `mix_file`, `mix_sha256` | The first `-url`, `-multiple`, `-mix` (`open-docs-2026-11-30.json (embedded)` without it) and the reading file's sha256. |
 | `rate_per_minute`, `rate_chosen_by_drive` | `-updates-per-minute`, and `true`: the drive chose the rate. |
 | `warmup_s`, `duration_s` | `-warmup` and `-duration`, in seconds. |
 | `person_prefix` | `-person-prefix`. |
@@ -3012,6 +3040,9 @@ drive never reached is `null`.
 | `connect_failures` | The dials that failed, by reason: `http <status>` for an upgrade the server refused (`http 503` past the server's caps; The bounds, below), `dial` for any other. |
 | `closes` | The connections the server ended, by close code (`1006` for one with no close frame), or `read error`. The drive's own closes at its end are not among them. |
 | `updates` | `sent`; `acknowledged` and `refused`, the sent updates the room answered with SyncStatus 1 and 0; and `not_sent`, the updates due that were not sent, by reason (`disconnected`, `write failed`). Every socket types into its copy, so the editors' reason `no paragraph` never occurs here. |
+
+`markers.json` holds the `nonce` of a `-markers` run and, for each document, its `id`, the numbers of its `acknowledged`, `refused` and `unanswered` markers, and its `copies`, each a `source` and a `state_vector`.
+`stored-text.jsonl` has one line for each document, its `id` and its stored `text`.
 
 `series.json`, schema 1, is the form the judge reads: `open-docs-series` writes it of kind `run`,
 and `open-docs-day` of kind `day`.
@@ -3029,7 +3060,7 @@ and `open-docs-day` of kind `day`.
 | `processes` | Each Dispatch process: `name` (its pod), `first` and `last` (its first and last good sample in a run, `""` for a pod of which `cgroup.jsonl` holds none; its first and last point in a day), `ended` and `readings`. |
 
 A process's `ended` is `running` (it ran to the end), `rollout` (a day's pod whose points stop more
-than 120 s before `-to` with no restart), `restart` (its restart count rose), `oom_killed` (a run's
+than 120 s before `-to` with no restart, or a run's pod that `-snapshot-rolled` names), `restart` (its restart count rose), `oom_killed` (a run's
 container the kernel killed for its memory) or `gone` (a run's pod that left, or whose samples
 stopped more than 30 s before the drive's end). Its life in a day is its first to its last point.
 In a run with the container snapshots (`-snapshot-before` and `-snapshot-after`, which
@@ -3099,9 +3130,10 @@ eight clauses, in this order. It prints one line for each, `<clause>: <reading> 
 and counts the process's other misses.
 
 1. `cadence`: a run's two cadences are 15 s each (R3). A day keeps its own, and passes.
-2. `processes`: the series has a Dispatch process, and none ended in a miss: in a run, any end but
-   `running`; in a day, any end but `running` and `rollout`. A FAIL names each such process, its
-   end and its last sample, or `with no good sample` for a process whose `last` is `""`.
+
+2. `processes`: the series has a Dispatch process, and none ended in a miss: any end but `running` and `rollout`.
+   A FAIL names each such process, its end and its last sample, or `with no good sample` for a process whose `last` is `""`.
+
 3. `limits`: each reading with a working set has a limit. A FAIL names the process and its first
    such reading, with `memory.max is <text>` when the limit's text was not a number.
 4. `readings`: none is missing inside a process's life. A reading whose working set is `null`, a
@@ -3168,7 +3200,8 @@ run measured a higher multiple.
 
 ```bash
 packages/envoy/loadtest/cluster/cluster.sh open-docs --namespace <ns> NAME --multiple M \
-  [--warmup 5m] [--duration 1h] [--updates-per-minute 1]
+  [--warmup 5m] [--duration 1h] [--updates-per-minute 1] [--markers] \
+  [--nats-down DURATION | --count-notifications]
 packages/envoy/loadtest/cluster/cluster.sh step --namespace <ns> NAME FACTOR [step flags] --open-docs M
 packages/envoy/loadtest/cluster/cluster.sh replay --namespace <ns> NAME [replay flags] --open-docs M
 ```
@@ -3193,12 +3226,35 @@ check, then, on the worker's pod, `loadgen open-docs-series` over the drive's ow
 `loadgen open-docs-judge` against the target M × 35. A drive exit status other than 0 is a
 `step-failed.json` reason, kind `open_docs`, and so is a drive that recorded no exit status within
 its wait (`wait_s`, until 360 s before the Job's deadline) and needed the SIGTERM fallback. It needs
-`cluster.sh seed` first, and it exits with the judge's status once every file is written: 0 on a
-pass, 1 on a miss; a SIGTERM that ends the hold one cadence (15 s) or more before the window's end
+`cluster.sh seed` first, and once every file is written it exits 0 where the judge passes and the
+step has no `step-failed.json`, else 1; a SIGTERM that ends the hold one cadence (15 s) or more
+before the window's end
 fails the judge too, since the window then lacks a reading. Before it touches the
 copy it refuses an M that is not a whole number from 1 to 100, a `--warmup` that is not 0 or a whole
 number of s, m or h, a `--duration` that is not a whole number of them, an `--updates-per-minute`
 not above 0, a step directory that exists, and a pod whose metadata server names no GCP project.
+
+`open-docs` takes three more measures, each alone or, for `--markers`, with one of the others:
+
+- `--markers` runs the drive with `-markers` at the Service `dispatch-pods`, whose name has the address of each Dispatch pod.
+  The reset before the run turns Dispatch's test hooks on, and the next reset turns them off, so no other run measures a Dispatch with hooks.
+
+- `--nats-down DURATION` stops NATS once the warm-up has passed: the StatefulSet `nats` goes to 0, the window starts when its last pod is gone, and it ends as the StatefulSet goes back to 3.
+  The measured time must be 5 min longer, for NATS to stop and start in.
+  The listener restarts without NATS, and the crash check accepts that restart unless the kernel killed it for its memory.
+  `outage.json` gives Postgres's CPU as the nearest-rank p95 of its 1-minute means, in percent of its CPU limit.
+  A measurement requires the full requested outage, at least one whole minute, every whole minute sampled, a positive CPU limit and a merge with no sampler failure.
+  Incomplete coverage fails the step and leaves `measurement_complete: false` and a null `postgres_cpu_p95_percent`.
+  The report records the run, namespace, Dispatch commit, image and replica count alongside the requested and measured window.
+  It applies no CPU budget threshold.
+
+- `--count-notifications` counts what Dispatch sends through Postgres: one `psql` session in the Postgres pod listens on the seven channels of Dispatch's document rooms for half of the measured time, 10 min at most, from the warm-up's end.
+  `pg_stat_statements` is reset first and read after.
+  It is refused beside `--nats-down`, since without NATS Dispatch sends its wakes through Postgres.
+  A session that ends early gives no count and is an `open_docs` failure.
+
+To move the pods in a run, run `cluster.sh roll` (Subcommands, below) from another shell while it holds.
+A roll to the commit that already runs ends each Dispatch process by SIGTERM in turn.
 
 `--open-docs M` on `step` and `replay` runs the drive at multiple M beside the load, with 1 update a
 minute on each socket: after the reset and before `loadgen run`, with a 5 min warm-up and a
@@ -3223,14 +3279,17 @@ the step's own files, the step directory then holds:
 | `open-docs.json`, `open-docs.log` | The drive's report, and its output. |
 | `drive-cgroup.jsonl` | The drive's container's samples, each a line of `cgroup.jsonl`'s form, of the role `drive`. |
 | `series.json` | `open-docs-series`'s series. |
+| `markers.json`, `stored-text.jsonl` | Only with `--markers`: the drive's two marker files (The files, above). |
+| `outage/meta.json`, `outage/cgroup.jsonl`, `outage/cgroup.json` | Only with `--nats-down`: the window without NATS, Postgres's samples and `cgroup-merge` of them over that window. |
+| `outage.json` | Only with `--nats-down`: the run, namespace, Dispatch commit, image and replicas; `window_start`, `window_end`, `requested_s`, `window_s`, `expected_minutes`, sampled `minutes` and `unsampled_minutes`; `postgres_limit_cores`, `measurement_complete`, `postgres_cpu_p95_percent` (nearest-rank p95 of 1-minute means, in percent of the CPU limit, or null without a complete measurement) and `listener_restarts`. |
+| `notifications.json` | Only with `--count-notifications`: `began`, `ended`, `seconds`, the count of each of the seven `channels`, their `total`, and `pg_stat_activity_calls`, the calls in that time of statements that read `pg_stat_activity`. |
+| `pg-stat-statements.json` | Only with `--count-notifications`: each statement of that time with its database, calls, rows and total time. |
 | `judge.txt`, `open-docs-judge.json` | The judge's lines and its measures. |
 | `REPORT.md` | The judge's lines, the series against the target, each Dispatch process's peak against its limit, the drive's own peak working set against its limit (from `drive-cgroup.jsonl`), and each size and socket band of the reading beside the same × M and the documents and sockets the drive held in it. |
 
-Dispatch's memory on the copy is `up --dispatch-memory` (default `32Gi`), and each process's limit
-is its container's `memory.max` as the sampler reads it. The sampler reads one pod for each role,
-the first one running, so a run of more Dispatch processes needs the sampler to read each of them;
-the copy runs one. A Dispatch pod that the container snapshots name and the sampler did not read is
-in the series with every reading missing, and the judge names it.
+Dispatch's memory on the copy is `up --dispatch-memory` (default `32Gi`), and each process's limit is its container's `memory.max` as the sampler reads it.
+The sampler reads each Dispatch pod of `up --dispatch-replicas`, and one that a roll starts within 5 s of its start.
+A Dispatch pod that the container snapshots name and the sampler did not read is in the series with every reading missing, and the judge names it.
 
 #### On the deployment's machines
 
@@ -5964,8 +6023,8 @@ which no settings row reads and `envoy-dispatch config check` refuses.
   | `configmaps` | `create`, `get`, `list`, `watch`, `patch`, `delete` | The lock, NATS's configuration, and the copy's token issuer's documents |
   | `secrets`, `services` | `create`, `get`, `list`, `watch`, `patch`, `delete` | The run's random credentials and Dispatch's minted identity token, and the copy's Services (all ClusterIP) |
   | `deployments.apps`, `statefulsets.apps` | `create`, `get`, `list`, `watch`, `patch`, `delete` | Dispatch, the listener, the token issuer and nats-box; Postgres and NATS. `kubectl rollout status` watches them. |
-  | `deployments.apps/scale` | `patch` | `kubectl scale` in each reset |
-  | `pods` | `create`, `get`, `list`, `watch`, `delete` | The runner pod; `kubectl wait`; the pod lookups of the sampler and the crash check |
+  | `deployments.apps/scale`, `statefulsets.apps/scale` | `patch` | `kubectl scale` in each reset, and of NATS in `open-docs --nats-down` |
+  | `pods` | `create`, `get`, `list`, `watch`, `delete` | The runner pod; `kubectl wait`; the pod lookups of the sampler and the crash check, and `roll`'s watch |
   | `pods/exec` | `create` | `psql` and `pg_restore` in Postgres (and the replay's dump streamed into it), the `nats` CLI in nats-box, Dispatch's `/healthz`, `cpu.max` and its identity check at the listener, the sampler's cgroup reads, `kubectl cp` and the replay's bundle into the runner, `loadgen`, `envoy-dispatch stored-order` and `browsertype` in the runner, and `kubectl cp` and `loadgen open-docs` in the open-documents drive's pod |
   | `pods/log` | `get` | Each step's container logs |
   | `persistentvolumeclaims` | `get`, `list`, `delete` | `down` |
@@ -5984,7 +6043,7 @@ which no settings row reads and `envoy-dispatch config check` refuses.
   EXIT trap (a SIGKILL, an OOM, an interrupted worker turn) thus leaves a lock that ages, and the
   run's next command starts the heartbeat again. The sampler stops with the heartbeat: once
   `heartbeat.pid` has named no live heartbeat of the run for 60 s, or the run directory is gone,
-  it stops its eight `kubectl exec` reads and exits, so a killed or torn-down run leaves neither
+  it stops its `kubectl exec` reads, one for each container it samples, and exits, so a killed or torn-down run leaves neither
   open execs nor error lines appended to `cgroup.jsonl` every 5 s. While the lock exists, `up`
   refuses with exit
   status 2 and names the holder and the heartbeat's age. A heartbeat older than 15 min is stale,
@@ -6006,20 +6065,20 @@ which no settings row reads and `envoy-dispatch config check` refuses.
   `state.json` from before `pid_ns` is not checked.
 - **The quota.** The copy at the 16-vCPU tier requests 47.25 CPUs, 121.31Gi of memory with
   Dispatch at the default `up --dispatch-memory 32Gi` (89.31Gi besides Dispatch's), 14.5Gi of
-  ephemeral storage, 9 pods, 8 Services, and 4 claims on `--storage-class`: NATS's three of 20Gi
+  ephemeral storage, 9 pods, 9 Services, and 4 claims on `--storage-class`: NATS's three of 20Gi
   (60Gi) and Postgres's data volume, `up --pg-volume` (default `100Gi`), 160Gi in all. The
   namespace's quota allows `requests.storage` 300Gi over 10 claims, so `up` refuses a
   `--pg-volume` above 240Gi. At the
-  4-vCPU tier (`db-size 4 15Gi`) Postgres requests 12 CPUs and 45Gi less, on the same claim. The
-  open-documents drive's Job adds 4 CPUs, 8Gi of memory, 5Gi of ephemeral storage and one pod
-  while it runs (Open documents, above). No Service is a LoadBalancer or a NodePort, and no pod
-  has a priority class.
+  4-vCPU tier (`db-size 4 15Gi`) Postgres requests 12 CPUs and 45Gi less, on the same claim.
+  Each Dispatch replica after the first (`up --dispatch-replicas`) adds a pod of 16.05 CPUs, the `--dispatch-memory` and 64Mi, and 2.25Gi of ephemeral storage.
+  The open-documents drive's Job adds 4 CPUs, 8Gi of memory, 5Gi of ephemeral storage and one pod while it runs (Open documents, above).
+  No Service is a LoadBalancer or a NodePort, and no pod has a priority class.
 - **The tools on the worker's `PATH`:** `kubectl`, `jq`, `curl`, `gh`, `go`, `git` (`up`'s
   stored-order checker and `--browsertype-commit`), `python3` 3.9 or later (`up
   --stored-order-source`, whose overlay reads the selected tree's Go module path), `setsid`,
   `timeout`, `tar`, `gzip` and `base64` (the stored-order evidence), `sha256sum`, `uv`
   (collect's zstd compression) and `dispatch` (only for `--upload-issue`). `gh` must read the
-  deployment repository that `--production-repo` names: `up` reads its main's `dispatch/main.go`
+  deployment repository that `--production-repo` names: `up` reads its main's `dispatch/database.go`
   (`databaseVersion`) and `dispatch/Pulumi.prod.yaml` (`<project>:listenerImage`).
 - **For the replay:** `LOADTEST_REPLAY_ISSUE`, the issue the parts are file artifacts of (the
   manifest names none), and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` (a token that may read that
@@ -6133,6 +6192,7 @@ hold `cluster.sh hold --namespace <ns> --for <duration>` extends while you type 
 | `--production-repo` | The deployment repository, `owner/repo`. Required. |
 | `--pg-volume` | The size of the Postgres data volume, a whole number of Gi (`100Gi`). Default `100Gi`. `up` refuses more than `240Gi`, which is what the namespace's quota leaves beside NATS's three 20Gi claims. `db-size` keeps the claim, so one run has one volume size. |
 | `--dispatch-memory` | Dispatch's memory request and limit, a whole number of Gi from 1 to 96 (`21Gi`). Default `32Gi`. `up` refuses any other value. `state.json` keeps it as `dispatch_memory`, and `redeploy` renders Dispatch with it. |
+| `--dispatch-replicas` | How many Dispatch pods the copy runs, 1 to 9. Default 1. `state.json` keeps it as `dispatch_replicas`, and every later start of Dispatch uses it. `all` does not take it. `step`, `series`, `soak` and `replay` run on one replica alone and refuse a copy with more: they read Dispatch's profiles and `/metrics` through a Service, which picks a pod for each connection. `open-docs` runs on several. |
 | `--listener-image` | The listener's image. Default: production's `listenerImage` from the deployment repository. |
 | `--stored-order-source` | The full 40-hex commit whose INFRA-707 files (`internal/dispatch/docs/storedorder.go`, `cmd/dispatch/storedorder.go`) and `stored-order` registration are added to the `--dispatch-commit` tree to build the stored-order checker (The stored-order check, below). Required when that tree has no `cmd/dispatch/storedorder.go`; refused when it has one. For INFRA-598's 9b92ac14: INFRA-707's head. |
 | `--stored-order-checker-commit` | The escape: the full 40-hex commit the stored-order checker is built from wholly, in place of the `--dispatch-commit` tree. `up` warns that its renderer may differ from Dispatch's and records `renderer_matches: false`. Refused beside `--stored-order-source`. |
@@ -6186,9 +6246,10 @@ job name never share a directory. Browser typing is given none.
 | `soak [--duration 60m]` | The step `10x-hour`. |
 | `db-size CPU MEMORY` | Postgres at the Cloud SQL tier of CPU and MEMORY (for example `4 15Gi`), restarted on the same claim. Postgres's `cpu.max` must then read the new limit. |
 | `redeploy --dispatch-commit SHA` | Dispatch on the image of another commit, then a reset. Before changing the copy, it checks the actual seed ledger against SHA's migration files in this checkout's git store; SHA must be available there. A before-and-after pair runs on one compatible seed. Keep the same image until the copy's seed has ended and its template exists; if the image changes before then, start again with empty databases. |
+| `roll --dispatch-commit SHA` | Dispatch on the image of another commit while the copy runs, on the same database: one pod stops, its successor is ready for 60 s, then the next stops (`maxSurge: 0`, `maxUnavailable: 1`). With `--dispatch-replicas 2` or more, both builds so serve together; with 1, Dispatch is away while its pod is replaced. `redeploy` stops every pod first and resets the database. The crash check of the step that a roll happens in accepts a pod that the roll removed, unless a container of it crashed: `roll` watches each pod it replaces until its removal, and exits 1 where the watch missed one, whose replacement that crash check then fails. Let a roll end before its step does. A SHA that already runs replaces every pod too. |
 | `replay-prepare [--manifest FILE] [--from-dir DIR]` | The replay's template `dispatch_replay` (The replay on the copy, below). It refuses, before it touches the copy, a manifest whose seed is null or whose seed check failed. Before downloading or restoring, it refuses a seed migration below a retired fill creator held by the build under test. Before starting Dispatch it checks the actual ledger. |
 | `replay NAME [--from 0] [--to 39m] [--typing [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]] [--open-docs M]` | One replay step from `dispatch_replay` (refused without it) over the sub-window FROM to TO after 22:55, with the same Postgres data volume guard as a step (below), then the step's after-work and `loadgen codepaths` beside the outage. `--typing` adds browser typing (below). `--open-docs M` runs the open-documents drive at multiple M beside the replay, its issues in the project of the replay bundle's `state.json`, and judges it (Open documents, above). |
-| `open-docs NAME --multiple M [--warmup 5m] [--duration 1h] [--updates-per-minute 1]` | The open-documents drive alone, into `steps/NAME` (Open documents, above): the reset, a container snapshot, `loadgen open-docs` in the drive's Job at M × the reading's documents in the project `LGD`, a second snapshot and the crash check, then on this pod `loadgen open-docs-series` and `loadgen open-docs-judge` against the target M × 35. It needs `seed` first. It exits with the judge's status, 0 on a pass and 1 on a miss. It refuses, before it touches the copy, an M that is not a whole number from 1 to 100, a `--warmup` that is not 0 or a whole number of s, m or h, a `--duration` that is not a whole number of them, an `--updates-per-minute` not above 0, a step directory that exists, and a pod whose metadata server names no GCP project. |
+| `open-docs NAME --multiple M [--warmup 5m] [--duration 1h] [--updates-per-minute 1] [--markers] [--nats-down DURATION \| --count-notifications]` | The open-documents drive alone, into `steps/NAME` (Open documents, above): the reset, a container snapshot, `loadgen open-docs` in the drive's Job at M × the reading's documents in the project `LGD`, a second snapshot and the crash check, then on this pod `loadgen open-docs-series` and `loadgen open-docs-judge` against the target M × 35. It needs `seed` first. It exits 0 where the judge passes and the step has no `step-failed.json`, else 1. It refuses, before it touches the copy, an M that is not a whole number from 1 to 100, a `--warmup` that is not 0 or a whole number of s, m or h, a `--duration` that is not a whole number of them, an `--updates-per-minute` not above 0, a step directory that exists, and a pod whose metadata server names no GCP project. |
 | `collect [--upload-issue KEY]` | The cross-step outputs, with every step in the order the steps ran (`meta.json` `start`): `STORED-ORDER.md` (with each step's typing), `TABLES.md`, `loadgen curves` into `curves/` over every step but the phase `replay`'s, those that ran browser typing and those the open-documents drive ran in (the phase `open-docs`, and each step with an `open-docs.json`), and `loadgen codepaths` in each step directory that holds `summary.json` (a replay step's with the flags `replay` gives it). Then it packs each phase and the phase `results`. A failed command is reported, the rest still runs, and `collect` exits with status 1. |
 | `status` | The lock, the run, its PID namespace when it is not this one, its hold, its heartbeat and sampler, and its pods. It runs from any PID namespace. |
 | `down [--run ID]` | Removes the run's hold, stops the heartbeat and the sampler, deletes everything labelled with the run id (the claims, the Secrets and the lock too), waits until nothing of the run is left, and prints that listing. It removes the lock of another run only when `--run` names that run. It runs from any PID namespace: a run another one started keeps its daemons, which `down` says and which then stop on their own. |
@@ -6581,6 +6642,7 @@ the worker pod.
 | `postgres-settings.txt`, `postgres-version.txt` | Postgres's `SHOW ALL` (after `up` and after `db-size`) and `select version()`. |
 | `cgroup.jsonl` | The sampler's reads: every 5 s, for each copy container (`dispatch`, `pprof`, `postgres`, `nats-0`, `nats-1`, `nats-2`, `listener`, `runner`), one line with `at` (the worker's clock), `role`, `pod`, `container`, `usage_usec`, `throttled_usec`, `cpu_max`, `memory_current`, `inactive_file` and `memory_max` (`memory.max` as the kernel writes it: the limit in bytes, or `max` for a container with no limit). A failed read, a read whose `memory.max` is neither among them, is a line with `error`, no number and an empty `memory_max`. The open-documents drive's container is sampled into its step's `drive-cgroup.jsonl` instead (Open documents, above). |
 | `steps/<name>/` | One step directory (below). |
+| `rolls/<time>.tsv` | What each `roll` saw of the Dispatch pods: a line for each container at each event of its watch, the event (`ADDED`, `MODIFIED` or `DELETED`) and then the form of `containers-before.tsv`. A container that crashed and was not started again counts as one more restart, with its exit code (`exit 2`) or `OOMKilled` as the reason. |
 | `phases/<phase>` | The steps of each phase (`series`, `refinement`, `soak`, `replay`, `db4`, `open-docs` for the `open-docs` subcommand, and `steps` for the `step` subcommand), in the order they started. |
 | `replay/` | `replay-prepare`'s inputs: `parts/` (INFRA-639's parts), `bundle/` and `bundle.unpacked.json`. |
 | `replay-prepared.json` | `replay-prepare`'s record: `template`, `manifest`, `seed_dump_sha256`, `bundle_tar_zst_sha256`, `bundle_meta_sha256`, `dispatch_commit`, `dispatch_image`, `migration_before`, `migration_after`, `schema_version` (`/healthz`'s), `checksum` (`loadgen replay-checksum` of the template), `postgres_version`, `prepared_at`, and `seconds` for `inputs`, `stream`, `restore`, `migrate`, `backfill`, `quiet`, `vacuum`, `checksum` and `total`. |
@@ -6608,15 +6670,16 @@ its cores and working set from `cgroup.json`. It also holds:
 | `pg-disk.json` | The Postgres data volume over the step (The Postgres data volume, above): `size_bytes`, `used_before` and `used_after` (the readings around the load), `used_peak`, `free_min`, `samples` (each reading with its `at`, or with `error` and no number when that read failed) and `threshold_pct`. A figure no reading gave is `null`, never 0. |
 | `replay-prepared.json`, `last-reset.json`, `envoy-dispatch.json` | Only in a replay step: `replay-prepare`'s record, and the two files written into the runner's `LOADTEST_ROOT` for `loadgen run` (above). |
 | `containers-before.tsv`, `containers-after.tsv` | Each sampled container's role, pod, container, `restartCount` and `lastState.terminated.reason`, before and after the step. |
+| `containers-rolled.tsv` | Only where a `roll` removed Dispatch pods in the step: those pods, in the same form, at their removal. |
 | `step-failed.json` | Only when the step failed: `reasons`, each with `kind`, `role` and `detail`. `restart`: a container of the copy restarted during the step. `loadgen_exit`: `loadgen run` exited non-zero. `copy_back`: the step's files could not be copied back from the runner, so they are missing here and stay in the runner at `/work/steps/<name>`; a `heap.txt` that alone did not come back is no failed step, since the step is whole without it, and has no reason here: it leaves the marker file `heap-missing.txt` (below). `pg_disk`: the Postgres data volume had less than `threshold_pct` free, so the step sent no load, or the watcher stopped its load; the detail names the reading and `--pg-volume` (The Postgres data volume, above). `sampler_gap`: a container had no good cgroup read for more than 30 s in the window. `open_docs`: the open-documents drive ended with an exit status other than 0, or, beside a load, did not hold its documents before the load, or its judge named a miss or gave no verdict (Open documents, above). |
 | `heap-missing.txt` | Only when `heap.txt` alone did not come back from the runner, which leaves a whole step without its heap profile (`loadgen codepaths` then shows `-` in the `runtime.MemStats` rows), never a failed step: the words of the note the step printed, written after the removal it describes and from that removal's result. One of three: both tries of that file's own stream failed and the step's other files were removed from the runner, so `heap.txt` stays there alone at `/work/steps/<name>/heap.txt`; the same with that removal failed too, so every file of the step stays at `/work/steps/<name>`; or the read of whether the runner holds `heap.txt` failed, and nothing of the step was removed there. |
-| `cgroup.json` | `loadgen cgroup-merge` of `cgroup.jsonl` over the window: `window_start`, `window_end`, `window_s`, `failed` and `failures`, and for each role `pods`, `container`, `samples`, `failed_reads`, `restarts`, `cpu_max`, `limit_cores`, `cores_mean`, `cores_peak_5s`, `cpu_s`, `throttled_s`, `working_set_bytes_mean` and `working_set_bytes_max` (`memory.current` less `inactive_file`), `max_gap_s`, and `minutes` (each whole minute's cores and mean working set; `null` for a minute with a gap over 30 s). A figure the reads cannot give is `null`, never 0. |
+| `cgroup.json` | `loadgen cgroup-merge` of `cgroup.jsonl` over the window: `window_start`, `window_end`, `window_s`, `failed` and `failures`, and for each role `pods`, `container`, `samples`, `failed_reads`, `restarts`, `cpu_max`, `limit_cores`, `cores_mean`, `cores_peak_5s`, `cpu_s`, `throttled_s`, `working_set_bytes_mean` and `working_set_bytes_max` (`memory.current` less `inactive_file`), `max_gap_s`, and `minutes` (each whole minute's cores and mean working set; `null` for a minute with a gap over 30 s). A figure the reads cannot give is `null`, never 0. Where several pods served a role in the window, as Dispatch's replicas do `dispatch` and `pprof`, its cores, `cpu_s` and `throttled_s` are the sum of the pods', its mean working sets are of all their samples, `working_set_bytes_max` is the highest pod's, `max_gap_s` is the longest of any pod, `limit_cores` is one container's, and `by_pod` gives each pod's `limit_cores`, `cores_mean` and `working_set_bytes_max`. A share of the CPU limit is the highest pod's. |
 | `loadgen.out` | The output of `loadgen run` in the runner. |
 | `stored-order.txt`, `stored-order.json`, `stored-order-evidence/` | The output of `envoy-dispatch stored-order --since <window_start>` over every document after the step, and the checker's fields (`dispatch_commit`, `built_from`, `overlay_source`, `overlay_files`, `registration`, `renderer_matches`, `sha256`), `exit`, `since` and the counts of its summary line (`null` without one, never 0) and `evidence`; and the rows of each mismatched or refused document, never uploaded (The stored-order check, above). A non-zero exit is a correctness finding, not a `step-failed.json` reason. |
 | `stored-order-typed.txt`, `stored-order-typed.json` | Only with `--typing`: the same two files of the call over the typed documents alone (one `--artifact <id>` each), which runs first (The stored-order check, above). |
 | `browsertype.txt`, `browsertype.json` | Only with `--typing`: browsertype's output, one line per peer, and `commit`, `docs`, `planned_versions` (a load step's planned edits and uploads of each typed document; `null` for a replay), `peers`, `rate`, `exit` and the sums `sent`, `skipped` and `errors` (Browser typing, above). A peer error is reported, not a `step-failed.json` reason. |
 | `open-docs.json`, `open-docs.log`, `drive-cgroup.jsonl`, `series.json`, `judge.txt`, `open-docs-judge.json`, `REPORT.md` | Only where the open-documents drive ran (`open-docs`, or `--open-docs`): its report and output, its container's samples, its series, the judge's lines and measures, and the report of the run (Open documents, above). |
-| `dispatch.log`, `listener.log`, `postgres.log`, `nats-0.log`, `nats-1.log`, `nats-2.log` | Each container's log from the step's start. |
+| `dispatch.log`, `listener.log`, `postgres.log`, `nats-0.log`, `nats-1.log`, `nats-2.log` | Each container's log from the step's start. With more than one Dispatch pod, each has its own `<pod>.log`, and `dispatch.log` holds one after the other, not in the order of time. |
 | `CODEPATHS.md`, `codepaths.json` | `loadgen codepaths` (a replay step's from `replay` and again from `collect`, with the replay's flags; every other step's from `collect`): Dispatch's CPU by entry point and by subsystem (cores = the share × the Dispatch container's `cores_mean`), its working set at the window's end split into heap by code path, heap idle retained (HeapSys − HeapInuse − HeapReleased), stacks, other runtime memory and non-Go memory (working set − (Sys − HeapReleased)), with HeapReleased, the heap the runtime has returned to the OS and so outside the working set, on a line under the table and in no row (a `runtime.MemStats` block without HeapReleased keeps HeapSys − HeapInuse and working set − Sys, with a note saying so), and the outage's 10-minute buckets beside it. |
 
 ### The pass rule and the knee rule
@@ -6793,6 +6856,14 @@ keep the copy, delete it before starting another drive:
 
 ```bash
 kubectl -n <ns> delete job -l dispatch-loadtest/run=<run>,dispatch-loadtest/role=drive
+```
+
+An `open-docs --nats-down` that is killed with SIGKILL in its outage leaves NATS stopped.
+Any other end of the command starts it again.
+To keep the copy, start it by hand:
+
+```bash
+kubectl -n <ns> scale statefulset nats --replicas 3
 ```
 
 What the killed step leaves on the worker's own pod needs nothing: its disk watcher, its wait on

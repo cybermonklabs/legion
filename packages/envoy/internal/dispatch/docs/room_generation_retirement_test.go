@@ -42,10 +42,8 @@ func TestAnOwnHistoryReplacementEndsTheResidentSocket(t *testing.T) {
 			if cursor := service.cursorOf(resident); cursor == nil || cursor.heldThrough() != head || cursor.historyGeneration() != generation {
 				t.Fatal("the browser's resident room did not load the original generation and head")
 			}
-			notes := runCatchUps(t, service)
+			runCatchUps(t, service)
 			awaitCatchUpLane(t, service)
-			drain(notes.decided)
-			heard := listenForDocumentChanges(t, database)
 
 			want := base
 			switch operation {
@@ -53,16 +51,11 @@ func TestAnOwnHistoryReplacementEndsTheResidentSocket(t *testing.T) {
 				if err := service.persistence.PruneAfter(ctx, artifactID, persistence.Version(head-1), nil); err != nil {
 					t.Fatalf("prune this process's stored history: %v", err)
 				}
-				for range 2 {
-					requireAnnouncement(t, heard, artifactID, head-1, generation+1, service.processID, "this process's prune")
-				}
 			case "delete":
 				if err := service.persistence.Delete(ctx, artifactID); err != nil {
 					t.Fatalf("delete this process's stored history: %v", err)
 				}
-				requireAnnouncement(t, heard, artifactID, 0, generation+1, service.processID, "this process's history delete")
 			}
-			waitNote(t, notes.decided, artifactID, "the own-process replacement notification to be decided")
 			awaitCatchUpLane(t, service)
 			requireEnds(t, alice, "an own-process "+operation+" without a later browser write")
 
@@ -109,8 +102,6 @@ func TestAnOwnAppendAtTheResidentGenerationDoesNotCatchUpOrClose(t *testing.T) {
 	notes := runCatchUps(t, service)
 	awaitCatchUpLane(t, service)
 	drain(notes.reads)
-	drain(notes.decided)
-	heard := listenForDocumentChanges(t, database)
 	writer := newProofHistory(t, 1003, storedUpdatesInOrder(t, database, artifactID)...)
 	service.catchUps.mu.Lock()
 	lane := service.catchUps.lane
@@ -125,9 +116,7 @@ func TestAnOwnAppendAtTheResidentGenerationDoesNotCatchUpOrClose(t *testing.T) {
 		t.Fatalf("append at the resident generation: %v", err)
 	}
 	generation, head := docRoomStateRow(t, database, artifactID)
-	requireAnnouncement(t, heard, artifactID, head, generation, service.processID, "the same-generation own append")
-	waitNote(t, notes.decided, artifactID, "the own head notification to be decided")
-	waitNote(t, notes.decided, artifactID, "the own bare notification to be decided")
+	signalWireOf(database).Fence(t, service.roomBus)
 	awaitCatchUpLane(t, service)
 	if reads := countNotes(notes.reads, artifactID); reads != 0 {
 		t.Fatalf("the same-generation own append made %d catch-up reads, want none", reads)

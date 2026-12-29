@@ -53,6 +53,7 @@ func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, m
 		Settle:      time.Hour,
 		CloseMargin: margin,
 		TestHooks:   true,
+		Rooms:       signalWireOf(database),
 	})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
@@ -672,22 +673,11 @@ func awaitNotifiedClose(t *testing.T, handled <-chan struct{}) {
 	testwait.Receive(t, "the close handed to the issue-open lane to return", handled)
 }
 
-func notifyIssueAgain(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	before := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
-	if _, err := service.store.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, issueOpenChangedChannel, "DOC-1"); err != nil {
-		t.Fatalf("repeat the issue wake: %v", err)
-	}
-	waitFor(t, roomWait(t), "the repeated issue wake to finish", func() bool {
-		return requireRoomCounters(t, service, artifactID).NotifiedIssueCloses > before
-	})
-}
-
 func signalIssueAgain(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	before := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
-	service.Signalled(testwait.Context(t), roombus.Signal{Change: roombus.ChangeIssue, Issue: "DOC-1"})
-	testwait.Until(t, "the bus issue wake to finish", func() (int64, bool) {
+	signalIssueChange(t, service.store, "DOC-1")
+	testwait.Until(t, "the repeated issue wake to finish", func() (int64, bool) {
 		handled := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
 		return handled, handled > before
 	})
@@ -727,10 +717,10 @@ func TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms(t *testing.T)
 	if closes != closesBefore+1 {
 		t.Fatalf("the first issue close moved RoomCloses from %d to %d, want one close", closesBefore, closes)
 	}
-	signalIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
-	notifyIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	for range 2 {
+		signalIssueAgain(t, service, artifactID)
+		requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	}
 	requireKeystrokeDropped(t, service, alice, artifactID, storedHead(t, database, artifactID))
 	before := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
 	writeIssueClosed(t, database, "DOC-1", false)
@@ -741,10 +731,10 @@ func TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms(t *testing.T)
 	alice = connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	room = service.srv.GetDoc(artifactID)
 	closes = requireRoomCounters(t, service, artifactID).RoomCloses
-	signalIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
-	notifyIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	for range 2 {
+		signalIssueAgain(t, service, artifactID)
+		requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	}
 	typeOver(t, alice, "before", "stored after the repeat")
 	waitFor(t, roomWait(t), "the writable reconnect's edit to be stored", func() bool {
 		return strings.Contains(storedMarkdown(t, database, artifactID), "stored after the repeat")
@@ -786,7 +776,7 @@ func TestRepeatedIssueWakeDuringOldSocketTeardownKeepsTheNewRoom(t *testing.T) {
 	}
 	room := service.srv.GetDoc(artifactID)
 	closes := requireRoomCounters(t, service, artifactID).RoomCloses
-	notifyIssueAgain(t, service, artifactID)
+	signalIssueAgain(t, service, artifactID)
 	requireSameIssueRoom(t, service, artifactID, room, closes, bob)
 	letGo()
 }
@@ -1267,17 +1257,11 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 		t.Fatal("the closed issue owes no credit before the repeat")
 	}
 	closes := requireRoomCounters(t, service, artifactID).RoomCloses
-	for _, wake := range []struct {
-		name string
-		run  func()
-	}{
-		{"legacy", func() { notifyIssueAgain(t, service, artifactID) }},
-		{"bus", func() { signalIssueAgain(t, service, artifactID) }},
-	} {
-		wake.run()
+	for _, repeat := range []string{"first", "second"} {
+		signalIssueAgain(t, service, artifactID)
 		afterRow := settlementRow(t, service, artifactID)
 		if afterRow != beforeRow {
-			t.Fatalf("the %s repeat changed the pending settlement row: before=%s, after=%s", wake.name, beforeRow, afterRow)
+			t.Fatalf("the %s repeat changed the pending settlement row: before=%s, after=%s", repeat, beforeRow, afterRow)
 		}
 		state = service.lockExistingState(artifactID)
 		sameCredit := state.creditSeq.Load() == beforeSeq
@@ -1286,21 +1270,21 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 		sameTimer := state.settle == beforeTimer && service.isSettleTimerArmed(beforeTimer)
 		service.unlockState(artifactID, state)
 		if !sameCredit || !sameQueues || !sameTimer || !reflect.DeepEqual(beforePending, room.PendingStats()) {
-			t.Fatalf("the %s repeat changed edit credit, pending or parked updates, or the armed settlement timer", wake.name)
+			t.Fatalf("the %s repeat changed edit credit, pending or parked updates, or the armed settlement timer", repeat)
 		}
 		if service.srv.GetDoc(artifactID) != room || requireRoomCounters(t, service, artifactID).RoomCloses != closes {
-			t.Fatalf("the %s repeat closed the room holding pending updates", wake.name)
+			t.Fatalf("the %s repeat closed the room holding pending updates", repeat)
 		}
 		granted, err := bob.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
 		if err != nil {
-			t.Fatalf("the %s repeat keeps the correctly admitted browser: %v", wake.name, err)
+			t.Fatalf("the %s repeat keeps the correctly admitted browser: %v", repeat, err)
 		}
 		if granted != "readonly" {
-			t.Fatalf("the %s repeat granted the browser %q, want readonly", wake.name, granted)
+			t.Fatalf("the %s repeat granted the browser %q, want readonly", repeat, granted)
 		}
 		select {
 		case <-bob.Ended:
-			t.Fatalf("the %s repeat ended the correctly admitted browser: %s", wake.name, bob.Ending())
+			t.Fatalf("the %s repeat ended the correctly admitted browser: %s", repeat, bob.Ending())
 		default:
 		}
 	}

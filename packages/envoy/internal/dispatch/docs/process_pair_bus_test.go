@@ -31,7 +31,7 @@ func newBusProcessPair(t *testing.T) processPair {
 	deps.Rooms, deps.TestHooks, deps.Settle = roombus.Over(roomsB), true, time.Hour
 	taskB := newSeamService(t, deps)
 	testcleanup.Add(t, gateB.release)
-	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
+	waitForAnswers(t, taskA, taskB)
 
 	notesA := watchCatchUps(t, taskA)
 	notesB := watchCatchUps(t, taskB)

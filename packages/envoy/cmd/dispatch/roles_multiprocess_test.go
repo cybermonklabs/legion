@@ -35,7 +35,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -256,12 +255,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "HNSW freeze":
 			names = append(names, hnswfreeze.ApplicationName)
 			continue
-		case "listener: hub", "listener: room-sync sender":
-			prefix := docs.ListenerApplicationPrefix
-			if row.Name == "listener: room-sync sender" {
-				prefix = store.RoomSyncSenderApplicationPrefix
-			}
-			names = append(names, prefix+id)
+		case "listener: hub":
+			names = append(names, docs.ListenerApplicationPrefix+id)
 			continue
 		case "listener: event relay":
 			name = store.RelayListenerApplicationName
@@ -3354,14 +3349,6 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	})
 	watchCtx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
 	defer cancel()
-	observer, err := pgx.Connect(watchCtx, pair.databaseURL(t))
-	if err != nil {
-		t.Fatalf("connect the room query observer: %v", err)
-	}
-	defer func(ctx context.Context) { _ = observer.Close(ctx) }(testwait.Context(t))
-	if _, err := observer.Exec(watchCtx, `listen dispatch_doc_answer; listen dispatch_doc_head`); err != nil {
-		t.Fatalf("listen for room sync notifications: %v", err)
-	}
 	rebuild := a.requestInBackground(http.MethodPost, rebuildPath(artifact), `{}`, asUser(dispatchTestLogin)).
 		await(t, "A's rebuild query with an editor open on B", a)
 	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" ||
@@ -3371,7 +3358,6 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	requireOwnerAsked(t, tap, roombus.Query{Sender: aID, Room: artifact, Kind: roombus.QueryHolds, Owner: bID, Fence: fence})
 	holds := map[string]bool{aID: false, bID: true, cID: false}
 	requireRoomBusAnswers(t, watchCtx, pair, artifact, holds)
-	requireOlderBuildRoomAnswers(t, watchCtx, pair, observer, artifact, holds)
 	cancel()
 
 	edited := a.requestInBackground(http.MethodPost, editPath(artifact),
@@ -3415,7 +3401,10 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	`, artifact, before); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("age the document's pending browser change: %s, %v", tag, err)
 	}
-	requireWorkerDocumentHead(t, ctx, observer, artifact, cID)
+	tap.await(t, "C's signal of the head that its settlement committed", roomSubject(t, artifact, roombus.KindSignal), func(message capturedRoomMessage) bool {
+		signal := decodeRoomMessage[roombus.Signal](t, message.plain)
+		return signal.Sender == cID && signal.Change == roombus.ChangeHead && int64(signal.Head) > before
+	})
 	waitUntil(t, 5*time.Second, "C to log the document's resumed settlement", func() bool {
 		return c.logged("dispatch: resumed owed document settlements", "documents=1")
 	})
@@ -3497,13 +3486,8 @@ func requireOwnerAsked(t *testing.T, tap *roomTap, want roombus.Query) {
 
 func requireRoomBusAnswers(t *testing.T, ctx context.Context, pair *dispatchPair, artifact string, want map[string]bool) {
 	t.Helper()
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false },
-		auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
-	if err != nil {
-		t.Fatalf("connect to the room bus: %v", err)
-	}
+	rooms := connectRoomBus(t, pair.nats, "asker", auth.SingleSigningKey(multiprocessSigningKey))
 	defer rooms.Close()
-	testwait.Eventually(t, "the asker to connect to the room bus", rooms.Connected)
 	asker := roombus.New(roombus.Over(rooms), "asker", roombus.Options{})
 	answers := make(map[string]bool, len(want))
 	for process := range want {
@@ -3517,67 +3501,6 @@ func requireRoomBusAnswers(t *testing.T, ctx context.Context, pair *dispatchPair
 	}
 	if !maps.Equal(answers, want) {
 		t.Fatalf("the processes answered on the room bus that they hold %s: %v, want %v", artifact, answers, want)
-	}
-}
-
-func requireOlderBuildRoomAnswers(t *testing.T, ctx context.Context, pair *dispatchPair, observer *pgx.Conn, artifact string, want map[string]bool) {
-	t.Helper()
-	const queryID = "an-older-builds-question"
-	if _, err := pair.database.Pool.Exec(ctx, `select pg_notify('dispatch_doc_query', $1)`,
-		jsonBody(t, map[string]string{"id": queryID, "s": "an-older-build", "room": artifact, "kind": "holds"})); err != nil {
-		t.Fatalf("send an older build's holds query for %s: %v", artifact, err)
-	}
-	answers := make(map[string]bool, len(want))
-	for len(answers) < len(want) {
-		note, err := observer.WaitForNotification(ctx)
-		if err != nil {
-			t.Fatalf("observe the answers to an older build's holds query for %s: answers %v, want %v: %v", artifact, answers, want, err)
-		}
-		if note.Channel != "dispatch_doc_answer" {
-			continue
-		}
-		var answer struct {
-			ID      string
-			Process string `json:"p"`
-			Holds   *bool
-			Last    bool
-		}
-		if err := json.Unmarshal([]byte(note.Payload), &answer); err != nil {
-			t.Fatalf("decode room answer: %v", err)
-		}
-		if answer.ID != queryID || !answer.Last {
-			continue
-		}
-		if answer.Holds == nil {
-			t.Fatalf("room answer from %s did not say whether it held the room", answer.Process)
-		}
-		answers[answer.Process] = *answer.Holds
-	}
-	if !maps.Equal(answers, want) {
-		t.Fatalf("an older build's holds query for %s got %v, want %v", artifact, answers, want)
-	}
-}
-
-func requireWorkerDocumentHead(t *testing.T, ctx context.Context, observer *pgx.Conn, artifact, workerID string) {
-	t.Helper()
-	for {
-		note, err := observer.WaitForNotification(ctx)
-		if err != nil {
-			t.Fatalf("observe C (%s) announce a committed update to document %s: %v", workerID, artifact, err)
-		}
-		if note.Channel != "dispatch_doc_head" {
-			continue
-		}
-		var head struct {
-			Room    string `json:"r"`
-			Process string `json:"p"`
-		}
-		if err := json.Unmarshal([]byte(note.Payload), &head); err != nil {
-			t.Fatalf("decode document head notification: %v", err)
-		}
-		if head.Room == artifact && head.Process == workerID {
-			return
-		}
 	}
 }
 

@@ -29,16 +29,18 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	removingClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
-	handler, database, deps := newTestServer(t, testServerOptions{documentClock: removingClock})
+	wire := docstest.NewSignalWire()
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: removingClock, rooms: wire})
 	removing, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
 	}
 	runDocumentRoomSync(t, database, removing)
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock, Rooms: wire})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
+	wire.AwaitReceiver(t, holding.ProcessID())
 
 	issue := createInteractionIssue(t, handler, "ROOM", "A document two processes hold", "# Spec\n")
 	document := emptyDocument(t, handler, issue.Key, "Room notes")

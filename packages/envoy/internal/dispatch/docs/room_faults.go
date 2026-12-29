@@ -2,7 +2,6 @@ package docs
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 )
@@ -20,12 +19,8 @@ func (s *Service) SetRoomFaults(settings roombus.FaultSettings) error {
 
 // CheckLegacyRoomChannels refuses a name that is no PostgreSQL channel of the document rooms.
 func CheckLegacyRoomChannels(names []string) error {
-	channels := []string{
-		documentHeadChannel, documentChangedChannel, documentAwarenessChannel,
-		issueOpenChangedChannel, documentRemovedChannel, documentQueryChannel, documentAnswerChannel,
-	}
 	for _, channel := range names {
-		if !slices.Contains(channels, channel) {
+		if channel != documentAwarenessChannel {
 			return fmt.Errorf("dispatch: unknown legacy room channel %q", channel)
 		}
 	}

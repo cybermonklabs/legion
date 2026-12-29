@@ -4,12 +4,10 @@ package main
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -25,8 +23,6 @@ type rotationRoom struct {
 	bob, bobsOtherTab *docstest.Peer
 }
 
-// The processes run without the Postgres room channels and without the reread, because either would
-// bring over an edit whose bus message did not open.
 func TestRoomsConvergeWhileTheSigningKeysRotate(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -37,7 +33,6 @@ func TestRoomsConvergeWhileTheSigningKeysRotate(t *testing.T) {
 			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, SettleDelay: time.Hour,
 			Env: map[string]string{
 				"DISPATCH_TEST_ROOM_REREAD":          "off",
-				"DISPATCH_TEST_ROOM_DROP_LEGACY":     strings.Join(legacyRoomStateChannels, ","),
 				"DISPATCH_TEST_ROOM_QUERY_DEADLINE":  clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 				"DISPATCH_TEST_STORE_DELIVERY_LIMIT": testwait.UntilGiveUp(t).String(),
 			},
@@ -67,10 +62,7 @@ func awaitOnTheRoomBus(t *testing.T, pair *dispatchPair, process *dispatchProces
 	if err != nil {
 		t.Fatalf("parse the signing keys the process was given: %v", err)
 	}
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false }, keys.Derive(roomKeysInfo))
-	if err != nil {
-		t.Fatalf("connect to the room bus: %v", err)
-	}
+	rooms := connectRoomBus(t, pair.nats, "asker", keys)
 	defer rooms.Close()
 	asker := roombus.New(roombus.Over(rooms), "asker", roombus.Options{})
 	id := roleProcessID(t, process)

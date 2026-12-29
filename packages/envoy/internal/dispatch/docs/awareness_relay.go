@@ -32,6 +32,11 @@ const (
 	roomsOwnClient             = 0
 )
 
+const (
+	awarenessOutageRenewal  = 15 * time.Second
+	awarenessOutageAnswered = 25 * time.Second
+)
+
 type awarenessMessage struct {
 	Sender string `json:"s"`
 	Room   string `json:"r"`
@@ -100,7 +105,8 @@ func varUintLen(v uint64) int {
 type awarenessHost interface {
 	roomAwareness(room string) (*awareness.Awareness, bool)
 	injectAwareness(ctx context.Context, room string, update []byte) error
-	notifyAwareness(ctx context.Context, room string, payloads ...string) error
+	publishAwareness(room, payload string)
+	notifyPostgresAwareness(ctx context.Context, payload string) error
 	roomBusDown() bool
 	roomsWithReaders() []string
 	relayClock() clock.Clock
@@ -121,77 +127,17 @@ type awarenessWindows struct {
 	beforeRaise        func(room string, batch map[uint64]awarenessEntry)
 }
 
-type heardClient struct {
-	sender string
-	client uint64
-}
-
-type heardState struct {
-	order uint64
-	live  bool
-	at    time.Time
-}
-
-type awarenessRefusal struct {
-	order  uint64
-	at     time.Time
-	liveAt time.Time
-}
-
-type browserPlace struct {
-	sender string
-	page   *pageAwareness
-}
-
-type heardOwner struct {
-	place browserPlace
-	clock uint64
-	at    time.Time
-}
-
-func (o heardOwner) stands(now time.Time) bool {
-	return o.place.page != nil || now.Sub(o.at) < awarenessExpiry
-}
-
-type heardRoom struct {
-	states  map[heardClient]heardState
-	owners  map[uint64]heardOwner
-	untold  map[uint64]struct{}
-	refused map[string]awarenessRefusal
-}
-
-func (h heardRoom) follows(entry awarenessEntry, place browserPlace, came bool, now time.Time) bool {
-	owner, owned := h.owners[entry.client]
-	elsewhere := owned && owner.place != place && owner.stands(now)
-	if elsewhere && (entry.clock < owner.clock || entry.clock == owner.clock && !came) {
-		return false
-	}
-	if entry.removed {
-		delete(h.owners, entry.client)
-	} else {
-		h.owners[entry.client] = heardOwner{place: place, clock: entry.clock, at: now}
-	}
-	return true
-}
-
-type roomTurn struct {
-	sync.Mutex
-	users int
-}
-
 type awarenessRelay struct {
 	host        awarenessHost
 	mu          sync.Mutex
-	pending     map[string]map[uint64]awarenessEntry
-	flushing    map[string]bool
-	inbound     map[string]map[uint64]int
-	local       map[string]map[uint64]uint64
-	heard       map[string]heardRoom
+	rooms       map[string]*awarenessRoom
+	unknown     awarenessRoom
 	heardSwept  time.Time
-	turns       map[string]*roomTurn
+	postgres    chan struct{}
 	order       atomic.Uint64
 	busChanges  atomic.Uint64
 	sends       duty.Work
+	renewals    context.CancelFunc
 	oversized   atomic.Uint64
 	recordDrops atomic.Uint64
 }
@@ -199,12 +145,8 @@ type awarenessRelay struct {
 func newAwarenessRelay(host awarenessHost) *awarenessRelay {
 	return &awarenessRelay{
 		host:     host,
-		pending:  make(map[string]map[uint64]awarenessEntry),
-		flushing: make(map[string]bool),
-		inbound:  make(map[string]map[uint64]int),
-		local:    make(map[string]map[uint64]uint64),
-		heard:    make(map[string]heardRoom),
-		turns:    make(map[string]*roomTurn),
+		rooms:    make(map[string]*awarenessRoom),
+		postgres: make(chan struct{}, 1),
 	}
 }
 
@@ -214,7 +156,29 @@ func (r *awarenessRelay) Publish(context.Context, cluster.Outbound) error {
 	return nil
 }
 
-func (r *awarenessRelay) Start(context.Context, cluster.Sink) error {
+func (r *awarenessRelay) Start(ctx context.Context, _ cluster.Sink) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.renewals != nil || r.sends.Stopped() {
+		return nil
+	}
+	ctx, r.renewals = context.WithCancel(ctx)
+	r.sends.Go(func() {
+		ticks := clock.NewTicker(r.host.relayClock(), awarenessOutageRenewal, false)
+		defer ticks.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticks.C():
+			}
+			ticks.Took()
+			if r.host.roomBusDown() {
+				r.busConnectionChanged()
+			}
+			ticks.Next()
+		}
+	})
 	return nil
 }
 
@@ -232,7 +196,7 @@ func (r *awarenessRelay) RoomDeactivated(room string) {
 		return
 	}
 	r.mu.Lock()
-	delete(r.local, room)
+	clear(r.roomIn(room).local)
 	r.forget(room)
 	r.mu.Unlock()
 }
@@ -243,8 +207,11 @@ func (r *awarenessRelay) Close() error {
 		r.mu.Unlock()
 		return nil
 	}
+	if r.renewals != nil {
+		r.renewals()
+	}
 	r.sends.Stop()
-	rooms := slices.Collect(maps.Keys(r.pending))
+	rooms := slices.Collect(maps.Keys(r.rooms))
 	r.mu.Unlock()
 	for _, room := range rooms {
 		r.flush(room)
@@ -264,11 +231,13 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	if r.sends.Stopped() {
 		return
 	}
-	batch, armed := r.pending[room]
+	kept := r.ensureRoom(room)
+	defer r.forget(room)
+	batch, armed := kept.pending, kept.pending != nil
 	if !armed {
 		batch = make(map[uint64]awarenessEntry, min(len(entries), maxAwarenessClientsPerRoom))
 	}
-	clients := r.local[room]
+	clients := kept.local
 	for _, entry := range entries {
 		held, listed := clients[entry.client]
 		_, queued := batch[entry.client]
@@ -298,33 +267,17 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 			}
 			clock, state = max(standing, held), nil
 		}
-		if clients == nil {
-			clients = make(map[uint64]uint64)
-			r.local[room] = clients
-		}
 		clients[entry.client] = clock
 		batch[entry.client] = awarenessEntry{client: entry.client, clock: clock, raw: state}
-	}
-	if len(clients) == 0 {
-		delete(r.local, room)
 	}
 	if len(batch) == 0 || armed || !r.sends.Begin(1) {
 		return
 	}
-	r.pending[room] = batch
+	kept.pending = batch
 	r.host.coalesceAwareness(func() {
 		defer r.sends.Done()
 		r.flush(room)
 	})
-}
-
-func (r *awarenessRelay) dropRecords(room string, count int) {
-	if count == 0 {
-		return
-	}
-	dropped := r.recordDrops.Add(uint64(count))
-	r.host.log().Warn("dispatch: drop new awareness IDs at the room's coordination record bound",
-		"room", room, "dropped", count, "limit", maxAwarenessRecordsPerRoom, "dropped_total", dropped)
 }
 
 func awarenessClientStanding(logger *slog.Logger, aw *awareness.Awareness, client uint64) (uint64, bool) {
@@ -353,40 +306,75 @@ func (r *awarenessRelay) flush(room string) {
 func (r *awarenessRelay) takeBatch(room string) map[uint64]awarenessEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, sending := r.flushing[room]; sending {
-		r.flushing[room] = true
+	kept := r.roomIn(room)
+	if kept.flushing {
+		kept.flushAgain = true
 		return nil
 	}
-	batch := r.pending[room]
-	if len(batch) == 0 {
-		return nil
-	}
-	delete(r.pending, room)
-	r.flushing[room] = false
-	return batch
+	return kept.takePending()
 }
 
 func (r *awarenessRelay) nextBatch(room string) map[uint64]awarenessEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	batch := r.pending[room]
-	if !r.flushing[room] || len(batch) == 0 {
-		delete(r.flushing, room)
-		r.forget(room)
-		return nil
+	kept := r.roomIn(room)
+	if kept.flushAgain && kept.pending != nil {
+		return kept.takePending()
 	}
-	delete(r.pending, room)
-	r.flushing[room] = false
-	return batch
+	kept.flushing, kept.flushAgain = false, false
+	r.forget(room)
+	return nil
 }
 
 func (r *awarenessRelay) send(room string, batch map[uint64]awarenessEntry) {
 	payloads := r.awarenessNotifications(room, batch)
+	if len(payloads) == 0 {
+		return
+	}
 	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 	defer cancel()
-	if err := r.host.notifyAwareness(ctx, room, payloads...); err != nil {
+	if err := r.deliver(ctx, room, payloads...); err != nil {
 		r.host.log().Warn("dispatch: relay a document room's awareness to the other processes", "room", room, "error", err)
 	}
+}
+
+func (r *awarenessRelay) deliver(ctx context.Context, room string, payloads ...string) error {
+	if !r.host.roomBusDown() {
+		for _, payload := range payloads {
+			r.host.publishAwareness(room, payload)
+		}
+		if !r.answersOutage(room) {
+			return nil
+		}
+	}
+	select {
+	case r.postgres <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-r.postgres }()
+	for _, payload := range payloads {
+		if err := r.host.notifyPostgresAwareness(ctx, payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *awarenessRelay) hearOutage(room string) {
+	now := r.host.relayClock().Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweep(now)
+	r.ensureRoom(room).outage = now
+}
+
+func (r *awarenessRelay) answersOutage(room string) bool {
+	now := r.host.relayClock().Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	marked := r.roomIn(room).outage
+	return !marked.IsZero() && now.Sub(marked) < awarenessOutageAnswered
 }
 
 func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
@@ -431,8 +419,8 @@ func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	clients := r.local[room]
-	waiting := r.pending[room]
+	kept := r.ensureRoom(room)
+	clients, waiting := kept.local, kept.pending
 	for _, entry := range entries {
 		batch[entry.client] = entry
 		if stood, listed := clients[entry.client]; listed {
@@ -448,11 +436,7 @@ func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
 		if _, live := awarenessClientStanding(r.host.log(), aw, entry.client); live {
 			delete(waiting, entry.client)
 			if len(waiting) == 0 {
-				delete(r.pending, room)
-			}
-			if clients == nil {
-				clients = make(map[uint64]uint64)
-				r.local[room] = clients
+				kept.pending = nil
 			}
 			clients[entry.client] = entry.clock
 			continue
@@ -469,7 +453,7 @@ func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
 func (r *awarenessRelay) arrivals(room string, clients []uint64) (staying, arrived []uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	untold := r.heard[room].untold
+	untold := r.roomIn(room).untold
 	for _, client := range clients {
 		if _, is := untold[client]; is {
 			delete(untold, client)
@@ -550,7 +534,7 @@ func (r *awarenessRelay) ask(room string) {
 	}
 	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 	defer cancel()
-	if err := r.host.notifyAwareness(ctx, room, string(payload)); err != nil {
+	if err := r.deliver(ctx, room, string(payload)); err != nil {
 		r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
 	}
 }
@@ -566,6 +550,9 @@ func (r *awarenessRelay) busConnectionChanged() {
 				if r.sends.Stopped() {
 					return
 				}
+				if !r.host.hasLocalConnection(room) {
+					continue
+				}
 				r.ask(room)
 			}
 			if r.busChanges.CompareAndSwap(seen, 0) {
@@ -577,7 +564,7 @@ func (r *awarenessRelay) busConnectionChanged() {
 
 func (r *awarenessRelay) localClients(room string, aw *awareness.Awareness) map[uint64]uint64 {
 	r.mu.Lock()
-	listed := slices.Collect(maps.Keys(r.local[room]))
+	listed := slices.Collect(maps.Keys(r.roomIn(room).local))
 	r.mu.Unlock()
 	if len(listed) == 0 {
 		return nil
@@ -620,6 +607,9 @@ func (r *awarenessRelay) received(ctx context.Context, payload string) {
 	}
 	if message.Sender == r.host.relaySender() {
 		return
+	}
+	if message.Outage {
+		r.hearOutage(message.Room)
 	}
 	if message.Query {
 		r.answer(message.Room)
@@ -695,7 +685,7 @@ func (r *awarenessRelay) takes(page *pageAwareness, entry awarenessEntry, came b
 	defer func() { r.dropRecords(page.room, dropped) }()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	room := r.heardIn(page.room)
+	room := r.ensureRoom(page.room)
 	_, waiting := room.untold[entry.client]
 	if came && !waiting && len(room.untold) >= maxAwarenessRecordsPerRoom {
 		dropped = 1
@@ -738,67 +728,12 @@ func (r *awarenessRelay) leave(page *pageAwareness) {
 func (r *awarenessRelay) vacates(page *pageAwareness) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	owners := r.heard[page.room].owners
+	owners := r.roomIn(page.room).owners
 	if owners[page.client].place.page != page {
 		return false
 	}
 	delete(owners, page.client)
 	return true
-}
-
-func (r *awarenessRelay) heardIn(name string) heardRoom {
-	room, known := r.heard[name]
-	if !known {
-		room = heardRoom{
-			states:  make(map[heardClient]heardState),
-			owners:  make(map[uint64]heardOwner),
-			untold:  make(map[uint64]struct{}),
-			refused: make(map[string]awarenessRefusal),
-		}
-		r.heard[name] = room
-	}
-	return room
-}
-
-func (r *awarenessRelay) takeTurn(name string) (end func()) {
-	r.mu.Lock()
-	turn := r.turns[name]
-	if turn == nil {
-		turn = &roomTurn{}
-		r.turns[name] = turn
-	}
-	turn.users++
-	r.mu.Unlock()
-	turn.Lock()
-	return func() {
-		defer turn.Unlock()
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if turn.users--; turn.users == 0 {
-			delete(r.turns, name)
-		}
-		r.forget(name)
-	}
-}
-
-func (r *awarenessRelay) forget(name string) {
-	room := r.heard[name]
-	now := r.host.relayClock().Now()
-	maps.DeleteFunc(room.refused, func(_ string, refusal awarenessRefusal) bool { return now.Sub(refusal.at) >= awarenessOrderKept })
-	_, taken := r.turns[name]
-	_, sending := r.flushing[name]
-	if taken || sending {
-		return
-	}
-	maps.DeleteFunc(room.untold, func(client uint64, _ struct{}) bool {
-		_, owned := room.owners[client]
-		_, waits := r.pending[name][client]
-		_, listed := r.local[name][client]
-		return !owned && !waits && !listed
-	})
-	if len(room.states) == 0 && len(room.owners) == 0 && len(room.untold) == 0 && len(room.refused) == 0 {
-		delete(r.heard, name)
-	}
 }
 
 func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEntry) []awarenessEntry {
@@ -807,22 +742,14 @@ func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEn
 	defer func() { r.dropRecords(message.Room, dropped) }()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if now.Sub(r.heardSwept) >= awarenessExpiry {
-		r.heardSwept = now
-		for name, room := range r.heard {
-			maps.DeleteFunc(room.states, func(_ heardClient, state heardState) bool { return now.Sub(state.at) > awarenessOrderKept })
-			maps.DeleteFunc(room.owners, func(_ uint64, owner heardOwner) bool { return !owner.stands(now) })
-			r.forget(name)
-		}
-	}
-	room := r.heardIn(message.Room)
+	r.sweep(now)
+	room := r.ensureRoom(message.Room)
 	refusal := room.refused[message.Sender]
-	stale := message.Order != 0 && message.Order <= refusal.order && now.Sub(refusal.at) < awarenessOrderKept
-	entries = slices.DeleteFunc(entries, func(entry awarenessEntry) bool {
+	stale := message.Order <= refusal.order && now.Sub(refusal.at) < awarenessOrderKept
+	return slices.DeleteFunc(entries, func(entry awarenessEntry) bool {
 		client := heardClient{sender: message.Sender, client: entry.client}
 		before, known := room.states[client]
 		if !known && stale {
-			dropped++
 			return true
 		}
 		if !known && len(room.states) >= maxAwarenessRecordsPerRoom {
@@ -835,7 +762,7 @@ func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEn
 			room.refused[message.Sender] = refusal
 			return true
 		}
-		if message.Order != 0 && message.Order <= before.order {
+		if message.Order <= before.order {
 			return true
 		}
 		room.states[client] = heardState{order: message.Order, live: !entry.removed, at: now}
@@ -844,25 +771,24 @@ func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEn
 			return entry.removed
 		}
 		if here && !entry.removed {
-			delete(r.local[message.Room], entry.client)
+			delete(room.local, entry.client)
 			delete(room.untold, entry.client)
 		}
 		return false
 	})
-	return entries
 }
 
-func (r *awarenessRelay) hearsRemote(room string) bool {
+func (r *awarenessRelay) hearsRemote(name string) bool {
 	now := r.host.relayClock().Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	heard := r.heard[room]
-	for _, refusal := range heard.refused {
+	room := r.roomIn(name)
+	for _, refusal := range room.refused {
 		if !refusal.liveAt.IsZero() && now.Sub(refusal.liveAt) < awarenessExpiry {
 			return true
 		}
 	}
-	for _, state := range heard.states {
+	for _, state := range room.states {
 		if state.live && now.Sub(state.at) < awarenessExpiry {
 			return true
 		}
@@ -914,8 +840,8 @@ func (r *awarenessRelay) touched(room string, aw *awareness.Awareness, event awa
 	entries := make([]awarenessEntry, 0, len(event.Added)+len(event.Updated)+len(event.Removed))
 	left := make([]awarenessEntry, 0, len(event.Removed))
 	r.mu.Lock()
-	inbound := r.inbound[room]
-	relayed := r.local[room]
+	inbound := r.roomIn(room).inbound
+	relayed := r.roomIn(room).local
 	for _, changed := range [][]uint64{event.Added, event.Updated} {
 		for _, client := range changed {
 			if inbound[client] == 0 {
@@ -973,28 +899,15 @@ func (r *awarenessRelay) touched(room string, aw *awareness.Awareness, event awa
 }
 
 func (r *awarenessRelay) mark(room string, entries []awarenessEntry, delta int) {
-	if len(entries) == 0 {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	clients := r.inbound[room]
-	if clients == nil {
-		if delta < 0 {
-			return
-		}
-		clients = make(map[uint64]int, len(entries))
-		r.inbound[room] = clients
-	}
+	inbound := r.ensureRoom(room).inbound
 	for _, entry := range entries {
-		if count := clients[entry.client] + delta; count > 0 {
-			clients[entry.client] = count
+		if count := inbound[entry.client] + delta; count > 0 {
+			inbound[entry.client] = count
 		} else {
-			delete(clients, entry.client)
+			delete(inbound, entry.client)
 		}
-	}
-	if len(clients) == 0 {
-		delete(r.inbound, room)
 	}
 }
 
@@ -1021,19 +934,11 @@ func (s *Service) roomAwareness(room string) (*awareness.Awareness, bool) {
 }
 
 func (s *Service) injectAwareness(ctx context.Context, room string, update []byte) error {
-	return s.srv.Inject(ctx, cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
+	return s.srv.Inject(withRoomClose(ctx), cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
 }
 
-func (s *Service) notifyAwareness(ctx context.Context, room string, payloads ...string) error {
-	for _, payload := range payloads {
-		s.roomBus.PublishAwareness(room, []byte(payload))
-	}
-	for _, payload := range payloads {
-		if err := s.roomSyncSender.Notify(ctx, documentAwarenessChannel, payload); err != nil {
-			return err
-		}
-	}
-	return nil
+func (s *Service) publishAwareness(room, payload string) {
+	s.roomBus.PublishAwareness(room, []byte(payload))
 }
 
 // AwarenessHeard applies what another process sent on the room bus.

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -164,7 +163,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
-
+	if cause, err = s.rejudgeRebuildOwner(ctx, tx, artifactID, judged); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if cause != "" {
+		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
+	}
 	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed, claim)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
@@ -214,15 +218,6 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if open(artifactID) {
 		return roomowner.Claim{}, roomOpenHere, nil
 	}
-	live, err := processes.Live(ctx, tx)
-	if err != nil {
-		return roomowner.Claim{}, "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
-	}
-	for _, process := range live {
-		if process.Commit != s.buildCommit {
-			return roomowner.Claim{}, roomOtherBuild, nil
-		}
-	}
 	standing, err := roomowner.Read(ctx, tx, artifactID)
 	if err != nil {
 		return roomowner.Claim{}, "", fmt.Errorf("%w: read the document's owner: %v", ErrServiceUnavailable, err)
@@ -230,18 +225,22 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if s.awarenessRelay.hearsRemote(artifactID) {
 		return roomowner.Claim{}, roomOpenElsewhere, nil
 	}
-	querying, cancel := s.clock.WithTimeout(ctx, s.roomQueries.answerWait())
+	querying, cancel := s.clock.WithTimeout(ctx, s.roomAnswerWait())
 	defer cancel()
 	answers, err := s.askRoomOwner(querying, standing, roombus.QueryHolds)
 	for _, answer := range answers {
-		if answer.holds || answer.hearsRemote {
+		if answer.Holds || answer.HearsRemote {
 			return roomowner.Claim{}, roomOpenElsewhere, nil
 		}
 	}
 	if err != nil && !errors.Is(err, roombus.ErrOwnerGone) {
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
-	claim, err := s.roomOwners.Judge(querying, tx, artifactID)
+	return s.judgeRebuildOwner(querying, tx, artifactID)
+}
+
+func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID string) (roomowner.Claim, string, error) {
+	claim, err := s.roomOwners.Judge(ctx, tx, artifactID)
 	if errors.Is(err, roomowner.ErrOwnedElsewhere) {
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
@@ -251,21 +250,33 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	return claim, "", nil
 }
 
+func (s *Service) rejudgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID string, judged historyHead) (string, error) {
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return "", err
+	}
+	current, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	if current != judged {
+		return "", nil
+	}
+	_, cause, err := s.judgeRebuildOwner(ctx, tx, artifactID)
+	return cause, err
+}
+
 const (
 	roomOpenHere        = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere   = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
 	roomOwnerUnanswered = "may be open because a room question was unanswered or refused, or the current owner's absence could not be confirmed"
-	roomOtherBuild      = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
 	roomRebuilding      = "is being rebuilt by another request now"
 	askAfterTwoMinutes  = "Stop. Ask a person whether to rebuild the document after two minutes"
 	readAgainFirst      = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
 	closeThenUpload     = "Close it in every browser, then upload again after two minutes"
 	uploadAfterAnswer   = "Upload again after two minutes"
-	uploadAfterDeploy   = "Upload again once the deploy has ended, in a few minutes"
 	readThenUpload      = "Read the document again, then upload again"
 	closeThenEdit       = "Close it in every browser, then edit again after two minutes"
 	editAfterAnswer     = "Edit again after two minutes"
-	editAfterDeploy     = "Edit again once the deploy has ended, in a few minutes"
 	readThenEdit        = "Read the document again, then edit again"
 )
 

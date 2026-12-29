@@ -50,6 +50,8 @@ type editorDoc struct {
 	key, artifactID string
 	editors         int
 	anyParagraph    bool
+	atEnd           bool
+	answered        func(marker int64, applied bool)
 
 	mu      sync.Mutex
 	members []*editorConn
@@ -123,6 +125,7 @@ type editorConn struct {
 	synced   atomic.Bool
 	closing  atomic.Bool
 	readOnly atomic.Bool
+	refused  atomic.Bool
 
 	sent       []sentUpdate
 	cursors    map[*editorConn]int
@@ -132,6 +135,7 @@ type editorConn struct {
 type ackWait struct {
 	update   bool
 	inWindow bool
+	marker   int64
 }
 
 type sentUpdate struct {
@@ -296,8 +300,20 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 				}
 			})
 		}
+		if w.update && applied != 1 {
+			c.refused.Store(true)
+		}
+		if w.marker != 0 && c.doc.answered != nil {
+			c.doc.answered(w.marker, applied == 1)
+		}
 	}
 	return nil
+}
+
+func (c *editorConn) awaitsAnswer() bool {
+	c.ackMu.Lock()
+	defer c.ackMu.Unlock()
+	return slices.ContainsFunc(c.acks, func(w ackWait) bool { return w.update })
 }
 
 func (c *editorConn) join() {
@@ -371,7 +387,7 @@ func (c *editorConn) received(at time.Time) {
 var errNoParagraph = errors.New("no paragraph to edit")
 
 func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool, beforeSend func(at time.Time)) error {
-	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph)
+	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph, c.doc.atEnd)
 	if update == nil {
 		return errNoParagraph
 	}
@@ -381,7 +397,7 @@ func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool
 	if beforeSend != nil {
 		beforeSend(at)
 	}
-	err := c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow})
+	err := c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow, marker: marker})
 	if err != nil && track != nil {
 		c.doc.mu.Lock()
 		track.unsent = true
@@ -392,7 +408,7 @@ func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool
 
 type editOrigin struct{ _ byte }
 
-func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) []byte {
+func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph, atEnd bool) []byte {
 	fragment := doc.GetXmlFragment(proofFragment)
 	origin := &editOrigin{}
 	var update []byte
@@ -429,9 +445,12 @@ func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) 
 		if len(runs) > 0 {
 			run := runs[r.IntN(len(runs))]
 			at := 0
-			if anyParagraph {
+			switch {
+			case atEnd:
+				at = run.Len()
+			case anyParagraph:
 				at = 1 + r.IntN(run.Len())
-			} else {
+			default:
 				at = 1 + r.IntN(run.Len()-1)
 			}
 			run.Insert(txn, at, text, nil)

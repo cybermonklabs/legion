@@ -278,10 +278,9 @@ type Service struct {
 	storeDelivery               time.Duration
 	compactions                 *compactionQueue
 	processID                   string
-	roomSyncSender              *roomSyncSender
 	catchUps                    *roomCatchUps
 	awarenessRelay              *awarenessRelay
-	roomQueries                 *roomQueries
+	roomAnswerWait              func() time.Duration
 	roomBus                     *roombus.Bus
 	roomFaults                  *roombus.Faults
 	roomReread                  *roomReread
@@ -683,13 +682,13 @@ func New(deps Deps) *Service {
 	pg := persist.pgVersioned()
 	pg.processID, pg.owners, pg.roomBus = processID, service.roomOwners, service.roomBus
 	pg.openHere = func(room string) bool { return service.srv.GetDoc(room) != nil }
+	pg.headCommitted = service.headCommitted
 	service.catchUps = newRoomCatchUps(service)
-	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
-	service.roomQueries = newRoomQueries(service)
+	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
-		service.roomQueries.waitEach = func() time.Duration {
+		service.roomAnswerWait = func() time.Duration {
 			span, bounded := end.Within(clock.Real(), roomQueryWait)
 			if !bounded {
 				return math.MaxInt64
@@ -715,7 +714,6 @@ func New(deps Deps) *Service {
 	}
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
-	persist.pgVersioned().roomSyncSends.Store(service.metered.syncSends)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
@@ -879,6 +877,8 @@ const ShutdownDrainBudget = 9 * time.Second
 const (
 	shutdownReleaseReserve = 2 * time.Second
 	shutdownFlushReserve   = 500 * time.Millisecond
+	shutdownReleaseLimit   = 5 * time.Second
+	shutdownFlushLimit     = 2 * time.Second
 )
 
 func (s *Service) Shutdown(ctx context.Context) error {
@@ -890,34 +890,14 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			shutdownServiceHook(s)
 		}
 	}()
-	caller := ctx
-	defer func() {
-		limit := 5 * time.Second
-		if end, bounded := caller.Deadline(); bounded {
-			limit = min(limit, time.Until(end)-shutdownFlushReserve)
-		}
-		releasing, cancelRelease := context.WithTimeout(caller, limit)
-		defer cancelRelease()
-		var relay duty.Work
-		relay.Go(func() { _ = s.awarenessRelay.Close() })
-		if s.store != nil {
-			if err := s.roomOwners.ReleaseAll(releasing, s.store.Pool); err != nil {
-				s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
-			}
-		}
-		_ = relay.WaitContext(releasing)
-		flushing, cancel := context.WithTimeout(caller, 2*time.Second)
-		defer cancel()
-		s.roomBus.Flush(flushing)
-		s.roomSyncSender.close()
-	}()
+	defer s.giveUpRooms(ctx)
 	drainClock := s.clock
 	if !s.shutdownDrain.IsZero() {
 		drainClock = clock.Real()
 	}
-	if end, bounded := caller.Deadline(); bounded {
+	if end, bounded := ctx.Deadline(); bounded {
 		var stop context.CancelFunc
-		ctx, stop = drainClock.WithTimeout(caller, time.Until(end)-shutdownReleaseReserve)
+		ctx, stop = drainClock.WithTimeout(ctx, time.Until(end)-shutdownReleaseReserve)
 		defer stop()
 	}
 	s.compactions.shutDown()
@@ -935,7 +915,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		state := value.(*roomState)
 		s.shutdownRooms.Store(name, struct{}{})
 		state.mu.Lock()
-		state.settling++
+		state.retained++
 		loaded = append(loaded, loadedRoom{
 			name: name, state: state, generation: state.roomGeneration, connected: len(state.connected) > 0,
 			armed: s.isSettleTimerArmed(state.settle),
@@ -963,7 +943,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		workers.Go(func() {
 			defer func() {
 				room.state.mu.Lock()
-				room.state.settling--
+				room.state.retained--
 				s.unlockState(room.name, room.state)
 			}()
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
@@ -1016,6 +996,30 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		s.awaitingParkedAppends()
 	}
 	return errors.Join(err, s.parkedAppends.WaitContext(ctx))
+}
+
+func (s *Service) giveUpRooms(ctx context.Context) {
+	limit := shutdownReleaseLimit
+	if end, bounded := ctx.Deadline(); bounded {
+		limit = min(limit, time.Until(end)-shutdownFlushReserve)
+	}
+	releasing, cancelRelease := context.WithTimeout(ctx, limit)
+	defer cancelRelease()
+	var closing duty.Work
+	closing.Go(func() { _ = s.awarenessRelay.Close() })
+	if s.store != nil {
+		if err := s.roomOwners.ReleaseAll(releasing, s.store.Pool); err != nil {
+			s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
+		}
+	}
+	select {
+	case <-s.compactions.done:
+	case <-releasing.Done():
+	}
+	_ = closing.WaitContext(releasing)
+	flushing, cancel := context.WithTimeout(ctx, shutdownFlushLimit)
+	defer cancel()
+	s.roomBus.Flush(flushing)
 }
 
 func (s *Service) roomsOwingSettlement(ctx context.Context, rooms []string) (map[string]bool, error) {
@@ -1924,20 +1928,33 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 }
 
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
-	return s.closeRemovedRoom(ctx, artifactID)
-}
-
-func (s *Service) closeDeletedRoomLocked(ctx context.Context, artifactID string, owner artifactOwner, err error) error {
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
+	if err := ctx.Err(); err != nil {
 		return err
-	case !owner.Removed && !owner.Retired:
-		return nil
-	case owner.Removed:
-		s.closeDeletedRoomSockets(artifactID)
 	}
-	return s.Evict(ctx, artifactID)
+	if !s.roomHeld(artifactID) {
+		return nil
+	}
+	var owner artifactOwner
+	var missing bool
+	return s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+		var err error
+		owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
+		missing = errors.Is(err, pgx.ErrNoRows)
+		if missing {
+			return nil
+		}
+		return err
+	}, func(pgx.Tx) error {
+		if !missing {
+			if !owner.Removed && !owner.Retired {
+				return nil
+			}
+			if owner.Removed {
+				s.closeDeletedRoomSockets(artifactID)
+			}
+		}
+		return s.Evict(ctx, artifactID)
+	})
 }
 
 func (s *Service) residentLoadedRooms() []string {

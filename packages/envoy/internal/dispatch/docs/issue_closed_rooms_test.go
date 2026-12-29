@@ -27,6 +27,17 @@ import (
 
 func writeIssueClosed(t *testing.T, database *store.Store, issueKey string, closed bool) {
 	t.Helper()
+	storeIssueClosed(t, database, issueKey, closed)
+	signalIssueChange(t, database, issueKey)
+}
+
+func signalIssueChange(t *testing.T, database *store.Store, issueKey string) {
+	t.Helper()
+	signalFromAnotherProcess(t, database, roombus.Signal{Change: roombus.ChangeIssue, Issue: issueKey})
+}
+
+func storeIssueClosed(t *testing.T, database *store.Store, issueKey string, closed bool) {
+	t.Helper()
 	statement := `update issues set closed_at = null where key = $1`
 	if closed {
 		statement = `update issues set closed_at = now() where key = $1`
@@ -42,6 +53,7 @@ func writeIssueClosedAgo(t *testing.T, database *store.Store, issueKey string, c
 		`update issues set closed_at = now() - make_interval(secs => $2) where key = $1`, issueKey, closedAgo.Seconds()); err != nil {
 		t.Fatalf("close issue %s %v ago: %v", issueKey, closedAgo, err)
 	}
+	signalIssueChange(t, database, issueKey)
 }
 
 func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
@@ -330,11 +342,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	service := newSeamService(t, deps)
 	server := newTestServer(t, service)
 	setRoomFaults(t, service, roombus.FaultSettings{
-		RereadOff: true,
-		DropLegacy: []string{
-			documentHeadChannel, documentChangedChannel, documentRemovedChannel,
-			issueOpenChangedChannel, documentQueryChannel, documentAnswerChannel,
-		},
+		RereadOff:    true,
 		DropReceived: []roombus.Kind{roombus.KindRelay, roombus.KindSignal, roombus.KindQuery, roombus.KindOwner},
 	})
 	seedServiceText(t, service, artifactID, "before")
@@ -414,7 +422,7 @@ func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *tes
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	room := service.srv.GetDoc(artifactID)
 
-	writeIssueClosed(t, database, "DOC-1", true)
+	storeIssueClosed(t, database, "DOC-1", true)
 	close(up)
 	requireEnds(t, alice, "the issue closed while the listener was down, and the reconnect left alice's browser connected")
 	waitForRoomGone(t, service, artifactID, "DOC-1", room)

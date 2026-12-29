@@ -313,9 +313,6 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
 	}
 	open, stored = false, int64(last)
-	if plan.announces {
-		p.countDocumentChange()
-	}
 	if p.afterAppendCommit != nil {
 		for _, version := range run {
 			p.afterAppendCommit(room, version)
@@ -375,22 +372,6 @@ func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool)
 		}
 	}
 	return state.updateClasses[end-1].seq, nil, 0
-}
-
-func (s *Service) askRoomAppends(room string) (done func()) {
-	state := s.lockExistingState(room)
-	if state == nil {
-		return func() {}
-	}
-	state.appendsFlushed = time.Now()
-	state.appendWaiters++
-	state.appendLinger.wake()
-	s.unlockState(room, state)
-	return func() {
-		state.mu.Lock()
-		state.appendWaiters--
-		s.unlockState(room, state)
-	}
 }
 
 func batchRunLocked(queue []*queuedClass, at int) (end int, full bool) {

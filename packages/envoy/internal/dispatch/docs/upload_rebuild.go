@@ -21,6 +21,15 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, op.rebuildRefused(roomOpenHere)
 	}
+	retired := op.fork.StateVector()
+	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
+	if err != nil {
+		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
+	}
+	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
+	if err != nil {
+		return nil, 0, err
+	}
 	claim, cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, op.rebuildRefused(roomRebuilding)
@@ -31,16 +40,10 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if cause != "" {
 		return nil, 0, op.rebuildRefused(cause)
 	}
-	retired := op.fork.StateVector()
-	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
-	if err != nil {
-		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
-	}
-	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
-	if err != nil {
-		return nil, 0, err
-	}
 	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim)
+	if errors.Is(err, ErrDocumentLive) {
+		return nil, 0, op.rebuildRefused(roomRebuilding)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -76,15 +79,15 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 }
 
 type capRebuildWords struct {
-	noun                                          string
-	closeThen, afterAnswer, afterDeploy, readThen string
+	noun                             string
+	closeThen, afterAnswer, readThen string
 }
 
 func (kind capRebuildKind) words() capRebuildWords {
 	if kind == capRebuildEdit {
-		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, editAfterDeploy, readThenEdit}
+		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, readThenEdit}
 	}
-	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, uploadAfterDeploy, readThenUpload}
+	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, readThenUpload}
 }
 
 func capRebuildRefused(kind capRebuildKind, cause string) error {
@@ -93,8 +96,6 @@ func capRebuildRefused(kind capRebuildKind, cause string) error {
 	switch cause {
 	case roomOwnerUnanswered:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
-	case roomOtherBuild:
-		next = words.afterDeploy
 	case roomRebuilding:
 		next = words.readThen
 	}

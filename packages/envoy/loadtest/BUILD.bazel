@@ -12,6 +12,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 DISPATCH_DB = [
     "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
     "TestTheReadLimitsPreflightPassesOnARealDispatch",
+    "TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs",
 ]
 
 # keep
@@ -307,6 +308,7 @@ go_test(
         "loopseed_export_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
+        "opendocs_dispatch_db_test.go",
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
@@ -433,6 +435,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//encoding",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
         "@rules_go//go/platform:android": [
