@@ -148,7 +148,24 @@ export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
 
 export type ReviewPublisher = ReturnType<typeof recordReviewIntent>;
 
-export async function recoverReviewAsks(ledger: Ledger, records: ProxyEntry[], item?: string) {
+function reviewContainerIncludes(intent: ReviewIntent, item: string): boolean {
+  if (item.startsWith(`${intent.ref}/ask/`)) return true;
+  if (!intent.parent.startsWith("/api/v1/artifacts/")) return false;
+  const artifact = intent.parent.split("/").at(-2);
+  const project = intent.ref.split("/")[2];
+  return item.startsWith(`dispatch://${project}/artifact/${artifact}/ask/`);
+}
+
+interface ReviewRecovery {
+  item?: string;
+  unreadable?(ref: string, matches: (item: string) => boolean, error: unknown): Promise<void>;
+}
+
+export async function recoverReviewAsks(
+  ledger: Ledger,
+  records: ProxyEntry[],
+  { item, unreadable }: ReviewRecovery = {}
+) {
   const known = new Set(
     records.filter((row) => learningReviewAskId(row)).map((row) => row.principle_id)
   );
@@ -156,18 +173,21 @@ export async function recoverReviewAsks(ledger: Ledger, records: ProxyEntry[], i
   for (const row of records) {
     const intent = reviewIntent(row);
     if (!intent || known.has(row.principle_id)) continue;
-    if (
-      item &&
-      !item.startsWith(`${intent.ref}/ask/`) &&
-      !item.includes(`/artifact/${intent.parent.split("/").at(-2)}/ask/`)
-    )
-      continue;
+    if (item && !reviewContainerIncludes(intent, item)) continue;
     const current = pending.get(row.principle_id);
     if (current && sameRequest(current.intents[0], intent)) current.intents.push(intent);
     else pending.set(row.principle_id, { plan: row, intents: [intent] });
   }
   for (const { plan, intents } of pending.values()) {
-    const ask = await findReviewAsk(intents);
+    let ask: string | undefined;
+    try {
+      ask = await findReviewAsk(intents);
+    } catch (error) {
+      if (!unreadable) throw error;
+      const intent = intents[0];
+      await unreadable(intent.ref, (item) => reviewContainerIncludes(intent, item), error);
+      continue;
+    }
     if (ask) records.push(await saveIntent(ledger, plan, intents[0], ask));
   }
 }

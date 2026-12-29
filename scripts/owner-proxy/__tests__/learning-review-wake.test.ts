@@ -21,7 +21,7 @@ const dispatch = `#!/usr/bin/env bun
 const args = process.argv.slice(2);
 const route = new URL(args[args.indexOf('--path') + 1], 'http://dispatch.fixture.invalid');
 const state = await Bun.file(process.env.LEARNING_REVIEW_FIXTURE).json();
-const { review, ordinary, parent, closed } = state;
+const { review, ordinary, parent, closed, unreadable } = state;
 let body;
 if (route.pathname === '/api/v1/events/log') {
   body = route.searchParams.get('after') === '20' ? [
@@ -36,7 +36,12 @@ if (route.pathname === '/api/v1/events/log') {
 } else if (route.pathname === '/api/v1/inbox') {
   body = closed ? [ordinary] : [review, ordinary];
 } else if (route.pathname === parent && route.searchParams.get('state') === 'all') {
-  body = [ordinary, review];
+  if (unreadable) {
+    console.error('dispatch: status: 500');
+    process.exit(1);
+  }
+  body = ordinary.issue_key === review.issue_key && ordinary.artifact_id === review.artifact_id
+    ? [ordinary, review] : [review];
 } else {
   throw new Error('Unserved Dispatch fixture request ' + route.pathname);
 }
@@ -61,7 +66,12 @@ case "$1 $2" in
 esac
 `;
 
-for (const scenario of ["published file", "pending document", "answered before receipt"] as const) {
+for (const scenario of [
+  "published file",
+  "pending document",
+  "answered before receipt",
+  "unreadable document listing",
+] as const) {
   test(`wake leaves ${scenario} review ask with the owner`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-review-wake-"));
     try {
@@ -70,6 +80,7 @@ for (const scenario of ["published file", "pending document", "answered before r
       const state = join(dir, "dispatch.json");
       const file = scenario === "published file";
       const closed = scenario === "answered before receipt";
+      const unreadable = scenario === "unreadable document listing";
       const parent = file ? directParent : documentParent;
       const ref = file ? directRef : documentRef;
       const now = new Date();
@@ -94,11 +105,13 @@ for (const scenario of ["published file", "pending document", "answered before r
         id: ordinaryId,
         state: "open",
         author: { ...author, proven: false },
+        ...(unreadable && { artifact_id: undefined, issue_key: "SMOKE-297" }),
       };
       await symlink(process.execPath, join(dir, "bun"));
       await writeFile(join(dir, "dispatch"), dispatch, { mode: 0o700 });
+      await writeFile(join(dir, "envoy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
       await writeFile(join(dir, "agent-secrets"), broker, { mode: 0o700 });
-      await writeFile(state, JSON.stringify({ review, ordinary, parent, closed }));
+      await writeFile(state, JSON.stringify({ review, ordinary, parent, closed, unreadable }));
       const ledger = openLedger(path);
       const agent = { session: author.id, actor: `agent:${author.id}` };
       const round = await ledger.append(
@@ -180,7 +193,13 @@ for (const scenario of ["published file", "pending document", "answered before r
         return JSON.parse(result.stdout.toString());
       };
       const result = await wake();
-      expect(result.reports).toEqual([]);
+      if (unreadable) {
+        expect(result.reports).toMatchObject([
+          { type: "source_unreadable", kind: "questions", item: documentRef },
+        ]);
+      } else {
+        expect(result.reports).toEqual([]);
+      }
       expect(result.work).toMatchObject([
         {
           item: expect.stringMatching(new RegExp(`/ask/${ordinaryId}$`)),
@@ -190,6 +209,7 @@ for (const scenario of ["published file", "pending document", "answered before r
       ]);
       expect(result.work).toHaveLength(1);
       const rows = await ledger.readDays();
+      expect(rows).toContainEqual(expect.objectContaining({ type: "wake", id: result.wake }));
       expect(rows).toContainEqual(
         expect.objectContaining({
           type: "grant_status",
@@ -206,7 +226,21 @@ for (const scenario of ["published file", "pending document", "answered before r
         const replay = await wake();
         expect(replay.work.some((row: { reason: string }) => row.reason === "teach")).toBe(false);
       }
-      expect(rows).toContainEqual(
+      if (unreadable) {
+        expect(rows).toContainEqual(
+          expect.objectContaining({
+            type: "found",
+            item: `dispatch://SMOKE/artifact/${artifact}/ask/${reviewId}`,
+          })
+        );
+        expect(rows.some((row) => row.review_ask !== undefined)).toBe(false);
+        await writeFile(state, JSON.stringify({ review, ordinary, parent, closed }));
+        const recovered = await wake();
+        expect(
+          recovered.work.some((row: { item: string }) => row.item.endsWith(`/ask/${reviewId}`))
+        ).toBe(false);
+      }
+      expect(await ledger.readDays()).toContainEqual(
         expect.objectContaining({ review_ask: `${ref}/ask/${reviewId}` })
       );
     } finally {

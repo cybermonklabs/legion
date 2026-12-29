@@ -37,7 +37,7 @@ export async function observeDispatchAnswer(
   if (scope.kind === "questions" && event.ownerAnswer !== undefined) {
     const ledger = openLedger(config.ledger);
     const current = await ledger.readDays();
-    await recoverReviewAsks(ledger, current, event.item.item);
+    await recoverReviewAsks(ledger, current, { item: event.item.item });
     records = current;
   }
   const fields = dispatchLesson(event, scope.kind, config.owner.email, records);
@@ -168,8 +168,19 @@ export function registerLearningCommands() {
   registerCommand("learning-evidence", learningEvidence);
   registerDispatchDecisionObserver(observeDispatchAnswer);
   registerWakeHooks({
-    async beforeWork({ ledger }) {
-      await recoverReviewAsks(ledger, await ledger.readDays());
+    async beforeWork({ ledger }, state) {
+      await recoverReviewAsks(ledger, await ledger.readDays(), {
+        async unreadable(ref, matches, error) {
+          state.ownerHolds.push((kind, item) => kind === "questions" && matches(item));
+          await state.report({
+            type: "source_unreadable",
+            key: `learning-review-asks:${ref}`,
+            kind: "questions",
+            item: ref,
+            message: `Learning could not verify pending review asks for ${ref}: ${String(error)}`,
+          });
+        },
+      });
     },
     learningWork: pendingLearningWork,
   });

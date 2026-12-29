@@ -110,6 +110,7 @@ export class WakeState {
   readonly found = new Map<string, WakeEntry>();
   readonly handledEvents = new Set<number>();
   readonly reports: ProxyFailure[] = [];
+  readonly ownerHolds: ((kind: string, item: string) => boolean)[] = [];
   readonly at: string;
 
   constructor(readonly runtime: WakeRuntime) {
