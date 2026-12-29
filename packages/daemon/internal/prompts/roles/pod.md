@@ -91,8 +91,8 @@
   In a GraphQL query, count each aliased field and each `nodes(ids:)` ID as one call.
   Run at most 3 of the batch's REST calls in parallel.
   A subagent reports the batch's count and reason to its caller before it starts the batch.
-  An answer with HTTP 429 starts a wait.
-  An answer with HTTP 403 and a `Retry-After` header starts a wait.
+  Send direct API requests with `gh api --include` to see the status and headers in the original response.
+  An answer with HTTP 403 or 429 starts a wait.
   An error message with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait.
   These words start no wait when a documented top-level REST or git error message only quotes them, for example in a name, as in `Resource not accessible by integration for 'secondary rate limit'`.
   This exception covers no other message.
@@ -114,8 +114,8 @@
   Until the wait ends, send no GitHub call with that owner's token.
   The wait lasts at least 60 s from the answer.
   If the answer has a `Retry-After` header, the wait also lasts until that time.
+  For HTTP 403 or 429 with no `Retry-After`, wait until `X-RateLimit-Reset` when the answer gives it.
   If the answer shows `x-ratelimit-remaining: 0` and gives `x-ratelimit-reset`, wait until that reset too.
-  Use `gh api --include` to see the status and headers of the API calls you make.
   The rate-limit headers describe the installation's shared budget.
   To measure your own use, count the calls you make, including each page and resend.
   An answer that starts a wait, and whose own error message has the words `API rate limit` and `exceeded`, is a primary refusal.
@@ -138,9 +138,13 @@
   If your task can declare a wait, use `wake_at` at that time instead.
   A wake before that time does not end the wait.
   If you declared a wait, declare the same wait again.
-  After the wait, resend the refused call.
-  If the call that started the wait got its data (a 2xx answer with no `errors` entry), keep its result, resend nothing, and go on with the next call after the wait.
-  Make at most 2 resends of a call.
+  If the call that started the wait got its data (a 2xx answer with no `errors` entry), keep the result and go on with the next call after the wait.
+  If `gh pr view` or `gh run view` returned HTTP 403 or 429 without the wait headers, wait before sending one `gh api --include` read for the same repository and object.
+  For a pull request, send `gh api --include repos/OWNER/REPO/pulls/NUMBER`.
+  For an Actions run, send `gh api --include 'repos/OWNER/REPO/actions/runs/ID?exclude_pull_requests=true'`.
+  Use that response's wait headers and count that read as the only resend.
+  If GitHub refuses that read, write the new hold, stop and report the read as unread.
+  For other refused calls, resend after the wait and make at most 2 resends.
   If GitHub refuses the first resend, a new wait starts, and it lasts at least twice as long as the first wait.
   Send the second resend after that wait.
   If GitHub refuses the second resend, write the hold for that wait, stop, and report that call as unread.
