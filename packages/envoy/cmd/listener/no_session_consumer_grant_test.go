@@ -29,11 +29,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
+
+var storeWords = natslayout.StoreAccountWords()
 
 func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, listenerURL string) {
 	t.Helper()
-	listener := natsgrant.Listener(grantedListenerMachine)
+	listener := natsgrant.Listener(grantedListenerMachine, storeWords)
 	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)
 	config := fmt.Sprintf(`jetstream {}
 authorization {
@@ -43,7 +46,7 @@ authorization {
     { user: listener, password: listener, permissions: %s }
   ]
 }
-`, grantPermissions(natsgrant.Dispatch(besideDispatchMachine)), grantPermissions(listener))
+`, grantPermissions(natsgrant.Dispatch(besideDispatchMachine, storeWords)), grantPermissions(listener))
 	server, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	return server, asUser(t, uri, "admin"), asUser(t, uri, "dispatch"), asUser(t, uri, "listener")
 }
