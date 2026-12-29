@@ -196,11 +196,14 @@ func derivedForScope(compared comparison, result displaymodel.CheckResult, repo,
 // names no repository (namedBasis): whether result, a result Dispatch derived from CI or a CI-absent
 // result, is at the named commit where that commit is the head of a pull request of the issue keyed
 // under scope, a parent's, whose head is repo's commit (a fork's): the head the read naming no commit
-// compares as its basis. Main named that head by the parent, so such a result stood at the named
-// commit. A recorded result does not stand there (review round 1, finding 4). The merge gate's read
-// is not this one: where it reads a parent's pull request, its basis names that head
-// (derivedForScope), and elsewhere it reads a pull request in that pull request's own repository. A
-// failed read of the issue's heads names no such head.
+// compares as its basis. So it is where the read derived the check's CI at that commit in repo
+// (compared.ci): such a head, or a former head of such a pull request that the read admitted for the
+// check's CI-absent result (ciScopedBridgeHead), whose CI is the record scope chose there. Main named
+// that head by the parent, so such a result stood at the named commit. A recorded result does not
+// stand there (review round 1, finding 4). The merge gate's read is not this one: where it reads a
+// parent's pull request, its basis names that head (derivedForScope), and elsewhere it reads a pull
+// request in that pull request's own repository. A failed read of the issue's heads names no such
+// head.
 func (c *comparisonReader) derivedAtNamedHead(ctx context.Context, issueKey string, compared comparison, result displaymodel.CheckResult, repo, scope string) bool {
 	derived := strings.HasPrefix(result.ID, ciResultIDPrefix)
 	if !derived && !result.CIAbsent {
@@ -209,6 +212,9 @@ func (c *comparisonReader) derivedAtNamedHead(ctx context.Context, issueKey stri
 	named, ok := compared.namedCommit()
 	if !ok || c.gateHeads != nil || named.HeadRepo != "" || named.Commit != result.CommitSHA {
 		return false
+	}
+	if _, admitted := compared.ci[ciHeadKeyOf(repo, named.Commit)]; admitted {
+		return true
 	}
 	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {

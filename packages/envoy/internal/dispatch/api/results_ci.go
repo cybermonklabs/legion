@@ -207,6 +207,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				if key.commit == reader.at && (p.scope == "" || p.scope == key.repo) &&
 					hasCIAbsenceAt(p.check, key.repo, key.commit) {
 					p.heads = withCIHead(p.heads, delivery.NewestHead{Repo: subject.repo, Number: subject.pullRequests[0].number, HeadSHA: key.commit})
+				} else if head, found := ciScopedBridgeHead(p.check, p.scope, subject); key.commit == reader.at && found {
+					p.heads = withCIHead(p.heads, head)
 				}
 			}
 			sortCIHeads(p.heads)
