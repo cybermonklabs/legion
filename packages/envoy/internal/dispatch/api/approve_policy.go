@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 type approveRoute struct {
@@ -212,12 +215,12 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		if !s.requireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
-		kind, err := s.askKind(r.Context(), id)
+		facts, err := s.askFacts(r.Context(), id)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
-			err = askNotFoundV2(id)
+			err = askroutes.NoAsk(id)
 		case err == nil:
-			err = approveOnlyAnswerRefusal(true, kind)
+			err = asking.RefuseApproveOnly(facts.Kind)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -227,53 +230,18 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	}
 }
 
-func (s *server) askKind(ctx context.Context, id string) (string, error) {
+func (s *server) askFacts(ctx context.Context, id string) (asks.Facts, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", pgx.ErrNoRows
+		return asks.Facts{}, pgx.ErrNoRows
 	}
 	pool, err := s.readyPool()
 	if err != nil {
-		return "", err
+		return asks.Facts{}, err
 	}
-	if hidesID(ctx, id) {
-		return "", pgx.ErrNoRows
-	}
-	var kind string
-	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	case err != nil:
-		return "", fmt.Errorf("read the kind of ask %s: %w", id, err)
-	}
-	return kind, nil
+	return asks.FactsUnchecked(ctx, pool, id)
 }
 
 func approveOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ApproveOnly
-}
-
-func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
-	credential, ok := s.admittedCredential(w, r)
-	if !ok {
-		return true
-	}
-	if !credential.PersonPod {
-		return false
-	}
-	writeError(w, r, apicode.PersonPodToken, personPodDecisionRefusal(decision+" is the person's own decision"))
-	return true
-}
-
-func personPodDecisionRefusal(why string) string {
-	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
-		why + ": nothing was recorded"
-}
-
-func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
-	if approveOnly && kind != "approval" {
-		return errorf(apicode.ApproveOnlyToken,
-			"this request's credential is an approve-only token, which answers an approval request and no other ask, and this ask is a %s: nothing was recorded", kind)
-	}
-	return nil
 }

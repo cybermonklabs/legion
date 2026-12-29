@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,7 +56,7 @@ func issueEventTypes(t *testing.T, handler http.Handler, issueKey string) []stri
 	return types
 }
 
-func supersededByEdit(t *testing.T, handler http.Handler, artifactID, markdown string, approved int) *supersededApproval {
+func supersededByEdit(t *testing.T, handler http.Handler, artifactID, markdown string, approved int) *displaymodel.SupersededApproval {
 	t.Helper()
 	superseded := editAdviceDocument(t, handler, artifactID, markdown).SupersededApproval
 	if superseded == nil || superseded.ApprovedVersion != approved || superseded.Version != approved+1 {
@@ -141,7 +142,7 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	}
 	approved := approveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 	superseded := supersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the gate had not seen.", approved)
-	if want := []supersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}; !slices.Equal(superseded.DesignGates, want) {
+	if want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}; !slices.Equal(superseded.DesignGates, want) {
 		t.Fatalf("the superseded-approval advice names %#v, want %#v: the spec step alone, on a list of the decisions step alone read as [spec]",
 			superseded.DesignGates, want)
 	}

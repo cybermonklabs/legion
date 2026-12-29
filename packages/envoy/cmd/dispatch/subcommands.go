@@ -788,7 +788,7 @@ func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 }
 
 func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
-	fmt.Fprintf(out, "backfill-anchor-blocks: asks=%d comments=%d skipped=%d\n", result.Asks, result.Comments, result.Skipped)
+	fmt.Fprintf(out, "backfill-anchor-blocks: comments=%d skipped=%d\n", result.Comments, result.Skipped)
 }
 
 func writeBlockIDBackfillReport(out io.Writer, report docs.BlockIDBackfill) bool {

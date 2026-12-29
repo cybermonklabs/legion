@@ -158,7 +158,7 @@ func readSeenLegionObservations(ctx context.Context, pool *store.Pool, project s
 	if err != nil {
 		return nil, 0, err
 	}
-	if !viewerReads(reader, project) {
+	if !reader.Reads(project) {
 		return nil, 0, errProjectNotFound()
 	}
 	misses, err := missesProject(ctx, tx, reader)

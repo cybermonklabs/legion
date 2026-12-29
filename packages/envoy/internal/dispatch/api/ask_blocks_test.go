@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -940,7 +941,7 @@ func TestChangingBlockAskReplacesTheAnswerItsTextAnswers(t *testing.T) {
 	if original.Answer == nil {
 		t.Fatal("initial block answer is missing")
 	}
-	originalAt := timestampValue(original.Answer.At)
+	originalAt := apiform.Timestamp(original.Answer.At)
 
 	changed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected":           []string{"gRPC"},
@@ -953,7 +954,7 @@ func TestChangingBlockAskReplacesTheAnswerItsTextAnswers(t *testing.T) {
 	if updated.Answer == nil || len(updated.Answer.Selected) != 1 || updated.Answer.Selected[0] != "gRPC" || updated.Answer.Text != nil || !updated.Answer.At.After(original.Answer.At) {
 		t.Fatalf("changed block answer = %#v", updated)
 	}
-	if shown := agentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#decision state="answered" answered_by="alice" answered_at="`+timestampValue(updated.Answer.At)+`" selected=["gRPC"]`+"\n") ||
+	if shown := agentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#decision state="answered" answered_by="alice" answered_at="`+apiform.Timestamp(updated.Answer.At)+`" selected=["gRPC"]`+"\n") ||
 		strings.Contains(shown, `answer=`) {
 		t.Fatalf("changed block text:\n%s\nwant gRPC selected and no answer", shown)
 	}

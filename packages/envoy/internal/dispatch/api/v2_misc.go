@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -107,9 +108,9 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[displaymodel.SessionAnswerWithTrees]{
 		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
 	}}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Items)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -160,13 +161,13 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	trees := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	targets, err := s.referenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	trees.Resolve()
 	answer := pageOf(targets, query.pageQuery)
 	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
@@ -301,7 +302,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apiError) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apicode.Refused) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
 		return searchParameters{}, problem
@@ -322,7 +323,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
 	parameters := searchParameters{text: text, numberProject: numberProject, since: query.From, until: query.To,
-		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly, trees: wantsDisplayTrees(r)}
+		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly, trees: texttrees.Wanted(r)}
 	if query.Status != nil {
 		if parameters.status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.status) {
 			return searchParameters{}, searchStatusRefusal()

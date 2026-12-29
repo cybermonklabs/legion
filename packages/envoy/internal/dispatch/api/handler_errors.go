@@ -23,20 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func documentErrorCode(err error) (apicode.Code, bool) {
-	switch {
-	case errors.Is(err, docs.ErrServiceUnavailable):
-		return apicode.DocServiceUnavailable, true
-	case errors.Is(err, docs.ErrDocumentUnloadable):
-		return apicode.DocumentUnloadable, true
-	case errors.Is(err, docs.ErrDocNewerContent):
-		return apicode.DocNewerContent, true
-	case errors.Is(err, docs.ErrDocSchema):
-		return apicode.DocSchema, true
-	}
-	return apicode.InternalError, false
-}
-
 type editPreconditionCurrent struct {
 	Blocks   []model.EditBlockPrecondition `json:"blocks"`
 	Document string                        `json:"document"`
@@ -103,7 +89,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
 		return &filtered
 	}
-	if project == "" || !viewerReads(viewer, project) {
+	if project == "" || !viewer.Reads(project) {
 		return &filtered
 	}
 	candidates := make([]string, 0, len(original.Participants))
@@ -131,7 +117,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	return &filtered
 }
 
-func deletedPostError(kind refs.ItemKind) *apiError {
+func deletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
@@ -145,20 +131,20 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
-	var apiErr *apiError
+	var apiErr *apicode.Refused
 	if errors.As(err, &apiErr) {
-		if apiErr.retryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(apiErr.retryAfter))
+		if apiErr.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(apiErr.RetryAfter))
 		}
-		if apiErr.scope != "" {
-			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
+		if apiErr.Scope != "" {
+			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.Scope))
 		}
-		if apiErr.statusOverride != 0 {
-			writeErrorAt(w, r, apiErr.code, apiErr.statusOverride, apiErr.message)
+		if apiErr.StatusOverride != 0 {
+			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
 			return
 		}
-		writeError(w, r, apiErr.code, apiErr.message)
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		writeError(w, r, apiErr.Code, apiErr.Message)
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.Code); status == http.StatusInternalServerError && !closed {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
@@ -189,7 +175,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, open.body(code))
 		return
 	}
-	documentCode, documentError := documentErrorCode(err)
+	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
 		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
@@ -429,6 +415,7 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		(*server).refuseKeyed,
 		(*server).refusePriorityWrite,
+		askKit.Refuse,
 	} {
 		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
 	}

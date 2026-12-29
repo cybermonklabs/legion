@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -69,8 +70,8 @@ func (c *credentialReads) serve(request *http.Request) *httptest.ResponseRecorde
 	response := httptest.NewRecorder()
 	c.handler.ServeHTTP(response, request)
 	read := request.Method + " " + request.URL.String()
-	if wantsDisplayTrees(request) {
-		read += " with " + displayTreesHeader + ": 1"
+	if texttrees.Wanted(request) {
+		read += " with " + texttrees.Header + ": 1"
 	}
 	c.t.Logf("%s: %s: status=%d body=%s", c.name, read, response.Code, response.Body.String())
 	c.bodies = append(c.bodies, response.Body.String())
@@ -124,7 +125,7 @@ func (c *credentialReads) targets(trees bool, addresses ...string) []displaymode
 	target := referenceTargetsOf(addresses...)
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	if trees {
-		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	response := c.serve(request)
 	if response.Code != http.StatusOK {

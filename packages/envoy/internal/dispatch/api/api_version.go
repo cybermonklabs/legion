@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type apiVersion int
@@ -31,7 +33,8 @@ func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFu
 
 func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(context.WithValue(r.Context(), mountKey{}, served)))
+		ctx := context.WithValue(r.Context(), mountKey{}, served)
+		handler(w, r.WithContext(apiform.WithLoneCRs(ctx, func(field string) { served.warnOfALoneCR(r, field) })))
 	}
 }
 

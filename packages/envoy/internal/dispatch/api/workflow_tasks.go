@@ -14,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -80,8 +82,8 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
-	if wantsDisplayTrees(r) {
-		trees := builtDisplayTrees(true)
+	if texttrees.Wanted(r) {
+		trees := texttrees.Built(true)
 		read := issueWorkflowRead{
 			issueWorkflowSnapshot: answer,
 			People:                newWorkflowPeopleRead(answer.People, trees),
@@ -91,11 +93,11 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			if wait := ask.Wait; wait != nil {
 				read.Asks[index].Wait = &workflowIssueWaitRead{
 					workflowIssueWait: *wait,
-					Answer:            newAskAnswerWithTree(wait.Answer, trees),
+					Answer:            texttrees.NewAskAnswer(wait.Answer, trees),
 				}
 			}
 		}
-		trees.resolve()
+		trees.Resolve()
 		// workflowIssueAsks keeps the same ask rows in the same order and adds their waits.
 		for index := range read.Asks {
 			read.Asks[index].workflowAskRead = read.People.Asks[index]
@@ -204,7 +206,7 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	if hidesIssue(ctx, key) {
+	if access.HidesIssue(ctx, key) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -495,7 +497,7 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if hidesIssue(r.Context(), target.issue) {
+	if access.HidesIssue(r.Context(), target.issue) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}

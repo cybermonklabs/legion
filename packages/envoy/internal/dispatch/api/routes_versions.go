@@ -141,11 +141,11 @@ var (
 	fileRoundTripBodyLimit     = bodyLimitOf(fileRoundTripLimit, errFileRoundTripTooLarge)
 )
 
-func bodyLimitOf(bytes int64, tooLarge *apiError) BodyLimit {
-	return BodyLimit{Bytes: bytes, Code: tooLarge.code, Message: tooLarge.message}
+func bodyLimitOf(bytes int64, tooLarge *apicode.Refused) BodyLimit {
+	return BodyLimit{Bytes: bytes, Code: tooLarge.Code, Message: tooLarge.Message}
 }
 
-func bodyLimitRefusal(limit BodyLimit) *apiError {
+func bodyLimitRefusal(limit BodyLimit) *apicode.Refused {
 	switch {
 	case limit.Code.IsZero():
 		return nil

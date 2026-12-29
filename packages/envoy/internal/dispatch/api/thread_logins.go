@@ -3,28 +3,12 @@ package api
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func movedLogins(logins []string, moved ...string) []string {
-	if logins == nil {
-		logins = []string{}
-	}
-	for _, person := range moved {
-		login := model.CanonicalLogin(person)
-		if login == "" || slices.Contains(logins, login) {
-			continue
-		}
-		logins = append(logins, login)
-	}
-	slices.Sort(logins)
-	return logins
-}
 
 func commentThread(comment model.Comment) string {
 	switch {

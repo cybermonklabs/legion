@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -127,7 +128,7 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
 		}
-		got["v2 ask"] = deref(decodeBody[askV2](t, read).Issue.Status)
+		got["v2 ask"] = deref(decodeBody[displaymodel.AskV2](t, read).Issue.Status)
 		want := map[string]string{"unified ask": status, "unified thread": status, "reply": status, "v1 ask": status, "v2 ask": status}
 		if !maps.Equal(got, want) {
 			t.Fatalf("issue status on the rows = %v, want %v", got, want)

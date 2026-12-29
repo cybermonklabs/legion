@@ -177,7 +177,7 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	defer tx.Rollback(ctx)
 	change := asks.Reopened()
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), graphstore.NoEvent
-	if settled, err := asks.Settle(ctx, tx, askID, change); err != nil || settled.State != asks.StateOpen || settled.Answer != nil {
+	if settled, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil || settled.State != asks.StateOpen || settled.Answer != nil {
 		t.Fatalf("reopen the ask: %+v, %v; want it open with no answer", settled, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

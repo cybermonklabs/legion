@@ -182,7 +182,7 @@ func SkillScenariosEventQuery(query string) error {
 func SkillScenariosAskState(query string) (string, error) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/asks", nil)
 	request.URL.RawQuery = query
-	return parseAskListState(request)
+	return skillScenariosAskListState(request)
 }
 
 type skillScenariosHeldDocument struct {
@@ -195,5 +195,5 @@ func (held skillScenariosHeldDocument) BlockPath(_ context.Context, _, blockID s
 }
 
 func SkillScenariosAnchorPosition(live *pmdoc.Node, anchor *model.Anchor) (model.AnchorPosition, error) {
-	return (&server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}).anchorBlock(context.Background(), anchor)
+	return skillScenariosAnchorBlock(context.Background(), skillScenariosHeldDocument{tree: live}, anchor)
 }

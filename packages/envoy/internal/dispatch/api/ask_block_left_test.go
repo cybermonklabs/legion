@@ -70,7 +70,7 @@ func blockIndexRows(t *testing.T, database *store.Store, artifactID string) stri
 	return listed
 }
 
-// A mention of an ask block keeps one source when the block leaves its document (refs.AskBlockHeld):
+// A mention of an ask block keeps one source when the block leaves its document (refs.AskBlockHeldSQL):
 // while the document holds the block its index owns the question, and once the block is gone the
 // ask's own question is the source again, so the key keeps one edge and one backlink instead of
 // none. The block leaves through a person's editor, the one writer that may take it out, in two

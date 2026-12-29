@@ -1077,8 +1077,6 @@
 ["TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld"]	300
 ["TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGivenBeforeIt"]	300
 ["TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator"]	300
-["TestARestoredDecidedWordingMovesTheAsksPartRevision"]	300
-["TestARestoredDecidedWordingMovesTheCommentListsValidator"]	300
 ["TestARestoredPlanVersionCarriesThePlanReviewsOwnKind"]	300
 ["TestARestoredRequestsReasonNamesNoHiddenIssue"]	300
 ["TestARestoredTextAroundADecisionBlockTheAgentRewordedLeavesTheApprovalStale"]	300
@@ -3978,7 +3976,6 @@
 ["TestTheHubsP0SetFollowsEachEventAndRead"]	300
 ["TestTheInFlightIndexHoldsTheStatusesInFlight"]	300
 ["TestTheInboxGateReadsOneReviewPerDocumentWithHistory"]	300
-["TestTheInboxKeepsConversationAsksWithoutASessionOwner"]	300
 ["TestTheInboxReadNotesItsShape"]	300
 ["TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements"]	300
 ["TestTheInboxReadsNameTheirGatedAndQuotedRows"]	300
@@ -4061,7 +4058,6 @@
 ["TestTheMountedServerAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestTheMountedServerHoldsAHiddenViewerOnEveryRow"]	300
 ["TestTheMountedServerServesAResultsTokenOnTheResultsListAlone"]	300
-["TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid"]	300
 ["TestTheNearestNamedRootDecides"]	300
 ["TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300

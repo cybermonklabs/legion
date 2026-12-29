@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
-	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")

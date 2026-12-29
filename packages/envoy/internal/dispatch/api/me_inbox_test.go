@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type meInboxAnswer struct {
@@ -100,7 +101,7 @@ func readAs(t *testing.T, handler http.Handler, target string, trees bool, ifNon
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	if trees {
-		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	if ifNoneMatch != "" {
 		request.Header.Set("If-None-Match", ifNoneMatch)

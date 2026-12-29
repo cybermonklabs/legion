@@ -469,6 +469,27 @@ export const BLANK_UPLOAD_GLUE = {
   refusal: namedRefusal("blank-upload glue"),
 } as const satisfies Glue;
 
+export const ASK_ROUTE_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_ask_routes.go",
+  declarations: {
+    parseAskListState: declaredFunction("parseAskListState"),
+    anchorBlock: linesOf(/^func \(\w+ \*server\) anchorBlock\(.*$/gm),
+  },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-ask-routes.go",
+      declares: {
+        parseAskListState: /^func parseAskListState\(\w+ \*http\.Request\) \(string, error\)/,
+        anchorBlock:
+          /^func \(\w+ \*server\) anchorBlock\(\w+ context\.Context, \w+ \*model\.Anchor\) \(model\.AnchorPosition, error\)/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-ask-routes.go", declares: {} },
+  },
+  refusal: namedRefusal("ask-route glue"),
+} as const satisfies Glue;
+
 export const DOCUMENT_TEXT_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_document_text.go",
@@ -613,6 +634,7 @@ type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
 type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
+type AskRouteGlue = SourceOf<typeof ASK_ROUTE_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
 type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
@@ -676,6 +698,14 @@ export function blankUploadGlue(
   return formSource(BLANK_UPLOAD_GLUE, module, commit, api);
 }
 
+export function askRouteGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): AskRouteGlue {
+  return formSource(ASK_ROUTE_GLUE, module, commit, api);
+}
+
 export function documentTextGlue(
   module: string,
   commit: string,
@@ -735,6 +765,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   INPUT_GLUE,
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
+  ASK_ROUTE_GLUE,
   DOCUMENT_TEXT_GLUE,
   ADMITTED_CALLER_GLUE,
   PREPARED_UPLOAD_GLUE,
@@ -757,6 +788,7 @@ export type ParserBuildForms = {
   inputGlue: InputGlue;
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
+  askRouteGlue: AskRouteGlue;
   documentTextGlue: DocumentTextGlue;
   admittedCallerGlue: AdmittedCallerGlue;
   preparedUploadGlue: PreparedUploadGlue;
@@ -794,6 +826,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       inputGlue: inputGlue(module, commit, code.api),
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
+      askRouteGlue: askRouteGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
       admittedCallerGlue: admittedCallerGlue(module, commit, code.api),
       preparedUploadGlue: preparedUploadGlue(module, commit, code.api),
@@ -829,6 +862,7 @@ export function parserOverlay(
     placed(INPUT_GLUE.placed, forms.inputGlue),
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
+    placed(ASK_ROUTE_GLUE.placed, forms.askRouteGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
     placed(ADMITTED_CALLER_GLUE.placed, forms.admittedCallerGlue),
     placed(PREPARED_UPLOAD_GLUE.placed, forms.preparedUploadGlue),

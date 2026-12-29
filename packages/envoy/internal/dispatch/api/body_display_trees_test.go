@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const bodyTreeFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
@@ -146,7 +147,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	t.Run("a write's own answer", func(t *testing.T) {
 		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{"body": footedBody("A **written** comment")}, "alice")
-		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 		written := httptest.NewRecorder()
 		handler.ServeHTTP(written, request)
 		if written.Code != http.StatusCreated {

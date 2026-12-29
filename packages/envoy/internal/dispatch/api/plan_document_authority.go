@@ -107,13 +107,13 @@ func (s *server) requirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 		}
 	}
-	var refusal *apiError
+	var refusal *apicode.Refused
 	if requestAPIVersion(r) == apiV1 && errors.As(err, &refusal) {
-		switch refusal.code {
+		switch refusal.Code {
 		case apicode.RunReportForbidden:
-			return errorf(apicode.RoleHolderForbidden, "%s", refusal.message)
+			return errorf(apicode.RoleHolderForbidden, "%s", refusal.Message)
 		case apicode.RunReportConflict:
-			return errorf(apicode.StateStale, "%s", refusal.message)
+			return errorf(apicode.StateStale, "%s", refusal.Message)
 		}
 	}
 	return err

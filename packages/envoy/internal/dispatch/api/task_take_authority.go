@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -257,7 +259,7 @@ func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string,
 		return nil
 	}
 	current, err := activeTaskTeamRun(ctx, q, issue, attempt.TeamProject, attempt.TeamRun)
-	var refusal *apiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) || err == nil && current != expected {
 		return errReportStale
 	}
@@ -283,7 +285,7 @@ func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workfl
 			}
 		}
 		if err := source.require(ctx, tx, slot.ID); err != nil {
-			var refusal *apiError
+			var refusal *apicode.Refused
 			if !errors.As(err, &refusal) {
 				return err
 			}
@@ -546,7 +548,7 @@ func readTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string
 	where version in (
 		select review.version from authorized review
 		where review.state = 'approved' or exists (
-			select 1 from asks a, jsonb_array_elements(a.approval->'documents') d
+			select 1 from `+askrows.Unchecked(askrows.ID, askrows.Approval)+` a, jsonb_array_elements(a.approval->'documents') d
 			where a.id = review.ask_id and d->>'artifact_id' = $1::uuid::text
 				and d->>'requested_version' = review.version::text
 		)
@@ -585,7 +587,7 @@ func sourceTaskDocumentApproval(ctx context.Context, tx pgx.Tx, issue, artifact 
 	if err != nil || !basis.approved {
 		return basis, err
 	}
-	request, err := docs.OpenApprovalAsk(ctx, tx, artifact)
+	request, err := asks.OpenRequestUnchecked(ctx, tx, artifact)
 	if err != nil || request == nil {
 		return basis, err
 	}

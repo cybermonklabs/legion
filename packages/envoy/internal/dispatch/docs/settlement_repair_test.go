@@ -710,7 +710,7 @@ func settleTheDocumentsAsk(t *testing.T, service *Service, artifactID string, ch
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("the document holds asks %v (%v), want its one", ids, err)
 	}
-	if _, err := asks.Settle(ctx, tx, ids[0], change); err != nil {
+	if _, err := asks.SettleAtOnce(ctx, tx, ids[0], change); err != nil {
 		t.Fatalf("write the answer state of ask %s: %v", ids[0], err)
 	}
 	if err := tx.Commit(ctx); err != nil {

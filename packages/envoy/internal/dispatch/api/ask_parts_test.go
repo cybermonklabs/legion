@@ -14,12 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func askPartLayout(t *testing.T, database *store.Store, askID string) (string, int) {
@@ -240,47 +236,6 @@ func askPartMadeAt(t *testing.T, database *store.Store, askID, blockID string) *
 		t.Fatalf("read the making time of %s of ask %s: %v", blockID, askID, err)
 	}
 	return made
-}
-
-// If this test fails because it is brittle, delete it.
-func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "Restored wording", "A spec")
-	ask := createPartAsk(t, handler, issue.Key, "Ship on Monday?",
-		map[string]string{"label": "Yes", "description": "Monday."},
-		map[string]string{"label": "No", "description": "Later."})
-	answerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
-	requireAskParts(t, database, ask.ID, "answer", "b1@1 b2@1 b3@1 b4@2", 2)
-
-	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
-		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
-		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
-		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
-	}
-	requireAskParts(t, database, ask.ID, "the earlier release's rewording", "b1@3 b2@3 b3@1 b4@2", 3)
-
-	restoring := databaseNow(t, database.Pool)
-	restored, copies, err := documentService.RestoreDecidedWordings(context.Background())
-	if err != nil || restored != 1 || copies != 0 {
-		t.Fatalf("the boot's restoration restored %d asks and marked %d copies owed (%v), want the one ask", restored, copies, err)
-	}
-	requireAskParts(t, database, ask.ID, "the restoration", "b1@4 b2@4 b3@1 b4@2", 4)
-	if text := askPartText(t, database, ask.ID, "b1", 4); text == nil || *text != "Ship on Monday?" {
-		t.Fatalf("the restored question part = %v, want the wording the answer was given on", text)
-	}
-	if changed := askPartChangedAt(t, database, ask.ID, "b1"); changed.Before(restoring) {
-		t.Fatalf("the restored question part changed at %v, want the restoration's own time, at or after %v", changed, restoring)
-	}
-	if edits := askEditedEvents(t, database, ask.ID); edits != 1 {
-		t.Fatalf("the ask has %d ask.edited events after the restoration, want only the earlier release's", edits)
-	}
 }
 
 func askPartChangedAt(t *testing.T, database *store.Store, askID, blockID string) time.Time {

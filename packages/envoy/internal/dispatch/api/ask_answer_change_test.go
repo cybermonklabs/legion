@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type answerHistoryRead struct {
@@ -57,7 +58,7 @@ func TestAnswerAskChangesTheCurrentAnswerAndRecordsHistory(t *testing.T) {
 	if first.Answer == nil {
 		t.Fatal("first answer is missing")
 	}
-	firstAt := timestampValue(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 
 	changed := answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 	if changed.State != "answered" || changed.Answer == nil || len(changed.Answer.Selected) != 1 || changed.Answer.Selected[0] != "Hold" || !changed.Answer.At.After(first.Answer.At) {
@@ -108,12 +109,12 @@ func TestAnswerAskChangeUsesTheCurrentAnswerAsCompareAndSet(t *testing.T) {
 	if first.Answer == nil {
 		t.Fatal("first answer is missing")
 	}
-	stale := timestampValue(first.Answer.At)
+	stale := apiform.Timestamp(first.Answer.At)
 	current := answerAskForChange(t, handler, ask.ID, "alice", "Hold", &stale)
 	if current.Answer == nil {
 		t.Fatal("current answer is missing")
 	}
-	currentAt := timestampValue(current.Answer.At)
+	currentAt := apiform.Timestamp(current.Answer.At)
 
 	if staleChange := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "expected_answer_at": stale,
@@ -165,7 +166,7 @@ func TestAnswerAskChangeRefusesClosedAndApprovalAsks(t *testing.T) {
 	if answered.Answer == nil {
 		t.Fatal("approval answer is missing")
 	}
-	approvalAt := timestampValue(answered.Answer.At)
+	approvalAt := apiform.Timestamp(answered.Answer.At)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approval.ID+"/answer", map[string]any{
 		"selected": []string{"Approve"}, "expected_answer_at": approvalAt,
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ASK_APPROVAL_REVIEW"`) {
@@ -215,7 +216,7 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 	if len(read.Answers) != 1 || read.Answers[0].User != "alice" || read.Answers[0].Selected[0] != "REST" {
 		t.Fatalf("restored answer history = %#v, want Alice's one answer", read.Answers)
 	}
-	currentAt := timestampValue(read.Answers[0].At)
+	currentAt := apiform.Timestamp(read.Answers[0].At)
 	changed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected":           []string{"gRPC"},
 		"expected_edited_at": read.Ask.EditedAt,
@@ -255,7 +256,7 @@ func TestAnswerAskChangeStillRequiresTheReviewedQuestionRevision(t *testing.T) {
 	if stale := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 		"selected":           []string{"Hold"},
 		"expected_edited_at": nil,
-		"expected_answer_at": timestampValue(first.Answer.At),
+		"expected_answer_at": apiform.Timestamp(first.Answer.At),
 	}, "alice"); stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), `"code":"ASK_EDITED"`) {
 		t.Fatalf("change with stale question revision: status=%d body=%s", stale.Code, stale.Body.String())
 	}
@@ -270,7 +271,7 @@ func TestAnAnswersTimeIsItsEventsCreatedAtAndTheTimeItsRowStores(t *testing.T) {
 	if first.Answer == nil {
 		t.Fatal("first answer is missing")
 	}
-	firstAt := timestampValue(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	changed := answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 	if changed.Answer == nil {
 		t.Fatal("changed answer is missing")

@@ -35,7 +35,7 @@ func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 	reply := func(i int) []string { return []string{fmt.Sprintf("Anchored reply %04d.", i)} }
 	corpus := threadCorpus{ask: createRoundTripAsk(t, seed, path+"/asks", map[string]any{"question": "Which passage?", "actor": sessionActor(), "anchor": anchor})}
 	root := createThreadComment(t, seed, issue, map[string]any{"body": "This passage.", "anchor": anchor}, "bob")
-	if root.Anchor == nil || anchorNamesNoBlock(root.Anchor) {
+	if root.Anchor == nil || root.Anchor.NamesNoBlock() {
 		t.Fatalf("the anchored comment names no block: %+v", root.Anchor)
 	}
 	corpus.comment = root.ID

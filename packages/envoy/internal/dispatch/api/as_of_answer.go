@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
-
-type pastAnswerKey struct{}
 
 type pastAnswer struct {
 	http.ResponseWriter
@@ -41,18 +38,10 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, absent []a
 
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
 	a.version = requestAPIVersion(r)
-	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
+	ctx := asof.WithLeaver(asof.WithCut(r.Context(), a.cut), a.leave)
 	noteReadShape(ctx, readShape{})
 	next(a, r.WithContext(ctx))
 	a.finish()
-}
-
-func leaveOut(ctx context.Context, members ...string) {
-	answer, _ := ctx.Value(pastAnswerKey{}).(*pastAnswer)
-	if answer == nil {
-		return
-	}
-	answer.leave(members)
 }
 
 func (a *pastAnswer) leave(members []string) {

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -134,7 +135,7 @@ func delegatedCaller(r *http.Request) (bool, error) {
 	}
 	return caller.Credential != nil && caller.Credential.Delegated, nil
 }
-func delegationRefusal(reason string) *apiError {
+func delegationRefusal(reason string) *apicode.Refused {
 	return errorf(apicode.DelegationOnlyToken,
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)
 }
@@ -175,9 +176,9 @@ func delegationMembers(operation delegationWrite) []string {
 }
 
 func bodyNamesDeliveredParty(body []text.Located) bool {
-	var parties commentParties
-	_, unroutable := readBodyParties(&parties, map[string]struct{}{}, body)
-	return unroutable || len(parties.targets) > 0
+	var parties threads.Parties
+	_, unroutable := threads.ReadParties(&parties, map[string]struct{}{}, body)
+	return unroutable || len(parties.Targets) > 0
 }
 
 func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {
@@ -307,8 +308,8 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 			if unaddressed(err) {
 				return delegationRefusal("the anchor does not resolve within this write's project")
 			}
-			var refusal *apiError
-			if errors.As(err, &refusal) && refusal.code == apicode.InvalidAnchor {
+			var refusal *apicode.Refused
+			if errors.As(err, &refusal) && refusal.Code == apicode.InvalidAnchor {
 				return delegationRefusal("the anchor does not resolve within this write's project")
 			}
 			if err != nil {

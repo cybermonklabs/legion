@@ -69,6 +69,7 @@ func askWrites() []askWrite {
 		{route: "DELETE /api/v1/asks/{id}/followers/{session_id}", path: "/api/v1/asks/{id}" + follower, body: `{}`, followed: true},
 		{route: "POST /api/v1/asks/{id}/resolve", path: "/api/v1/asks/{id}/resolve", body: `{"kind":"resolved","reason":"Answered elsewhere."}`},
 		{route: "POST /api/v1/asks/{id}/rewrites", path: "/api/v1/asks/{id}/rewrites", body: ``},
+		{route: "POST /api/v1/asks/{id}/instructed-rewrites", path: "/api/v1/asks/{id}/instructed-rewrites", body: `{"instructions":"Say it in one line."}`},
 		{route: "GET /api/v1/asks/{id}/rewrites/stream", path: "/api/v1/asks/{id}/rewrites/stream"},
 		{route: "PUT /api/v1/me/asks/{id}/snooze", path: "/api/v1/me/asks/{id}/snooze", body: snooze},
 		{route: "DELETE /api/v1/me/asks/{id}/snooze", path: "/api/v1/me/asks/{id}/snooze", body: ``, snoozed: true},
@@ -78,6 +79,7 @@ func askWrites() []askWrite {
 		{route: "PUT /api/v2/asks/{id}/followers/{session_id}", path: "/api/v2/asks/{id}" + follower, body: `{}`},
 		{route: "DELETE /api/v2/asks/{id}/followers/{session_id}", path: "/api/v2/asks/{id}" + follower, body: `{}`, followed: true},
 		{route: "POST /api/v2/asks/{id}/rewrites", path: "/api/v2/asks/{id}/rewrites", body: ``},
+		{route: "POST /api/v2/asks/{id}/instructed-rewrites", path: "/api/v2/asks/{id}/instructed-rewrites", body: `{"instructions":"Say it in one line."}`},
 		{route: "GET /api/v2/asks/{id}/rewrites/stream", path: "/api/v2/asks/{id}/rewrites/stream"},
 		{route: "PUT /api/v2/asks/{id}/state", path: "/api/v2/asks/{id}/state", body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{route: "PATCH /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/ask/{id}", body: snooze},
@@ -133,6 +135,7 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 func newPrivateAskRig(t *testing.T) *privateProjectRig {
 	t.Helper()
 	stand := modeltest.New(t,
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t)}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"node","meaning":"The machine the reviewer runs on.","links":[]}]}`}},
 	)

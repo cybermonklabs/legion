@@ -668,7 +668,7 @@ func settleAskAs(t *testing.T, service *Service, artifactID, blockID, askID stri
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		ask, err := asks.Settle(ctx, tx, askID, change)
+		ask, err := asks.SettleAtOnce(ctx, tx, askID, change)
 		if err != nil {
 			return err
 		}

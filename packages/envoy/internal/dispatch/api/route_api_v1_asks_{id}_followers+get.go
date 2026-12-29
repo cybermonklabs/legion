@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var _ = declareRoute(routeDecl{
@@ -12,9 +13,9 @@ var _ = declareRoute(routeDecl{
 	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightPath,
 	Description: "List the sessions an ask's answer and replies reach.",
-	Handler:     (*server).listAskFollowers,
+	Handler:     askRoute((*askroutes.Routes).ListFollowers),
 	Successor:   deletedFor(http.MethodGet, "/asks/{id}?include=thread"),
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: askFollowersRead{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: askroutes.AskFollowersRead{}},
 })

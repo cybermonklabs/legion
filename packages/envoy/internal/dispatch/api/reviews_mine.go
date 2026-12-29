@@ -8,6 +8,9 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type myReviewRead struct {
@@ -30,7 +33,7 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := ownhistory.Page(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -40,32 +43,32 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range response.Rows {
 		response.Rows[index].shape(reader)
 	}
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
 	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
-	filters, err := parseHistoryFilters(r)
+	filters, err := ownhistory.Parse(r)
 	if err != nil {
 		return response, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.where(&args, historyColumns{
-		project: "ar.project_key", issue: "ar.issue_key",
-		actRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", tokenName: "review.actor->'act'->>'token_name'",
-		at: "coalesce(e.created_at, review.created_at)",
-	})
+	where := filters.Where(&args, ownhistory.Columns{
+		Project: "ar.project_key", Issue: "ar.issue_key",
+		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
+		At: "coalesce(e.created_at, review.created_at)",
+	}, refs.IssuesUnder)
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+historyRoot("ar.issue_key")+`, count(*) over ()
+        `+refs.TopIssueOf("ar.issue_key")+`, count(*) over ()
  from artifact_reviews review
  join artifacts ar on ar.id = review.artifact_id
  left join issues child on child.key = ar.issue_key

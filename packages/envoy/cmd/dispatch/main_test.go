@@ -1883,8 +1883,8 @@ func requireReportCounts(t *testing.T, output string, want map[string]int) {
 func TestWriteAnchorBlockBackfillReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Asks: 2, Comments: 3, Skipped: 1})
-	requireReportCounts(t, output.String(), map[string]int{"asks": 2, "comments": 3, "skipped": 1})
+	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Comments: 3, Skipped: 1})
+	requireReportCounts(t, output.String(), map[string]int{"comments": 3, "skipped": 1})
 }
 
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -32,7 +33,7 @@ func (rig *rewriteRig) stoppedDefinition() string {
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
 			finished_at = null, definitions = '[]' where id = $1::uuid`,
-		defined.ID, intervalOf(runHeartbeatLapse+time.Second)); err != nil {
+		defined.ID, intervalOf(askrows.RewriteHeartbeatLapse+time.Second)); err != nil {
 		rig.t.Fatalf("stop definition %s's run: %v", defined.ID, err)
 	}
 	return defined.ID
@@ -296,7 +297,7 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 	})
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval where id = $1::uuid`,
-		id, intervalOf(runHeartbeatLapse+5*time.Second)); err != nil {
+		id, intervalOf(askrows.RewriteHeartbeatLapse+5*time.Second)); err != nil {
 		t.Fatalf("lapse the first run's heartbeat: %v", err)
 	}
 	mux := http.NewServeMux()

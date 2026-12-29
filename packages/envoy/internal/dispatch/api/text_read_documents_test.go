@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 
 	"github.com/jackc/pgx/v5"
@@ -865,7 +866,7 @@ func scopedGet(t *testing.T, handler http.Handler, target, login string, trees b
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, login)
 	if trees {
-		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	for name, values := range header {
 		for _, value := range values {

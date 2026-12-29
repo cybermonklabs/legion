@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
@@ -56,7 +57,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,
-		from:   `listed k join asks a on a.state = 'open' and a.issue_key = k.key`,
+		from:   `listed k join ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a on a.row_open and a.issue_key = k.key`,
 	},
 	issueFactChild: {
 		places: `k.place`, holds: `c.status = 'done'`,

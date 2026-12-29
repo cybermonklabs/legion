@@ -803,7 +803,7 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, readers []st
 // items have, nor more issues up their parent chains than those chains hold; and the walks up the
 // parent chains of the issues a request tests, and down from a cut reader's cut roots, and the
 // advances relations of those issues, read a row only under priority= and advances=, whose answer
-// an issue above decides, and the open asks of those issues (board_ask) only under open_asks=, whose
+// an issue above decides, and the open asks of those issues only under open_asks=, whose
 // answer they decide; and roots=, whose answer for a reader who may not read every project rests on
 // the project of each candidate's parent, reads no issue beside its candidates, since it takes that
 // project from the parent's key (R7). Each bound is what the corpus holds for the page
@@ -1092,6 +1092,11 @@ func newV2PageScope(t *testing.T, database *store.Store, issues map[string]store
 	return scope
 }
 
+func (p v2StatementPlan) counts(at int) bool {
+	above := p.nodes[at].Parent
+	return above >= 0 && p.nodes[above].Type == "Aggregate"
+}
+
 func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2StatementPlan) {
 	t.Helper()
 	type tally struct{ read, rounding float64 }
@@ -1117,7 +1122,7 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 		switch {
 		case summary && slices.Contains(v2PageTestedAdvances, term):
 			add(&tested)
-		case relation.name == "asks" && (node.Alias == "board_ask" || strings.HasPrefix(node.Alias, "board_ask_")):
+		case relation.name == "asks" && !plan.counts(at):
 			add(&asked)
 		case summary:
 			counted := relations[relation.name]

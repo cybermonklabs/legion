@@ -3,14 +3,12 @@ package api
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type page[T any] struct {
-	Items  []T `json:"items"`
-	Total  int `json:"total"`
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-}
+type page[T any] = dispatchwire.Page[T]
 
 type logPage[T any] struct {
 	Items  []T  `json:"items"`
@@ -20,21 +18,11 @@ type logPage[T any] struct {
 }
 
 func newPage[T any](items []T, total int, query pageQuery) page[T] {
-	if items == nil {
-		items = []T{}
-	}
-	return page[T]{Items: items, Total: total, Limit: query.Limit, Offset: query.Offset}
+	return routing.NewPage(items, total, query)
 }
 
 func pageOf[T any](items []T, query pageQuery) page[T] {
-	total := len(items)
-	limit := query.Limit
-	if limit == 0 {
-		limit = total
-	}
-	start := min(query.Offset, total)
-	end := start + min(limit, total-start)
-	return newPage(items[start:end:end], total, pageQuery{Limit: limit, Offset: query.Offset})
+	return routing.PageOf(items, query)
 }
 
 const IncludedPageMax = 20

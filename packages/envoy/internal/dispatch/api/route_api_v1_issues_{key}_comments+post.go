@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -35,6 +36,6 @@ var routePostV1IssuesKeyComments = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	Delegation: delegationIssueComment,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

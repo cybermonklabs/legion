@@ -1,6 +1,8 @@
 package api
 
 import (
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -20,12 +22,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for " +
 			"a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND.",
-		Handler:  s.createIssueAskV2,
+		Handler:  s.openIssueAskV2,
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyJSON, Type: createAskInput{}},
+		Body: requestBody{Kind: bodyJSON, Type: askroutes.CreateAskInput{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: askWriteV2{}, Advice: writeAdvice{},
-			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
+			Status: http.StatusCreated, Response: displaymodel.AskWriteV2{}, Advice: displaymodel.WriteAdvice{},
+			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),

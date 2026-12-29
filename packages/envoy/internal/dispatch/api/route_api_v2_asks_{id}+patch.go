@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -22,10 +24,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval " +
 			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
-		Handler:  s.editAskV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			s.askRoutes().EditV2(w, r, v2Body[askroutes.EditAskV2Input](r))
+		},
 		Resource: "asks", Kind: kindItem, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: editAskV2Input{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: askWriteV2{}},
+		Body:        requestBody{Kind: bodyJSON, Type: askroutes.EditAskV2Input{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.AskWriteV2{}},
 		Authorities: []authorityRule{askAskedOfAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,

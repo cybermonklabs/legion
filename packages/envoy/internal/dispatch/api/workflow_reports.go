@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -140,7 +141,7 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	if hidesIssue(ctx, target.issue) {
+	if access.HidesIssue(ctx, target.issue) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -799,7 +800,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) er
 		return err
 	}
 	ctx := r.Context()
-	if hidesIssue(ctx, target.issue) {
+	if access.HidesIssue(ctx, target.issue) {
 		return errorf(apicode.IssueNotFound, "issue not found")
 	}
 	pool, err := s.readyPool()
@@ -875,13 +876,13 @@ func isReportAcceptanceKey(err error) bool {
 func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, error) {
 	ctx := write.request.Context()
 	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
-	var refusal *apiError
+	var refusal *apicode.Refused
 	if !keyed || !errors.As(decision, &refusal) {
 		return nil, decision
 	}
-	code, status := refusalPair(write.request, refusal.code)
-	if status != http.StatusConflict && refusal.code != apicode.RunReportInput && refusal.code != apicode.RunReportMissing &&
-		refusal.code != apicode.DecisionBlockInBody && refusal.code != apicode.CapExceeded {
+	code, status := refusalPair(write.request, refusal.Code)
+	if status != http.StatusConflict && refusal.Code != apicode.RunReportInput && refusal.Code != apicode.RunReportMissing &&
+		refusal.Code != apicode.DecisionBlockInBody && refusal.Code != apicode.CapExceeded {
 		return nil, decision
 	}
 	held, err := store.ExecLockWaitTag(ctx, write.tx, `
@@ -901,14 +902,14 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 		select login, idempotency_key, request_digest, $4, $5, $6, $7, $8, $9, $10
 		from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null
-	`, claim.login, claim.key, claim.attempt, write.issue, write.run, launch, write.writer.caller.ID, status, code, refusal.message, claim.createdAt)
+	`, claim.login, claim.key, claim.attempt, write.issue, write.run, launch, write.writer.caller.ID, status, code, refusal.Message, claim.createdAt)
 	if err != nil {
 		return nil, fmt.Errorf("keep the refused report answer: %w", err)
 	}
 	if tag.RowsAffected() != 1 {
 		return nil, errRequestKeyTakenOver
 	}
-	return runReportRefusal{code: refusal.code, message: refusal.message}, nil
+	return runReportRefusal{code: refusal.Code, message: refusal.Message}, nil
 }
 
 func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
@@ -1318,7 +1319,7 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 		return
 	}
 	ctx := r.Context()
-	if hidesIssue(ctx, target.issue) {
+	if access.HidesIssue(ctx, target.issue) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}

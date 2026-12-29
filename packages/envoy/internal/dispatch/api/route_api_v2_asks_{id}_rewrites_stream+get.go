@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"frame alone. A reader that connects again gets the whole draft at once, so it takes no Last-Event-ID. An ask " +
 			"with no run in progress answers one end frame. It reads as the ask reads: an ask of a project the caller " +
 			"does not read answers as one that does not exist, 404 NOT_FOUND.",
-		Handler:  s.streamAskRewrite,
+		Handler:  func(w http.ResponseWriter, r *http.Request) { s.askRoutes().StreamRewrite(w, r) },
 		Resource: "stream", Kind: kindStream,
 		Shape: routeShape{
 			Status:             http.StatusOK,

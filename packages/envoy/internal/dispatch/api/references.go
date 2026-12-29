@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -31,21 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
-
-func (s *server) queueAskParts(
-	ctx context.Context,
-	ledger *docs.Ledger,
-	ask model.Ask,
-	indexed refs.AskText,
-	document *refs.PendingDocument,
-	at time.Time,
-	questionReconciled bool,
-	beside model.ReferenceChanges,
-) (model.ReferenceChanges, error) {
-	return ledger.QueueAskParts(ctx, ask, indexed, s.deps.Origins, document, at, questionReconciled, beside)
-}
 
 const referencesSinceWait = time.Second
 
@@ -114,7 +102,7 @@ func (s *server) readReferences(
 			if viewerHidesRows(r.Context()) {
 				projectStatusReference(&node, projectSeen(r.Context()))
 			}
-			trees := wantsDisplayTrees(r)
+			trees := texttrees.Wanted(r)
 			prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -124,7 +112,7 @@ func (s *server) readReferences(
 			reader := s.readDisplayTrees(r.Context(), trees)
 			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
-			reader.resolve()
+			reader.Resolve()
 			return answer, true
 		}
 	} else {
@@ -170,7 +158,7 @@ func (s *server) readReferences(
 		}
 		query.Through = &safe
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	edges := []refs.Edge{}
 	var listed graphEdgeList
 	if readEdges {
@@ -197,7 +185,7 @@ func (s *server) readReferences(
 		UnknownKinds: unknownKinds,
 	}
 	answer.Node.shape(reader, footnotes, prefixes)
-	reader.resolve()
+	reader.Resolve()
 	return answer, true
 }
 
@@ -353,19 +341,6 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	return ref, true
 }
 
-type referenceQuestions struct {
-	Document  string              `json:"document"`
-	Questions []referenceQuestion `json:"questions"`
-}
-
-type referenceQuestion struct {
-	BlockID   string `json:"block_id"`
-	Ask       string `json:"ask"`
-	Reference string `json:"reference"`
-}
-
-var questionSourceKinds = []string{"artifact", "ask", "comment", "message"}
-
 const sourceQuestionsCacheControl = "private, max-age=60"
 
 const sourceQuestionsVary = "Cookie"
@@ -377,9 +352,9 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	who := actor.Recorded()
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
-	if !slices.Contains(questionSourceKinds, kind) {
+	if !slices.Contains(refs.QuestionSourceKinds, kind) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidKind,
-			"kind %q is not one of %s", kind, strings.Join(questionSourceKinds, ", ")))
+			"kind %q is not one of %s", kind, strings.Join(refs.QuestionSourceKinds, ", ")))
 		return
 	}
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
@@ -387,7 +362,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "id is required"))
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	var canonicalID string
 	if !mentions.IsIDPrefix(id) {
 		if parsed, parseErr := uuid.Parse(id); parseErr == nil {
@@ -431,21 +406,21 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readQuestionMapWithTag(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
-) (referenceQuestions, *questionMapTagState, bool) {
+) (displaymodel.ReferenceQuestions, *questionMapTagState, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
 	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
 	if !ok {
-		return referenceQuestions{}, nil, false
+		return displaymodel.ReferenceQuestions{}, nil, false
 	}
 	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, nil, false
+		return displaymodel.ReferenceQuestions{}, nil, false
 	}
-	answer, err := answerQuestionMap(kind, id, scope, mapMeta)
+	answer, err := s.answerQuestionMap(kind, id, scope, mapMeta)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, nil, false
+		return displaymodel.ReferenceQuestions{}, nil, false
 	}
 	if isPrefix {
 		return answer, nil, true
@@ -463,56 +438,23 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true})
+	whole, err := s.askReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return "", false
 	}
-	if whole == "" {
-		return id, true
-	}
 	return whole, true
 }
 
-func (s *server) readQuestionMap(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (referenceQuestions, error) {
-	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, q, viewer, who, kind, id)
-	if err != nil {
-		return referenceQuestions{}, err
-	}
-	return answerQuestionMap(kind, id, scope, mapMeta)
+func (s *server) questionSources() refs.QuestionSources {
+	return refs.QuestionSources{Blocks: s.questionBlocksCache, Hooks: s.questionMapHooks}
 }
 
-func answerQuestionMap(kind, id string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (referenceQuestions, error) {
-	if scope.Document == "" {
-		return referenceQuestions{}, errorf(apicode.NotFound, "the text of %s %s belongs to no document", kind, id)
+func (s *server) answerQuestionMap(kind, id string, scope refs.ScopeMeta, found refs.QuestionMapMeta) (displaymodel.ReferenceQuestions, error) {
+	if err := s.askUses().RefuseQuestions(asking.Source{Kind: kind, ID: id}, scope, found); err != nil {
+		return displaymodel.ReferenceQuestions{}, err
 	}
-	if mapMeta.Visible {
-		if err := artifactDeletedError(model.Artifact{
-			Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
-		}); err != nil {
-			return referenceQuestions{}, err
-		}
-	}
-	answer := referenceQuestions{Document: scope.Document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
-	for blockID, ask := range mapMeta.Questions {
-		answer.Questions = append(answer.Questions, referenceQuestion{
-			BlockID: blockID, Ask: ask.ID, Reference: refs.AskRef(ask),
-		})
-	}
-	slices.SortFunc(answer.Questions, func(left, right referenceQuestion) int {
-		return strings.Compare(left.BlockID, right.BlockID)
-	})
-	return answer, nil
-}
-
-func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (refs.ScopeMeta, refs.QuestionMapMeta) {
-	if mapMeta.ProjectKey == "" || viewerReads(viewer, mapMeta.ProjectKey) {
-		return scope, mapMeta
-	}
-	if kind != "artifact" {
-		scope.Document = ""
-	}
-	return scope, refs.QuestionMapMeta{}
+	return displaymodel.ReferenceQuestions{Document: scope.Document, Questions: found.Sorted()}, nil
 }
 
 func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
@@ -540,11 +482,11 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			if err != nil {
 				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 			}
-			scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+			scope, mapMeta = mapMeta.HeldTo(viewer, kind, scope)
 			return scope, mapMeta, nil
 		}
-		if hooks != nil && hooks.beforeCopySnapshot != nil {
-			hooks.beforeCopySnapshot()
+		if hooks != nil && hooks.BeforeCopySnapshot != nil {
+			hooks.BeforeCopySnapshot()
 		}
 		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.questionBlocksCache, &mapMeta)
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
@@ -563,8 +505,8 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		if scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, nil
 		}
-		if hooks != nil && hooks.afterScope != nil {
-			hooks.afterScope()
+		if hooks != nil && hooks.AfterScope != nil {
+			hooks.AfterScope()
 		}
 		if mapMeta, err = refs.QuestionMap(ctx, snapshot, who, scope.Document, s.questionBlocksCache); err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
@@ -572,49 +514,15 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 	}
 	last := &pgx.Batch{}
 	if mapMeta.HasPendingCopies() {
-		if hooks != nil && hooks.beforeCopy != nil {
-			hooks.beforeCopy()
+		if hooks != nil && hooks.BeforeCopy != nil {
+			hooks.BeforeCopy()
 		}
 		refs.QueueQuestionMapCopies(last, who, &mapMeta)
 	}
 	if err := snapshot.Commit(ctx, last); err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
-	return scope, mapMeta, nil
-}
-
-func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
-	hooks := s.questionMapHooks
-	var scope refs.ScopeMeta
-	if kind == "artifact" {
-		parsed, err := uuid.Parse(id)
-		if err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
-		}
-		scope.Document = parsed.String()
-	} else {
-		var err error
-		if scope, err = refs.ScopeOf(ctx, q, who, kind, id); err != nil || scope.Document == "" {
-			return scope, refs.QuestionMapMeta{}, err
-		}
-		if hooks != nil && hooks.afterScope != nil {
-			hooks.afterScope()
-		}
-	}
-	mapMeta, err := refs.QuestionMap(ctx, q, who, scope.Document, s.questionBlocksCache)
-	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-	}
-	if mapMeta.HasPendingCopies() {
-		if hooks != nil && hooks.beforeCopy != nil {
-			hooks.beforeCopy()
-		}
-		if mapMeta, err = refs.QuestionMapCopies(ctx, q, who, mapMeta); err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-		}
-	}
-	scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+	scope, mapMeta = mapMeta.HeldTo(viewer, kind, scope)
 	return scope, mapMeta, nil
 }
 
@@ -1106,7 +1014,7 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 			answer.Outgoing[i].Artifact = &projected
 		}
 	}
-	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
+	registerBacklinkExcerpts(answer.ReferencedBy, texttrees.Wanted(r))
 	WriteJSON(w, http.StatusOK, answer)
 }
 

@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -22,11 +24,11 @@ var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
 		"ask.opened event records asked_of.",
-	Handler:    (*server).createAsk,
+	Handler:    (*server).openIssueAsk,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: scopeProject,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: askMentionResponse{}, Request: createAskInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: displaymodel.AskMentionResponse{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 	DecisionBlockExempt: askExemption,
 })

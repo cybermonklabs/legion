@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -287,7 +288,7 @@ func readInboxDismissThreads(
 		return read, err
 	}
 	read := newInboxReadThreads()
-	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return hidesID(ctx, id) }); len(threads) > 0 {
+	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return access.HidesID(ctx, id) }); len(threads) > 0 {
 		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
 			login, threads); err != nil {
 			return read, err

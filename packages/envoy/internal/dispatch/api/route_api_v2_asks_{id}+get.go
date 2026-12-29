@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,10 +19,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"missed its heartbeats (route_status holder_unresponsive): the session itself or " +
 			"the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy " +
 			"listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
-		Handler:  s.getAskV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			s.askRoutes().GetV2(w, r, v2Query[askroutes.AskReadV2Query](r))
+		},
 		Resource: "asks", Kind: kindItem, Key: "{id}",
-		Query:       askReadV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: askV2{}},
+		Query:       askroutes.AskReadV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.AskV2{}},
 		IDs:         v2AskIDs(),
 		Authorities: []authorityRule{askMarkAuthority},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, askMissingRefusal, actingSessionMismatchRefusal},

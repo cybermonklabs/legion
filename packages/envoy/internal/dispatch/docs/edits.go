@@ -2005,7 +2005,7 @@ func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID str
 }
 
 var tableAnchorRecordsQuery = `
-		select anchor->>'mark_id' from asks
+		select anchor->>'mark_id' from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 		union
 		select anchor->>'mark_id' from comments
@@ -2122,7 +2122,7 @@ func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID strin
 
 var activeTableAnchorsQuery = `
 		select 'ask', id::text, anchor->>'mark_id'
-		from asks
+		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + ` and ` + asksAnchorTarget.open + ` and anchor->>'mark_id' = any($2::text[])
 		union all
 		select 'comment', id::text, anchor->>'mark_id'

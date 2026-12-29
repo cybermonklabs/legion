@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,7 +121,7 @@ func seedAnsweredQuestion(
 	issueKey, question, answer string, similarity float64, axis int,
 ) string {
 	t.Helper()
-	creationQuestion, legacy := text.HeadUnits16(question, maxAskInputUnits)
+	creationQuestion, legacy := text.HeadUnits16(question, asking.MaxQuestionUnits)
 	id := createSearchAsk(t, handler, issueKey, creationQuestion, "Yes", "No")
 	if legacy {
 		seedExec(t, database, "an earlier build's ask question",

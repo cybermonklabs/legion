@@ -169,7 +169,7 @@ func (tour *routeTour) publishRoleHolderSessionSet(t *testing.T, issue tourIssue
 // TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing: a by-session publication naming
 // the set an issue already holds, in another order, is the no-op PUT. It answers the stored set and
 // makes no write: it answers while another transaction holds the issue's owner lock, which a write
-// takes before it reads the set (store.LockOwnerAndRead). A putChangesNothing that always answered
+// takes before it reads the set (store.LockOwnerAndRead). A apiform.ChangesNothing that always answered
 // false would take the lock and block.
 func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	t.Parallel()

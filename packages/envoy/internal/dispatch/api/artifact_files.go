@@ -141,7 +141,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 	if s.deps.Files == nil || sha == nil {
 		refusal := s.bytelessVersionRefusal(artifactID, number, sha)
-		writeError(w, r, refusal.code, refusal.message)
+		writeError(w, r, refusal.Code, refusal.Message)
 		return
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)
@@ -190,7 +190,7 @@ func versionAnswerType(stored string) string {
 	return cmp.Or(stored, "application/octet-stream")
 }
 
-func (s *server) bytelessVersionRefusal(artifactID string, number int, sha *string) *apiError {
+func (s *server) bytelessVersionRefusal(artifactID string, number int, sha *string) *apicode.Refused {
 	if s.deps.Files == nil {
 		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
 		return errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")

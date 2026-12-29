@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -659,7 +660,8 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []stri
 }
 
 func closeAskRule(ctx context.Context, q queryer, key string) ([]string, error) {
-	rows, err := q.Query(ctx, `select id::text from asks where issue_key = $1 and state = 'open' order by created_at, id`, key)
+	rows, err := q.Query(ctx, `select a.id::text from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.CreatedAt, askrows.RowOpen)+` a
+		where a.issue_key = $1 and a.row_open order by a.created_at, a.id`, key)
 	if err != nil {
 		return nil, fmt.Errorf("read the open asks of %s: %w", key, err)
 	}
@@ -967,6 +969,6 @@ func closeCheckVerdicts(checks []displaymodel.CheckBlock) (failed, pending close
 func closeSight(ctx context.Context) func(string) bool {
 	viewer, held := viewerFrom(ctx)
 	return func(project string) bool {
-		return !held || access.SeesEveryRow(viewer) || viewerReads(viewer, project)
+		return !held || access.SeesEveryRow(viewer) || viewer.Reads(project)
 	}
 }

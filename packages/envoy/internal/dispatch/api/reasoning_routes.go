@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func lensCatalogueRead(version apiVersion) string {
@@ -178,8 +179,8 @@ func (finding *lensFinding) texts(visit textVisit) {
 	visitTreeText(visit, &finding.TextTree, finding.Text)
 }
 
-func (finding *lensFinding) shape(reader *displayTreeReader) {
-	finding.texts(reader.text)
+func (finding *lensFinding) shape(reader *texttrees.Reader) {
+	finding.texts(reader.Text)
 }
 
 type lensInvoked struct {
@@ -204,8 +205,8 @@ func (lens *lensInvoked) texts(visit textVisit) {
 	}
 }
 
-func (lens *lensInvoked) shape(reader *displayTreeReader) {
-	lens.texts(reader.text)
+func (lens *lensInvoked) shape(reader *texttrees.Reader) {
+	lens.texts(reader.Text)
 }
 
 func newLens(id, kind string, on storedEnd, visibility string, verdict *string) reasoningNode {
@@ -334,7 +335,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	for index, text := range input.Findings {
 		answer.Findings = append(answer.Findings, findingWritten(written[index+1], text))
 	}
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.storeDisplayTrees(ctx, invocation.id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
@@ -465,7 +466,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := findingWritten(written[0], input.Text)
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.storeDisplayTrees(ctx, answer.ID, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
@@ -578,7 +579,7 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }

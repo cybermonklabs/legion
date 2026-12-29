@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const lensChainDepth = 50
@@ -79,8 +80,8 @@ func (risk *riskTexts) texts(visit textVisit) {
 	visitTreeText(visit, &risk.PreventionTree, risk.Prevention)
 }
 
-func (risk *riskTexts) shape(reader *displayTreeReader) {
-	risk.texts(reader.text)
+func (risk *riskTexts) shape(reader *texttrees.Reader) {
+	risk.texts(reader.Text)
 }
 
 type lensRead struct {
@@ -111,7 +112,7 @@ type nodeLenses struct {
 	Chains []lensChain  `json:"chains"`
 }
 
-func (answer *nodeLenses) shape(reader *displayTreeReader) {
+func (answer *nodeLenses) shape(reader *texttrees.Reader) {
 	if reader == nil {
 		return
 	}
@@ -128,13 +129,13 @@ func (answer *nodeLenses) shape(reader *displayTreeReader) {
 	}
 }
 
-func (lens *lensRead) shape(reader *displayTreeReader) {
-	reader.textOf(&lens.VerdictTree, lens.Verdict)
+func (lens *lensRead) shape(reader *texttrees.Reader) {
+	reader.TextOf(&lens.VerdictTree, lens.Verdict)
 	if lens.Kind != nil {
-		reader.text(&lens.Kind.WordsTree, lens.Kind.Words)
+		reader.Text(&lens.Kind.WordsTree, lens.Kind.Words)
 	}
 	for index := range lens.Findings {
-		reader.text(&lens.Findings[index].TextTree, lens.Findings[index].Text)
+		reader.Text(&lens.Findings[index].TextTree, lens.Findings[index].Text)
 	}
 	for index := range lens.Risks {
 		lens.Risks[index].shape(reader)
@@ -676,8 +677,8 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		}
 		removed, err = pinnedItemBlockNode(ctx, q, who, item, node, false, id, ref)
 	}
-	var refusal *apiError
-	if errors.As(err, &refusal) && refusal.code.V1Status() == http.StatusNotFound {
+	var refusal *apicode.Refused
+	if errors.As(err, &refusal) && refusal.Code.V1Status() == http.StatusNotFound {
 		return model.GraphNode{}, false, nil
 	}
 	return removed, err == nil, err
@@ -731,8 +732,8 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	answer.shape(reader)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }

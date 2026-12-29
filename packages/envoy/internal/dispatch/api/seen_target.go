@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -49,10 +51,9 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 }
 
 var (
-	seenAskStatement    = `select ` + access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2") + ` from public.asks a where a.id = $1`
+	seenAskStatement    = `select a.sees from ` + askrows.Sight("$2") + ` a where a.id = $1`
 	seenIssueStatement  = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
-	unseenAsksStatement = `select a.id::text from public.asks a where a.id = any($1::uuid[]) and not ` +
-		access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2")
+	unseenAsksStatement = `select a.id::text from ` + askrows.Sight("$2") + ` a where a.id = any($1::uuid[]) and not a.sees`
 )
 
 type hidingResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, error)
@@ -135,7 +136,7 @@ func missingAskAnswer(ids idRoute) http.HandlerFunc {
 		return noContentAnswer
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, r, ids.NotFound, askNotFoundV2(r.PathValue("id")).message)
+		writeError(w, r, ids.NotFound, askroutes.NoAsk(r.PathValue("id")).Message)
 	}
 }
 
@@ -148,24 +149,15 @@ func missingMarkAnswer(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("kind") == "thread" {
 		code = apicode.ThreadNotFound
 	}
-	writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
-}
-
-type hiddenKey struct{}
-
-type hiddenNames struct {
-	ids, issues []string
+	writeError(w, r, code, askroutes.NoAsk(r.PathValue("id")).Message)
 }
 
 func markHidden(r *http.Request, ids, issues []string) *http.Request {
-	held, _ := r.Context().Value(hiddenKey{}).(hiddenNames)
-	return r.WithContext(context.WithValue(r.Context(), hiddenKey{}, hiddenNames{
-		ids: slices.Concat(held.ids, ids), issues: slices.Concat(held.issues, issues),
-	}))
+	return r.WithContext(access.Hide(r.Context(), ids, issues))
 }
 
 func markPathIDHidden(r *http.Request) (*http.Request, bool) {
-	id, ok := postgresUUID(r.PathValue("id"))
+	id, ok := access.CanonicalID(r.PathValue("id"))
 	if !ok {
 		return r, false
 	}
@@ -216,22 +208,4 @@ func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 		return nil, fmt.Errorf("read which asks a request names its caller does not see: %w", err)
 	}
 	return unseen, nil
-}
-
-func hidesID(ctx context.Context, id string) bool {
-	held, marked := ctx.Value(hiddenKey{}).(hiddenNames)
-	if !marked || len(held.ids) == 0 {
-		return false
-	}
-	canonical, ok := postgresUUID(id)
-	return ok && slices.Contains(held.ids, canonical)
-}
-
-func hidesIssue(ctx context.Context, key string) bool {
-	held, _ := ctx.Value(hiddenKey{}).(hiddenNames)
-	return slices.Contains(held.issues, key)
-}
-
-func hidesPathTarget(r *http.Request) bool {
-	return hidesID(r.Context(), r.PathValue("id")) || hidesIssue(r.Context(), r.PathValue("key"))
 }

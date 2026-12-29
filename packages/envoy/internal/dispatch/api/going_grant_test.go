@@ -60,13 +60,13 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
-	var refusal *apiError
-	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
+	var refusal *apicode.Refused
+	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
 	}
 	refusal = nil
 	if _, err := w.server.keepGoingReview(ctx, goingCallTime, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
-		goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
+		goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)

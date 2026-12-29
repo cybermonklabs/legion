@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -82,7 +83,7 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	if started.Code != http.StatusAccepted {
 		t.Fatalf("2,000 characters: %d %s, want 202", started.Code, started.Body.String())
 	}
-	if answer := decodeBody[askRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != inside {
+	if answer := decodeBody[askroutes.AskRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != inside {
 		t.Fatalf("2,000 characters answered started %v with %d bytes of instructions, want a run started with the %d trimmed",
 			answer.Started, len(answer.Rewrite.Instructions), len(inside))
 	}
@@ -113,7 +114,7 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s, want 202", request.name, response.Code, response.Body.String())
 		}
-		if answer := decodeBody[askRewriteAnswer](t, response); !answer.Started || answer.Rewrite.Instructions != "" {
+		if answer := decodeBody[askroutes.AskRewriteAnswer](t, response); !answer.Started || answer.Rewrite.Instructions != "" {
 			t.Fatalf("%s answered %+v, want a run started with no instructions", request.name, answer)
 		}
 		rig.waitRewrite(asked, model.RewriteRewritten)
@@ -171,7 +172,7 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		if started.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s, want 202", row.name, started.Code, started.Body.String())
 		}
-		if answer := decodeBody[askRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
+		if answer := decodeBody[askroutes.AskRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
 			t.Fatalf("%s answered %+v, want a run started with no instructions", row.name, answer)
 		}
 		rig.waitRewrite(id, model.RewriteRewritten)
@@ -325,7 +326,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("the Rewrite with instructions: %d %s, want 202", response.Code, response.Body.String())
 	}
-	if answer := decodeBody[askRewriteAnswer](t, response); answer.Rewrite.Instructions != instructions {
+	if answer := decodeBody[askroutes.AskRewriteAnswer](t, response); answer.Rewrite.Instructions != instructions {
 		t.Fatalf("the Rewrite answered %+v, want its instructions", answer.Rewrite)
 	}
 	rig.waitRewrite(id, model.RewriteRewritten)

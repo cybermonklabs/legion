@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -359,7 +360,7 @@ const (
 // caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *server) executesOutsideTask(r *http.Request, route apiRoute, writer issueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.callerProject
-	if project == "" || !writer.provesProjectDaemon(project) || hidesIssue(ctx, issue) {
+	if project == "" || !writer.provesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
 	switch route.OutsideTeam {

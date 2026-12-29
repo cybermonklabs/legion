@@ -160,7 +160,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return denied("this row is not approved for execution")
 	}
 	if err := a.s.confirmGoingApproval(ctx, guard, request.Run, plan.Number, caller.actor.ID); err != nil {
-		var ended *apiError
+		var ended *apicode.Refused
 		if goingApprovalDenied(err) || errors.As(err, &ended) {
 			return denied("the reviewer's sign-in is no longer current")
 		}
@@ -426,7 +426,7 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
-	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
+	ctx = withGoingMutation(ctx, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

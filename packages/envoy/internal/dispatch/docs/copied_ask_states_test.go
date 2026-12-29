@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -11,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -77,7 +78,7 @@ func settleAskOnItsNode(t *testing.T, service *Service, askID string, change ask
 		t.Fatalf("begin the answer state's write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := asks.Settle(ctx, tx, askID, change); err != nil {
+	if _, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil {
 		t.Fatalf("write the answer state of ask %s: %v", askID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -462,8 +463,8 @@ const shipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Mon
 
 func blockAskOn(t *testing.T, service *Service, document, blockID string) model.Ask {
 	t.Helper()
-	ask, err := ScanAsk(service.store.Pool.QueryRow(context.Background(),
-		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
+	ask, err := asks.Scan(service.store.Pool.QueryRow(context.Background(),
+		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
 	if err != nil {
 		t.Fatalf("read the ask of %s: %v", blockID, err)
 	}
@@ -594,205 +595,6 @@ func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testi
 				}
 			})
 		}
-	}
-}
-
-func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, ask model.Ask) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the earlier release's rewording: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, document)
-	if err != nil {
-		t.Fatalf("lock the document's owner row: %v", err)
-	}
-	previous := model.NewAskEditPrevious(ask)
-	ask.Question = "Ship on Tuesday?"
-	ask.Options = []model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}}
-	options, _ := json.Marshal(ask.Options)
-	var editedAt time.Time
-	if err := tx.QueryRow(ctx, `update asks set question = $2, options = $3, edited_at = now() where id = $1 returning edited_at`,
-		ask.ID, ask.Question, options).Scan(&editedAt); err != nil {
-		t.Fatalf("reword the decided ask's row: %v", err)
-	}
-	ask.EditedAt = askTimestamp(&editedAt)
-	// That release indexed a block ask's question as the ask's own edge, so the plan reads the
-	// ask as one no block holds (refs.AskIndexedText), which writes the question's references.
-	earlier := ask
-	earlier.BlockID = nil
-	changes, writeRefs, err := planAskReferences(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, service.origins), earlier, refs.AskIndexedText(earlier, false))
-	if err != nil {
-		t.Fatalf("plan the reworded question's references: %v", err)
-	}
-	if err := store.RunWrite(ctx, tx, writeRefs); err != nil {
-		t.Fatalf("index the reworded question: %v", err)
-	}
-	if _, err := service.events.Append(ctx, tx, documentAskEvent(owner, document, "ask.edited", SettlementActor,
-		model.NewAskEditEventPayload(ask, previous, SettlementActor, changes, document))); err != nil {
-		t.Fatalf("append the rewording's ask.edited: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the earlier release's rewording: %v", err)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
-	t.Parallel()
-	logs, logger := testLogger(slog.LevelInfo)
-	for _, closing := range []string{"answered", "resolved"} {
-		t.Run(closing, func(t *testing.T) {
-			service, original := newTestServiceTo(t, logger)
-			service.settle = time.Hour
-			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
-			settleCurrentGeneration(t, service, original)
-			answer, opener := decidedShip(closing)
-			if err := closeSource(context.Background(), service, original, "ship", blockAskOn(t, service, original, "ship"), answer, nil); err != nil {
-				t.Fatal(err)
-			}
-			source := blockAskOn(t, service, original, "ship")
-			editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-				return replaceRun("Yes: Monday.", "Tuesday: Ship it.")(replaceRun("Ship on Monday?", "Ship on Tuesday?")(tree))
-			})
-			rewordAsAnEarlierRelease(t, service, original, source)
-
-			settleCurrentGeneration(t, service, original)
-			decided := blockAskOn(t, service, original, "ship")
-			if decided.State != closing || decided.Question != "Ship on Monday?" || len(decided.Options) != 2 || decided.Options[0].Label != "Yes" {
-				t.Fatalf("the %s ask reads %s %q %v after its document's settlement, want the wording it was decided on", closing, decided.State, decided.Question, decided.Options)
-			}
-			requireCopiedStates(t, service, original, opener...)
-			line := logs.Lines(source.ID)
-			if !strings.Contains(line, "restored a decided ask's wording") || !strings.Contains(line, original) || !strings.Contains(line, `question="Ship on Monday?"`) {
-				t.Fatalf("the settlement logged %q, want a line naming the ask, its document and the restored question", line)
-			}
-			if strings.Contains(line, "Tuesday") {
-				t.Fatalf("the settlement logged the wording it replaced: %q", line)
-			}
-			restored, copies, err := service.RestoreDecidedWordings(context.Background())
-			if err != nil || restored != 0 || copies != 0 {
-				t.Fatalf("the boot's restoration after the settlement restored %d asks and marked %d copies owed (%v), want none", restored, copies, err)
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, closing := range []string{"answered", "resolved"} {
-		for _, restoration := range []string{"settlement", "boot"} {
-			t.Run(closing+"/"+restoration, func(t *testing.T) {
-				service, original := newTestService(t)
-				service.settle = time.Hour
-				seedServiceText(t, service, original, "Context\n\n"+shipBlock)
-				settleCurrentGeneration(t, service, original)
-				answer, _ := decidedShip(closing)
-				if err := closeSource(ctx, service, original, "ship", blockAskOn(t, service, original, "ship"), answer, nil); err != nil {
-					t.Fatal(err)
-				}
-				source := blockAskOn(t, service, original, "ship")
-				editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-					return replaceRun("Yes: Monday.", "Tuesday: Ship it.")(replaceRun("Ship on Monday?", "Ship on Tuesday?")(tree))
-				})
-				rewordAsAnEarlierRelease(t, service, original, source)
-
-				copied := createIssueDocument(t, service.store, 1, "# Copy")
-				seedServiceText(t, service, copied, "Record\n\n"+tuesdayBlock)
-				settleCurrentGeneration(t, service, copied)
-				requireCopiedStates(t, service, copied, `#ship state="`+closing+`"`)
-
-				switch restoration {
-				case "settlement":
-					settleCurrentGeneration(t, service, original)
-				case "boot":
-					if restored, copies, err := service.RestoreDecidedWordings(ctx); err != nil || restored != 1 || copies != 1 {
-						t.Fatalf("the boot's restoration restored %d asks and marked %d copies owed (%v), want the source and its copy", restored, copies, err)
-					}
-				}
-				if owed := copyOwed(t, service, copied); owed != 1 {
-					t.Fatalf("the copy owes %d settlements once its source's wording was restored at %s, want one", owed, restoration)
-				}
-				settleCurrentGeneration(t, service, copied)
-				text, err := service.Text(ctx, copied)
-				if err != nil {
-					t.Fatalf("read the copy: %v", err)
-				}
-				if strings.Contains(text, `state="`+closing+`"`) || strings.Contains(text, "copied_from") {
-					t.Fatalf("the copy of the reworded question still shows its source %s once the source was restored:\n%s", closing, text)
-				}
-				requireCopiedStates(t, service, copied, `:::ask{#ship urgency="med" multiple="false"}`+"\nShip on Tuesday?", `#ship state="open"`+"\n")
-				if blocks := openAskBlocksOn(t, service, copied); blocks != "ship" {
-					t.Fatalf("the copy's open asks = %q, want its own ship", blocks)
-				}
-
-				if restored, copies, err := service.RestoreDecidedWordings(ctx); err != nil || restored != 0 || copies != 0 {
-					t.Fatalf("a second restoration restored %d asks and marked %d copies owed (%v), want none", restored, copies, err)
-				}
-				if owed := copyOwed(t, service, copied); owed != 0 {
-					t.Fatalf("the copy owes %d settlements after a second restoration, want none", owed)
-				}
-				if again, err := service.Text(ctx, copied); err != nil || again != text {
-					t.Fatalf("the copy changed after a second restoration (%v):\n%s", err, again)
-				}
-			})
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, closing := range []string{"answered", "resolved"} {
-		t.Run(closing, func(t *testing.T) {
-			service, original := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
-			settleCurrentGeneration(t, service, original)
-			answer, opener := decidedShip(closing)
-			if err := closeSource(ctx, service, original, "ship", blockAskOn(t, service, original, "ship"), answer, nil); err != nil {
-				t.Fatal(err)
-			}
-			source := blockAskOn(t, service, original, "ship")
-			editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-				return replaceRun("Yes: Monday.", "Tuesday: Ship it.")(replaceRun("Ship on Monday?", "Ship on Tuesday?")(tree))
-			})
-			rewordAsAnEarlierRelease(t, service, original, source)
-			waitForLandedAppends(t, service, original)
-			if _, err := service.store.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, original); err != nil {
-				t.Fatalf("settle the document as the earlier release did: %v", err)
-			}
-
-			if restored, copies, err := service.RestoreDecidedWordings(ctx); err != nil || restored != 1 || copies != 0 {
-				t.Fatalf("the boot's restoration restored %d asks and marked %d copies owed (%v), want the source and no copy", restored, copies, err)
-			}
-			if owed := copyOwed(t, service, original); owed != 1 {
-				t.Fatalf("the restored ask's own document owes %d settlements after the boot, want one", owed)
-			}
-			settleCurrentGeneration(t, service, original)
-			requireCopiedStates(t, service, original, opener...)
-			text, err := service.Text(ctx, original)
-			if err != nil {
-				t.Fatalf("read the document: %v", err)
-			}
-			if strings.Contains(text, "Tuesday") {
-				t.Fatalf("the document's block still asks the rewording after the settlement the boot armed:\n%s", text)
-			}
-			if owed := copyOwed(t, service, original); owed != 0 {
-				t.Fatalf("the document owes %d settlements after it settled, want none", owed)
-			}
-			if restored, copies, err := service.RestoreDecidedWordings(ctx); err != nil || restored != 0 || copies != 0 {
-				t.Fatalf("a second restoration restored %d asks and marked %d copies owed (%v), want none", restored, copies, err)
-			}
-			if owed := copyOwed(t, service, original); owed != 0 {
-				t.Fatalf("the document owes %d settlements after a second restoration, want none", owed)
-			}
-		})
 	}
 }
 
@@ -1174,8 +976,7 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	defer tx.Rollback(context.Background())
 	closing, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	owner, _, err := lockArtifactOwner(ctx, tx, original)
-	if err != nil {
+	if _, _, err := lockArtifactOwner(ctx, tx, original); err != nil {
 		return fmt.Errorf("lock the source's owner: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from asks where id = $1`, source.ID); err != nil {
@@ -1211,37 +1012,17 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 			return fmt.Errorf("queue the gate: %w", err)
 		}
 	}
-	eventType := "ask.resolved"
-	var held graphstore.Uncaused
+	ending := asks.NowResolved(asks.Resolution("resolved", "Waived.", alice, time.Now()))
 	if answer != nil {
-		eventType = "ask.answered"
-		change := asks.Answered(*answer)
-		change.Who, change.At, change.Held = alice, answer.At, &held
-		settled, err := ledger.Asks.PlanSettle(closing, source.ID, change)
-		if err != nil {
-			return fmt.Errorf("plan the source's answer: %w", err)
-		}
-		if err := ledger.Queue(settled.Queue); err != nil {
-			return fmt.Errorf("queue the source's answer: %w", err)
-		}
-		source.State, source.Answer, source.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
-	} else if source, err = WriteAskResolution(closing, tx, source, "resolved", "Waived.", alice, &held); err != nil {
-		return fmt.Errorf("resolve the source ask: %w", err)
+		ending = asks.NowAnswered(*answer, alice, nil)
 	}
-	source.BlockID, source.BlockArtifactID = &blockID, &original
-	if err := service.KeepAskBlockInStep(closing, source, alice); err != nil {
+	closed, err := settleAsk(closing, tx, service.events, original, source.ID, ending)
+	if err != nil {
+		return fmt.Errorf("close the source: %w", err)
+	}
+	closed.BlockID, closed.BlockArtifactID = &blockID, &original
+	if err := service.KeepAskBlockInStep(closing, closed, alice); err != nil {
 		return fmt.Errorf("keep the source's block in step: %w", err)
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		if err := service.events.QueueAppend(b, documentAskEvent(
-			owner, original, eventType, alice, model.NewAskEventPayload(source, model.ReferenceChanges{}, original),
-		), func(model.Event) {}); err != nil {
-			return err
-		}
-		graphstore.QueueCaused(b, held, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
-		return fmt.Errorf("queue the source's close: %w", err)
 	}
 	if between == nil {
 		if err := ledger.Commit(ctx); err != nil {
@@ -1469,4 +1250,16 @@ func TestCopiesOfPairsEachAsksBlockIDWithItsOwnOpener(t *testing.T) {
 	if !slices.Equal(found, []string{copied}) {
 		t.Fatalf("copies of the asks under %q and %q = %v, want only %s, and not %s, which holds its own ask under %q", first, second, found, copied, own, second)
 	}
+}
+
+func settleAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID, askID string, ending asks.Ending) (asks.Ask, error) {
+	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
+	if err != nil {
+		return asks.Ask{}, err
+	}
+	ask, event, err := asks.Settle(ctx, unsent, lock, askID, ending)
+	if err != nil {
+		return asks.Ask{}, err
+	}
+	return ask, appendAskEvent(ctx, tx, broker, event)
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -2182,7 +2183,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			if read.Code != http.StatusOK {
 				t.Fatalf("read the followers: status=%d body=%s", read.Code, read.Body.String())
 			}
-			return slices.Contains(followerSessions(decodeBody[askFollowersRead](t, read).Followers), session)
+			return slices.Contains(followerSessions(decodeBody[askroutes.AskFollowersRead](t, read).Followers), session)
 		}
 		follow := func(t *testing.T) {
 			t.Helper()

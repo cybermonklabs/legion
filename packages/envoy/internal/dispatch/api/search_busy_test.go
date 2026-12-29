@@ -447,7 +447,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	for _, block := range blocks {
 		questions[block.Question] = true
 	}
-	checked := make(chan []decisionBlockCheck, 1)
+	checked := make(chan []displaymodel.DecisionBlockCheck, 1)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)

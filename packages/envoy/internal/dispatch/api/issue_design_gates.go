@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -122,7 +123,7 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 			return nil, errorf(apicode.InvalidIssue,
 				"%q names no document: artifact_id is the document that step's gate recorded", gate.Step)
 		}
-		warnOfALoneCR(r, "artifact_id", gate.ArtifactID)
+		apiform.WarnLoneCR(r.Context(), "artifact_id", gate.ArtifactID)
 	}
 	// kept for one release: steps-write-admits
 	gates = slices.DeleteFunc(gates, func(gate issueDesignGate) bool { return gate.Step == inboxsql.RetiredDecisionsStep })

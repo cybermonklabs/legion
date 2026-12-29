@@ -726,3 +726,43 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 		t.Fatalf("the second repair appended %d events", got-events)
 	}
 }
+
+// An issue that an older build reopened without its asks can get a newer request for a document
+// before the repair runs. The repair opens the older request again as it was. The newer one is the
+// document's request, so the older one follows no version of it and tells nobody of one.
+func TestRepairRestoresAnOlderRequestBesideANewerOneAsItWas(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	issue := createInteractionIssue(t, f.handler, "TEST", "Two requests", "A spec")
+	awaitSettled(t, f.database, issue.PrimaryArtifactID)
+	older := requestApproval(t, f.handler, issue.PrimaryArtifactID).ID
+	if closed := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
+	}
+	if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Fatalf("settle the closed issue's documents: %v", err)
+	}
+	reopenWithoutRestoring(t, f, issue.Key, "in_progress", repairActor("session-reopener"))
+	uploadDocument(t, f.handler, "/api/v1/issues/"+issue.Key, "spec.md", "# Revised\n\nTwo.\n")
+	awaitSettled(t, f.database, issue.PrimaryArtifactID)
+	newer := requestApproval(t, f.handler, issue.PrimaryArtifactID).ID
+	if newer == older {
+		t.Fatalf("the second request handed %s back, want a request of its own beside the closed one", older)
+	}
+
+	if repair := repairNow(t, f); repair.Restored != 1 || repair.LeftResolved != 0 {
+		t.Fatalf("repair = %+v, want one request restored", repair)
+	}
+
+	for ask, version := range map[string]int{older: 1, newer: 2} {
+		if state := readBlockAsk(t, f.handler, ask).State; state != "open" {
+			t.Errorf("the request for version %d is %s after the repair, want open", version, state)
+		}
+		if got := readCarriedAsk(t, f.handler, ask).Approval; got.Version != version || got.RequestedVersion != version {
+			t.Errorf("the request for version %d is at version %d and asks about %d after the repair", version, got.Version, got.RequestedVersion)
+		}
+		if edits := askEventCount(t, f.database, ask, "ask.edited"); edits != 0 {
+			t.Errorf("the request for version %d has %d ask.edited events after the repair, want none", version, edits)
+		}
+	}
+}

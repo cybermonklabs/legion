@@ -1,6 +1,8 @@
 package api
 
 import (
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -10,14 +12,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/asks"),
 		Description: "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all " +
-			"(the default), open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, artifactAsksV2Query{}) +
+			"(the default), open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, askroutes.IssueAsksV2Query{}) +
 			" an issue's document is 400 ARTIFACT_LINKED, its asks being GET " +
 			"/api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
-		Handler:  s.listArtifactAsksV2,
+		Handler:  s.listDocumentAsksV2,
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
-		Query:       artifactAsksV2Query{},
+		Query:       askroutes.IssueAsksV2Query{},
 		List:        v2AskList,
-		Shape:       routeShape{Status: http.StatusOK, Response: page[askV2]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.AskV2]{}},
 		Authorities: []authorityRule{askMarkAuthority},
 		IDs:         v2DocumentIDs(),
 		Refusals:    listRefusals(projectDocumentRefusals(actingSessionMismatchRefusal)...),

@@ -1,6 +1,8 @@
 package api
 
 import (
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -10,13 +12,13 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/issues/{key}/asks"),
 		Description: "List an issue's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), " +
-			"open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, issueAsksV2Query{}) +
+			"open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, askroutes.IssueAsksV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssueAsksV2,
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
-		Query:       issueAsksV2Query{},
+		Query:       askroutes.IssueAsksV2Query{},
 		List:        v2AskList,
-		Shape:       routeShape{Status: http.StatusOK, Response: page[askV2]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.AskV2]{}},
 		Authorities: []authorityRule{askMarkAuthority},
 		Refusals:    listRefusals(issueMissingRefusal, actingSessionMismatchRefusal),
 	}

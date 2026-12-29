@@ -94,6 +94,16 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	seq := reopenFormIssue(t, tree, reopened.Key)
 	requireLeftResolved(t, tree.handler, tree.database, reopened.Key, seq, request, strings.Join(fault.lines(1), "\n"), model.Actor{Kind: "user", ID: "alice"})
 	requireRestoredOpen(t, tree, reopened.Key, seq, question)
+	var order string
+	if err := tree.database.Pool.QueryRow(t.Context(), `
+		select string_agg(type || ' ' || (payload->>'id'), ', ' order by seq) from events
+		where issue_key = $1 and seq > $2 and type in ('ask.opened', 'ask.resolved')
+	`, reopened.Key, seq).Scan(&order); err != nil {
+		t.Fatalf("read the events of the reopening: %v", err)
+	}
+	if want := "ask.opened " + question + ", ask.resolved " + request; order != want {
+		t.Errorf("the reopening wrote %q, want the asks that opened first: %q", order, want)
+	}
 	awaitSettled(t, tree.database, reopened.PrimaryArtifactID)
 	reviews := readFormState(t, tree.database, reopened.Key).reviews
 	answered := answerFormApproval(t, tree.handler, request, docs.ApprovalOptionApprove, "")

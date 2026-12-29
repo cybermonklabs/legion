@@ -81,7 +81,7 @@ func blockIndexOwed(document, block string, version int) error {
 	refusal := errorf(apicode.BlockIndexOwed,
 		"the block index of %s is owed: version %d of it is not indexed, so %s cannot answer now. Nothing was written. Retry after %d seconds as a new request: a write sent again under the same Idempotency-Key gets this answer again. While the index stays owed, the server can refuse the new request too",
 		document, version, block, blockIndexOwedRetryAfter)
-	refusal.retryAfter = blockIndexOwedRetryAfter
+	refusal.RetryAfter = blockIndexOwedRetryAfter
 	return refusal
 }
 

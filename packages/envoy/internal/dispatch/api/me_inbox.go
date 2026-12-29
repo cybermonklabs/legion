@@ -12,14 +12,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -92,7 +95,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	request := inbox.Request{
 		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
 		Types: query.Type, Issue: issue,
-		CountsOnly: query.Shape == meInboxShapeCounts, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
+		CountsOnly: query.Shape == meInboxShapeCounts, Trees: texttrees.Wanted(r), RewriteBound: askRewriteBound(),
 	}
 	if artifact != nil {
 		request.Artifact = *artifact
@@ -103,16 +106,16 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	case inbox.WaitingOnAnyone:
 		request.WaitingOn = inbox.WaitingOnAnyone
 	default:
-		mode, login, err := s.inboxAssigneeFilter(ctx, query.WaitingOn, caller)
+		login, _, err := s.inboxAssigneeFilter(ctx, query.WaitingOn, caller)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if mode != "login" {
+		if login == nil {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "waiting_on must be me, anyone or a person's email"))
 			return
 		}
-		request.WaitingOn = login
+		request.WaitingOn = *login
 	}
 	var shape readShape
 	if request.CountsOnly {
@@ -131,7 +134,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set(contracts.DispatchAsOfHeader, page.AsOf.UTC().Format(time.RFC3339Nano))
 	if page.Absent != nil {
-		leaveOut(ctx, page.Absent...)
+		asof.LeaveOut(ctx, page.Absent...)
 		WriteJSON(w, http.StatusOK, body)
 		return
 	}
@@ -217,7 +220,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return meInbox{}, err
 	}
-	shapeBuilt(request.Trees, func(reader *displayTreeReader) {
+	texttrees.ShapeBuilt(request.Trees, func(reader *texttrees.Reader) {
 		for _, gate := range gates {
 			registerApprovalGateTrees(reader, gate)
 		}
@@ -237,7 +240,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks, request.RewriteBound)
+		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks)
 		if err != nil {
 			return err
 		}
@@ -252,10 +255,10 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			if err != nil {
 				return err
 			}
-			reader.primeDisplayTrees(stored)
+			reader.Prime(stored)
 		}
 		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
-		reader.resolve()
+		reader.Resolve()
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
@@ -288,14 +291,14 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	_, atCut := asof.CutFrom(ctx)
 	for position, entry := range page.Entries {
-		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: timestampValue(entry.At)}
+		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: apiform.Timestamp(entry.At)}
 		switch entry.Kind {
 		case inbox.KindAsk:
 			ask := asks[entry.Index]
 			item.Kind, item.PriorityRank = inbox.KindAsk, askRanks[entry.Index]
 			item.Ask = &meInboxAsk{inboxAsk: ask, OpenedEventID: *ask.OpenedEventID}
 			if atCut {
-				leaveOut(ctx, fmt.Sprintf("/items/%d/priority_rank", position))
+				asof.LeaveOut(ctx, fmt.Sprintf("/items/%d/priority_rank", position))
 			}
 		case inbox.KindThread:
 			item.Thread, item.PriorityRank = &threads[entry.Index], threadRanks[entry.Index]
@@ -317,27 +320,25 @@ func meInboxAskPlaces(entries []inbox.Entry) func(int) string {
 	return func(index int) string { return places[index] }
 }
 
-func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound time.Duration) ([]inboxAskRead, []*meInboxPriorityRank, error) {
+func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]inboxAskRead, []*meInboxPriorityRank, error) {
 	reads := make([]inboxAskRead, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	pointers := make([]*model.Ask, len(rows))
-	counts := map[string]int{}
+	beside := asks.Beside{Opened: make(map[string]int64, len(rows)), Mentions: map[string]int{}, Reworded: map[string]model.TextRewrite{}}
 	parts := refs.AskPartRows{}
-	rewrites := map[string]model.TextRewrite{}
 	var failed []failedAttempt
 	_, atCut := asof.CutFrom(ctx)
 	for index, row := range rows {
 		var opened *int64
 		var rankID, rankTitle, rankRank, scope *string
-		ask, err := scanInboxAsk(row.Row, &opened, &rankID, &rankTitle, &rankRank, &scope)
+		read, err := asks.ScanShown(row.Row, &opened, &rankID, &rankTitle, &rankRank, &scope)
 		if err != nil {
 			return nil, nil, err
 		}
-		if opened == nil {
-			return nil, nil, missingAskOpenedEvent(ask.ID)
+		if opened != nil {
+			beside.Opened[read.ID] = *opened
 		}
-		ask.OpenedEventID = opened
-		ask.Scope = model.ScopeNamed(scope)
+		read.Scope = model.ScopeNamed(scope)
 		if rankID != nil {
 			ranks[index] = &meInboxPriorityRank{ID: *rankID, Name: derefString(rankTitle), Rank: derefString(rankRank)}
 		}
@@ -352,7 +353,7 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 				if err := row.Backlinks.Scan(&id, &count); err != nil {
 					return nil, nil, fmt.Errorf("read an ask's reference count: %w", err)
 				}
-				counts[id] = count
+				beside.Mentions[id] = count
 			}
 			if row.Parts.Held() {
 				if err := parts.Scan(row.Parts); err != nil {
@@ -360,15 +361,15 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 				}
 			}
 			if row.Rewrite.Held() {
-				if err := scanAskRewrite(row.Rewrite, bound, rewrites); err != nil {
+				if err := s.askReads().ScanRewording(row.Rewrite, beside.Reworded); err != nil {
 					return nil, nil, fmt.Errorf("read an ask's rewrite: %w", err)
 				}
 			}
 		}
-		for reply := range thread.replies {
-			failed = appendFailedCommentAttempts(failed, thread.replies[reply].Deliveries)
+		for reply := range thread.Replies {
+			failed = appendFailedCommentAttempts(failed, thread.Replies[reply].Deliveries)
 		}
-		reads[index] = inboxAskRead{ask: ask, thread: thread}
+		reads[index] = inboxAskRead{ask: inboxAskOf(read), thread: thread}
 	}
 	if err := loadCommentAttemptTimes(ctx, s.deps.Store.Pool, failed); err != nil {
 		return nil, nil, err
@@ -376,33 +377,36 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 	for index := range reads {
 		pointers[index] = &reads[index].ask.Ask
 	}
-	if !atCut {
-		applyAskBacklinkCounts(pointers, counts)
-		applyAskPartIDs(pointers, parts.IDs(pointers))
-		applyAskRewrites(pointers, rewrites)
+	if atCut {
+		beside.Mentions = nil
+	} else {
+		beside.Parts = parts.IDs(pointers)
 	}
-	return reads, ranks, nil
+	return reads, ranks, beside.Give(pointers)
 }
 
-func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts, error) {
-	parts := askThreadParts{replies: []model.Comment{}, edits: []model.AskEdit{}, followers: []model.AskFollower{}}
+func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread, error) {
+	parts := asking.Thread{
+		History: asks.History{Edits: []model.AskEdit{}, Followers: []model.AskFollower{}},
+		Replies: []model.Comment{},
+	}
 	replyScopes := make(map[string]model.TextScope, len(row.Replies))
 	for _, record := range row.Replies {
 		var askID string
 		var bodyScope, blockScope *string
 		comment, err := scanComment(record, &askID, &bodyScope, &blockScope)
 		if err != nil {
-			return askThreadParts{}, fmt.Errorf("scan inbox ask reply: %w", err)
+			return asking.Thread{}, fmt.Errorf("scan inbox ask reply: %w", err)
 		}
 		comment.Body = shownCommentBody(ctx, comment.Author, comment.Body)
 		comment.Scope = model.ScopeNamed(bodyScope)
 		replyScopes[comment.ID] = model.ScopeNamed(blockScope)
-		parts.replies = append(parts.replies, comment)
+		parts.Replies = append(parts.Replies, comment)
 	}
 	sides := make(map[string]commentSideRows)
 	for _, record := range row.ReplySides {
 		if err := addCommentSideRow(record, commentSideKindColumn, commentSideFields, sides); err != nil {
-			return askThreadParts{}, err
+			return asking.Thread{}, err
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
@@ -414,13 +418,13 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)
 			if err != nil {
-				return askThreadParts{}, err
+				return asking.Thread{}, err
 			}
 			blocks[kind][replyID] = block
 		}
 	}
-	for index := range parts.replies {
-		comment := &parts.replies[index]
+	for index := range parts.Replies {
+		comment := &parts.Replies[index]
 		side := sides[comment.ID]
 		comment.Mentions, comment.Deliveries = side.mentions, side.deliveries
 		if comment.Mentions == nil {
@@ -430,7 +434,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 			comment.Deliveries = []model.CommentDelivery{}
 		}
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
-			if block, read := blocks[replyBlockOwner(*comment.RepliesToBlock)][comment.ID]; read {
+			if block, read := blocks[refs.ReplyBlockOwner(*comment.RepliesToBlock)][comment.ID]; read {
 				comment.ReplyBlock = block
 			}
 		}
@@ -439,25 +443,25 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		}
 	}
 	for _, record := range row.Edits {
-		_, edit, err := scanAskEdit(record)
+		_, edit, err := asks.ScanEdit(record)
 		if err != nil {
-			return askThreadParts{}, err
+			return asking.Thread{}, err
 		}
-		parts.edits = append(parts.edits, edit)
+		parts.Edits = append(parts.Edits, edit)
 	}
 	for _, record := range row.Followers {
-		_, follower, err := scanAskFollower(record)
+		_, follower, err := asks.ScanFollower(record)
 		if err != nil {
-			return askThreadParts{}, err
+			return asking.Thread{}, err
 		}
-		parts.followers = append(parts.followers, follower)
+		parts.Followers = append(parts.Followers, follower)
 	}
 	if row.Reach.Held() {
-		_, reach, err := scanAskReach(row.Reach)
+		_, reach, err := asks.ScanReach(row.Reach)
 		if err != nil {
-			return askThreadParts{}, err
+			return asking.Thread{}, err
 		}
-		parts.reach = reach
+		parts.Reach = reach
 	}
 	return parts, nil
 }

@@ -43,12 +43,12 @@ import (
 //   - the relay's settle of a comment mention's delivery and of a targeted
 //     message's (settleRelayIntent), each of which records the session it reached under
 //     its receipt, in the batch that appends the receipt (graphstore.QueueReached);
-//   - the follower route (changeAskFollower, through appendCausingEvent), which follows the ask
+//   - the follower route (asks.Follow), which follows the ask
 //     for a session before the event it appends and moves the node that follow made onto that
-//     event (graphstore.QueueCaused), and an ask's create (createAskFor), whose node write states
+//     event (graphstore.QueueCaused), and an ask's create (asks.Open), whose node write states
 //     the asker's node beside the ask's (graphstore.AskFacts) and which moves both onto the event
 //     it appends;
-//   - an approval request renewed (renewApprovalAsk), once on a retry by a session that did not
+//   - an approval request renewed, once on a retry by a session that did not
 //     follow it, which follows it before the ask.follower_added it appends and moves the node
 //     onto that event, as the follower route does, once on a retry by a session that follows it
 //     already, which appends no event and states nothing of its follow, and once handing the
@@ -813,7 +813,7 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 
 func (r *storeWriterRig) askFollow() storeWriter {
 	return storeWriter{
-		name: "changeAskFollower",
+		name: "the ask follow route",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			followNodeStep("the follower's node"),
@@ -836,7 +836,7 @@ func (r *storeWriterRig) askFollow() storeWriter {
 
 func (r *storeWriterRig) askCreate() storeWriter {
 	return storeWriter{
-		name: "createAskFor",
+		name: "the ask create",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -864,7 +864,7 @@ func (r *storeWriterRig) askCreate() storeWriter {
 
 func (r *storeWriterRig) approvalRetry() storeWriter {
 	return storeWriter{
-		name: "renewApprovalAsk on a retry",
+		name: "an approval request on a retry",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			followNodeStep("the requester's node"),
@@ -887,7 +887,7 @@ func (r *storeWriterRig) approvalRetry() storeWriter {
 
 func (r *storeWriterRig) approvalFollowerRetry() storeWriter {
 	return storeWriter{
-		name: "renewApprovalAsk on a retry by a follower",
+		name: "an approval request on a retry by a follower",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -916,7 +916,7 @@ func (r *storeWriterRig) approvalFollowerRetry() storeWriter {
 
 func (r *storeWriterRig) approvalHandBack() storeWriter {
 	return storeWriter{
-		name: "renewApprovalAsk handing the request back",
+		name: "an approval request handed back",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			r.eventAppendStep(),

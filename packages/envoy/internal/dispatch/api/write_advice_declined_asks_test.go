@@ -9,23 +9,24 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func declinedAsksOf(t *testing.T, what, responseBody string) ([]adviceDeclinedAsk, bool) {
+func declinedAsksOf(t *testing.T, what, responseBody string) ([]displaymodel.AdviceDeclinedAsk, bool) {
 	t.Helper()
 	raw, carried := rawAdviceFields(t, what, responseBody)["declined_asks"]
 	if !carried {
 		return nil, false
 	}
-	var items []adviceDeclinedAsk
+	var items []displaymodel.AdviceDeclinedAsk
 	if err := json.Unmarshal(raw, &items); err != nil {
 		t.Fatalf("decode %s declined_asks: %v body=%s", what, err, responseBody)
 	}
 	return items, true
 }
 
-func requireNamesTheDeclinedAsk(t *testing.T, what, responseBody string, want adviceDeclinedAsk) {
+func requireNamesTheDeclinedAsk(t *testing.T, what, responseBody string, want displaymodel.AdviceDeclinedAsk) {
 	t.Helper()
 	items, carried := declinedAsksOf(t, what, responseBody)
 	if !carried {
@@ -46,12 +47,12 @@ func declineTheAsk(t *testing.T, handler http.Handler, askID, note string) {
 	}
 }
 
-func issueWithADeclinedAsk(t *testing.T, handler http.Handler, project, session string) (issueKey string, declined adviceDeclinedAsk, open string) {
+func issueWithADeclinedAsk(t *testing.T, handler http.Handler, project, session string) (issueKey string, declined displaymodel.AdviceDeclinedAsk, open string) {
 	t.Helper()
 	createAdviceProject(t, handler, project)
 	spec := "# A declined ask\n"
 	issueKey = createAdviceIssue(t, handler, project, "An issue with a declined ask", &spec).Key
-	declined = adviceDeclinedAsk{Question: "Which queue should the importer read from?", Note: "Not mine to say."}
+	declined = displaymodel.AdviceDeclinedAsk{Question: "Which queue should the importer read from?", Note: "Not mine to say."}
 	declined.ID = openAskAs(t, handler, issueKey, session, declined.Question)
 	declineTheAsk(t, handler, declined.ID, declined.Note)
 	open = openAskAs(t, handler, issueKey, session, "Which region holds the replica?")
@@ -77,8 +78,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should the billing exporter use?"
 	const note = "I have no view on this one; pick what the team can run."
-	theDeclinedAsk := func(id string) adviceDeclinedAsk {
-		return adviceDeclinedAsk{ID: id, Question: question, Note: note}
+	theDeclinedAsk := func(id string) displaymodel.AdviceDeclinedAsk {
+		return displaymodel.AdviceDeclinedAsk{ID: id, Question: question, Note: note}
 	}
 
 	t.Run("the ask route and an edit that adds an ask block, but not a comment or a plain edit", func(t *testing.T) {
@@ -140,7 +141,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		createAdviceProject(t, handler, "EACH")
 		spec := "# Three refusals\n"
 		issue := createAdviceIssue(t, handler, "EACH", "Three declined asks", &spec)
-		want := []adviceDeclinedAsk{
+		want := []displaymodel.AdviceDeclinedAsk{
 			{Question: "Which transport should the exporter use?", Note: "Whatever the team can run."},
 			{Question: "Which store should it write to?", Note: "Not my call."},
 			{Question: "Which region holds the replica?", Note: ""},

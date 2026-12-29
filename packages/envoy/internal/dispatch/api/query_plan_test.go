@@ -11,8 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -43,7 +45,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
 	t.Run("check opened event before owner lock", func(t *testing.T) {
-		plan := planWithoutSeqScans(t, database, askOwnerForTransitionQuery, "10000000-0000-0000-0000-000000000001")
+		plan := planWithoutSeqScans(t, database, asks.FactsStatement, "10000000-0000-0000-0000-000000000001")
 		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
 			askPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
 	})
@@ -73,7 +75,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		{
 			name: "select comment thread page",
 			sql:  commentThreadPageQuery,
-			args: append((threadPage{limit: 20}).args("TEST-1"), "", "in"),
+			args: append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", "in"),
 		},
 		{
 			name: "load comment reply chain",

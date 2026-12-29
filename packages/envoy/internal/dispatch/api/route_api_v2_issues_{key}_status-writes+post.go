@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,7 +49,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource:    "status-writes", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueStatusWriteInput{}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
+			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 				{Status: http.StatusServiceUnavailable, Body: errorBody{}},
