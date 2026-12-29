@@ -93,7 +93,7 @@ func parseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 	}
 	if key != project {
 		return 0, false, errorf(apicode.EpochInput,
-			"%s %q names project %s, and this write's credential proves the session of the Legion daemon of %s, whose epoch it names on every write",
+			"%s %q names project %s, and the Legion daemon of %s makes this write, on its own credential or acting for another session; the header must name that daemon's project",
 			contracts.LegionEpochHeader, values[0], key, project)
 	}
 	return epoch, true, nil
@@ -103,6 +103,10 @@ func (s *server) legionDaemonProject(r *http.Request) (project string, daemon bo
 	actor, broker, err := s.brokerCredentialActor(r)
 	if err != nil || !broker {
 		return "", false, err
+	}
+	if actor.Credential != nil && actor.Credential.Delegated {
+		project, daemon = strings.CutPrefix(actor.Credential.ActingSession, legionDaemonSessionPrefix)
+		return project, daemon, nil
 	}
 	project, daemon = daemonSessionProject(actor)
 	return project, daemon, nil
@@ -169,6 +173,15 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 		if s.afterFenceCheck != nil {
 			s.afterFenceCheck()
 		}
+		if pending, ok := fenced.Context().Value(borrowedSessionTokenKey{}).(*borrowedSessionToken); ok && pending.finish != nil {
+			actor, human, err := pending.finish(fenced)
+			if err != nil {
+				s.writeHandlerError(w, fenced, err)
+				return
+			}
+			decided := resolvedCaller{actor: actor, human: human}
+			fenced = admitCaller(fenced.WithContext(context.WithValue(fenced.Context(), resolvedCallerKey{}, decided)), decided)
+		}
 		handler(w, fenced)
 	}
 }
@@ -198,7 +211,7 @@ func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 		return checkOutcomeUnfenced, nil
 	case !named:
 		return legion.OutcomeStaleEpoch, errorf(apicode.StaleEpoch,
-			"this write of the Legion daemon of %s names no %s, and the project's fence stands at epoch %d: a daemon leader raised it, and this write changed nothing",
+			"the Legion daemon of %s makes this write, on its own credential or acting for another session, but names no %s, and the project's fence stands at epoch %d: a daemon leader raised it, and this write changed nothing",
 			project, contracts.LegionEpochHeader, fence)
 	case epoch < fence:
 		return legion.OutcomeStaleEpoch, errorf(apicode.StaleEpoch,
