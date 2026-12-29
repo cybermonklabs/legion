@@ -15,9 +15,10 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor: an earlier release reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
-Fix forward instead.
-It is the first release that runs none of the ten one-time fills.
+Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
+A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
+`legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
@@ -91,7 +92,8 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
 
 - **Edits.**
-  Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
+  Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
+  A compaction or a snapshot, which moves neither, notifies nothing.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
@@ -131,6 +133,10 @@ Use direct PostgreSQL connections rather than a transaction-mode pooler.
 A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advisory lock tied to one backend, while [transaction pooling](https://www.pgbouncer.org/features.html) can assign the next transaction to another backend and does not support session advisory locks or `LISTEN`.
 
 A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+
+A document's prune (`PruneAfter`) holds one connection outside every pool and outside the maximum connections per process, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
+No production path prunes, and a process runs one prune at a time, so it holds at most one such connection, which is why it is not counted, as the test hooks' fan-out connection is not.
+The document writers that hold a document's lock on a connection of the shared pool, snapshots and history deletions, hold it for one transaction.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 that retires reused HTTP connections, so new processes receive traffic.
@@ -221,6 +227,16 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
+- **Stored documents: the room state row and the head notification.**
+  This build writes each document's room state row (`doc_room_state`: the history generation, the head and whether the document was removed) in each transaction that moves the document's head or replaces its history, and marks it removed in the removal's; the build before reads nothing of it and writes nothing to it.
+  So while both serve, the build before's appends and rebuilds (a rebuild seeds one version past the head) leave the row's head behind the stored history's, and its prunes and history deletes leave it above, each with the generation unraised.
+  This build's readers read the stored history wherever the row's head is not the head of the stored history (`docs.ReadRoomHead` answers `Recorded` false there), and keep the bounds rule beside the generation, which catches the build before's rebuilds and history deletes, and its prunes while the head stays below a room's.
+  One case stays: the build before prunes and appends back to exactly the row's head, and the row then reads as recording the history at a generation that is no longer the history's.
+  The bounds rule cannot see it either: for a room at that head or behind it, the head is not below the room's and the rows at and below the prune's target remain, the case no bound can tell (`historyReplaced`).
+  An append of this build keeps the generation, so it does not end the case; a prune, a rebuild or a history delete of this build raises the generation and does.
+  The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
+  The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
+
 - **Stored versions.**
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
@@ -255,6 +271,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
+  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`).
 
 - **Board moves between equal neighbours.**
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
