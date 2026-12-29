@@ -475,6 +475,8 @@ const lateTestSummary = "Tested the head the test report names: it passes."
 
 var lateRefusedRepeatCodes = []string{"HANDOFF_ALREADY_RECORDED", "HANDOFF_NOT_CURRENT_PHASE"}
 
+const lateNoCompletionPhase = "names no completionPhase for this claim"
+
 func (r *lateCompletionLive) implementation() map[string]any {
 	return map[string]any{"op": "handoff_complete", "summary": lateImplementSummary, "report": r.report("implement")}
 }
@@ -499,18 +501,23 @@ func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	r.testerCall.release()
 	result := r.testerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)
-	line := r.answerInTurn("the unimported tester's completion", mark, tester)
-	r.note("daemon: %s", answeredLine(line))
-	if !result.isError || line.Attrs["status"] != float64(http.StatusConflict) || line.Attrs["code"] != "HANDOFF_NO_RUN" ||
-		line.Attrs["commit"] != r.head || !strings.Contains(result.text, "HANDOFF_NO_RUN") {
-		t.Fatalf("the completion of a claim that serves no imported launch was answered %v %v at commit %v, and its tool answered %q; want 409 HANDOFF_NO_RUN at its pushed head %s",
-			line.Attrs["status"], line.Attrs["code"], line.Attrs["commit"], result.text, r.head)
+	lines := r.answersAfterTurn(mark, tester)
+	for _, line := range lines {
+		r.note("daemon: %s", answeredLine(line))
+	}
+	if !result.isError || !strings.Contains(result.text, lateNoCompletionPhase) {
+		t.Fatalf("the completion a claim no imported launch serves sent over the legacy route was answered %q; want a refusal naming that the daemon %s",
+			result.text, lateNoCompletionPhase)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("the completion of a claim that serves no imported launch reached the daemon %d times, first %v; want a refusal the daemon never answered",
+			len(lines), answeredLine(lines[0]))
 	}
 	if kept := r.keptReports(); kept != 1 {
 		t.Fatalf("the refused completion of %s left %d staged reports, want only the implementer's", r.key, kept)
 	}
-	r.testerRefusal = lateAnswer{result: result, lines: []loggedRecord{line}}
-	r.note("read back: the refusal wrote no report of %s, which is still in %s", r.key, r.issue(r.key).Phase)
+	r.testerRefusal = lateAnswer{result: result, lines: lines}
+	r.note("read back: the refusal wrote no report of %s, which still stands in %s", r.key, r.issue(r.key).Phase)
 }
 
 func (r *lateCompletionLive) implementerCompletes() {
@@ -641,12 +648,13 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
 	if r.twoTreeInputs == nil {
-		if problem := answeredAsRefused("the tester's completion, whose claim serves no imported launch",
-			r.testerRefusal, r.head, "HANDOFF_NO_RUN"); problem != "" {
+		if problem := refusedBeforeTheDaemon("the tester's completion, whose claim serves no imported launch", r.testerRefusal); problem != "" {
 			wrong = append(wrong, problem)
 		}
-	}
-	if problem := answeredAsRefused("the finished implementer's repeat", r.implementerRepeat, r.head, lateRefusedRepeatCodes...); problem != "" {
+		if problem := refusedBeforeTheDaemon("the finished implementer's repeat", r.implementerRepeat); problem != "" {
+			wrong = append(wrong, problem)
+		}
+	} else if problem := answeredAsRefused("the finished implementer's repeat", r.implementerRepeat, r.head, lateRefusedRepeatCodes...); problem != "" {
 		wrong = append(wrong, problem)
 	}
 	if !r.testerRepeat.result.isError {
@@ -662,10 +670,20 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 		r.note("the finished tester's repeat: refused, record %s unchanged", r.testRecord.ID)
 		return
 	}
-	r.note("the tester's completion through the route the legacy claims use: 409 HANDOFF_NO_RUN at its head %s, no report written", r.head)
-	r.note("the finished implementer's repeat: %v at its head %s, not the tester's commit %s its workspace stands on, in one request, no report written beside receipt %s",
-		r.implementerRepeat.lines[0].Attrs["code"], r.head, r.testerCommit, r.implementReceipt.ID)
+	r.note("the tester's completion over the route the legacy claims use, while no imported launch served its claim: refused before the daemon, no report written")
+	r.note("the finished implementer's repeat: refused, no request the daemon answered, no report written beside receipt %s", r.implementReceipt.ID)
 	r.note("the finished tester's repeat: refused by the route its task named, no report written beside receipt %s", r.testReceipt.ID)
+}
+
+func refusedBeforeTheDaemon(what string, answer lateAnswer) string {
+	if !answer.result.isError {
+		return fmt.Sprintf("%s was answered %q, want the refusal of a completion the engine's plan does not serve", what, answer.result.text)
+	}
+	if len(answer.lines) != 0 {
+		return fmt.Sprintf("%s reached the daemon %d times, first %v, and its tool answered %q; want a refusal no request of the daemon answered",
+			what, len(answer.lines), answer.lines[0].Attrs, answer.result.text)
+	}
+	return ""
 }
 
 func answeredAsRefused(what string, answer lateAnswer, head string, codes ...string) string {
