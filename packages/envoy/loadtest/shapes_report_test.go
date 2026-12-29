@@ -2524,6 +2524,43 @@ func TestShapesReportTakesTheRecallHostAtTheHeadsBuildNeverTheBaseControl(t *tes
 			t.Fatalf("%s hosting: a counted passes %d, pending %q, want its second run counted on the passed check", host, a.CountedPasses, a.Runs[0].Pending)
 		}
 	}
+	for _, test := range []struct {
+		name, kind, check string
+		shared, refused   bool
+	}{
+		{name: "derived first hosts prepared", kind: "first", check: testCopy, shared: true},
+		{name: "derived own check", kind: "first", check: "copy-hd"},
+		{name: "own check cannot host prepared", kind: "first", check: testCopy, refused: true},
+		{name: "derived control cannot host", kind: "control", check: testCopy, shared: true, refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			arg := writeTestRun(t, root, 0, on(shared("derived", 3000, passingLines()), testDump1, "copy-hd", test.kind, 1))
+			_, dir, _ := strings.Cut(arg, ":")
+			_, dir, _ = strings.Cut(dir, ":")
+			recall := writeRecall(t, root, "scratch-"+filepath.Base(dir), testCommit, true)
+			out := filepath.Join(root, "out")
+			flags := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", out, "-alone-extra", writeAloneExtra(t, root),
+				"-run", arg, "-recall", test.check + "=" + recall}
+			if test.shared {
+				flags = append(flags, "-clone-of", "copy-hd="+testCopy)
+			}
+			err := runShapesReport(flags)
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), "-recall "+test.check+"=") {
+					t.Fatalf("ended with %v, want the check refused under %s", err, test.check)
+				}
+				return
+			}
+			if err != nil && strings.Contains(err.Error(), "-recall") {
+				t.Fatal(err)
+			}
+			sum := readShapesSummary(t, out)
+			if len(sum.Recalls) != 1 || sum.Recalls[0].Host != dir || sum.Recalls[0].Copy != test.check {
+				t.Errorf("recalls %+v, want the host %s of %s", sum.Recalls, dir, test.check)
+			}
+		})
+	}
 }
 
 func TestShapesReportJudgesTheBasesControlWithoutWaitingForTheRecallCheck(t *testing.T) {

@@ -109,6 +109,8 @@ type campaignConfig struct {
 	RecallHost          string            `json:"recall_host,omitempty"`
 	NoControls          bool              `json:"no_controls,omitempty"`
 	FirstAlone          string            `json:"first_alone,omitempty"`
+	FirstAuto           bool              `json:"first_auto,omitempty"`
+	FirstCutoff         *time.Time        `json:"first_cutoff,omitempty"`
 	LeaveInstance       string            `json:"leave_instance,omitempty"`
 	DryRunAlone         string            `json:"dry_run_alone,omitempty"`
 	DryRunShared        string            `json:"dry_run_shared,omitempty"`
@@ -203,6 +205,7 @@ type campaignState struct {
 	DegradedRuling  string                   `json:"degraded_ruling,omitempty"`
 	InstanceLoad    *campaignInstanceLoad    `json:"instance_load,omitempty"`
 	FirstPassed     string                   `json:"first_passed,omitempty"`
+	FirstGate       *campaignFirstGate       `json:"first_gate,omitempty"`
 	CatalogPair     *campaignCatalogPair     `json:"catalog_pair,omitempty"`
 	StopResolutions []string                 `json:"stop_resolutions,omitempty"`
 	CaseNone        []string                 `json:"case_none,omitempty"`
@@ -888,6 +891,7 @@ type campaignCopyRecall struct {
 	Awaiting     string                   `json:"awaiting,omitempty"`
 	WaitHost     string                   `json:"wait_host,omitempty"`
 	WaitedNoHold bool                     `json:"waited_no_hold,omitempty"`
+	Fallback     string                   `json:"fallback,omitempty"`
 }
 
 type campaignRecallAttempt struct {
@@ -1305,12 +1309,6 @@ func (c *campaign) run(ctx context.Context) error {
 
 func stampUTC(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-// firstHolds is whether -first-alone still keeps a run of shape, or the move of a copy (""), from
-// starting: until -first-passed only the named shapes' first runs go on the prepared copy.
-func (c *campaign) firstHolds(shape string) bool {
-	return c.st.Config.FirstAlone != "" && c.st.FirstPassed == "" && !slices.Contains(strings.Split(c.st.Config.FirstAlone, ","), shape)
-}
-
 func (c *campaign) firstWait() error {
 	if err := c.writeResults(); err != nil {
 		return err
@@ -1588,7 +1586,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 	recallCopy := func(shape string) string {
 		if s, ok := c.table.shape(shape); ok && cfg.RecallCommand != "" && c.recallHostShape(shape) {
 			if cfg.OneRecallCheck && s.Copy == tableCopyDerived {
-				if cfg.RecallHost == shape {
+				if slices.Contains(strings.Split(cfg.RecallHost, ","), shape) {
 					return tableCopyPrepared
 				}
 				return ""
@@ -1869,7 +1867,7 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	}
 	for _, cp := range d.Copies {
 		j := c.job(cp.Job)
-		if cp.Role == campaignRoleDerive && j == nil && cp.Dead == "" && !c.searchIndexHolds(d, cp) && !c.firstHolds("") {
+		if cp.Role == campaignRoleDerive && j == nil && cp.Dead == "" && !c.searchIndexHolds(d, cp) && !c.firstMoveHeld(cp) {
 			var err error
 			if j, err = c.copyJob(ctx, d, cp); err != nil {
 				return err
@@ -2836,7 +2834,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 				busy++
 			}
 		}
-		for _, j := range jobs {
+		for _, j := range c.firstOrder(jobs) {
 			if j.State != jobQueued || (places != 0 && busy >= places) || c.firstHolds(j.Shape) {
 				continue
 			}
@@ -2963,10 +2961,13 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 		if err := c.loseHosts(c.st.Dumps[len(c.st.Dumps)-1]); err != nil {
 			return err
 		}
+		if err := c.updateFirstGate(ctx); err != nil {
+			return err
+		}
 		if waiting == 0 || (done != nil && done()) {
 			return nil
 		}
-		if err := c.sleep(ctx, c.poll); err != nil {
+		if err := c.sleep(ctx, c.firstNap()); err != nil {
 			return err
 		}
 	}
@@ -2998,10 +2999,17 @@ func (c *campaign) pause(ctx context.Context, j *campaignJob) (*campaignJob, err
 		rc.WaitHost = j.Name
 		c.say("dump %d: the run %s keeps its instance for the copy %s's check, which waits for its version's dry run", j.Dump, j.Name, cp.Key)
 	}
+	if !c.st.Config.DryRun && cp.Key == tableCopyPrepared && c.recallHostRun(j) && c.waitsForHost(d, cp) && !hosted(rc, j) && c.recallHostAhead(j, rc) {
+		return nil, c.save()
+	}
 	if c.recallHostRun(j) && c.waitsForHost(d, cp) && !hosted(rc, j) && !c.versionWaits() {
 		inst, err := readCampaignInstance(j.Dir)
 		if err != nil {
 			return nil, fmt.Errorf("the recall check's host %s: %w", j.Name, err)
+		}
+		if !c.st.Config.DryRun && c.st.Config.RecallHost != "" && cp.Key == tableCopyPrepared && j.Shape != strings.Split(c.st.Config.RecallHost, ",")[0] {
+			rc.Fallback = j.Name
+			c.say("dump %d: the earlier -recall-host runs can no longer host; fallback %s (%s) hosts copy %s's check", j.Dump, j.Shape, j.Name, cp.Key)
 		}
 		c.say("dump %d: the run %s, paused after its measured step, hosts the copy %s's recall check on its instance %s", j.Dump, j.Name, cp.Key, inst.Name)
 		return c.recallJob(ctx, j, cp, inst.Name, c.recallBound(), c.namedFix(cp))
@@ -3815,14 +3823,14 @@ func (c *campaign) loseHosts(d *campaignDump) error {
 		waiting, left, runs := false, false, false
 		for _, j := range c.st.Jobs {
 			if j.Role != campaignRoleShape || j.Dump != d.Index || j.Kind == shapeKindControl ||
-				c.recallHostCopy(d, j.Shape) != cp || !c.recallHostRun(j) {
+				c.recallHostCopy(d, j.Shape) != cp {
 				continue
 			}
 			runs = true
-			if j.State == jobQueued || j.State == jobCreating || (j.State == jobRunning && !j.Resumed && slices.Contains(j.Args, "--pause-after-measured") && !hosted(cp.Recall, j)) {
+			if c.recallHostRun(j) && (j.State == jobQueued || j.State == jobCreating || (j.State == jobRunning && !j.Resumed && slices.Contains(j.Args, "--pause-after-measured") && !hosted(cp.Recall, j))) {
 				left = true
 			}
-			if j.Measured && !j.Judged {
+			if j.Measured && !j.Decided {
 				waiting = true
 			}
 		}
@@ -4366,6 +4374,9 @@ func (c *campaign) fetch(ctx context.Context, j *campaignJob) error {
 			j.Measured = true
 		}
 	case j.Reads >= campaignFetchReads:
+		if c.firstGoesOn(j) {
+			break
+		}
 		return fmt.Errorf("the Job %s (%s) ended, and after %d reads of its log its files are not whole (%v; %s: %v): read them with loadgen job-files-fetch and take the campaign up with -resume",
 			j.Name, j.what(), j.Reads, err, campaignLastFile[j.Role], statErr)
 	}
@@ -4422,16 +4433,16 @@ func (c *campaign) record(j *campaignJob) (*campaignJob, error) {
 	return j, c.save()
 }
 
-func (c *campaign) recallHostCopy(d *campaignDump, shape string) *campaignCopy {
+func (c *campaign) recallHostCopy(d *campaignDump, shape string, pending ...[]campaignPlannedRun) *campaignCopy {
 	serving, _ := c.copyOf(d, shape)
-	if c.st.Config.RecallHost != "" {
+	if c.recallPinned(d, pending...) {
 		return c.checkedCopy(d, serving)
 	}
 	return serving
 }
 
 func (c *campaign) recallHostShape(shape string) bool {
-	if c.st.Config.RecallHost == "" || c.st.Config.RecallHost == shape {
+	if c.st.Config.RecallHost == "" || slices.Contains(strings.Split(c.st.Config.RecallHost, ","), shape) {
 		return true
 	}
 	s, err := c.shapeOf(shape)
@@ -4439,23 +4450,58 @@ func (c *campaign) recallHostShape(shape string) bool {
 }
 
 func (c *campaign) recallHostRun(j *campaignJob) bool {
-	if c.st.Config.RecallHost == "" || c.recallHostCopy(c.st.Dumps[j.Dump-1], j.Shape).Key != tableCopyPrepared {
+	if !c.recallPinned(c.st.Dumps[j.Dump-1]) || c.recallHostCopy(c.st.Dumps[j.Dump-1], j.Shape).Key != tableCopyPrepared {
 		return true
 	}
-	if j.Shape != c.st.Config.RecallHost || j.Kind != shapeKindFirst {
+	if !slices.Contains(strings.Split(c.st.Config.RecallHost, ","), j.Shape) || j.Kind != shapeKindFirst {
 		return false
 	}
-	for _, other := range c.st.Jobs {
-		if other.Role == campaignRoleShape && other.Dump == j.Dump && other.Shape == j.Shape && other.Kind == shapeKindFirst {
-			return other == j
+	return c.firstRunOf(c.st.Dumps[j.Dump-1], j.Shape) == j
+}
+
+func (c *campaign) firstRunOf(d *campaignDump, shape string) *campaignJob {
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleShape && j.Dump == d.Index && j.Shape == shape && j.Kind == shapeKindFirst {
+			return j
 		}
 	}
-	return true
+	return nil
+}
+
+func (c *campaign) recallPinned(d *campaignDump, pending ...[]campaignPlannedRun) bool {
+	if c.st.Config.RecallHost == "" {
+		return false
+	}
+	if c.st.Config.DryRun {
+		return true
+	}
+	for _, name := range strings.Split(c.st.Config.RecallHost, ",") {
+		if c.firstRunOf(d, name) != nil {
+			return true
+		}
+		for _, runs := range pending {
+			if slices.ContainsFunc(runs, func(r campaignPlannedRun) bool { return r.Shape == name && r.Kind == shapeKindFirst }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *campaign) recallHostAhead(j *campaignJob, rc *campaignCopyRecall) bool {
+	hosts := strings.Split(c.st.Config.RecallHost, ",")
+	for _, name := range hosts[:max(0, slices.Index(hosts, j.Shape))] {
+		if o := c.firstRunOf(c.st.Dumps[j.Dump-1], name); o != nil && !hosted(rc, o) &&
+			(o.State == jobQueued || o.State == jobCreating || (o.State == jobRunning && !o.Resumed)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *campaign) pausesForCheck(d *campaignDump, cp *campaignCopy, kind shapeRunKind) bool {
 	rc := c.recallOf(d, cp)
-	if c.st.Config.RecallHost != "" {
+	if c.recallPinned(d) {
 		rc = c.recallOf(d, c.checkedCopy(d, cp))
 	}
 	return kind != shapeKindControl && rc.NotRun == "" && rc.HostLost == "" && (rc.File == "" || rc.FixWaits != "" || waitsForFix(rc))
@@ -4501,7 +4547,7 @@ func (c *campaign) checkedCopy(d *campaignDump, cp *campaignCopy) *campaignCopy 
 // checkClonesAlone gives a clone its own recall check on a dump where the copy that it is a clone
 // of has no run to host one, or that check would never start and the clone's runs would wait for it.
 func (c *campaign) checkClonesAlone(d *campaignDump, runs []campaignPlannedRun) {
-	if c.st.Config.RecallHost != "" {
+	if c.recallPinned(d, runs) {
 		return
 	}
 	served := map[*campaignCopy]bool{}
@@ -4754,6 +4800,13 @@ func (c *campaign) settles(j *campaignJob) bool {
 }
 
 func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
+	if err := c.openFirstGate(ctx, d); err != nil {
+		return err
+	}
+	held := c.firstHolds("")
+	if err := c.updateFirstGate(ctx); err != nil || held && !c.firstHolds("") {
+		return err
+	}
 	var jobs []*campaignJob
 	var under []campaignPlannedRun
 	for _, j := range c.st.Jobs {
@@ -4764,7 +4817,7 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 			under = append(under, campaignPlannedRun{Fleet: j.Fleet})
 		}
 	}
-	if c.firstHolds("") {
+	if c.firstHolds("") && !c.st.Config.FirstAuto {
 		if err := c.drive(ctx, jobs, c.places(under), nil); err != nil || c.st.Outcome != nil {
 			return err
 		}
@@ -4772,6 +4825,9 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 			return err
 		}
 		return c.firstWait()
+	}
+	if c.firstHolds("") {
+		return c.reviewFirst(ctx, jobs, c.places(under))
 	}
 	if err := c.drive(ctx, jobs, c.places(under), func() bool { return slices.ContainsFunc(c.st.Jobs, c.settles) }); err != nil || c.st.Outcome != nil {
 		return err
@@ -4784,6 +4840,12 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 			return err
 		}
 		return fmt.Errorf("%w: %s", errCampaignWaits, strings.Join(waits, "; "))
+	}
+	if waits := c.firstBlocked(); waits != "" && !slices.ContainsFunc(c.st.Jobs, c.settles) {
+		if err := c.writeResults(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s", errCampaignWaits, waits)
 	}
 	if err := c.settle(ctx); err != nil || c.standingMiss() != "" {
 		return err
@@ -6100,7 +6162,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	}
 	c.checkClonesAlone(d, runs)
 	hostOf := func(shape string) string {
-		if serving := c.recallHostCopy(d, shape); (serving.Key != tableCopyPrepared || c.recallHostShape(shape)) && c.waitsForHost(d, serving) {
+		if serving := c.recallHostCopy(d, shape, runs); (!c.recallPinned(d, runs) || serving.Key != tableCopyPrepared || c.recallHostShape(shape)) && c.waitsForHost(d, serving) {
 			return serving.Key
 		}
 		return ""
@@ -6662,6 +6724,10 @@ type campaignPlanReadRun struct {
 	CloneFits     bool         `json:"clone_fits"`
 	ReplayFits    bool         `json:"replay_fits"`
 	CloneStart    time.Time    `json:"clone_start"`
+	StartBy       time.Time    `json:"start_by"`
+	ReplayStart   time.Time    `json:"replay_start"`
+	End           time.Time    `json:"end"`
+	RecallEnd     *time.Time   `json:"recall_end"`
 	HeadroomStart *time.Time   `json:"headroom_start"`
 }
 
@@ -7094,6 +7160,7 @@ func (c *campaign) writeResults() error {
 	}
 	b.WriteString(outcome + "\n\n")
 	b.WriteString(c.connectionLine() + "\n\n")
+	b.WriteString(c.firstGateText())
 	if checks := c.st.Checks; checks != nil && checks.BaseImage != "" {
 		fmt.Fprintf(&b, "Base control image: `%s:%s`, served as `%s`.\n\n", campaignEnvoyImages, checks.BaseImageTag, checks.BaseImage)
 	}
@@ -7518,7 +7585,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
-	"load-ruling", "search-index-fix", "swap-again", "room-reserve", "first-passed"}
+	"load-ruling", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review"}
 
 var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
@@ -7982,11 +8049,16 @@ check, or beside a server-code fix, with the version flags of the check their co
 	rehearsal := fs.String("rehearsal", "", "with -dry-run, why this dry run is a rehearsal: it runs with no -schedule, and its result and shapes reports say so, so none of its records is the dry run's")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	oneRecallCheck := fs.Bool("one-recall-check", false, "a copy derived from the prepared copy, a clone of it with the same rows and graphs, runs no recall check of its own: the prepared copy's decides its runs (default: each copy runs its own)")
-	recallHost := fs.String("recall-host", "", "with -dry-run -one-recall-check, only this table shape's first run hosts the prepared copy's shared check, reserves two attempts and pauses for it; a host lost before its pause leaves that check owed without transfer, while other copies keep their own checks")
+	recallHost := fs.String("recall-host", "", "with -one-recall-check, the ordered table shapes whose first runs may host the prepared copy's shared check, separated by commas. Only a named host reserves two attempts and pauses. A counted campaign uses the next named host only if an earlier host is lost before its pause. A dry run takes one host and never transfers its check. Other copies keep their own checks.")
 	noControls := fs.Bool("no-controls", false, "plan each second run alone, without its two controls (default: each with both)")
-	firstAlone := fs.String("first-alone", "", "the shape on the prepared copy whose first run goes alone, or several with a comma between them: no other run starts and no copy is moved until -first-passed")
+	firstAlone := fs.String("first-alone", "", "the table shape whose first run goes alone, or several with a comma between them; its derived copy may move, but no other move or run starts until -first-passed, or -first-auto releases it")
 	leaveInstance := fs.String("leave-instance", "", "the shape, or several with a comma between them, whose first run leaves its instance up when it ends well, for a test of the operator's; it is deleted at its delete-after unless the operator deletes it sooner")
 	firstPassed := fs.String("first-passed", "", "with -resume, the reference of the word that the run of -first-alone went well enough for the others to start, given while it still runs or once it has ended")
+	firstAuto := fs.Bool("first-auto", false, "release the other planned runs automatically after the one -first-alone replay: on a pass or no usable result, or by the actual copy's computed review cutoff")
+	firstCutoff := fs.String("first-cutoff", "", "an RFC3339 review cutoff no later than the computed one, given at start or with -resume before the first run's Job exists.")
+	firstPause := fs.String("first-pause", "", "with -resume before the cutoff, the reference of one concrete repair pause, with its fixed -first-review")
+	firstDefect := fs.String("first-defect", "", "with -resume, the reference of a common defect that holds the other runs even past -first-review until -first-passed")
+	firstReview := fs.String("first-review", "", "with -first-pause or -first-defect, a future RFC3339 review time. A repair pause has one fixed review time. A common defect stays held until -first-passed.")
 	clusterSh := fs.String("cluster-sh", "", "the cluster.sh whose run-job --create makes each Job (required)")
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
 	dispatchImage := fs.String("dispatch-image", "", "the head's Dispatch build every run but the base's control serves, REF@sha256:<digest> (required)")
@@ -8119,6 +8191,10 @@ check, or beside a server-code fix, with the version flags of the check their co
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	firstCutoffAt, err := parseFirstTime("first-cutoff", *firstCutoff)
+	if err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -8180,7 +8256,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 		c.prepareRecall = c.preparedRecallStage
 	}
 	if !*resume {
-		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "load-ruling", "search-index-fix", "swap-again", "first-passed"} {
+		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "load-ruling", "search-index-fix", "swap-again", "first-passed", "first-pause", "first-defect", "first-review"} {
 			if given[name] {
 				return fmt.Errorf("-%s comes with -resume, once a ruling came on a campaign under way", name)
 			}
@@ -8346,14 +8422,20 @@ check, or beside a server-code fix, with the version flags of the check their co
 			st.DegradedRuling = *degradedRuling
 			c.say("the database owner ruled on the dry run's degraded causes outside the shape (%s): the runs may start", st.DegradedRuling)
 		}
+		if err := c.resumeFirst(given, *firstCutoff, *firstPause, *firstDefect, *firstReview); err != nil {
+			return err
+		}
 		if given["first-passed"] {
 			switch {
 			case strings.TrimSpace(*firstPassed) == "":
 				return errors.New("-first-passed is the reference of the word that lets the other runs start, not empty")
-			case st.Config.FirstAlone == "" || st.FirstPassed != "":
+			case st.Config.FirstAlone == "" || st.FirstPassed != "" || c.firstReleased():
 				return errors.New("-first-passed answers no wait: no run goes alone in this campaign")
 			}
 			st.FirstPassed = *firstPassed
+			if st.FirstGate != nil {
+				st.FirstGate.BlockedShapes = nil
+			}
 			c.say("%s's run alone is taken as good enough (%s): every other run and each move of the copy may start", st.Config.FirstAlone, st.FirstPassed)
 		}
 		if given["load-ruling"] {
@@ -8487,6 +8569,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
+				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), M1Life: campaignDuration(*m1Life), RunLife: campaignDuration(*runLife),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
@@ -8697,17 +8780,24 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return fmt.Errorf("-warmup %s is over the warm-up's 2-hour bound", time.Duration(cfg.Warmup))
 	}
 	if cfg.RecallHost != "" {
-		switch {
-		case !cfg.DryRun || !cfg.OneRecallCheck || cfg.RecallOnly:
-			return fmt.Errorf("-recall-host %s requires -dry-run -one-recall-check and shape runs", cfg.RecallHost)
+		if !cfg.OneRecallCheck || cfg.RecallOnly {
+			return fmt.Errorf("-recall-host %s requires -one-recall-check and shape runs", cfg.RecallHost)
 		}
-		host, ok := table.shape(cfg.RecallHost)
-		if !ok {
-			return fmt.Errorf("-recall-host %s is no shape of the table", cfg.RecallHost)
+		hosts := strings.Split(cfg.RecallHost, ",")
+		if cfg.DryRun && len(hosts) != 1 {
+			return fmt.Errorf("-recall-host %s: a dry run takes one host and never transfers its check", cfg.RecallHost)
 		}
-		if host.Copy == tableCopyAPrime || cfg.RecallCommand == "" {
-			return fmt.Errorf("-recall-host %s cannot pause to host copy %s's shared check: its copy is %s and a recall command is required",
-				cfg.RecallHost, tableCopyPrepared, host.Copy)
+		seen := map[string]bool{}
+		for _, name := range hosts {
+			host, ok := table.shape(name)
+			if !ok || seen[name] {
+				return fmt.Errorf("-recall-host %s is missing from the table or repeated", name)
+			}
+			seen[name] = true
+			if host.Copy == tableCopyAPrime || cfg.RecallCommand == "" {
+				return fmt.Errorf("-recall-host %s cannot pause to host copy %s's shared check: its copy is %s and a recall command is required",
+					name, tableCopyPrepared, host.Copy)
+			}
 		}
 	}
 	if err := cfg.ScopeBytes.check(table, "the copy's bytes in the prewarm scope"); err != nil {
@@ -8720,9 +8810,15 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return fmt.Errorf("-first-wave-waits %s is no shape of the table", cfg.FirstWaveWaits)
 	}
 	for name := range strings.SplitSeq(cfg.FirstAlone, ",") {
-		if s, ok := table.shape(name); cfg.FirstAlone != "" && (!ok || s.Copy != tableCopyPrepared) {
-			return fmt.Errorf("-first-alone names %q, no shape of the table on the prepared copy", name)
+		if s, ok := table.shape(name); cfg.FirstAlone != "" && (!ok || s.Copy != tableCopyPrepared && s.Copy != tableCopyDerived) {
+			return fmt.Errorf("-first-alone names %q, no shape of the table on the prepared or a derived copy", name)
 		}
+	}
+	if cfg.FirstAuto && (cfg.FirstAlone == "" || strings.Contains(cfg.FirstAlone, ",") || cfg.DryRun) {
+		return errors.New("-first-auto requires one -first-alone table shape in a counted campaign")
+	}
+	if cfg.FirstCutoff != nil && !cfg.FirstAuto {
+		return errors.New("-first-cutoff requires -first-auto")
 	}
 	for name := range strings.SplitSeq(cfg.LeaveInstance, ",") {
 		if _, ok := table.shape(name); cfg.LeaveInstance != "" && !ok {
