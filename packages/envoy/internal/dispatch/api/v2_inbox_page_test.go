@@ -18,7 +18,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 	database := storetest.Open(t)
 	seed := seedV2InboxPage(t, database)
 	rig := newReadWireRig(t, database, 2, testServerOptions{})
-	names, _ := roundTripStatementNames(t, asof.Cut{})
+	names, _ := roundTripStatementNames(t, rig.texts, asof.Cut{})
 
 	const pageSize = 20
 	const target = v2AsksRoute + "?state=open&include=thread"
@@ -83,7 +83,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 
 func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names map[string]string, filter string, pageIDs []string) {
 	t.Helper()
-	wantStages := slices.Concat(sightGateStages, v2InboxStages(filter))
+	wantStages := slices.Concat(sightGateStages, onRequestPool(v2InboxStages(filter)...))
 	counts := "askV2Read.countsQuery(" + filter + ")"
 	reads := map[string]int{
 		counts:                    0,

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,10 @@ const (
 	commitRead          = "commit"
 	rollbackRead        = "rollback"
 	clockRead           = "clock"
+	noReaderSettings    = "store.settingsSQL(no reader)"
+	readerSettings      = "store.settingsSQL(reader)"
+	switchToOwner       = "store.switchToOwnerSQL"
+	switchBack          = "store.switchBackSQL"
 )
 
 type readStage []string
@@ -88,7 +93,26 @@ func (r roundTripRoute) target(c threadCorpus) string {
 var (
 	sightGateStages    = []readStage{{"access.VisibleProjectsSQL"}}
 	commentGuardStages = []readStage{{"server.ownerlessRefusal"}, {"server.answerMessageIDAsMissing"}}
+	snapshotStages     = []readStage{{beginSnapshot, noReaderSettings}, {switchToOwner, "access.VisibleProjectsSQL", switchBack}, {readerSettings}}
 )
+
+func onRequestPool(stages ...readStage) []readStage {
+	var sent []readStage
+	inSnapshot := false
+	for _, stage := range stages {
+		switch {
+		case sameReadStage(stage, readStage{beginSnapshot}):
+			inSnapshot = true
+			sent = append(sent, snapshotStages...)
+		case inSnapshot:
+			inSnapshot = !sameReadStage(stage, readStage{commitRead})
+			sent = append(sent, stage)
+		default:
+			sent = append(sent, slices.Concat(readStage{readerSettings}, stage))
+		}
+	}
+	return sent
+}
 
 var (
 	askCountsStage       = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
@@ -150,7 +174,7 @@ func myRepliesStages(count, agent bool) []readStage {
 	if agent {
 		page = append(page, "myAgentPageQuery")
 	}
-	return []readStage{{beginSnapshot}, {"access.VisibleProjectsSQL"}, page, {"inboxsql.MyReplyAnswers", "resolveSessionTitlesQuery"}, {commitRead}}
+	return []readStage{{beginSnapshot}, page, {"inboxsql.MyReplyAnswers", "resolveSessionTitlesQuery"}, {commitRead}}
 }
 
 func v2InboxStages(filter string) []readStage {
@@ -228,7 +252,77 @@ func (*statementProbe) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	panic("round-trip test: a probed loader sent a batch")
 }
 
-func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]string, descriptions map[string]bool) {
+type requestPoolTexts struct {
+	noReader, reader, toOwner, back string
+	anyReader                       *regexp.Regexp
+}
+
+var statementPlaceholder = regexp.MustCompile(`\\\$[0-9]+`)
+
+func learnRequestPoolTexts(t *testing.T, database *store.Store) requestPoolTexts {
+	t.Helper()
+	sent := new(storetest.SentStatements)
+	requests := storetest.Request(t, storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1)))
+	reader, err := store.Prepare(store.Viewer{Person: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ownerRead = "select 1"
+	ctx := store.WithTransactionViewerSource(store.WithViewer(t.Context(), store.Viewer{}),
+		func(ctx context.Context, tx pgx.Tx, _ pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
+			err := store.AsOwnerIn(ctx, tx, store.OwnerReadsAccess, func(q store.Queryer) error {
+				return q.QueryRow(ctx, ownerRead).Scan(new(int))
+			})
+			return ctx, reader, err
+		})
+	before := sent.RoundTripCount()
+	tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("open a snapshot on a request pool: %v", err)
+	}
+	var ran []readStage
+	for _, trip := range sent.RoundTripsSince(before) {
+		var stage readStage
+		for _, statement := range trip.Statements {
+			if statement.SQL != storetest.PoolPing {
+				stage = append(stage, statement.SQL)
+			}
+		}
+		if len(stage) != 0 {
+			ran = append(ran, stage)
+		}
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatalf("end the snapshot: %v", err)
+	}
+	if len(ran) != 3 || len(ran[0]) != 2 || ran[0][0] != ran[0][1] || len(ran[1]) != 3 || ran[1][1] != ownerRead || len(ran[2]) != 1 {
+		t.Fatalf("a request pool opened a snapshot with %q, want its begin and settings in one text, a read between two role switches, and the reader's settings", ran)
+	}
+	begin, noReader, _ := strings.Cut(ran[0][0], "; ")
+	texts := requestPoolTexts{noReader: noReader, toOwner: ran[1][0], back: ran[1][2], reader: ran[2][0]}
+	texts.anyReader = regexp.MustCompile("^" + statementPlaceholder.ReplaceAllLiteralString(regexp.QuoteMeta(texts.reader), `'(?:[^']|'')*'`) + "$")
+	if begin != beginSnapshot || !texts.anyReader.MatchString(noReader) {
+		t.Fatalf("a request pool opened a snapshot with %q, want %q and the settings of %q with no reader", ran[0][0], beginSnapshot, texts.reader)
+	}
+	return texts
+}
+
+func (p requestPoolTexts) splitBegin(trip storetest.RoundTrip) {
+	if trip.Kind != storetest.RoundTripSimple || len(trip.Statements) != 2 {
+		return
+	}
+	whole := trip.Statements[0].SQL
+	begin, settings, _ := strings.Cut(whole, "; ")
+	if trip.Statements[1].SQL != whole || !p.anyReader.MatchString(settings) {
+		return
+	}
+	if settings != p.noReader {
+		settings = p.reader
+	}
+	trip.Statements[0].SQL, trip.Statements[1].SQL = begin, settings
+}
+
+func roundTripStatementNames(t *testing.T, texts requestPoolTexts, cut asof.Cut) (names map[string]string, descriptions map[string]bool) {
 	t.Helper()
 	names, descriptions = map[string]string{}, map[string]bool{}
 	add := func(name, sql string) {
@@ -287,6 +381,10 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	for _, sql := range []string{beginRead, beginSnapshot, commitRead, rollbackRead} {
 		add(sql, sql)
 	}
+	add(noReaderSettings, texts.noReader)
+	add(readerSettings, texts.reader)
+	add(switchToOwner, texts.toOwner)
+	add(switchBack, texts.back)
 	add("openAsksStatement", openAsksStatement(false))
 	add("openAsksStatement", openAsksStatement(true))
 	add("inboxRowsQuery", inboxRowsQuery(true))
@@ -357,7 +455,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 			if filter == "me" {
 				read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument("alice"))
 			}
-			read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(""))))
+			read.where(inboxsql.InboxAskVisible(read.argument("")))
 			sql, _ := askV2RowsQuery(read, &pageQuery{})
 			add("askV2RowsQuery("+filter+")", sql)
 			add("askV2Read.countsQuery("+filter+")", read.countsQuery())
@@ -371,7 +469,8 @@ const documentStorePool = "dispatch-rooms"
 type readWireRig struct {
 	handler        http.Handler
 	database       *store.Store
-	pool           *store.Pool
+	pool, requests *store.Pool
+	texts          requestPoolTexts
 	sent           *storetest.SentStatements
 	arguments      *storetest.LargeArguments
 	prepared       *preparedTexts
@@ -422,18 +521,37 @@ func newReadWireRig(t *testing.T, database *store.Store, maxConns int32, options
 	options.store, options.identity, options.settle = recorded, headerIdentity(database), time.Hour
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	testwait.Receive(t, "the recorded server's boot mark", served.bootMark)
-	return readWireRig{handler: handler, database: database, pool: recorded.Pool, sent: sent, arguments: arguments,
+	return readWireRig{handler: handler, database: database, pool: recorded.Pool, requests: served.deps.Store.Pool, sent: sent, arguments: arguments,
+		texts:       learnRequestPoolTexts(t, database),
 		prepared:    &preparedTexts{byConnection: map[int]map[string]bool{}},
 		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"], login: "alice"}
 }
 
-func (r readWireRig) acquire(t *testing.T) *pgxpool.Conn {
+type heldLane struct {
+	system  *pgxpool.Conn
+	request pgx.Tx
+}
+
+func (r readWireRig) acquire(t *testing.T) heldLane {
 	t.Helper()
-	conn, err := r.pool.Acquire(t.Context())
+	system, err := r.pool.Acquire(t.Context())
 	if err != nil {
+		t.Fatalf("acquire a system connection: %v", err)
+	}
+	request, err := r.requests.Begin(store.WithViewer(t.Context(), store.Viewer{}))
+	if err != nil {
+		system.Release()
 		t.Fatalf("acquire a request connection: %v", err)
 	}
-	return conn
+	return heldLane{system, request}
+}
+
+func (l heldLane) release(t *testing.T) {
+	t.Helper()
+	l.system.Release()
+	if err := l.request.Rollback(t.Context()); err != nil {
+		t.Errorf("give a request connection back: %v", err)
+	}
 }
 
 func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest.ResponseRecorder, sentRead) {
@@ -453,6 +571,7 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 	read := sentRead{largestArgumentBytes: r.arguments.Largest(measured)}
 	for _, trip := range r.sent.RoundTripsSince(before) {
 		unprepared := r.prepared.add(trip)
+		r.texts.splitBegin(trip)
 		if strings.HasSuffix(trip.ApplicationName, documentStorePool) {
 			read.documents = append(read.documents, trip)
 			continue
@@ -669,7 +788,7 @@ func (r roundTripRoute) expected(when string) (stages []readStage, status int, c
 		status, code, stages = r.atCut()
 		return stages, status, code
 	}
-	return slices.Concat(sightGateStages, r.stages), http.StatusOK, ""
+	return slices.Concat(sightGateStages, onRequestPool(r.stages...)), http.StatusOK, ""
 }
 
 func (r roundTripRoute) requireStages(t *testing.T, read readMeasurement, when string, status int, stages []readStage) {
@@ -706,8 +825,11 @@ func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage
 	for _, stage := range want {
 		opens := sameReadStage(stage, readStage{beginSnapshot})
 		sent := []readStage{stage}
-		if snapshot < 0 && !opens {
-			sent = []readStage{{beginRead}, stage, {rollbackRead}}
+		switch {
+		case opens:
+			sent = snapshotStages
+		case snapshot < 0:
+			sent = []readStage{{beginRead, readerSettings}, stage, {rollbackRead}}
 		}
 		end := at + len(sent)
 		if end > len(stages) || !slices.EqualFunc(stages[at:end], sent, sameReadStage) {
@@ -797,7 +919,7 @@ func runRoundTripRead(t *testing.T, rig readWireRig, table *strings.Builder, row
 	descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	held := rig.acquire(t)
-	defer func() { held.Release() }()
+	defer func() { held.release(t) }()
 	seen := map[int]bool{}
 	for lap := range 2 {
 		for lane := range 2 {
@@ -806,8 +928,8 @@ func runRoundTripRead(t *testing.T, rig readWireRig, table *strings.Builder, row
 			m := measureRead(t, names, descriptions, read)
 			gotCode := reportReadResponse(t, table, label, n, when, pass, response, m, status, code)
 			requireRoundTripListed(t, row, n, response)
-			if len(read.trips) != 0 {
-				seen[read.trips[0].Connection] = true
+			for _, trip := range read.trips {
+				seen[trip.Connection] = true
 			}
 			requireStagesBehind(t, m, when, status, gate, stages)
 			if when == "present" && len(read.unprepared) != 0 {
@@ -833,12 +955,16 @@ func runRoundTripRead(t *testing.T, rig readWireRig, table *strings.Builder, row
 				}
 			}
 			next := rig.acquire(t)
-			held.Release()
+			held.release(t)
 			held = next
 		}
 	}
-	if len(seen) != 2 && (status == http.StatusOK || len(stages) != 0) {
-		t.Errorf("read used %d request connections, want both", len(seen))
+	lanes := 2
+	if status == http.StatusOK {
+		lanes = 4
+	}
+	if len(seen) != lanes && (status == http.StatusOK || len(stages) != 0) {
+		t.Errorf("reads used %d connections, want %d: both of the system pool, and both of the request pool where the gate lets them by", len(seen), lanes)
 	}
 }
 

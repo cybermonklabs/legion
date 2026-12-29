@@ -151,12 +151,12 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 			storeFreshRouteRoster(t, database, listener.URL)
 			rig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
 			first, second := rig.acquire(t), rig.acquire(t)
-			first.Release()
-			second.Release()
+			first.release(t)
+			second.release(t)
 			measure := func(name, state string, reads []routedRoundTripRead, holds func(live int) bool) {
 				t.Run(name, func(t *testing.T) {
 					cut := databaseCut(t, database)
-					names, descriptions := roundTripStatementNames(t, cut)
+					names, descriptions := roundTripStatementNames(t, rig.texts, cut)
 					for _, read := range reads {
 						row := roundTripRowOf(t, read.pattern, read.query)
 						t.Run(row.label(), func(t *testing.T) {

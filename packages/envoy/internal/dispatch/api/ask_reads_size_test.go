@@ -317,6 +317,17 @@ func (b *readSize) credential(call askSizeCall) []byte {
 	return credential
 }
 
+func (b *readSize) viewer(call askSizeCall) model.Viewer {
+	b.t.Helper()
+	who := call.who
+	who.Credential = &model.Credential{}
+	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
+	if err != nil {
+		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
+	}
+	return viewer
+}
+
 func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	login := model.CanonicalLogin(call.who.ID)
 	credential := b.credential(call)
@@ -358,7 +369,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 			call.route += "&waiting_on=me"
 			read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(call.who.ID))
 		}
-		read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
+		read.where(inboxsql.InboxAskVisible(read.argument(string(access.VisibilityArgument(b.viewer(call))))))
 		b.stage(call, "askSnapshotV2Query", askSnapshotV2Query)
 		b.stage(call, "askV2Read.countsQuery("+mode+")", read.countsQuery(), read.arguments...)
 		ids := b.v2AskPage(call, mode, read, includedPageDefault(v2AskList))
@@ -380,13 +391,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 	call.route = v2CommentRoute + "?include=blocks"
 	kind := refs.ItemComment
 	b.stage(call, "itemBlockRowsQueries(comment)", itemBlockRowsQueries[kind], id)
-	who := call.who
-	who.Credential = &model.Credential{}
-	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
-	if err != nil {
-		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
-	}
-	who = call.who
+	viewer, who := b.viewer(call), call.who
 	who.Viewer = &viewer
 	probe := new(statementProbe)
 	if _, _, err := refs.Node(b.t.Context(), probe, who, string(kind), id, false); !errors.Is(err, errStatementProbe) {
@@ -403,13 +408,7 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	s := &server{}
 	ctx := b.t.Context()
 	b.stage(call, "clock", selectNowQuery)
-	who := call.who
-	who.Credential = &model.Credential{}
-	viewer, err := access.Resolve(ctx, b.conn, who)
-	if err != nil {
-		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
-	}
-	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(viewer)}
+	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(b.viewer(call))}
 	b.stage(call, "myRepliesCountQuery", myRepliesCountQuery, countArgs...)
 	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, append(myRepliesPageArgs(countArgs, nil, nil), refs.VisibilityArg(call.who))...)
 	reach := 50

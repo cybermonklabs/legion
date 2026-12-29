@@ -57,8 +57,8 @@ func TestTheBulkCopiesOfTheRoundTripCorpusReadAsTheHandlersItems(t *testing.T) {
 	if len(corpus.samples) == 0 {
 		t.Fatal("the round-trip corpus of 1,000 items samples no bulk copy")
 	}
-	names, descriptions := roundTripStatementNames(t, asof.Cut{})
 	rig := newReadWireRig(t, database, 2, testServerOptions{})
+	names, descriptions := roundTripStatementNames(t, rig.texts, asof.Cut{})
 	testRoundTripCopiesReadAsHandlerItems(t, rig, names, descriptions, corpus.samples, func(t *testing.T, _ string, body []byte) string {
 		return roundTripShape(t, body)
 	})
@@ -245,8 +245,8 @@ func TestTheBulkRewordingsAndAnswersOfAnAskAreWhatItsHandlersWrite(t *testing.T)
 	copyRoundTripAnswers(t, database, bulk, roundTripHandlerItems, roundTripEquivalentAnswers, answer)
 	awaitBackgroundWrites(t, served)
 
-	names, descriptions := roundTripStatementNames(t, asof.Cut{})
 	rig := newReadWireRig(t, database, 2, testServerOptions{})
+	names, descriptions := roundTripStatementNames(t, rig.texts, asof.Cut{})
 	testRoundTripCopiesReadAsHandlerItems(t, rig, names, descriptions,
 		[]roundTripSample{{label: "ask", handler: handled, bulk: bulk, reads: roundTripAskReads}},
 		func(t *testing.T, id string, body []byte) string {

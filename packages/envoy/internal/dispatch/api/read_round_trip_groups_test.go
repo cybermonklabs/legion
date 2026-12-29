@@ -257,11 +257,11 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 			if atCut {
 				cut = databaseCut(t, database)
 			}
-			names, descriptions := roundTripStatementNames(t, cut)
 			rig := newReadWireRig(t, database, 2, testServerOptions{})
+			names, descriptions := roundTripStatementNames(t, rig.texts, cut)
 			first, second := rig.acquire(t), rig.acquire(t)
-			first.Release()
-			second.Release()
+			first.release(t)
+			second.release(t)
 			targetAt := func(t *testing.T, target string) string {
 				if atCut {
 					return withAsOf(t, target, cut)
@@ -332,7 +332,7 @@ func testRoundTripLimitedMember(t *testing.T, rig readWireRig, corpus threadCorp
 		}
 	}
 	cut := databaseCut(t, rig.database)
-	names, descriptions := roundTripStatementNames(t, cut)
+	names, descriptions := roundTripStatementNames(t, rig.texts, cut)
 	limited := rig
 	limited.login = accessRestricted
 	for _, row := range roundTripRoutes {
@@ -350,7 +350,7 @@ func testRoundTripLimitedMember(t *testing.T, rig readWireRig, corpus threadCorp
 			owner = "sightIssueStatement"
 		}
 		t.Run(row.label(), func(t *testing.T) {
-			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(sightGateStages, []readStage{{owner}}),
+			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(sightGateStages, onRequestPool(readStage{owner})),
 				stages, status, code, withAsOf(t, row.target(corpus), cut), n, "cut", names, descriptions, counts)
 		})
 	}
@@ -363,7 +363,7 @@ func testRoundTripAsksWithoutReplies(t *testing.T, rig readWireRig, seed http.Ha
 	ask := createAnswerListAsk(t, seed, issue, question(0)[0])
 	copyRoundTripUnit(t, rig.database, roundTripUnit{ids: []string{ask.ID}, tokens: question(0)}, 1, n, question)
 	cut := databaseCut(t, rig.database)
-	names, descriptions := roundTripStatementNames(t, cut)
+	names, descriptions := roundTripStatementNames(t, rig.texts, cut)
 	for _, form := range []struct{ pattern, query, target string }{
 		{issueAsksRoute, "thread=1", "/api/v1/issues/" + issue + "/asks?thread=1"},
 		{inboxRoute, "project=RDOC", "/api/v1/inbox?project=RBARE"},
