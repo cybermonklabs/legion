@@ -1577,6 +1577,33 @@ test("a limited member must select projects and the dialog sends them with its e
   }
 });
 
+test("a press on a project in New token's list, drawn outside the dialog, picks it and leaves the dialog open", async () => {
+  const user = userEvent.setup();
+  answerRequests(
+    http.get("/api/v2/me", () => Response.json(meAnswer(["person", "approve"], "restricted"))),
+    http.get("/api/v1/projects", () => Response.json([coreProject]))
+  );
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await user.click(await within(dialog).findByRole("button", { name: "Projects for new token" }));
+    const option = await screen.findByRole("option", { name: "CORE" });
+    expect(dialog.contains(option), "the list was drawn inside the dialog").toBe(false);
+    await user.click(option);
+    expect(screen.getByRole("option", { name: "CORE" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("dialog", { name: "New token" })).toBe(dialog);
+    await user.keyboard("{Escape}");
+    const backdrop = [...document.querySelectorAll<HTMLElement>("body *")].find((element) =>
+      element.classList.contains("bg-backdrop/50")
+    );
+    expect(backdrop, "the dialog drew no backdrop").toBeDefined();
+    await user.click(backdrop as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New token" })).toBeNull());
+  } finally {
+    restore();
+  }
+});
+
 test("a mint project refusal leaves the dialog open without offering to retry the same input", async () => {
   const user = userEvent.setup();
   const create = spyOn(api, "createAgentToken").mockRejectedValue(
