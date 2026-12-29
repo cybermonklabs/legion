@@ -1,6 +1,7 @@
 @source "./ui";
 @source "./compositions";
 @source "./forms";
+@source "./dom";
 @source not "./**/*.test.ts";
 @source not "./**/*.test.tsx";
 
