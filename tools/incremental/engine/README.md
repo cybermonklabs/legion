@@ -161,7 +161,8 @@ Your program lives until the engine ends, so it can keep workers warm between re
 
 - `ended` is `done`, `failed`, `not_run` if another unit ended the process first, or `again` if another run in the project may have changed what the unit reads or makes since you got it.
   After `again`, the engine looks at everything anew and decides the unit once more.
-  A unit that skipped itself is `done`, and not complete.
+  A unit that skipped itself is `done`. It is complete only if the engine watched it: then the record holds what made it skip.
+  Give it a text output with the name `word`, such as `"outputs": {"word": {"text": "skip"}}`. The engine then says that word beside the unit when it keeps it: `kept      demo/clean (skip): nothing that it used changed; …`.
 
 - `asked` holds each question that the run asked, with the answer that the run got: `[question, answer]`.
   Give the answer that the run got wherever you can, also for a known question.
@@ -432,6 +433,13 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   If a process does several units one after another, only the first has a start.
   If it does several at once, it looks for each, and the start is over at the first look.
   What lies at the path of such a file goes out too.
+
+  With `"by": ["/usr/local/go/bin/go"]`, a part goes out only as far as these programs used it, such as a compiler's own cache: `[{"files": ["/home/me/.cache/go-build"], "asked": [], "by": ["/usr/local/go/bin/go"]}]`.
+  Each program is a file, and what a process uses is a use by the file that it runs at that moment. So a script is its interpreter, a process that was only forked is still the program that made it, and a program that another one starts has to be named too.
+  A file that any other program used counts as if you had not named it, and so does one that another program used after one of these made it or wrote to it.
+  The record has to have the bytes of each program. It has them if the unit started the program, and if no part leaves its file out.
+  You need `--accept plug-in` for this, and each record says for what you answer.
+  A file that one of these programs opened and handed to another one while it was open counts as its own use.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.

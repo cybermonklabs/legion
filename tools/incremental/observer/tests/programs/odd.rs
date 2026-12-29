@@ -331,6 +331,35 @@ unsafe fn hears(from: &str) {
     }
 }
 
+/// Asks for names below its directory all the time, in five threads, and sets a handler in the middle of that. Without
+/// `restarts` the recorder traces it from then on. Each name is asked for once.
+unsafe fn moves(restarts: bool) {
+    unsafe fn look(name: &str) {
+        unsafe { access(c(name).as_ptr(), F_OK) };
+    }
+    unsafe {
+        look("before");
+        let others: Vec<_> = (0..4)
+            .map(|at| std::thread::spawn(move || (0..500).for_each(|n| look(&format!("across-{at}-{n}")))))
+            .collect();
+        usleep(300);
+        handle(SIGALRM, restarts);
+        setitimer_real(200);
+        (0..500).for_each(|n| look(&format!("across-4-{n}")));
+        others.into_iter().for_each(|other| other.join().unwrap());
+        setitimer_real(0);
+        look("after");
+        must(chdir(c"below".as_ptr()) as _, "chdir");
+        look("in-another-directory");
+        let child = fork();
+        if child == 0 {
+            look("child");
+            _exit(0);
+        }
+        waitpid(child, std::ptr::null_mut(), 0);
+    }
+}
+
 /// Waits with a handler for something, and says what the wait gives. A signal ends such a wait for good also when nobody
 /// watches, or it comes and has to end nothing.
 unsafe fn waits(what: &str, path: &str) {
@@ -1020,6 +1049,7 @@ pub fn main() {
         },
         "loses" => unsafe { loses(s(1), s(2)) },
         "waits-for" => unsafe { waits(s(1), s(2)) },
+        "moves" => unsafe { moves(s(1) == "restart") },
         "hears" => unsafe { hears(s(1)) },
         "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
         // Ends while all its threads ask, so that their last calls are lost.
@@ -1072,6 +1102,23 @@ pub fn main() {
             println!("{:?}", std::os::unix::net::UnixStream::connect(path).map(drop));
         },
         "bind" => println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop)),
+        "bind-udp" => println!("{:?}", std::net::UdpSocket::bind(s(1)).map(drop)),
+        // `-again`: its own server there has closed before, and whoever has the address now is a stranger.
+        "again" => {
+            drop(std::net::TcpListener::bind(s(1)).unwrap());
+            println!("{:?}", std::net::TcpStream::connect(s(1)).map(drop));
+        }
+        "again-udp" => {
+            drop(std::net::UdpSocket::bind(s(1)).unwrap());
+            println!("{:?}", std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"x", s(1)));
+        }
+        "bind-abstract" | "again-abstract" => {
+            use std::os::linux::net::SocketAddrExt;
+            use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+            let at = SocketAddr::from_abstract_name(s(1)).unwrap();
+            let bound = UnixListener::bind_addr(&at).map(drop);
+            println!("{:?}", if s(0) == "bind-abstract" { bound } else { UnixStream::connect_addr(&at).map(drop) });
+        }
         "tcp-shared" => unsafe {
             let to: std::net::SocketAddrV4 = s(1).parse().unwrap();
             let l = socket(AF_INET, SOCK_STREAM, 0);

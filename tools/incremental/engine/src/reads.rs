@@ -102,6 +102,9 @@ impl Reads {
     /// all these units say what each makes, and the plug-in where each writes ([`Unit::writes`]). Every result counts that a
     /// decision can use, since an older one can come back. Each with whether the plug-in says that it writes there.
     ///
+    /// `rests_on` gives, for a question that falls on no path of its own, the questions on which its answer rests
+    /// ([`Engine::reads`](crate::engine::Engine::reads)).
+    ///
     /// A maker that was named in an earlier call still counts. Whoever orders the units leaves out one that is no more.
     pub fn of<'u>(
         &mut self,
@@ -109,8 +112,11 @@ impl Reads {
         world: &World,
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
+        touched: &BTreeMap<String, Vec<PathBuf>>,
+        rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
     ) -> BTreeMap<String, BTreeMap<String, bool>> {
         makers.for_each(|maker| self.take(store, world, maker));
+        touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
         units.iter().for_each(|unit| self.take_writes(world, unit));
         let mut reads = BTreeMap::new();
         if self.made.is_empty() {
@@ -135,6 +141,17 @@ impl Reads {
                         self.compare(&mut ways, question, store.facts.questions.get(question));
                     }
                     found.extend(&self.of[&question].falls);
+                    // An answer that a plug-in gives falls on no path of its own, and what it rests on can be an output
+                    // of another unit. Then this unit reads from that one, and the run has to order them.
+                    if self.of[&question].at.is_some() {
+                        continue;
+                    }
+                    for rest in rests_on(&unit.unit, question) {
+                        if self.of.get(&rest).is_none_or(|one| one.turn != self.turn) {
+                            self.compare(&mut ways, rest, store.facts.questions.get(rest));
+                        }
+                        found.extend(&self.of[&rest].falls);
+                    }
                 }
             }
             let mut makers: BTreeMap<String, bool> = BTreeMap::new();
@@ -215,6 +232,18 @@ impl Reads {
                     self.of.values_mut().for_each(|one| one.add(maker, at));
                     self.above.clear();
                 }
+            }
+        }
+    }
+
+    /// Takes the paths that a run of this unit wrote and that no output stands for ([`Ran::touched`](crate::message::Ran)).
+    /// They are already as [`Ways::of_output`] gives them.
+    fn take_touched(&mut self, unit: &str, paths: &[PathBuf]) {
+        let maker = self.makers.number(unit.to_owned());
+        for path in paths {
+            if self.made.entry(path.clone()).or_default().insert(maker) {
+                self.of.values_mut().for_each(|one| one.add(maker, path));
+                self.above.clear();
             }
         }
     }

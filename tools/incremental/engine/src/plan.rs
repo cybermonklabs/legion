@@ -156,8 +156,9 @@ impl Plan {
 
     /// Takes the units that are ready. Where there is none and nothing runs, units wait for each other, and one of them
     /// reads from another without needing it: these are the units that wait only for what they turned out to read, or, where
-    /// there is none, those that wait also where the plug-in says that another one writes.
-    pub fn take(&mut self, is_idle: bool) -> Vec<Unit> {
+    /// there is none, those that wait also where the plug-in says that another one writes. It takes `most` at a time, and
+    /// the others stay ready.
+    pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Unit> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
             let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits == 0;
             let waits = |one: &Planned| open(one) && one.waits_said == 0;
@@ -166,7 +167,11 @@ impl Plan {
                 self.ready = (0..self.all.len()).filter(|no| open(&self.all[*no])).collect();
             }
         }
-        let ready = std::mem::take(&mut self.ready);
+        // One can be ready twice: as one that waits only to read, and again once it waits for nothing. A portion of such
+        // ones alone would look like the end, while others are ready.
+        self.ready.retain(|no| !self.all[*no].is_decided);
+        let later = self.ready.split_off(most.min(self.ready.len()));
+        let ready = std::mem::replace(&mut self.ready, later);
         let ready = ready.into_iter().filter(|no| !std::mem::replace(&mut self.all[*no].is_decided, true));
         let ready: Vec<No> = ready.collect();
         ready.into_iter().map(|no| self.all[no].unit.clone()).collect()
@@ -223,6 +228,12 @@ impl Plan {
     pub fn reads(&self, unit: &str) -> impl Iterator<Item = &str> {
         let reads = self.by_name.get(unit).into_iter().flat_map(|no| &self.all[*no].reads);
         reads.map(|other| self.all[*other].unit.unit.as_str())
+    }
+
+    /// The unit that made this one, the one that made that, and so on.
+    pub fn makers(&self, name: &str) -> impl Iterator<Item = &str> {
+        let maker = self.by_name.get(name).and_then(|no| self.all[*no].maker);
+        std::iter::successors(maker, |no| self.all[*no].maker).map(|no| self.all[no].unit.unit.as_str())
     }
 
     /// The unit of this name, where it was added.
@@ -311,7 +322,25 @@ mod tests {
     #[should_panic(expected = "after a unit was decided")]
     fn the_circle_is_not_looked_for_after_a_unit_was_decided() {
         let mut plan = plan();
-        assert_eq!(plan.take(false).len(), 1, "only `a` is ready");
+        assert_eq!(plan.take(false, usize::MAX).len(), 1, "only `a` is ready");
         plan.circle();
+    }
+
+    /// `a` and `b` turned out to read from each other, so both are ready where nothing runs, and `b` is ready a second time
+    /// once `a` has its end. Taken one at a time, the second `b` must not look like the end of all: `c` is ready as well.
+    #[test]
+    fn a_unit_that_is_ready_twice_hides_no_other_one() {
+        let mut plan = Plan::default();
+        let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#), unit(r#"{"unit":"c","needs":["a"]}"#)];
+        let reads = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [(other.to_owned(), false)].into()));
+        plan.add(None, &units, &BTreeMap::from(reads), |_| true).expect("the plan takes the three units");
+        let mut taken = Vec::new();
+        while let Some(unit) = plan.take(true, 1).pop() {
+            taken.push(unit.unit.clone());
+            if unit.unit == "a" {
+                plan.settle("a", true).expect("a");
+            }
+        }
+        assert_eq!(taken, ["a", "b", "c"]);
     }
 }

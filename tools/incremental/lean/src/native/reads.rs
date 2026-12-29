@@ -2,10 +2,56 @@
 //! write, as questions: each file that it read and no other question holds, and each earlier place where a name that is
 //! searched in several directories was not found. The step asks the tool only where an argument of its library can name
 //! such a file ([`is_closed`]): the toolchain's own flags and arguments such as `-O3` name none.
+//!
+//! A file that the tool or an argument named from the project is asked for by that name from the root, with its `..`
+//! left in ([`Named`]), so that each checkout of the project answers the question with its own file, and one store
+//! serves them both. Only a file that was named whole and lies outside the project is asked for by the whole path.
 
 use incremental::message::{Asked, Question};
+use incremental::place::ROOT;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+
+/// A file or directory that a tool or an argument named: where it stands now, and the name of its question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Named {
+    /// Where it stands now: the path as its text says, below the root where that text is relative.
+    pub path: PathBuf,
+    /// The name of the question: a path from the root, with each `..` as it was named, where the name came from the
+    /// project; the whole path where it was named whole and lies outside the project.
+    pub name: String,
+}
+
+impl Named {
+    /// Whether the name came from the project: a name that is relative, or one that is below the root by its words.
+    /// A `..` in it may leave the project, and then it means another file in another checkout.
+    pub fn is_from_project(&self) -> bool {
+        !Path::new(&self.name).is_absolute()
+    }
+}
+
+/// How a tool or an argument named this file or directory.
+pub(super) fn named(root: &Path, text: &str) -> Named {
+    let given = Path::new(text);
+    let path = lexical(root, given);
+    let is_from_project = !given.is_absolute() || given.starts_with(root);
+    let name = match is_from_project {
+        true => without_dots(given.strip_prefix(root).unwrap_or(given)),
+        false => given.to_path_buf(),
+    };
+    Named { path, name: name.display().to_string() }
+}
+
+/// The same for a path that this program made itself, which is no text of a tool.
+pub(super) fn named_path(root: &Path, path: &Path) -> Named {
+    named(root, &path.display().to_string())
+}
+
+/// `path` without `.`, with each `..` left as it stands: a `..` after a link means another directory than the text of
+/// the path says, so nothing here takes one back.
+fn without_dots(path: &Path) -> PathBuf {
+    path.components().filter(|part| *part != Component::CurDir).collect()
+}
 
 /// Whether all that this argument of the C compiler or of a link says is in its own text. An argument that is not known
 /// here is not, and then the tool is asked what it read.
@@ -136,36 +182,54 @@ pub(super) struct Compile<'a> {
     pub is_toolchain: &'a dyn Fn(&Path) -> bool,
     pub hashed: &'a dyn Fn(&Path) -> bool,
     pub staged: &'a [PathBuf],
-    pub dirs: &'a [PathBuf],
-    pub gone: &'a [PathBuf],
-    pub includers: &'a [PathBuf],
+    pub dirs: &'a [Named],
+    pub gone: &'a [Named],
+    pub includers: &'a [Named],
     pub made: &'a [PathBuf],
 }
 
 impl Compile<'_> {
-    pub fn asked(&self, listed: &[PathBuf]) -> (Vec<Asked>, Vec<String>) {
+    pub fn asked(&self, listed: &[Named]) -> (Vec<Asked>, Vec<String>) {
         let root = self.root;
-        let is_staged = |path: &Path| self.staged.iter().any(|staged| path.starts_with(staged));
-        let listed: Vec<&PathBuf> = listed.iter().filter(|path| !is_staged(path)).collect();
-        let mut includers: Vec<PathBuf> = self.includers.to_vec();
-        includers.extend(
-            listed.iter().filter(|path| path.starts_with(root)).filter_map(|path| path.parent().map(Path::to_path_buf)),
-        );
+        let is_staged = |one: &Named| self.staged.iter().any(|staged| one.path.starts_with(staged));
+        let listed: Vec<&Named> = listed.iter().filter(|one| !is_staged(one)).collect();
+        let mut includers: Vec<Named> = self.includers.to_vec();
+        includers.extend(listed.iter().filter(|one| one.path.starts_with(root)).filter_map(|one| parent(one)));
         includers.extend(self.gone.iter().cloned());
-        let mut files: Vec<(PathBuf, bool)> = Vec::new();
-        for path in &listed {
-            if !(self.is_toolchain)(path) && (path.starts_with(root) || !(self.hashed)(path)) {
-                files.push(((*path).clone(), true));
+        let mut files: Vec<(Named, bool)> = Vec::new();
+        for one in &listed {
+            if !(self.is_toolchain)(&one.path) && (one.path.starts_with(root) || !(self.hashed)(&one.path)) {
+                files.push(((*one).clone(), true));
             }
             for (at, dir) in self.dirs.iter().enumerate() {
-                let Ok(rest) = path.strip_prefix(dir) else { continue };
+                let Ok(rest) = one.path.strip_prefix(&dir.path) else { continue };
                 let earlier = self.dirs[..at].iter().chain(&includers);
-                let earlier = earlier.filter(|other| other.starts_with(root) && *other != dir);
-                files.extend(earlier.map(|other| (other.join(rest), false)));
+                let earlier = earlier.filter(|other| other.is_from_project() && other.path != dir.path);
+                files.extend(earlier.map(|other| (below(other, rest), false)));
             }
         }
-        questions(root, self.made, files)
+        let dirs = self.dirs.iter().chain(self.gone).chain(self.includers);
+        questions(self.made, files, leads_out(root, dirs))
     }
+}
+
+/// The directory of a file that a tool named, named as the file was.
+fn parent(one: &Named) -> Option<Named> {
+    let name = Path::new(&one.name).parent()?;
+    Some(Named { path: one.path.parent()?.to_path_buf(), name: name.display().to_string() })
+}
+
+/// The file `rest` below a directory that a tool or an argument named, named as that directory was.
+fn below(dir: &Named, rest: &Path) -> Named {
+    Named { path: dir.path.join(rest), name: Path::new(&dir.name).join(rest).display().to_string() }
+}
+
+/// Whether a directory of the project leads out of it by a link, so that what the tool found there is no file of this
+/// checkout: a tool names such a file by its real path, which says nothing of the project.
+fn leads_out<'a>(root: &Path, dirs: impl Iterator<Item = &'a Named>) -> bool {
+    let real_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let out = |dir: &Named| std::fs::canonicalize(&dir.path).is_ok_and(|real| !real.starts_with(&real_root));
+    dirs.filter(|dir| dir.is_from_project()).any(out)
 }
 
 /// What a link read, as the list `listed` of the linker says, beside its inputs `inputs`: each file outside the
@@ -177,11 +241,11 @@ pub(super) fn link_asked(
     inputs: &[PathBuf],
     made: &[PathBuf],
     args: &[String],
-    listed: &[PathBuf],
+    listed: &[Named],
 ) -> (Vec<Asked>, Vec<String>) {
-    let read = listed.iter().filter(|path| !inputs.contains(path) && !is_toolchain(path));
-    let mut files: Vec<(PathBuf, bool)> = read.map(|path| (path.clone(), true)).collect();
-    let (mut dirs, mut libs) = (Vec::new(), Vec::new());
+    let read = listed.iter().filter(|one| !inputs.contains(&one.path) && !is_toolchain(&one.path));
+    let mut files: Vec<(Named, bool)> = read.map(|one| (one.clone(), true)).collect();
+    let (mut dirs, mut libs): (Vec<Named>, Vec<String>) = (Vec::new(), Vec::new());
     let mut args = args.iter().flat_map(|arg| match arg.strip_prefix("-Wl,") {
         Some(list) => list.split(',').map(str::to_owned).collect(),
         None => vec![arg.clone()],
@@ -189,9 +253,9 @@ pub(super) fn link_asked(
     while let Some(arg) = args.next() {
         if arg == "-L" || arg == "-l" {
             let Some(value) = args.next() else { break };
-            if arg == "-L" { dirs.push(lexical(root, Path::new(&value))) } else { libs.push(value) }
+            if arg == "-L" { dirs.push(named(root, &value)) } else { libs.push(value) }
         } else if let Some(dir) = arg.strip_prefix("-L").filter(|dir| !dir.is_empty()) {
-            dirs.push(lexical(root, Path::new(dir)));
+            dirs.push(named(root, dir));
         } else if let Some(lib) = arg.strip_prefix("-l").filter(|lib| !lib.is_empty()) {
             libs.push(lib.to_owned());
         }
@@ -203,34 +267,40 @@ pub(super) fn link_asked(
         };
         'dirs: for dir in &dirs {
             for name in &names {
-                let place = dir.join(name);
-                if listed.contains(&place) {
+                let place = below(dir, Path::new(name));
+                if listed.iter().any(|one| one.path == place.path) {
                     break 'dirs;
                 }
-                if dir.starts_with(root) {
+                if dir.is_from_project() {
                     files.push((place, false));
                 }
             }
         }
     }
-    questions(root, made, files)
+    questions(made, files, leads_out(root, dirs.iter()))
 }
 
-/// A question for each file, once: what is there, after the run. A file that the units of the build write has no
+/// A question for each name, once: what is there, after the run. A file that the units of the build write has no
 /// question that the engine answers: where the tool read one that is no input of the step, nobody can say what it was,
-/// and that is said; a place where it only looked for one is left out.
-fn questions(root: &Path, made: &[PathBuf], files: Vec<(PathBuf, bool)>) -> (Vec<Asked>, Vec<String>) {
+/// and that is said; a place where it only looked for one is left out. Where a directory of the project leads out of it
+/// (`out`), the step asks for the project's place as well: what the tool named by its real path then says nothing of
+/// which checkout it belongs to.
+fn questions(made: &[PathBuf], files: Vec<(Named, bool)>, out: bool) -> (Vec<Asked>, Vec<String>) {
     let mut seen = HashSet::new();
-    let name = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
     let (mut asked, mut missing) = (Vec::new(), Vec::new());
-    for (path, was_read) in files.into_iter().filter(|(path, _)| seen.insert(path.clone())) {
-        if made.iter().any(|dir| path.starts_with(dir)) {
+    // by the name, not by the path: where a directory is a link, `native/../shared/x.h` and `link/../shared/x.h` have
+    // one path as their text says and are two files
+    for (one, was_read) in files.into_iter().filter(|(one, _)| seen.insert(one.name.clone())) {
+        if made.iter().any(|dir| one.path.starts_with(dir)) {
             if was_read {
-                missing.push(format!("it read {}, which the units of this build write", name(&path)));
+                missing.push(format!("it read {}, which the units of this build write", one.name));
             }
             continue;
         }
-        asked.push(Asked::Alone(Question::File(name(&path))));
+        asked.push(Asked::Alone(Question::File(one.name)));
+    }
+    if out {
+        asked.push(Asked::Alone(Question::Place(ROOT.to_owned())));
     }
     (asked, missing)
 }
@@ -333,21 +403,16 @@ mod tests {
         let root = Path::new("/p");
         let is_toolchain = |path: &Path| path.starts_with("/tc");
         let hashed = |path: &Path| path.starts_with("/usr/include");
-        let dirs = [
-            PathBuf::from("/p/native/a"),
-            PathBuf::from("/p/native/b"),
-            PathBuf::from("/tc/include"),
-            PathBuf::from("/usr/include"),
-        ];
+        let dirs = ["native/a", "native/b", "/tc/include", "/usr/include"].map(|dir| named(root, dir));
         let compile = Compile {
             root,
             is_toolchain: &is_toolchain,
             hashed: &hashed,
             staged: &[PathBuf::from("/p/.lake/stage/src")],
             dirs: &dirs,
-            gone: &[PathBuf::from("/p/native/c")],
+            gone: &[named(root, "native/c")],
             // the directory of the `.c` that it compiles, where no question stands for what is there
-            includers: &[PathBuf::from("/p"), PathBuf::from("/p/.lake/build/ir")],
+            includers: &[named(root, ""), named(root, ".lake/build/ir")],
             made: &[PathBuf::from("/p/.lake/build")],
         };
         let listed = [
@@ -357,7 +422,7 @@ mod tests {
             "/usr/include/stdint.h",
             "/p/.lake/build/ir/made.h",
         ]
-        .map(PathBuf::from);
+        .map(|path| named(root, path));
         let (asked, missing) = compile.asked(&listed);
         // each name once, though the root, `native/b` and `native/c` are all directories in which `"…"` looks first
         let expected = [
@@ -388,7 +453,8 @@ mod tests {
         let args: Vec<String> = ["-Lnative/a", "-L", "native/b", "-Wl,-L,/outside", "-lfoo", "-lbar", "-l:libz.a"]
             .map(str::to_owned)
             .to_vec();
-        let listed = ["/p/x.o", "/p/native/b/libfoo.a", "/outside/libbar.so", "/tc/lib/libc.so"].map(PathBuf::from);
+        let listed =
+            ["/p/x.o", "/p/native/b/libfoo.a", "/outside/libbar.so", "/tc/lib/libc.so"].map(|path| named(root, path));
         let made = [PathBuf::from("/p/.lake/build")];
         let (asked, missing) = link_asked(root, &is_toolchain, &[PathBuf::from("/p/x.o")], &made, &args, &listed);
         let expected = [
@@ -406,5 +472,93 @@ mod tests {
         ];
         assert_eq!(names(&asked), expected);
         assert_eq!(missing, Vec::<String>::new());
+    }
+
+    /// Case 46 of the contract: a file beside the project is asked for by its name from the root, so that the second
+    /// checkout answers with the file beside itself and not with the first checkout's.
+    #[test]
+    fn a_name_from_the_project_keeps_its_dots() {
+        let root = Path::new("/p");
+        let named = |text| named(root, text);
+        for (text, name) in [
+            ("native/shim.h", "native/shim.h"),
+            ("./native/shim.h", "native/shim.h"),
+            ("../shared/shim.h", "../shared/shim.h"),
+            ("/p/../shared/shim.h", "../shared/shim.h"),
+            ("/p/native/shim.h", "native/shim.h"),
+        ] {
+            assert_eq!(named(text).name, name);
+            assert!(named(text).is_from_project(), "{text}");
+        }
+        // a whole path outside the project means the same file in each checkout, and is asked for whole
+        assert_eq!(named("/elsewhere/shim.h").name, "/elsewhere/shim.h");
+        assert!(!named("/elsewhere/shim.h").is_from_project());
+    }
+
+    #[test]
+    fn a_header_beside_the_project_and_one_outside_it() {
+        let root = Path::new("/p");
+        let is_toolchain = |path: &Path| path.starts_with("/tc");
+        let hashed = |_: &Path| false;
+        let dirs = ["../shared", "/elsewhere"].map(|dir| named(root, dir));
+        let compile = Compile {
+            root,
+            is_toolchain: &is_toolchain,
+            hashed: &hashed,
+            staged: &[],
+            dirs: &dirs,
+            gone: &[],
+            includers: &[named(root, "")],
+            made: &[],
+        };
+        let listed = ["/p/../shared/shim.h", "/elsewhere/other.h"].map(|path| named(root, path));
+        let (asked, missing) = compile.asked(&listed);
+        let expected = ["../shared/shim.h", "shim.h", "/elsewhere/other.h", "../shared/other.h", "other.h"];
+        assert_eq!(names(&asked), expected);
+        assert_eq!(missing, Vec::<String>::new());
+    }
+
+    /// Where a directory is a link, two names have one path as their text says and are two files: each is asked.
+    #[test]
+    fn two_names_of_one_path_are_two_questions() {
+        let root = Path::new("/p");
+        let (first, second) = (named(root, "native/../shared/x.h"), named(root, "link/../shared/x.h"));
+        assert_eq!(first.path, second.path);
+        let (asked, missing) = questions(&[], vec![(first, true), (second, true)], false);
+        assert_eq!(names(&asked), ["native/../shared/x.h", "link/../shared/x.h"]);
+        assert_eq!(missing, Vec::<String>::new());
+    }
+
+    /// Where a directory of the project leads out of it by a link, the tool names what it found there by its real
+    /// path, which says nothing of the checkout: the step asks for the project's place as well.
+    #[test]
+    fn a_directory_that_leads_out_asks_for_the_place() {
+        let dir = std::env::temp_dir().join(format!("reads-out-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::create_dir_all(dir.join("shared")).unwrap();
+        std::os::unix::fs::symlink(dir.join("shared"), dir.join("root/sys")).unwrap();
+        let root = &dir.join("root");
+        let is_toolchain = |_: &Path| false;
+        let hashed = |_: &Path| false;
+        let dirs = [named(root, "sys")];
+        let compile = Compile {
+            root,
+            is_toolchain: &is_toolchain,
+            hashed: &hashed,
+            staged: &[],
+            dirs: &dirs,
+            gone: &[],
+            includers: &[],
+            made: &[],
+        };
+        let listed = [named(root, &dir.join("shared/shim.h").display().to_string())];
+        let (asked, _) = compile.asked(&listed);
+        assert_eq!(asked.last(), Some(&Asked::Alone(Question::Place(ROOT.to_owned()))));
+        // and a directory of the project that stays in it asks for no place
+        let dirs = [named(root, "native")];
+        let compile = Compile { dirs: &dirs, ..compile };
+        let (asked, _) = compile.asked(&listed);
+        assert!(!asked.iter().any(|one| matches!(one, Asked::Alone(Question::Place(_)))));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -157,16 +157,14 @@ unsafe fn be_the_child(plan: &Plan, arguments: &[*const c_char], given: &[*const
                 _exit(126);
             }
         };
-        let mut answer = if fchdir(plan.dir.as_raw_fd()) == 0 { 0 } else { -errno() };
-        if let Some(filter) = &plan.filter
-            && answer == 0
-        {
-            answer = install(filter, false);
-        }
-        say(answer);
+        say(plan.filter.as_ref().map_or(0, |filter| install(filter, false)));
         let mut byte = 0u8;
         if read(plan.hold.as_raw_fd(), (&raw mut byte).cast(), 1) != 1 {
             _exit(126);
+        }
+        // The filter is there and a tracer too, so either way of watching sees this one. It asks whether the work may begin here.
+        if fchdir(plan.dir.as_raw_fd()) != 0 {
+            say(-errno());
         }
         let has_ends = plan.ends.as_ref().is_none_or(|(input, output)| {
             dup2(input.as_raw_fd(), 0) >= 0 && dup2(output.as_raw_fd(), 1) >= 0 && close_the_rest()

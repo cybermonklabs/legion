@@ -103,16 +103,39 @@ fn a_unit_that_reads_where_a_unit_that_runs_writes_waits_for_it() {
     assert!(matches!(said["make"], Now::Runs(_)), "{said:?}");
     assert!(matches!(said["first"], Now::Holds(_)), "{said:?}");
     assert_eq!(said["use"], Now::Waits("make".to_owned()), "{said:?}");
-    // Here the run decides `use` before `make` writes `made.txt`, and keeps it on what it read before; the next run runs
-    // it. A run that decides it after `make` wrote runs it at once, as one does where the load of the project read
-    // `made.txt` and the units are decided again: what it does turns on the order, and so the status can't say.
-    // TO TURN ROUND once the run orders a unit after one at whose output an answer of its own rests: a run after one that
-    // ended well runs nothing, so this run runs `use` and the next keeps it.
+    // The run starts `make` as soon as it can and decides `use` after that, so it sees the new `made.txt`; and it orders
+    // `use` after `make`, at whose output its own answer rests (`Reads::of`), whichever of the two begins first. So `use`
+    // runs in this run, and a run after one that ended well runs nothing.
     let ends = scratch.drive(&mut plugin);
-    assert_eq!(ends["use"], KEPT, "{ends:?}");
-    let next = scratch.drive(&mut plugin);
-    assert!(ran_for(&next["use"], &own("param", "use")), "{next:?}");
+    assert!(ran_for(&ends["use"], &own("param", "use")), "{ends:?}");
     assert_eq!(scratch.read("use.txt"), "used 2");
+    let next = scratch.drive(&mut plugin);
+    assert!(next.values().all(|end| *end == KEPT), "{next:?}");
+}
+
+/// The same where the reader is decided before the writer begins: `make` waits for `slow`, so `use` is ready while
+/// nothing orders the two. It is kept by the first decision, and the run decides it again at `make`'s end, because its
+/// answer rests on what `make` writes; so it runs in this run all the same.
+///
+/// The first run is the one in which nothing is known: no record says yet that `make` writes `made.txt`, so `use` reads
+/// an empty file and the run after it reads what `make` wrote. From there the three runs keep all.
+#[test]
+fn a_reader_that_is_decided_before_the_writer_begins_runs_in_that_run() {
+    let scratch = Scratch::new();
+    let mut plugin = reader_by_its_param(&scratch);
+    plugin.units = vec![unit("first"), needs("use", &["first"]), unit("slow"), needs("make", &["slow"])];
+    scratch.write("in", "1");
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    let kept = scratch.drive(&mut plugin);
+    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
+    assert_eq!(scratch.read("use.txt"), "used 1");
+    scratch.write("in", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["use"], &own("param", "use")), "{ends:?}");
+    assert_eq!(scratch.read("use.txt"), "used 2");
+    let next = scratch.drive(&mut plugin);
+    assert!(next.values().all(|end| *end == KEPT), "{next:?}");
 }
 
 #[test]

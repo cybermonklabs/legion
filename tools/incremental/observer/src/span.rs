@@ -21,6 +21,7 @@
 //! for what a program uses for that alone ([`Spans::ready`]).
 
 use crate::mem;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -122,6 +123,51 @@ pub fn right(kind: u8) -> Option<&'static str> {
     }
 }
 
+/// A set of programs, by its number in [`Users`].
+pub type By = usize;
+
+/// Nobody can tell which program it was.
+pub const UNKNOWN: By = 0;
+
+/// The programs of the work, each by the real path of its file, and every set of them that used one thing.
+struct Users {
+    programs: HashMap<Vec<u8>, By>,
+    /// The programs in each set. A program alone is a set, and has its number.
+    sets: Vec<Vec<By>>,
+    both: HashMap<(By, By), By>,
+}
+
+impl Default for Users {
+    fn default() -> Self {
+        Self { programs: HashMap::new(), sets: vec![vec![UNKNOWN]], both: HashMap::new() }
+    }
+}
+
+impl Users {
+    fn program(&mut self, path: Vec<u8>) -> By {
+        *self.programs.entry(path).or_insert_with(|| {
+            self.sets.push(vec![self.sets.len()]);
+            self.sets.len() - 1
+        })
+    }
+
+    /// All that are in one of these two sets.
+    fn both(&mut self, one: By, other: By) -> By {
+        if one == other {
+            return one;
+        }
+        *self.both.entry((one, other)).or_insert_with(|| {
+            let mut all = [&self.sets[one][..], &self.sets[other]].concat();
+            all.sort_unstable();
+            all.dedup();
+            self.sets.iter().position(|had| *had == all).unwrap_or_else(|| {
+                self.sets.push(all);
+                self.sets.len() - 1
+            })
+        })
+    }
+}
+
 /// Something that was not seen.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Gap {
@@ -161,6 +207,11 @@ impl Program {
     fn has_started(&self, now: Option<(u64, u64)>) -> bool {
         now.is_some_and(|(began, stack)| self.began == began && (self.is_one || self.stack != stack))
     }
+
+    /// Whether the kernel has not started the last one that it asked for, or has refused it, or nobody can tell.
+    fn is_asked_for(&self, now: Option<(u64, u64)>) -> bool {
+        now.is_none_or(|(began, stack)| stack == 0 || (began, stack) == (self.began, self.stack))
+    }
 }
 
 /// Files by their device and inode.
@@ -170,11 +221,16 @@ pub type Files = HashSet<(u64, u64)>;
 type Root = (i32, u64);
 
 /// What one unit used, or several that were open together, or what a family of processes used outside the units.
-#[derive(Default)]
 pub struct Target {
     /// Each thing once, in the order in which it was asked first.
     pub items: Vec<Item>,
-    noted: HashSet<Item>,
+    /// The same, each with the programs that used it. Where the own code of a unit has begun, `before` has those of the time
+    /// before that, and a thing that is used again is in both.
+    noted: HashMap<Item, By>,
+    before: HashMap<Item, By>,
+    /// What the span did itself at a path is no question. So here is where another program than the one that did it used
+    /// that. `None` once the record of the unit is made.
+    crossed: Option<HashMap<Vec<u8>, By>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
     /// The facts of the machine among them.
@@ -196,20 +252,31 @@ pub struct Target {
     has_left: bool,
 }
 
-impl Target {
-    /// Notes a use.
-    pub fn note(&mut self, item: Item) {
-        if self.noted.insert(item.clone()) {
-            if let Item::Host(what) = item {
-                self.hosts.insert(what);
-            }
-            self.items.push(item);
+impl Default for Target {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            noted: HashMap::new(),
+            before: HashMap::new(),
+            crossed: Some(HashMap::new()),
+            own_listed: BTreeSet::new(),
+            hosts: BTreeSet::new(),
+            gaps: BTreeMap::new(),
+            root: None,
+            above: Vec::new(),
+            is_unit: false,
+            units: Vec::new(),
+            helpers: HashSet::new(),
+            lists: Vec::new(),
+            has_left: false,
         }
     }
+}
 
+impl Target {
     /// Whether this use is noted already.
     pub fn has(&self, item: &Item) -> bool {
-        self.noted.contains(item)
+        self.noted.contains_key(item)
     }
 
     fn is_empty(&self) -> bool {
@@ -259,6 +326,9 @@ struct Line {
     /// Its family, and the families above.
     root: Option<Root>,
     above: Vec<Root>,
+    /// Which program it is, once somebody asked, and whether that can be another one at the next look.
+    program: Option<By>,
+    is_asking: bool,
     /// Whose use it is what it does. That changes only at a mark or where a program starts, and then the line is forgotten.
     target: Option<usize>,
     /// When its process began, and where the stack of its program begins.
@@ -293,6 +363,7 @@ pub struct Spans {
     groups: HashMap<Vec<usize>, usize>,
     /// The processes that started a program, with when they began.
     programs: HashMap<i32, Program>,
+    users: Users,
     /// The programs by where their stacks begin, and for each process when it began and the last such place that was seen. One
     /// that has ended does not say it any more.
     images: HashMap<u64, Image>,
@@ -328,6 +399,7 @@ impl Spans {
             families: HashMap::new(),
             groups: HashMap::new(),
             programs: HashMap::new(),
+            users: Users::default(),
             images: HashMap::new(),
             stacks: HashMap::new(),
             starting: HashMap::new(),
@@ -344,6 +416,115 @@ impl Spans {
     pub fn begins(&mut self, first: i32) {
         self.first = first;
         self.lines.clear();
+    }
+
+    /// Notes a use, and which program it was.
+    pub fn note(&mut self, target: usize, item: Item, by: By) {
+        let Self { targets, users, .. } = self;
+        let target = &mut targets[target];
+        match target.noted.entry(item) {
+            Entry::Occupied(mut had) => {
+                let both = users.both(*had.get(), by);
+                had.insert(both);
+            }
+            Entry::Vacant(new) => {
+                if let Item::Host(what) = new.key() {
+                    target.hosts.insert(*what);
+                }
+                target.items.push(new.key().clone());
+                new.insert(by);
+            }
+        }
+    }
+
+    /// Whether this use is noted already. If it is, this program is one of those that made it.
+    pub fn has_with(&mut self, target: usize, item: &Item, by: By) -> bool {
+        let Some(had) = self.targets[target].noted.get_mut(item) else { return false };
+        *had = self.users.both(*had, by);
+        true
+    }
+
+    /// A program uses what another one did at this path for the same span.
+    pub fn cross(&mut self, target: usize, path: &[u8], by: By) {
+        let Some(crossed) = &mut self.targets[target].crossed else { return };
+        if let Some(had) = crossed.get_mut(path) {
+            *had = self.users.both(*had, by);
+        } else {
+            crossed.insert(path.to_vec(), by);
+        }
+    }
+
+    /// Notes all that was used here for another one too.
+    fn copy(&mut self, from: usize, to: usize) {
+        let Self { targets, users, .. } = self;
+        let Target { items, noted, before, crossed, .. } = &targets[from];
+        let mut of = |item: &Item| match (before.get(item), noted.get(item)) {
+            (Some(one), Some(other)) => users.both(*one, *other),
+            (one, other) => one.or(other).copied().unwrap_or(UNKNOWN),
+        };
+        let items: Vec<(Item, By)> = items.iter().map(|item| (item.clone(), of(item))).collect();
+        let crossed = crossed.clone();
+        items.into_iter().for_each(|(item, by)| self.note(to, item, by));
+        match crossed {
+            Some(crossed) => crossed.into_iter().for_each(|(path, by)| self.cross(to, &path, by)),
+            None => self.targets[to].crossed = None,
+        }
+    }
+
+    /// Whether it is noted which programs use what.
+    pub fn tells_programs(&self) -> bool {
+        self.by_family
+    }
+
+    /// Which program this thread is now, by the file that the kernel runs there. It waits in a call, so it is no other one
+    /// before that call is over. A process that was only forked is the program of the one that made it, whatever that one is
+    /// by now. Where the client answers for nothing that one program hands to another, nobody asks.
+    pub fn program(&mut self, tid: i32) -> By {
+        if !self.by_family {
+            return UNKNOWN;
+        }
+        if let Some(by) = self.lines.get(&tid).filter(|line| !line.is_open).and_then(|line| line.program) {
+            return by;
+        }
+        let by = mem::runs(tid).map_or(UNKNOWN, |path| self.users.program(path));
+        if let Some(line) = self.lines.get_mut(&tid).filter(|line| !line.is_asking) {
+            line.program = Some(by);
+        }
+        by
+    }
+
+    /// The number of the program in this file, if the work ever was that one.
+    pub fn known_program(&self, path: &[u8]) -> Option<By> {
+        self.users.programs.get(path).copied()
+    }
+
+    /// Whether each program in a set is one of these.
+    pub fn are_among(&self, by: By, these: &HashSet<By>) -> bool {
+        self.users.sets[by].iter().all(|one| these.contains(one))
+    }
+
+    /// The uses of paths here, each with the programs that made it.
+    pub fn users_of(&self, target: usize) -> impl Iterator<Item = (usize, u8, By)> {
+        let target = &self.targets[target];
+        target.before.iter().chain(&target.noted).filter_map(|(item, by)| match item {
+            Item::Path(place, kind) => Some((*place, *kind, *by)),
+            _ => None,
+        })
+    }
+
+    /// The paths at which programs used what another one did for the same span. `None` once the record of the unit is made.
+    pub fn crossed(&self, target: usize) -> Option<&HashMap<Vec<u8>, By>> {
+        self.targets[target].crossed.as_ref()
+    }
+
+    /// The span of a unit that was marked, whatever is wrong with its marks.
+    pub fn span_of(&self, unit: &str) -> Option<usize> {
+        self.units.get(unit).map(|one| one.target)
+    }
+
+    /// The record of a unit is made, so nobody asks any more which programs used what.
+    pub fn is_told(&mut self, target: usize) {
+        self.targets[target].crossed = None;
     }
 
     /// Takes a look at a mark.
@@ -371,9 +552,8 @@ impl Spans {
             self.targets.push(Target { root: line.root, above: line.above, is_unit: true, ..Target::default() });
             // The same unit once more: this time can go on from what the first time left in the memory of the process.
             if let Some(old) = old {
-                let (items, gaps) = (self.targets[old].items.clone(), self.targets[old].gaps.clone());
-                items.into_iter().for_each(|item| self.targets[target].note(item));
-                self.targets[target].gaps = gaps;
+                self.copy(old, target);
+                self.targets[target].gaps = self.targets[old].gaps.clone();
             }
             self.open.entry(by).or_default().push(target);
             // What it used the first time is no start of this time.
@@ -418,9 +598,8 @@ impl Spans {
             Some(root) => self.family(root, self.targets[used].above.clone()),
             None => SHARED,
         };
-        let (items, gaps) = (self.targets[used].items.clone(), self.targets[used].gaps.clone());
-        items.into_iter().for_each(|item| self.targets[shared].note(item));
-        for (gap, times) in gaps {
+        self.copy(used, shared);
+        for (gap, times) in self.targets[used].gaps.clone() {
             *self.targets[shared].gaps.entry(gap).or_default() += times;
         }
         self.targets[shared].has_left = true;
@@ -463,7 +642,13 @@ impl Spans {
             self.groups.iter().filter(|(all, _)| all.iter().all(|one| units.contains(one))).map(|(_, group)| *group);
         let used: Vec<usize> = groups.chain(families).chain(units.iter().copied()).collect();
         let until = used.iter().map(|of| (*of, self.targets[*of].items.len())).collect();
-        used.iter().for_each(|of| self.targets[*of].noted.clear());
+        for of in used {
+            let target = &mut self.targets[of];
+            for (item, by) in target.noted.drain() {
+                let had = target.before.entry(item).or_insert(by);
+                *had = self.users.both(*had, by);
+            }
+        }
         Some(Start { until, open })
     }
 
@@ -575,6 +760,11 @@ impl Spans {
         }
         let mut line = Line { chain: all.iter().map(|(who, _)| *who).collect(), ..Line::default() };
         (line.began, line.stack) = all.first().and_then(|(_, now)| *now).unwrap_or_default();
+        if self.by_family
+            && let Some((who, now)) = all.first()
+        {
+            line.is_asking = self.programs.get(who).is_some_and(|one| one.is_asked_for(*now));
+        }
         if self.by_family && !all.is_empty() {
             // The recorder sees a call before the kernel answers, and the kernel can refuse the program. Then the
             // process still has the memory of the one that made it.
@@ -783,12 +973,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_use_by_nobody_knows_which_program_is_never_one_of_these() {
+        let mut spans = Spans::new(None, true, "process".to_owned());
+        let me = std::process::id().cast_signed();
+        let (own, gone) = (spans.program(me), spans.program(i32::MAX));
+        assert_eq!((own == UNKNOWN, gone), (false, UNKNOWN));
+        assert_eq!(spans.known_program(std::env::current_exe().unwrap().as_os_str().as_encoded_bytes()), Some(own));
+        let one = Item::Path(0, FILE);
+        spans.note(SHARED, one.clone(), own);
+        let these = HashSet::from([own]);
+        let by = |spans: &Spans| spans.users_of(SHARED).next().unwrap().2;
+        assert!(spans.are_among(by(&spans), &these));
+        assert!(spans.has_with(SHARED, &one, gone));
+        assert!(!spans.are_among(by(&spans), &these));
+    }
+
+    #[test]
     fn few_lists_hold_all_that_is_shared() {
         let mut spans = Spans::new(None, false, "process".to_owned());
         let mut given: HashMap<String, Vec<Item>> = HashMap::new();
         let mut handed = 0;
         for place in 0..1000 {
-            spans.targets[SHARED].note(Item::Path(place, FILE));
+            spans.note(SHARED, Item::Path(place, FILE), UNKNOWN);
             let (new, names) = spans.cut(SHARED);
             let (_, name, items) = new.expect("something is new");
             handed += items.len();

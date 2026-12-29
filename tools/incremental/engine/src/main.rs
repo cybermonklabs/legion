@@ -6,7 +6,7 @@ use incremental::engine::Engine;
 use incremental::facts::Notes;
 use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
-use incremental::message::Load;
+use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
@@ -144,9 +144,9 @@ fn key_of(path: &Path) -> Result<Key> {
     Key::new(&bytes).ok_or_else(|| Error::new(format!("{} has not the 32 bytes of a key", path.display())))
 }
 
-fn open(options: &Options) -> Result<(World, Store)> {
+fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, Store)> {
     let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
-    let store = Store::open(dir)?;
+    let store = how(dir)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }
@@ -160,7 +160,7 @@ fn open(options: &Options) -> Result<(World, Store)> {
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
-    let (world, store) = open(options)?;
+    let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
     put_back(&world, &store)?;
     Ok((world, store, lock))
@@ -245,13 +245,18 @@ fn run(options: &Options) -> Result<bool> {
     let lines = engine.lines();
     let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
     let made_by: MadeBy =
-        kept.filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
+        kept.clone().filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
+    let word = |unit: &String| match engine.outputs(unit)?.get("word")? {
+        Kept::Text(word) => Some((unit.clone(), word.clone())),
+        Kept::Path(..) => None,
+    };
+    let words: BTreeMap<String, String> = kept.filter_map(|(unit, _)| word(unit)).collect();
     {
         let _span = profile::Span::new(profile::Class::Free);
         drop(engine);
     }
     plugin.end()?;
-    report(&ends, &made_by, &options.maker.by);
+    report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
     Ok(ends.values().all(End::is_good))
 }
@@ -303,7 +308,8 @@ fn check_beside(options: &Options) -> Result<bool> {
         return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
     }
     let (_, _, _lock) = enter(options)?;
-    let (mut open, mut start) = (|| open(options), |world: &World, store: &mut Store| start(options, world, store));
+    let (mut open, mut start) =
+        (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.unsaid {
         let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
@@ -349,7 +355,7 @@ fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
     let there = Options { root: root.to_owned(), ..options.clone() };
     let anew = Options { store: Some(store.clone()), ..there.clone() };
     let (world, mut moved_store, _lock) = enter(&there)?;
-    let (new_world, mut new_store) = open(&anew)?;
+    let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
     let mut plugin = start(&there, &world, &mut moved_store)?;
     let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
     let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
@@ -416,7 +422,7 @@ fn check(options: &Options) -> Result<bool> {
 }
 
 fn show(options: &Options) -> Result<()> {
-    let (_, store) = open(options)?;
+    let (_, store) = open(options, Store::open)?;
     for record in options.units.iter().flat_map(|unit| store.records(unit)) {
         let (asked, carried) = record.asked_and_carried();
         let facts = |lists: &[Notes]| -> Value {
@@ -448,7 +454,12 @@ fn show(options: &Options) -> Result<()> {
 /// The texts of `--by` with which records were made, for each unit.
 type MadeBy = BTreeMap<String, BTreeMap<String, String>>;
 
-fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<String, String>) {
+fn report(
+    ends: &BTreeMap<String, End>,
+    made_by: &MadeBy,
+    words: &BTreeMap<String, String>,
+    given: &BTreeMap<String, String>,
+) {
     for (unit, end) in ends {
         // Where the record was made with another text for a name given now, that text: nothing runs for it.
         let by = made_by.get(unit);
@@ -458,7 +469,8 @@ fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<Strin
         });
         let then: Vec<String> = then.collect();
         let from = if then.is_empty() { String::new() } else { format!("from {}: ", then.join(", ")) };
-        println!("{}", line(unit, end, &from));
+        let named = words.get(unit).map_or_else(|| unit.clone(), |word| format!("{unit} ({word})"));
+        println!("{}", line(&named, end, &from));
     }
 }
 
@@ -494,7 +506,7 @@ fn withdraw(options: &Options) -> Result<()> {
         Withdrawal::Off { .. } => Withdrawal::Off { why: options.why.clone() },
         Withdrawal::On => Withdrawal::On,
     };
-    let (_, store) = open(options)?;
+    let (_, store) = open(options, Store::open)?;
     let withdrawal = match withdrawal {
         Withdrawal::Record { id, why } => {
             let record = store.record(&id).ok_or_else(|| Error::new(format!("the store has no record {id}")))?;
@@ -507,7 +519,7 @@ fn withdraw(options: &Options) -> Result<()> {
 }
 
 fn collect(options: &Options) -> Result<()> {
-    let (_, mut store) = open(options)?;
+    let (_, mut store) = open(options, Store::open)?;
     if options.drop_refused {
         store.drop_refused()?;
     }

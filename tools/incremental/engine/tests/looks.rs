@@ -4,8 +4,9 @@
 mod common;
 
 use common::*;
+use incremental::clock::settle;
 use incremental::drive::{End, Now, drive, status};
-use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Verdict, Why};
+use incremental::message::{Answer, Asked, Complete, Full, Given, Output, Question, Unit, Verdict, Why};
 use incremental::plugin::Event;
 use incremental::world::{World, files_read};
 use serde_json::json;
@@ -66,6 +67,63 @@ fn an_answer_about_a_file_is_worked_out_once_however_many_turns_need_it() {
     assert_eq!(engine.looked_again(), 0, "a path was looked at again");
     let again = engine.answered_again();
     assert!(again <= 2 * UNITS, "{again} answers were asked for again, for {FILES} files and {UNITS} outputs");
+}
+
+/// A look that comes in the step of the clock in which a file was written cannot tell that write from a later one, so the
+/// engine waits for the next step before it looks. The end of a unit comes with a time that its outputs are older than, so
+/// after it there is nothing to wait for. (Of 32 stages one behind the other, each waited 0.9 ms.)
+#[test]
+fn a_chain_waits_for_the_clock_once() {
+    let scratch = Scratch::new();
+    let units = chain(&scratch);
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), |name| reads_all(&scratch, name));
+    let mut engine = scratch.engine(&mut plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+    assert_eq!(engine.waited(), 1, "for {UNITS} units");
+    drop(engine);
+    // Each record is complete: what the unit before it made is no change since it was decided.
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+/// It still waits after a unit of which nobody can say that: one that made no file, one whose output is a link, and one whose
+/// output has the time of its end or a later one. The first case is the control: there it waits only once, at the start.
+#[test]
+fn after_an_end_that_tells_no_time_the_engine_waits_for_the_clock() {
+    for (what, waits) in
+        [("control: a file", 0), ("only a text", 1), ("a file written after its end", 1), ("a link", 1)]
+    {
+        let scratch = Scratch::new();
+        scratch.write("else", "where it leads");
+        later();
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+        let mut engine = scratch.engine(&mut plugin);
+        engine.share_looks();
+        engine.hold(&[unit("u")]).unwrap();
+        let mut ran = done("u", Vec::new());
+        match what {
+            "only a text" => drop(ran.outputs.insert("text".to_owned(), Output::Text("made".to_owned()))),
+            "a link" => {
+                fs::create_dir(scratch.path("out")).unwrap();
+                std::os::unix::fs::symlink("../else", scratch.path("out/u")).unwrap();
+                ran = with_path(ran, "text", "out/u");
+            }
+            _ => {
+                scratch.write("out/u", "made");
+                ran = with_path(ran, "text", "out/u");
+            }
+        }
+        settle(&engine.clock().paths(&ran.wrote()));
+        ran.said_at = Some(engine.clock().take(&ran.wrote()));
+        if what == "a file written after its end" {
+            scratch.write("out/u", "late");
+        }
+        let before = engine.waited();
+        engine.hear(Event::Ran(ran)).unwrap();
+        engine.finish_all().unwrap();
+        assert_eq!(engine.waited() - before, waits, "{what}");
+    }
 }
 
 /// Where the outputs are gone and each result holds, as in another directory of a machine, the engine puts them back one
