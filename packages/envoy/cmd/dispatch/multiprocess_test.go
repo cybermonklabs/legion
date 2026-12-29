@@ -2103,6 +2103,11 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.waitDelivered(t)
+	// The issues newOutboxScene created owe their settlement docs.DefaultSettle after the write,
+	// close to this point. A publisher stopped inside that transaction would keep the issue's owner
+	// lock, and every comment the standby writes on the issue would wait for it until the binary's
+	// deadline, since nothing resumes the publisher before requireTakeOver returns.
+	waitForEverySettlement(t, pair.database)
 
 	stopped := publisher.signal(t, syscall.SIGSTOP)
 	stop := scene.writeAtRate(t, 4, standby)
