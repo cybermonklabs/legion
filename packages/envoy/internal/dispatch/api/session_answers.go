@@ -80,13 +80,6 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	needsCursor, listed := !atCut && !limited, !since.After(now)
-	var viewer model.Viewer
-	if needsCursor || listed {
-		if viewer, err = s.viewerAt(r.Context(), caller); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	var cursor string
 	items := []model.SessionAnswer{}
 	var horizon int64
@@ -99,7 +92,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case proven:
-		position, read, err := sessionanswers.ListAsOf(r.Context(), s.deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
+		position, read, err := sessionanswers.ListAsOf(r.Context(), s.deps.Store.Pool, answersReadBy, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -109,7 +102,17 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			items = read
 		}
 	case listed:
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+		viewer, err := s.viewerAt(r.Context(), caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		read, err := s.sessionToRead(r.Context(), session)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, answerTies(viewer, read), read, since, commandOutcomes); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -146,7 +149,7 @@ func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.Session
 	}
 }
 
-func answersReader(ctx context.Context, tx pgx.Tx, session string) (model.Viewer, sessionanswers.Judge, string, error) {
+func answersReadBy(ctx context.Context, tx pgx.Tx, session string) (model.Viewer, sessionanswers.Judge, string, error) {
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
 		return model.Viewer{}, nil, "", err
@@ -195,7 +198,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	since := s.clock().Now().UTC().Add(-sessionAnswersOldest)
-	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, answersReader, session, after, horizon, since, commandOutcomes)
+	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, answersReadBy, session, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		writeError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
 		return

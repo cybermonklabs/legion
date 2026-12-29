@@ -59,7 +59,7 @@ func requireListedItems(t *testing.T, read string, got, want map[answerItem]bool
 
 func listItems(t *testing.T, ctx context.Context, f *answersFixture, session string, since time.Time) map[answerItem]bool {
 	t.Helper()
-	items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, since, false)
+	items, err := List(ctx, f.database.Pool, *model.ServerViewer, nil, session, since, false)
 	if err != nil {
 		t.Fatalf("list session %s's answers since %s: %v", session, since, err)
 	}
@@ -215,17 +215,17 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 			list func() ([]model.SessionAnswer, error)
 		}{
 			{"the read", func() ([]model.SessionAnswer, error) {
-				return List(t.Context(), f.database.Pool, *model.ServerViewer, session, window, commandOutcomes)
+				return List(t.Context(), f.database.Pool, *model.ServerViewer, nil, session, window, commandOutcomes)
 			}},
 			{"the read as of a position", func() ([]model.SessionAnswer, error) {
-				_, items, err := ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, session, f.newest(t), window, week, commandOutcomes)
+				_, items, err := ListAsOf(t.Context(), f.database.Pool, serverReader, session, f.newest(t), window, week, commandOutcomes)
 				return items, err
 			}},
 			{"the read at a cut", func() ([]model.SessionAnswer, error) {
-				return List(asof.WithCut(t.Context(), asof.CutAt(f.now)), f.database.Pool, *model.ServerViewer, session, window, commandOutcomes)
+				return List(asof.WithCut(t.Context(), asof.CutAt(f.now)), f.database.Pool, *model.ServerViewer, nil, session, window, commandOutcomes)
 			}},
 			{"the after read", func() ([]model.SessionAnswer, error) {
-				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, cursor, f.newest(t), week, commandOutcomes)
+				change, err := Changes(t.Context(), f.database.Pool, serverReader, session, cursor, f.newest(t), week, commandOutcomes)
 				if len(change.Removed) != 0 {
 					t.Errorf("the after read with command_outcomes=%t names %v removed, want nothing", commandOutcomes, change.Removed)
 				}
@@ -379,12 +379,12 @@ func TestAMessageStaysListedThroughARetryInAnotherMode(t *testing.T) {
 		for n, want := range states {
 			name := fmt.Sprintf("%s, after %d receipts: ", tc.name, n)
 			cut := asof.CutAt(start.Add(time.Duration(n)*time.Second + time.Second/2))
-			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, *model.ServerViewer, answersReader, window, false)
+			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, *model.ServerViewer, nil, answersReader, window, false)
 			require(name+"the read at a cut", tc.id, items, err, want, true)
-			_, items, err = ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, tc.events[n], window, week, false)
+			_, items, err = ListAsOf(t.Context(), f.database.Pool, serverReader, answersReader, tc.events[n], window, week, false)
 			require(name+"the read as of a position", tc.id, items, err, want, false)
 		}
-		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, window, false)
+		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, nil, answersReader, window, false)
 		require(tc.name+": the read now", tc.id, items, err, states[len(states)-1], true)
 	}
 }

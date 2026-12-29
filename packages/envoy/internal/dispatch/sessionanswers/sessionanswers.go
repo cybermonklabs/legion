@@ -158,24 +158,24 @@ func MessageReplacedError(untried bool) string {
 }
 
 // attemptKind is what the list reads of the delivery attempts of one kind of post: receipt, the
-// type of their receipt event; posts, the table of the posts, and attempts, that of their
-// attempts, whose column post holds the post's id; keyedByTarget, whether an attempt's key holds
+// type of their receipt event; attempts, the table of their attempts, whose column post holds the
+// post's id; keyedByTarget, whether an attempt's key holds
 // its target, as a mention's (comment_id, target, attempt) does and a message's (message_id,
 // attempt) does not; and superseded, the errors of an attempt that a Retry in another mode replaced
 // with a later one, which leaves the post on its way, or none for a kind that has no such error.
 type attemptKind struct {
-	receipt, posts, attempts, post string
-	keyedByTarget                  bool
-	superseded                     []string
+	receipt, attempts, post string
+	keyedByTarget           bool
+	superseded              []string
 }
 
 var (
 	mentionAttempts = attemptKind{
-		receipt: "comment.delivery", posts: "comments", attempts: "comment_deliveries", post: "comment_id", keyedByTarget: true,
+		receipt: "comment.delivery", attempts: "comment_deliveries", post: "comment_id", keyedByTarget: true,
 	}
 	// A broadcast copy is a message of its own, which its intent names as the post.
 	messageAttempts = attemptKind{
-		receipt: "message.delivery", posts: "messages", attempts: "message_deliveries", post: "message_id",
+		receipt: "message.delivery", attempts: "message_deliveries", post: "message_id",
 		superseded: MessageReplacedErrors,
 	}
 )
@@ -290,7 +290,7 @@ func (k attemptKind) movedAttempt(post, target, attempt string) string {
 // (moved_attempts) and that an attempt took for the session $1 as of bound, each attempt by its own
 // key: an attempt such a receipt names counts where its latest receipt at or below bound took it
 // (takenAt), and any other attempt of the post where it is taken for the session now, read by the
-// post's id, which its own table gives for the id as text, along the attempts' primary key. A
+// post's id along the attempts' primary key. A
 // receipt of one attempt says nothing of another's state, which can have changed with no receipt
 // (a reply that takes a role's kept copy for its holder): the other attempt is in its state of now.
 // The offsets and the order keep that read a walk of each moved post's attempts along the primary
@@ -310,7 +310,7 @@ func (k attemptKind) takenAtBound(bound string) string {
 		where exists (
 			select from (
 				select ` + key + `, session_id, state from ` + k.attempts + ` unmoved_attempt
-				where unmoved_attempt.` + k.post + ` = (select unmoved_post.id from ` + k.posts + ` unmoved_post where unmoved_post.id::text = moved_post.post)
+				where unmoved_attempt.` + k.post + ` = ` + store.CanonicalUUID("moved_post.post") + `
 				order by ` + key + ` offset 0
 			) unmoved
 			where unmoved.session_id = $1 and unmoved.state in ` + model.DeliveryTakenStatesSQL + `
@@ -407,8 +407,8 @@ func receiptPost(receipt string) string {
 // fails the read as that decoder fails it. A decline is read from its ask.resolved event, of which
 // event_recipients holds a row that addresses the session. The asks row supplies the question,
 // owner and whether the session owns the ask. The read excludes agent and system posts. IDs are
-// compared as text through the asks_id_text, comments_id_text and messages_id_text indexes, so an
-// event with a non-UUID payload ID cannot fail the read.
+// compared as uuids through each table's primary key, an id that is no canonical uuid read as null
+// (itemJoin), so an event with a non-UUID payload ID cannot fail the read.
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -456,7 +456,7 @@ var asOfFilter = sourceFilter{movedPosts: "$5::text[]"}
 func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) string {
 	return `
 	with reached_by_destination as (` + recipientsArm(false, bound) + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", false, bound) + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", bound) + itemOrder
 }
 
 // cutQuery is query at the cut $3, of what the viewer $4 may read. The events shadow supplies the
@@ -472,8 +472,20 @@ var commandCutQuery = queryAtCut(true)
 func queryAtCut(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (` + recipientsArm(true, "") + `
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, cutSources, "") + itemRows("$4", true, "") + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, cutSources, "") + itemRows("$4", "") + itemOrder
 }
+
+var cutSources = sourceFilter{
+	mentionsOf:   attemptsOnItsPosts("comment_deliveries", "comment_id") + ` cd`,
+	deliveriesOf: attemptsOnItsPosts("message_deliveries", "message_id") + ` md`,
+}
+
+func attemptsOnItsPosts(deliveries, post string) string {
+	return `(` + asof.PostsAttemptedTo(deliveries, post, "$1", deliveredSince) + `) picked
+		cross join lateral (select one.* from ` + deliveries + ` one where one.` + post + ` = picked.` + post + ` offset 0)`
+}
+
+const deliveredSince = `$2 - interval '1 hour'`
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
 // ask.answered events of the asks answer_ids lists, by the event ids dispatch_ask_event_keys finds
@@ -768,7 +780,7 @@ func readableMessage(viewer string) string {
 // (failedCommandAt), else as the attempt, or at a cut its shadow, holds it now, and either way with
 // its outcome as the attempt holds it. A command that its own write's intent lists (message_ids'
 // pending_delivery) has the outcome it has once its newest attempt is taken.
-func itemRows(viewer string, atCut bool, bound string) string {
+func itemRows(viewer, bound string) string {
 	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
 	if bound != "" {
 		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome_at", bound)
@@ -884,7 +896,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	) legacy on true
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1 and ` + failedCommand + `))
-	  and ` + readableMessage(viewer, atCut) + `
+	  and ` + readableMessage(viewer) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -938,8 +950,11 @@ const Window = 72 * time.Hour
 // document each deliver some of them to sessions that do not own the ask.
 // List reads the list the current state decides (query); a read that hands out a cursor reads it as
 // of its position instead (ListAsOf).
-func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
-	return list(ctx, pool, viewer, session, since, nil, commandOutcomes)
+//
+// judge narrows the list for a caller from whom entries are hidden (Judge), at the present, also where the list is read
+// at a cut: what explains an item to the caller now explains it.
+func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, judge Judge, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	return list(ctx, pool, viewer, judge, session, since, nil, commandOutcomes)
 }
 
 // ListAsOf is a full read that hands out a cursor: the position at horizon, an event id at or below
@@ -950,12 +965,16 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 // read names it from its event. floor is the earliest start an after read renders (PositionAt).
 // The position carries no window: the next after read reaches the list as of it whatever since
 // gave this list (Changes). The posts that receipts after the position name (movedAfter) and the
-// list are read in the same snapshot, under their generic plans (listAsOfPlan).
-func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes bool) (Position, []model.SessionAnswer, error) {
+// list are read in the same snapshot, under their generic plans (listAsOfPlan). So is what reader
+// says of the caller, as an after read's is (Reader).
+func ListAsOf(ctx context.Context, pool *store.Pool, reader Reader, session string, horizon int64, since, floor time.Time, commandOutcomes bool) (Position, []model.SessionAnswer, error) {
 	var position Position
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
+		viewer, judge, read, err := reader(ctx, tx, session)
+		if err != nil {
+			return err
+		}
 		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
 			return err
 		}
@@ -966,7 +985,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		if err != nil {
 			return err
 		}
-		items, err = list(ctx, tx, viewer, session, since, &asOfPosition{id: position.ID, moved: moved}, commandOutcomes)
+		items, err = list(ctx, tx, viewer, judge, read, since, &asOfPosition{id: position.ID, moved: moved}, commandOutcomes)
 		return err
 	})
 	if err != nil {
@@ -999,14 +1018,9 @@ func movedAfter(ctx context.Context, db queryRower, bound int64) ([]string, erro
 	return moved, nil
 }
 
-// rowsQuerier is what list reads through: a pool, or ListAsOf's transaction.
-type rowsQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // list reads the list at a cut as of the cut (cutQuery), else as of the position asOf (asOfQuery),
 // or as the current state decides it where asOf is nil (query).
-func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
+func list(ctx context.Context, db store.Queryer, viewer model.Viewer, judge Judge, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	seen := access.VisibilityArgument(viewer)
 	statement, arguments := query, []any{session, since, seen}
 	if commandOutcomes {
@@ -1032,23 +1046,36 @@ func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session stri
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
-	if items == nil {
-		items = []model.SessionAnswer{}
+	ties, err := judge.ties(ctx, db, refsOf(listed))
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
+	items, err := itemsOf(listed, session, ties)
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
 	return items, nil
 }
 
-// scan decodes one query row into the item it is to session.
-func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
-	var (
-		item                                               model.SessionAnswer
-		author, answer, rowAnswer, deletedBy               []byte
-		deletedAt                                          *time.Time
-		body, dispatchWords, askID, askQuestion            *string
-		issueKey, issueTitle, docProject, docSlug, docName *string
-		mentioned, inCommentThread, onDocument             bool
-		repliesToSession, owns                             bool
-	)
+// listedRow is one row of a statement that lists items: the item, but for what itemOf derives from the rest.
+type listedRow struct {
+	item                                               model.SessionAnswer
+	author, answer, rowAnswer                          []byte
+	body, dispatchWords, askID, askQuestion            *string
+	issueKey, issueTitle, docProject, docSlug, docName *string
+	mentioned, inCommentThread, onDocument             bool
+	repliesToSession, owns                             bool
+}
+
+func (listed listedRow) ref() model.SessionAnswerRef {
+	return model.SessionAnswerRef{Kind: listed.item.Kind, ID: listed.item.ID}
+}
+
+func scan(row pgx.CollectableRow) (listedRow, error) {
+	var listed listedRow
+	var deletedAt *time.Time
+	var deletedBy []byte
+	item := &listed.item
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
 		&listed.author, &listed.body, &listed.dispatchWords, &listed.answer, &listed.rowAnswer, &item.Replaced,

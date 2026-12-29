@@ -104,7 +104,7 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 			map[string]string{conversation.ID: "A conversation report."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, nil, answersReader, at.Add(-time.Minute), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -565,7 +565,7 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID}},
 		{"at the present", t.Context(), []string{early.ID}},
 	} {
-		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, nil, answersReader, since, false)
 		if err != nil {
 			t.Fatalf("%s: %v", read.name, err)
 		}
@@ -796,7 +796,7 @@ func TestListReadsTheCurrentStateByIndexRanges(t *testing.T) {
 	var reads []read
 	for _, commandOutcomes := range []bool{false, true} {
 		sent.sql, sent.arguments = "", nil
-		if _, err := List(ctx, traced.Pool, *model.ServerViewer, answersReader, since, commandOutcomes); err != nil {
+		if _, err := List(ctx, traced.Pool, *model.ServerViewer, nil, answersReader, since, commandOutcomes); err != nil {
 			t.Fatalf("list the reader's answers: %v", err)
 		}
 		if sent.sql == "" {
@@ -921,7 +921,7 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 		{"the read at a cut", asof.WithCut(t.Context(), cut), cut.Time().Add(-72 * time.Hour)},
 	} {
 		for _, commandOutcomes := range []bool{false, true} {
-			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, read.since, commandOutcomes)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, nil, answersReader, read.since, commandOutcomes)
 			if err != nil {
 				t.Fatalf("%s with command_outcomes=%t: %v", read.name, commandOutcomes, err)
 			}
@@ -945,7 +945,7 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 			}
 		}
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false)
+	change, err := Changes(t.Context(), f.database.Pool, serverReader, answersReader, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}
@@ -1004,7 +1004,7 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 		slices.Sort(ids)
 		return ids
 	}
-	atTheCursor, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, true)
+	atTheCursor, err := List(t.Context(), f.database.Pool, *model.ServerViewer, nil, answersReader, time.Time{}, true)
 	if err != nil {
 		t.Fatalf("read the list at the cursor: %v", err)
 	}
@@ -1036,7 +1036,7 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 		t.Errorf("once a reply after the cursor records the outcome of %s, the list as of the cursor lists messages %v, want %v as the read at the cursor did",
 			laterOutcome.ID, got, want)
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true)
+	change, err := Changes(t.Context(), f.database.Pool, serverReader, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}
