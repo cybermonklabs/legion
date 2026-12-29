@@ -1699,6 +1699,7 @@ Where its forward is stored in the same measured window, only the forward counts
 Beside `phases`, `recipient_changes` holds the harness's own record over the whole run: `follows`, each call that changed what a session follows; `role_claims`, each claim and each hand-back of a role; and `absences`, each time in which a session read nothing.
 Each row has the time the harness asked and the time the listener answered, `null` for a call that it refused or did not answer.
 From these rows, a phase's `stored_messages` and its transcripts, the judge works out every count and list of the table above but `unreadable_messages`, and fails a phase whose record says anything else.
+No subject of `unfollowed_stored` may be one that a session had followed by the phase's cut: the driver lists each message on such a subject, so one that is only counted there would be a loss that nothing shows.
 
 **"Received" has two rules, since the two counts answer two questions.**
 `counts.delivered` and `counts.storage_to_receipt` say what the session's client had, so they take a frame from when the client had it (`ReceivedAt`), whether or not its answer went out, and a slow session's wait to answer is no part of the time.

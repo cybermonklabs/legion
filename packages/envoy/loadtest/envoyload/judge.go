@@ -1289,6 +1289,15 @@ func (p jvPhase) countIssues(changes *RecipientChanges, settle time.Duration) []
 		return []string{err.Error()}
 	}
 	var issues issueList
+	left, first, ledger := 0, "", changes.asOf(p.ComparisonCutAt).ledger()
+	for _, subject := range slices.Sorted(maps.Keys(p.UnfollowedStored)) {
+		if ledger.reaches(subject) {
+			left, first = left+p.UnfollowedStored[subject], cmp.Or(first, subject)
+		}
+	}
+	if left > 0 {
+		issues.addf("phase %s counts %d messages as ones that no session follows, on subjects that a session followed, the first %s", p.Name, left, first)
+	}
 	counted, shown := *p.Counts, again.summary
 	if !sameLatency(counted.StorageToReceipt, shown.StorageToReceipt) {
 		issues.addf("the storage-to-receipt times of phase %s are not those that its messages and transcripts show", p.Name)

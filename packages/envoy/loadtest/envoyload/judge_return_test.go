@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/roleholder"
@@ -783,6 +784,56 @@ func TestALostMessageIsNoMessageToAnAbsentSession(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			judgeEvidence(t, "h-v-event-faults", madeLost(present, row.told, sender, row.role).jobj(), JudgeOptions{}, evidenceRow{clause: row.clause, says: row.says})
+		})
+	}
+}
+
+// A phase only counts the messages that no session follows, so a lost one counted there would be gone.
+func TestAPhaseLeavesOutNoMessageThatASessionFollowed(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.made.added"
+	left := func(c *madeCase, subject string) *madeCase {
+		p := &c.phases[0]
+		p.UnfollowedStored[madeFamilySubject(eventline.SubjectFamily(subject))]--
+		p.UnfollowedStored[subject]++
+		c.recountAs(p)
+		return c
+	}
+	follows := func(c *madeCase, from, until time.Duration) *madeCase {
+		p := &c.phases[0]
+		last := p.StoredMessages[len(p.StoredMessages)-1].StoredAt // each event of the phase has ended then
+		for _, at := range []time.Duration{from, until} {
+			r := c.registration(madeSession(0), c.listeners()[0], last.Add(at), last.Add(at+time.Millisecond))
+			if at == from {
+				r.Topics = append(r.Topics, subject)
+			}
+			p.Registrations = append(p.Registrations, r)
+		}
+		return c
+	}
+	for name, row := range map[string]struct {
+		make func() *madeCase
+		says string
+	}{
+		"a subject that no session follows": {func() *madeCase { return left(madeEvents(), subject) }, ""},
+		"a subject that a session followed for ten seconds": {func() *madeCase { return left(follows(madeEvents(), 30*time.Second, 40*time.Second), subject) },
+			"counts 1 messages as ones that no session follows, on subjects that a session followed, the first " + subject},
+		"a lost message": {func() *madeCase {
+			c := madeLost(2, 2, 3, "")
+			p := &c.phases[0]
+			lost := p.StoredMessages[len(p.StoredMessages)-1]
+			p.StoredMessages, p.UnfollowedStored[lost.Subject] = p.StoredMessages[:len(p.StoredMessages)-1], 1
+			c.recountAs(p)
+			return c
+		}, "counts 1 messages as ones that no session follows, on subjects that a session followed, the first " + contracts.LegacyAgentSubject(madeSession(2))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			refusal := evidenceRow{}
+			if row.says != "" {
+				refusal = evidenceRow{clause: "events.counts", says: row.says}
+			}
+			judgeEvidence(t, "h-v-event-faults", row.make().jobj(), JudgeOptions{}, refusal)
 		})
 	}
 }
