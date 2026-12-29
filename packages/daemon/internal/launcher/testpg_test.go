@@ -356,6 +356,13 @@ if [ "$attempt" -le "$START_FAILURES" ]; then
   exit "$START_STATUS"
 fi
 `)
+	// The script's waits are for a server, which no row here runs: a fake sleep keeps a row's real
+	// time off the run's own bound and records every wait the script asks for.
+	r.fake(t, "sleep", `
+for seconds do :; done
+count sleep
+printf '%s\n' "$seconds" >> "$LEGION_TESTPG_DIR/sleep.seconds"
+`)
 	return r
 }
 
@@ -376,8 +383,7 @@ count() {
 
 func (r scriptPGFixture) run(t *testing.T, directGrant bool, command string, env ...string) (string, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, r.script, command)
 	if directGrant {
 		cmd = exec.CommandContext(ctx, "sh", "-c", `script=$1; set -- stop; . "$script"; need_dsn; super -d template1 -c "grant usage on schema pg_toast to legion_test"`, "sh", r.script)
@@ -479,6 +485,8 @@ func TestTheTestDatabaseScriptFinishesEnsureAfterTheTemplateGrantConnectionClose
 		t.Errorf("ensure exit %d:\n%s\nserver log:\n%s", code, out, log)
 	}
 	r.attempts(t, "grant", 2)
+	// The server answers at the first check after the start, so ensure waits for no second one.
+	r.attempts(t, "sleep", 0)
 	assertScriptPGRetries(t, log, "trying a fresh connection", 1)
 	if got := strings.Count(log, scriptPGClosedWhole+"\n"); got != 1 || strings.Contains(out, scriptPGClosed) {
 		t.Errorf("the grant's whole stderr must reach the server log alone, once for its one refused attempt; the log held %d copies of it:\n%s\nserver log:\n%s", got, out, log)
@@ -495,6 +503,8 @@ func TestTheTestDatabaseScriptChecksServingAgainBeforeStarting(t *testing.T) {
 	r.attempts(t, "serving", 2)
 	r.attempts(t, "ready", 0)
 	r.attempts(t, "start", 0)
+	// A server that already serves is found at the first check, so ensure waits for none.
+	r.attempts(t, "sleep", 0)
 	for _, line := range strings.Split(scriptPGClosedWhole, "\n") {
 		if strings.Contains(out, line) {
 			t.Errorf("serving's caller sent stderr to /dev/null, so no line of the diagnostic reaches the output; %q did:\n%s", line, out)

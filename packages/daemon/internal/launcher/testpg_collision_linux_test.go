@@ -122,6 +122,7 @@ type pgCollisionReply struct {
 	Error   string        `json:",omitempty"`
 	Planted []int         `json:",omitempty"`
 	Wrapped string        `json:",omitempty"`
+	Phases  string        `json:",omitempty"`
 	At      int           `json:",omitempty"`
 	Backend int           `json:",omitempty"`
 	Exit    int           `json:",omitempty"`
@@ -159,6 +160,19 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 	dir, log := testPGDir(rolesDir), testPGLog(rolesDir)
 	dsn := fmt.Sprintf("postgres://legion_test@/legion_test?host=%s&port=5432", url.QueryEscape(filepath.Join(dir, "sockets")))
 	env = append(env, TestPGVariable+"="+dsn, testPGDirVariable+"="+dir, testPGLogVariable+"="+log)
+	// Under Bazel the stage starts the cluster Bazel built, as the disk rig does, so the case's
+	// bound holds the planted trials and not an initdb. Outside Bazel TEST_SRCDIR is unset,
+	// unpackCluster returns at once, and the stage's own ensure makes the cluster.
+	superuser, err := exec.Command("id", "-un").Output()
+	if err != nil {
+		t.Fatalf("id -un: %v", err)
+	}
+	if err := makeTestPGLog(rolesDir); err != nil {
+		t.Fatal(err)
+	}
+	prepared := &pgDiskRig{bin: pgDiskServerBin(t), superuser: strings.TrimSpace(string(superuser))}
+	prepared.cfg.testPG = testPGConfig{env: env}
+	prepared.unpackCluster(t, dir)
 	starter := filepath.Join(t.TempDir(), "starter")
 	if err := testexec.WriteFile(starter, []byte(pgCollisionStarter()), 0o755); err != nil {
 		t.Fatal(err)
@@ -259,6 +273,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 	replies := json.NewDecoder(said)
 	read := func(t *testing.T, what string) pgCollisionReply {
 		t.Helper()
+		began := time.Now()
 		var reply pgCollisionReply
 		readDone := make(chan struct{})
 		decoded = readDone
@@ -277,13 +292,15 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 			failed := kill()
 			t.Fatalf("the stage gave no answer on %s within %s, so the case killed it%s\n%s", what, pgCollisionBound, failed, stageLog)
 		}
+		t.Logf("the stage answered on %s in %s", what, time.Since(began).Round(time.Millisecond))
 		return reply
 	}
 	ready := read(t, "starting the server, planting the role's groups and wrapping its PID numbers")
 	// The namespace's processes all end with its leader, so a list taken after the kill races their
 	// end; this one, taken while they run, says what the confirmation must find gone.
 	killed.started, killed.census = pgProcessTree(stage.Process.Pid)
-	t.Logf("the role's namespace holds process groups %v; the stage %s, and leads %d processes", ready.Planted, ready.Wrapped, len(killed.started))
+	t.Logf("the role's namespace holds process groups %v; the stage %s, and leads %d processes; its phases: %s",
+		ready.Planted, ready.Wrapped, len(killed.started), ready.Phases)
 	free := func(pid, after int) bool { return pid > after && !slices.Contains(ready.Planted, pid) }
 
 	grantTargets := ready.Planted[:pgCollisionTrials]
@@ -488,6 +505,13 @@ func pgCollisionStage() {
 		os.Exit(1)
 	}
 	var plan pgCollisionPlan
+	// What each phase of the stage costs, for a case whose bound must hold them all.
+	var phases []string
+	since := time.Now()
+	mark := func(name string) {
+		phases = append(phases, fmt.Sprintf("%s %s", name, time.Since(since).Round(time.Millisecond)))
+		since = time.Now()
+	}
 	if err := json.Unmarshal([]byte(os.Getenv(pgCollisionStageEnv)), &plan); err != nil {
 		fail("read the plan: %v", err)
 	}
@@ -516,6 +540,7 @@ func pgCollisionStage() {
 	if err := script("ensure"); err != nil {
 		fail("%v", err)
 	}
+	mark("the server")
 	defer func() { _ = script("stop") }()
 	said, err := exec.Command("/bin/sh", "-c", "echo $$").Output()
 	if err != nil {
@@ -539,6 +564,7 @@ func pgCollisionStage() {
 	}
 	for beyond := target + pgCollisionSpacing; pgCollisionThread() < beyond; {
 	}
+	mark("the threads before the targets")
 	attr, err := roleNamespaceAttr(false)
 	if err != nil {
 		fail("%v", err)
@@ -578,6 +604,7 @@ func pgCollisionStage() {
 			fail("the role's namespace holds the process groups %v, closer than %d apart", planted, pgCollisionFree+1)
 		}
 	}
+	mark("planting the groups")
 	started, threads, highest, wrapped := time.Now(), 0, 0, false
 	for {
 		tid := pgCollisionThread()
@@ -591,7 +618,9 @@ func pgCollisionStage() {
 			fail("%d threads did not wrap the stage's PID numbers: the highest was %d", threads, highest)
 		}
 	}
-	if err := out.Encode(pgCollisionReply{Planted: planted, Wrapped: fmt.Sprintf("wrapped its PID numbers in %d threads and %s", threads, time.Since(started).Round(time.Millisecond))}); err != nil {
+	mark("wrapping the PID numbers")
+	if err := out.Encode(pgCollisionReply{Planted: planted, Phases: strings.Join(phases, ", "),
+		Wrapped: fmt.Sprintf("wrapped its PID numbers in %d threads and %s", threads, time.Since(started).Round(time.Millisecond))}); err != nil {
 		fail("%v", err)
 	}
 	commands := bufio.NewScanner(os.Stdin)

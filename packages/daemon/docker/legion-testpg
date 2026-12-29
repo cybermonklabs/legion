@@ -208,14 +208,29 @@ ours() {
 
 holders() {
 	target=$(cd "$1" 2> /dev/null && pwd -P) || return 1
-	for entry in /proc/[0-9]*; do
-		[ "${entry#/proc/}" != "$$" ] || continue
-		cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
+	# One find reads the current directory of every process: a readlink of its own for each entry
+	# of /proc is a process of its own, and a pod running tests holds hundreds of entries, which
+	# this walk then pays for again every second while a reset waits. A find that prints nothing,
+	# as one without -printf does, leaves the walk to readlink.
+	links=$(find /proc -mindepth 2 -maxdepth 2 -name cwd -printf '%h %l\n' 2> /dev/null)
+	if [ -z "$links" ]; then
+		links=$(for entry in /proc/[0-9]*; do
+			cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
+			printf '%s %s\n' "$entry" "$cwd"
+		done)
+	fi
+	# The loop reads a here-document, not a pipe, so its return and $holder are the function's.
+	while IFS=' ' read -r entry cwd; do
+		pid=${entry#/proc/}
+		case $pid in '' | *[!0-9]*) continue ;; esac
+		[ "$pid" != "$$" ] || continue
 		[ "$cwd" = "$target" ] || continue
-		ours "${entry#/proc/}" || continue
-		holder=${entry#/proc/}
+		ours "$pid" || continue
+		holder=$pid
 		return 0
-	done
+	done <<EOF
+$links
+EOF
 	return 1
 }
 
