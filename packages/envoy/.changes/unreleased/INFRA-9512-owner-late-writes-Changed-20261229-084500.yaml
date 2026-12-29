@@ -5,7 +5,10 @@ body: |-
   and a write goes out only over the connection of the look that it rests on. `markowner.Loop` takes the end of
   a mark for done only once the store has taken it, also where a look finds no mark or the end of somebody else,
   whose reason the record keeps (`marks.Agent.MarkEndedAs`). Until then the program keeps the agent's record
-  (`marks.Agent.IsAtRest`), also for an agent that it deletes (`marks.Agent.Delete`).
+  (`marks.Agent.IsAtRest`), also for an agent that it deletes (`marks.Agent.Delete`). The record names each mark before
+  the loop writes it (`marks.Agent.OpenID`), and a suspend has one mark: where that is lost, the suspend is given up.
+  An end by an operator or by fan-out (`markstore.Store.End`) no longer goes after 72 hours. It stays until the owner
+  has written its own over it.
   `markowner.Options.Stalled` tells of a reader of the owner that stands still.
 time: 2026-12-29T08:45:00Z
 custom:

@@ -1,15 +1,15 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -267,7 +267,7 @@
+@@ -321,7 +321,7 @@
  
  // JudgeAnswer judges what the owner found under the key of an answer: fan-out's for native.MarkKindMail, and the role
  // service's for native.MarkKindRoles. before is what it found in the look for which it was told ActLookAgain, else nil.
 -func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
 +func (a Agent) JudgeAnswer(kind string, found Found, _ *Found) Act {
- 	kept := a.Mail
- 	if kind == native.MarkKindRoles {
- 		kept = a.Roles
-@@ -288,8 +288,8 @@
+ 	if answer, err := native.DecodeAnswer(found.Data); err == nil && a.State != AgentRunning && a.OpenID != "" && answer.ID == a.OpenID {
+ 		return ActMarked
+ 	}
+@@ -345,8 +345,8 @@
  		switch {
  		case found.equal(kept):
  			return ActNone

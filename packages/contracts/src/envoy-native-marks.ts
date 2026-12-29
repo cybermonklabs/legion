@@ -35,8 +35,12 @@ export type AnswerState = (typeof ANSWER_STATES)[number];
 export const ANSWER_REFUSAL_REASONS = ["not_owner"] as const;
 export type AnswerRefusalReason = (typeof ANSWER_REFUSAL_REASONS)[number];
 
-/** How long an end stays in the store: the `Nats-TTL` of its write. */
+/** How long the owner's own end stays in the store: the `Nats-TTL` of its write. An end by an operator or by fan-out
+ *  has none: it stays until the owner has seen it and has written its own over it. */
 export const MARK_ENDED_TTL_SECONDS = 259_200;
+/** The id of an operator's end over a mark that nobody can decode. It ends the suspend that its owner's record holds,
+ *  and no mark is written under it. */
+export const UNDECODABLE_MARK_ID = "0".repeat(RANDOM_ID_HEX_LENGTH);
 
 export const MARK_OWNER_MAX_BYTES = 64;
 export const MARK_OWNER_PATTERN = new RegExp(`^[a-z0-9-]{1,${MARK_OWNER_MAX_BYTES}}$`);

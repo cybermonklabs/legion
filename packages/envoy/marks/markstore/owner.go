@@ -2,6 +2,8 @@ package markstore
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,10 +31,18 @@ const readerBatch = 256
 // behind it that the owner does not expect stays unseen, and keeps the roles of an agent that has crashed.
 //
 // It says nothing about any key. Delivered is the number in Stream of the last value that the reader has brought, 0 for
-// none since it was set back. infra/docs/fanout-marks.md says how an operator gets from here to the cause.
+// none since it was set back, and Brought counts what it has brought to all processes since it was made at Created. A
+// reader that has brought something meanwhile, or that was made again, does not stand still. infra/docs/fanout-marks.md
+// says how an operator gets from here to the cause.
 type Behind struct {
-	Owner, Stream, Reader string
-	Pending, Delivered    uint64
+	Owner, Stream, Reader       string
+	Pending, Delivered, Brought uint64
+	Created                     time.Time
+}
+
+// IsAt reports whether both say that one reader has brought nothing in between.
+func (b *Behind) IsAt(last *Behind) bool {
+	return last != nil && b.Delivered == last.Delivered && b.Brought == last.Brought && b.Created.Equal(last.Created)
 }
 
 func (b *Behind) Error() string {
@@ -98,7 +108,7 @@ func (o *Owner) client(ctx context.Context, op string) (*client, error) {
 		return nil, &Outage{Op: op, Err: ctx.Err()}
 	}
 	if o.present != nil {
-		if isFirst := connectionOf(o.present.conn).reconnects == 0; isFirst && o.present.conn.IsConnected() {
+		if o.present.conn.IsConnected() && o.present.conn.Stats().Reconnects == 0 {
 			return o.present, nil
 		}
 		o.present.conn.Close()
@@ -166,11 +176,11 @@ func (o *Owner) Look(ctx context.Context, kind, session string) (Look, error) {
 
 // Changes waits for what the owner's reader brings next in the store that holds the keys of kind, and returns
 // nothing where wait passes first. It makes a wake fast, and no more: a value can come late, go to another
-// process of the owner, be left out where the server cannot read it, or stay behind a block of the store that the server
-// cannot open. So what it does not bring says
-// nothing, and the owner looks at the keys of each agent that does not run in each of its passes. An owner that
-// may not ask its reader is Refused: without that, each wake would wait for a pass and nobody would know why. A reader that
-// has values to bring and brings none is Behind.
+// process of the owner, be left out where the server cannot read it, or stay behind a block of the store that
+// the server cannot open. So what it does not bring says nothing, and the owner looks at the keys of each agent
+// that does not run in each of its passes. An owner that may not ask its reader is Refused: without that, each
+// wake would wait for a pass and nobody would know why. A reader that has values to bring and brings none is
+// Behind.
 func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([]Look, error) {
 	op := fmt.Sprintf("read the changes of the %s keys under %s", kind, o.name)
 	bucket, err := o.bucket(kind)
@@ -199,9 +209,6 @@ func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([
 		if err = kvpublish.GrantRefusal(over.conn, before, next); err != nil {
 			return nil, &Refused{Op: op, Err: err}
 		}
-		if reader.CachedInfo().NumPending == 0 {
-			return nil, nil
-		}
 		return nil, o.behind(ctx, op, over, bucket)
 	}
 	if err == nil && len(looks) > 0 {
@@ -226,7 +233,8 @@ func (o *Owner) behind(ctx context.Context, op string, over *client, bucket stri
 	if now.NumPending == 0 {
 		return nil
 	}
-	return &Behind{Owner: o.name, Stream: now.Stream, Reader: now.Name, Pending: now.NumPending, Delivered: now.Delivered.Stream}
+	return &Behind{Owner: o.name, Stream: now.Stream, Reader: now.Name, Pending: now.NumPending,
+		Delivered: now.Delivered.Stream, Brought: now.Delivered.Consumer, Created: now.Created}
 }
 
 // Restart sets the owner's reader in the store of marks back to the first number, so that Changes brings every
@@ -256,12 +264,15 @@ func (o *Owner) Set(ctx context.Context, store string, at Look, mark native.Mark
 	return o.put(ctx, op, at, mark)
 }
 
-// End ends the mark that at found, as Store.End does. The owner looks at the key first, then reads its own
-// record, and then ends the mark on what the look found.
+// End ends the mark that at found, as Store.End does, but this end goes by itself after native.MarkEndedTTL. The owner
+// looks at the key first, then reads its own record, and then ends the mark on what the look found. A mark that cannot be
+// decoded is ended under a new id, which ends no suspend that the record holds.
 func (o *Owner) End(ctx context.Context, at Look, reason string, when time.Time) (uint64, error) {
 	op := "end the mark of " + at.Key.Session + " under " + o.name
 	standing, mark := marks.Judge(nil, o.name, "", nil, at.Data)
-	ended, err := endOf(standing, mark, reason, when)
+	id := make([]byte, 16)
+	_, _ = rand.Read(id)
+	ended, err := endOf(standing, mark, hex.EncodeToString(id), reason, when)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -282,7 +293,11 @@ func (o *Owner) SetComplete(ctx context.Context, store string, at Look) (uint64,
 }
 
 func (o *Owner) put(ctx context.Context, op string, at Look, mark native.Mark) (uint64, error) {
-	_, write, err := markWrite(at.connection.conn, o.name, at.Key.Session, mark, o.endTTL)
+	goesAfter := time.Duration(0)
+	if mark.State == native.MarkStateEnded {
+		goesAfter = o.endTTL
+	}
+	_, write, err := markWrite(at.connection.conn, o.name, at.Key.Session, mark, goesAfter)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}

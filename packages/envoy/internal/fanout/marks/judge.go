@@ -1,6 +1,7 @@
 package marks
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,9 @@ import (
 
 type work struct {
 	*Marks
+	slice        Slice
+	records      Records
+	store        Store
 	of           Name
 	known, next  mark
 	mailKey      string
@@ -36,17 +40,18 @@ type outcome struct {
 	err                              error
 }
 
-func (m *Marks) settle(ctx context.Context, of Name) outcome {
-	w := work{Marks: m, of: of}
+func (m *Marks) settle(ctx context.Context, of Name, as class) outcome {
+	by := m.calls[as]
+	w := work{Marks: m, slice: by.slice, records: by.records, store: by.store, of: of}
 	isUnread, err := w.settles(ctx)
-	return outcome{isUnread: isUnread, owesWake: w.owesWake(), isUnreadable: w.isUnreadable, err: err}
+	return outcome{isUnread: isUnread, owesWake: w.owesWake(as), isUnreadable: w.isUnreadable, err: err}
 }
 
-func (w *work) owesWake() bool {
-	if w.verdict != nil {
-		return w.verdict.State == native.AnswerStateWaits && w.answer.State != native.AnswerStateWaits
+func (w *work) owesWake(as class) bool {
+	if w.isAnswered() && w.answer.State == native.AnswerStateWaits {
+		return false
 	}
-	return w.noAnswer != nil
+	return as == wake || w.verdict != nil && w.verdict.State == native.AnswerStateWaits
 }
 
 func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
@@ -57,9 +62,7 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	w.stores, w.next = w.slice.Stores(), w.known
 	w.next.compared, w.next.hasPassed = nil, true
 	w.noAnswer = w.readsAnswer(ctx)
-	if w.id = w.answer.ID; w.id == "" {
-		w.id = w.known.waitsID
-	}
+	w.id = cmp.Or(w.known.id, w.answer.ID, w.known.waitsID)
 	if isSilent {
 		err := w.judges(ctx)
 		return err == nil, err
@@ -75,8 +78,7 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	case standing != marks.Unknown:
 		return false, w.gone(ctx)
 	case !w.next.isMissing:
-		w.isUnreadable = true
-		w.next.id, w.next.at, w.next.stands = "", time.Time{}, false
+		w.isUnreadable, w.next.stands = true, false
 	}
 	return false, w.judges(ctx)
 }
@@ -120,36 +122,49 @@ func (w *work) judges(ctx context.Context) error {
 	w.list = w.slice.List(w.of.Session)
 	hasEnded, notEnded := w.ends(ctx)
 	if hasEnded {
-		return w.gone(ctx)
+		return errors.Join(noEnd, w.gone(ctx))
 	}
 	isReady, notJudged := false, error(nil)
 	if w.noAnswer == nil && w.next.hasPassed {
 		isReady, notJudged = w.judge(ctx)
 	}
 	notWritten := w.writes(ctx)
-	switch w.answer.State {
-	case native.AnswerStateWaits:
-		w.next.waitsID, w.next.waitsSince = w.answer.ID, w.answer.Since
-	case native.AnswerStateRefused:
-		w.next.waitsID, w.next.waitsSince = "", time.Time{}
-	}
-	w.keeps(isReady || w.noAnswer != nil)
+	w.observes()
+	w.keeps(isReady || w.noAnswer != nil || noEnd != nil)
 	return errors.Join(w.noAnswer, noEnd, notEnded, notJudged, notWritten)
 }
 
-func (w *work) isAnswered() bool { return w.answer.ID == w.id }
+func (w *work) observes() {
+	if !w.isAnswered() {
+		return
+	}
+	switch w.answer.State {
+	case native.AnswerStateWaits:
+		since := w.answer.Since
+		if w.hasWaited() {
+			since = earlier(since, w.known.waitsSince)
+		}
+		w.next.waitsID, w.next.waitsSince = w.id, since
+	case native.AnswerStateRefused:
+		w.next.waitsID, w.next.waitsSince = "", time.Time{}
+	}
+}
+
+func (w *work) isAnswered() bool { return w.id != "" && w.answer.ID == w.id }
 
 func (w *work) hasWaited() bool { return w.id != "" && w.known.waitsID == w.id }
 
 func (w *work) passes(ctx context.Context) (err error) {
-	if w.noAnswer != nil || w.isAnswered() || w.hasWaited() {
+	if w.noAnswer != nil || w.id == "" || w.isAnswered() || w.hasWaited() {
 		return nil
 	}
 	w.next.hasPassed = false
 	if w.next.waitsFor.Log != w.stores.Log {
-		if w.next.waitsFor, err = w.slice.LogEnd(ctx); err != nil {
+		end, err := w.slice.LogEnd(ctx)
+		if err != nil {
 			return err
 		}
+		w.next.waitsFor = end
 	}
 	w.next.hasPassed = w.slice.Passed(w.of.Session, w.next.waitsFor)
 	return nil
@@ -178,39 +193,53 @@ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
 }
 
 func (w *work) judge(ctx context.Context) (isReady bool, err error) {
-	isAnswered, digest := w.isAnswered(), w.stores.Digest()
+	isAnswered := w.isAnswered()
 	switch {
+	case w.id == "", isAnswered && w.answer.State == native.AnswerStateRefused && !w.hasSpoken:
 	case w.hasSpoken && w.list.IsStated && w.list.Owner != w.of.Owner && w.list.Log == w.stores.Log:
 		if !isAnswered || w.answer.State != native.AnswerStateRefused {
 			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
 		}
-	case isAnswered && w.answer.State != native.AnswerStateNone:
-	case w.hasWaited() || w.isUnreadable || !w.isListed() || isAnswered && w.answer.UpTo.Stores != digest:
+	case isAnswered && w.answer.State == native.AnswerStateWaits:
+	case w.hasWaited() || w.isUnreadable || !w.isListed() || isAnswered && !w.isNoneIn(w.stores):
 		w.waits()
 	default:
-		newest, isKnown := w.slice.Newest(w.of.Session)
-		if !isKnown {
-			return false, nil
-		}
-		compared := comparison{newest, w.stores, w.list}
-		if !isAnswered || !w.known.isComparedWith(compared) {
-			var doesWait bool
-			doesWait, err = w.mailWaits(ctx, newest, isAnswered && newest > w.answer.UpTo.Copy)
-			if doesWait {
-				w.waits()
-				break
-			}
-			if err != nil {
-				return true, err
-			}
-		}
-		w.next.compared = &compared
-		if !isAnswered {
-			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: newest, Stores: digest}}
+		if isReady, err = w.compares(ctx); !isReady || err != nil {
+			return isReady, err
 		}
 	}
 	w.next.asked = w.known.asks
 	return true, err
+}
+
+func (w *work) isNoneIn(stores Stores) bool {
+	return w.answer.State == native.AnswerStateNone && w.answer.UpTo.Stores == stores.Digest()
+}
+
+// compares compares what the session has handled with its newest copy. What needs no such copy to say that mail waits says
+// so also while the slice does not know it.
+func (w *work) compares(ctx context.Context) (isReady bool, err error) {
+	newest, isKnown := w.slice.Newest(w.of.Session)
+	now := comparison{newest, w.stores, w.list}
+	isAnswered := w.isAnswered()
+	if !isKnown || !isAnswered || !w.known.isComparedWith(now) {
+		doesWait, err := w.mailWaits(ctx, newest, isAnswered && newest > w.answer.UpTo.Copy)
+		if doesWait {
+			w.waits()
+			return true, err
+		}
+		if !isKnown || err != nil {
+			return isKnown, err
+		}
+	}
+	if !isAnswered && !w.hasSpoken {
+		return true, nil
+	}
+	w.next.compared = &now
+	if !isAnswered {
+		w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: newest, Stores: w.stores.Digest()}}
+	}
+	return true, nil
 }
 
 func (w *work) isListed() bool {
@@ -247,21 +276,21 @@ func (w *work) recordSaysWaits(ctx context.Context, newest uint64) (bool, error)
 	case record.IsMissing || record.IsUnfinished || record.Store != w.stores.Records:
 		return true, nil
 	}
-	copied := marks.Copy{}
-	if newest > 0 {
-		copied = marks.Copy{Number: newest, Mailbox: w.stores.Mailbox}
+	if marks.Waits(marks.Copy{}, record.Place, marks.Copy{Mailbox: w.stores.Mailbox}) {
+		return true, nil
 	}
-	firstHeld := marks.Copy{Mailbox: w.stores.Mailbox}
-	if newest > record.Place.Number {
-		if firstHeld, err = w.slice.FirstHeld(ctx); err != nil {
-			return false, err
-		}
+	if newest <= record.Place.Number {
+		return false, nil
 	}
-	return marks.Waits(copied, record.Place, firstHeld), nil
+	firstHeld, err := w.slice.FirstHeld(ctx)
+	if err != nil {
+		return false, err
+	}
+	return marks.Waits(marks.Copy{Number: newest, Mailbox: w.stores.Mailbox}, record.Place, firstHeld), nil
 }
 
 func (w *work) writes(ctx context.Context) error {
-	if w.verdict == nil {
+	if w.verdict == nil || w.slice.Stores() != w.stores {
 		return nil
 	}
 	data, err := native.EncodeAnswer(*w.verdict)

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -253,7 +253,7 @@
+@@ -255,7 +255,7 @@
  }
  
  func (k mark) isComparedWith(now comparison) bool {

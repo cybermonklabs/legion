@@ -212,6 +212,71 @@ func TestDetachWaitsForWhatIsAskedAndAdmitsNothingMore(t *testing.T) {
 	})
 }
 
+func TestDetachWaitsForTheFirstMarksThatAttachGives(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		watch := watched(r.T, newNews(markstore.News{IsWhole: true, Next: at(4), Entries: entriesOf("ses_a", "ses_b", "ses_c")}), r.slice)
+		other := newRig(r.T)
+		watch.Attach(other.marks, owns("ses_of_another_slice"))
+		synctest.Wait()
+		var asked atomic.Int64
+		var hasLeft atomic.Bool
+		reached, goesOn := make(chan struct{}), make(chan struct{})
+		go watch.Attach(r.marks, func(string) bool {
+			require.False(r, hasLeft.Load(), "the slice has forgotten its state")
+			if asked.Add(1) == 1 {
+				close(reached)
+				<-goesOn
+			}
+			return true
+		})
+		<-reached
+		go func() {
+			watch.Detach(r.marks)
+			hasLeft.Store(true)
+		}()
+		time.Sleep(time.Second)
+		require.False(r, hasLeft.Load(), "the slice is still asked")
+		close(goesOn)
+		synctest.Wait()
+		require.True(r, hasLeft.Load())
+		require.EqualValues(r, 3, asked.Load())
+	})
+}
+
+func TestASliceThatLeavesWhileAnotherIsAskedIsAskedNoMore(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		news := newNews()
+		watch := watched(r.T, news, r.slice)
+		slices := []*rig{r, newRig(r.T)}
+		asked := make([]atomic.Int64, len(slices))
+		reached, goesOn := make(chan int, len(slices)), make(chan struct{})
+		for n, slice := range slices {
+			watch.Attach(slice.marks, func(session string) bool {
+				asked[n].Add(1)
+				reached <- n
+				<-goesOn
+				slice.marks.NewestRose(session)
+				slice.marks.Measure()
+				return true
+			})
+		}
+		r.passes(time.Second)
+		news.mu.Lock()
+		news.news = []markstore.News{{Next: at(4), Entries: entriesOf(session)}}
+		news.mu.Unlock()
+		r.passes(marks.AskEvery)
+		first := <-reached
+		left := 1 - first
+		watch.Detach(slices[left].marks)
+		close(goesOn)
+		r.passes(3 * marks.AskEvery)
+		require.EqualValues(r, 1, asked[first].Load())
+		require.Zero(r, asked[left].Load())
+	})
+}
+
 func metricsOf(watch *marks.Watch) []byte {
 	registry := metrics.New()
 	watch.Register(registry)

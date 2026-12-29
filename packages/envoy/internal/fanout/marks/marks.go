@@ -48,11 +48,10 @@ type Marks struct {
 	CompareEvery  time.Duration
 	ReadAnewAfter uint32
 
-	slice   Slice
-	records Records
-	store   Store
-	owners  marks.Owners
-	now     func() time.Time
+	slice  Slice
+	calls  [classes]calls
+	owners marks.Owners
+	now    func() time.Time
 
 	mu       sync.Mutex
 	sessions map[string]map[string]*mark
@@ -88,17 +87,20 @@ type comparison struct {
 // New returns the marks of slice in store. owners are those of ENVOY_MARK_OWNERS: a mark of theirs that is missing may
 // stand for as long as the complete key of its owner does not name the store. now is the clock of the answers.
 func New(slice Slice, records Records, store Store, owners marks.Owners, now func() time.Time) *Marks {
-	return &Marks{CompareEvery: CompareEvery, ReadAnewAfter: ReadAnewAfter, slice: &boundedSlice{Slice: slice},
-		records: &boundedRecords{records: records}, store: &boundedStore{store: store}, owners: owners, now: now, sessions: map[string]map[string]*mark{},
+	return &Marks{CompareEvery: CompareEvery, ReadAnewAfter: ReadAnewAfter, slice: slice,
+		calls:  [classes]calls{boundedCalls(slice, records, store), boundedCalls(slice, records, store), boundedCalls(slice, records, store)},
+		owners: owners, now: now, sessions: map[string]map[string]*mark{},
 		due:  [classes]map[Name]struct{}{{}, {}, {}},
 		busy: map[Name]class{}, failed: map[Name]class{}, unread: map[Name]class{}, waiting: map[Name]class{}, idle: make(chan struct{})}
 }
 
 // MarkChanged says that owner's mark on session was written, has gone, or cannot be read.
-func (m *Marks) MarkChanged(owner, session string) {
+func (m *Marks) MarkChanged(owner, session string) { m.hears(Name{owner, session}, change) }
+
+func (m *Marks) hears(of Name, as class) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.learns(Name{owner, session}, change)
+	m.learns(of, as)
 }
 
 func (m *Marks) learns(of Name, as class) {
@@ -257,6 +259,7 @@ func (k mark) isComparedWith(now comparison) bool {
 }
 
 func (m *Marks) makeDue(of Name, as class) {
+	as = max(as, m.failed[of], m.unread[of], m.waiting[of])
 	for higher := as; higher < classes; higher++ {
 		if _, isDue := m.due[higher][of]; isDue {
 			return

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -63,6 +63,7 @@
+@@ -64,6 +64,7 @@
  	store   string
  	turns   map[string]chan struct{}
  	first   map[native.MarkKeyName]note
@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  }
-@@ -255,7 +256,7 @@
+@@ -256,7 +257,7 @@
  func (l *Loop) pass(ctx context.Context) error {
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
@@ -17,7 +17,7 @@
  	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
  	l.mu.Unlock()
  	failures := []error{err}
-@@ -274,7 +275,14 @@
+@@ -275,7 +276,14 @@
  }
  
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string) error {
@@ -32,7 +32,7 @@
  		return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  	}
  	if store == "" {
-@@ -381,6 +389,11 @@
+@@ -384,6 +392,11 @@
  	err = l.follows(kind, still, looks, err)
  	newest := map[string]seen{}
  	for _, look := range looks {

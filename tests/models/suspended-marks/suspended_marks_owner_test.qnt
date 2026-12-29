@@ -85,12 +85,7 @@ module suspended_marks_owner_test {
     .then(rests)
     .expect(markedKeepsRole)
 
-  // The operator ends the mark. Its owner sees that and starts the agent, and the end expires before the agent runs.
-  run endIsNotNotedTest = from(asleep).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
-    .then(do(expireEnd(w, "a"))).then(asks("P", "mark"))
-    .expect(endHolds)
-
-  // The same, and the store of marks is lost in place of the end.
+  // The operator ends the mark. Its owner sees that and starts the agent, and then the store of marks is lost.
   run endSeenBeforeALossTest = from(asleep).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .then(loses("marks")).then(learns("P")).then(asks("P", "mark"))
     .expect(endHolds)
@@ -100,11 +95,86 @@ module suspended_marks_owner_test {
     .then(do(startAgent(w, "P"))).then(asks("P", "mark")).then(claims)
     .expect(markedKeepsRole)
 
-  // The operator ends the mark of a suspend that its owner has not finished, and the end goes by its age before the owner
-  // looks again.
-  run markWrittenAgainUnderItsIdTest = from(ready).then(marks("P")).then(whole(operatorEnds(w, "a"), "O")).then(do(expireEnd(w, "a")))
+  // The operator ends the mark while its owner is away, for longer than an end of the owner itself lasts.
+  run operatorsEndOutlastsTheOwnerTest = from(asleep).then(whole(operatorEnds(w, "a"), "O")).then(do(expireEnd(w, "a"))).then(asks("P", "mark"))
+    .expect(endHolds and w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
+
+  // P writes a lost mark again and stops before it notes that. The operator ends that mark.
+  run repairEndedBeforeItIsNotedTest = from(asleep).then(loses("marks")).then(learns("P")).then(do(forward(ownerLook(w, "P", "mark"), "P", 2))).then(do(drop(w, "P")))
+    .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
+    .then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
+    .expect(endHolds and w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
+  run repairOfAStartingAgentEndedTest = from(asleep).then(mails).then(looks("F")).then(asks("P", "mail")).then(loses("marks")).then(learns("P"))
+    .then(do(forward(ownerLook(w, "P", "mark"), "P", 2))).then(do(drop(w, "P"))).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
+    .expect(endHolds and w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
+
+  // Q finds nothing at a server that is behind and is about to write a second mark. The operator ends the one in force.
+  run endOfTheMarkInForceBesideAnOpenOneTest = from(asleep).then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1)))
+    .then(whole(operatorEnds(w, "a"), "O")).then(do(through(w, "Q"))).then(asks("P", "mark"))
+    .expect(endHolds and w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
+  // The same look, and nobody ends anything: the agent sleeps on under its mark.
+  run openMarkWakesNobodyTest = from(asleep).then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1))).then(do(drop(w, "Q"))).then(asks("P", "mark")).then(hearsBoth("P"))
+    .expect(w.records.get("a").st == "suspended" and kept(w, "a"))
+    .then(rests)
+    .expect(w.broken == Set())
+
+  // The only mark of a suspend lands and is answered, and P stops before it notes that. The servers lose the mark without a
+  // word, and mail comes.
+  run oldAnswersFreezeNobodyTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 2))).then(do(drop(w, "P"))).then(answers("F"))
+    .expect(w.marks.get("a").st == "stands" and w.records.get("a").st == "suspending" and w.mail.get("a").st == "none" and w.roles.get("a").st == "none")
+    .then(do(loseQuietly(w, "a"))).then(mails).then(learns("Q")).then(asks("Q", "mark")).then(hearsBoth("Q"))
+    .expect(frozenMissedNothing)
+    .then(rests)
+    .expect(w.broken == Set())
+  // The servers lose the mark between its two answers, and mail comes. The next pass starts the agent.
+  pure def loseAMarkBetweenItsAnswers(x: World): World = loseQuietly(through(ownerLook(x, "P", "mail"), "P"), "a")
+  run markLostBetweenItsAnswersTest = from(marked).then(answers("F")).then(do(loseAMarkBetweenItsAnswers(w))).then(do(publish(w, "a"))).then(asks("P", "roles"))
+    .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "missing" and frozenMissedNothing)
     .then(asks("P", "mark"))
-    .expect(endHolds)
+    .expect(w.records.get("a").st == "starting")
+    .then(rests)
+    .expect(w.broken == Set())
+  // The same, and the mail is copied before the agent freezes.
+  run mailCopiedBeforeTheFreezeUnderALostMarkTest = from(marked).then(answers("F")).then(do(loseAMarkBetweenItsAnswers(w))).then(mails).then(asks("P", "roles"))
+    .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "missing" and frozenMissedNothing)
+    .then(asks("P", "mark"))
+    .expect(w.records.get("a").st == "starting")
+    .then(rests)
+    .expect(w.broken == Set())
+
+  // The same two, and another process gives the suspend up before the agent freezes.
+  run suspendGivenUpBeforeTheFreezeTest = from(marked).then(answers("F")).then(do(loseAMarkBetweenItsAnswers(w))).then(do(publish(w, "a")))
+    .then(do(ownerLook(w, "P", "roles"))).then(asks("Q", "mark")).then(steps("P", 1))
+    .expect(isOwed(w.records.get("a")))
+    .then(rests)
+    .expect(w.broken == Set())
+  run suspendGivenUpBeforeTheFreezeUnderCopiedMailTest = from(marked).then(answers("F")).then(do(loseAMarkBetweenItsAnswers(w))).then(mails)
+    .then(do(ownerLook(w, "P", "roles"))).then(asks("Q", "mark")).then(steps("P", 1))
+    .expect(isOwed(w.records.get("a")))
+    .then(rests)
+    .expect(w.broken == Set())
+
+  // P pauses before the only write of a mark, and Q gives the suspend up. The mark lands before Q's end does.
+  run onlyWriteBeforeTheEndTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(whole(lookAtMark(w, "Q", NO_MARK), "Q"))
+    .expect(isOwed(w.records.get("a")))
+    .then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1))).then(do(through(w, "P"))).then(do(through(w, "Q")))
+    .expect(kept(w, "a") and isOwed(w.records.get("a")))
+    .then(asks("Q", "mark"))
+    .expect(not(kept(w, "a")) and isAtRest(w.records.get("a")))
+    .then(rests)
+    .expect(w.broken == Set())
+  // The same, and the mark comes after Q's end. The next suspend works.
+  run onlyWriteAfterTheEndTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1)))
+    .then(whole(lookAtMark(w, "Q", NO_MARK), "Q")).then(do(suspend(w, "Q")))
+    .expect(isOwed(w.records.get("a")))
+    .then(whole(lookAtMark(w, "Q", NO_MARK), "Q"))
+    .expect(isAtRest(w.records.get("a")))
+    .then(do(through(w, "P")))
+    .expect(not(kept(w, "a")) and isAtRest(w.records.get("a")))
+    .then(learns("Q")).then(freezes("Q"))
+    .expect(w.records.get("a").st == "suspended" and kept(w, "a"))
+    .then(rests)
+    .expect(w.broken == Set())
 
   // The servers lose the mark while its agent starts, and no machine lets the agent sign in.
   run startingAgentIsNotMarkedAgainTest = from(alone).then(mails).then(looks("F")).then(asks("P", "mail"))
@@ -149,16 +219,18 @@ module suspended_marks_owner_test {
     .then(do(through(w, "Q")))
     .expect(endNotRefusedForGood and not(kept(w, "a")))
 
-  // After a loss P has written the mark again and not noted it yet. The operator ends it. Q finds that end beside the
-  // older record, and pauses before it writes the mark again.
+  // After a loss P has written the mark again and not noted it yet, and the operator ends it. Q finds that end beside the
+  // record of the mark before.
   run lateMarkOverAnotherEndTest = from({ ...asleep, isDeaf: true }).then(loses("marks")).then(learns("P")).then(learns("Q"))
     .then(do(forward(lookAtMark(w, "P", w.marks.get("a")), "P", 2)))
     .then(whole(operatorEnds(w, "a"), "O"))
-    .then(do(forward(lookAtMark(w, "Q", w.marks.get("a")), "Q", 1)))
-    .expect(w.ops.get("Q").verdict == "again")
+    .then(asks("Q", "mark"))
+    .expect(w.records.get("a").isEnded and w.records.get("a").st == "starting")
     .then(do(through(w, "P"))).then(asks("P", "mark"))
-    .then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, "P"))).then(asks("P", "mark"))
-    .expect(isAtRest(w.records.get("a")))
-    .then(do(through(w, "Q")))
-    .expect(endNotRefusedForGood and not(kept(w, "a")))
+    .then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, "P")))
+    .expect(isOwed(w.records.get("a")))
+    .then(asks("P", "mark"))
+    .expect(isAtRest(w.records.get("a")) and w.marks.get("a").st == "ended" and not(w.marks.get("a").stays))
+    .then(rests)
+    .expect(w.broken == Set())
 }

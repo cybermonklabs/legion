@@ -66,8 +66,12 @@ const (
 // answerRefusalReasons is every reason, in ANSWER_REFUSAL_REASONS's order.
 var answerRefusalReasons = []string{AnswerRefusalNotOwner}
 
-// MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
+// MarkEndedTTLSeconds is how long the owner's own end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = 259200
+
+// UndecodableMarkID is the id of an operator's end over a mark that nobody can decode. Generated from
+// UNDECODABLE_MARK_ID.
+const UndecodableMarkID = "00000000000000000000000000000000"
 
 // The bounds of the fields: an owner token's bytes, and the UTF-8 bytes of a machine's label and of a
 // title. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES and MARK_TITLE_MAX_BYTES.

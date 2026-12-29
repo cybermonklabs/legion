@@ -88,7 +88,8 @@ type Name struct {
 // until Run has returned, and only then forgets its state. A write that is under way then can land later. It is
 // harmless, by the condition on its revision and by what the next owner compares and judges anew.
 type Slice interface {
-	// Stores are the present stores. The slice knows them before it calls Marks.Started.
+	// Stores are the present stores. The slice knows them before it calls Marks.Started, which it does again once one of
+	// them is another one: an answer that was judged under the former ones is not written.
 	Stores() Stores
 	// Passed reports whether the slice has read the log up to end, and has copied for session all that
 	// came before it. A loss turns it false again until the slice has caught up. Newest and List show what a message

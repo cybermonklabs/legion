@@ -116,6 +116,8 @@ type owner struct {
 	missed map[native.MarkKeyName]int64
 
 	stalled atomic.Pointer[markstore.Behind]
+	// stalls counts the reports of a reader that stands still.
+	stalls atomic.Int64
 	// conn is the connection that the owner opened last.
 	conn atomic.Pointer[nats.Conn]
 
@@ -142,9 +144,14 @@ func (w *world) startOwner(name, ownerName string, b *book, options ...func(*own
 	w.t.Cleanup(o.side.Close)
 	o.loop = markowner.New(ownerKeys{o}, ownerRecords{o}, markowner.Options{
 		PassEvery: w.ages.pass, SecondLookAfter: w.ages.again,
-		Passed:     o.hasPassed,
-		Failed:     func(err error) { o.looping.fails(err) },
-		Stalled:    func(_ string, at *markstore.Behind) { o.stalled.Store(at) },
+		Passed: o.hasPassed,
+		Failed: func(err error) { o.looping.fails(err) },
+		Stalled: func(_ string, at *markstore.Behind) {
+			o.stalled.Store(at)
+			if at != nil {
+				o.stalls.Add(1)
+			}
+		},
 		Unreadable: func(string) { o.unread.Add(1) },
 	})
 	o.process = w.start(w.ages.tick, o.step)

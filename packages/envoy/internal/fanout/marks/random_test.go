@@ -858,7 +858,7 @@ func (w *world) wakes() {
 	asleep := map[string]string{}
 	w.mu.Lock()
 	for _, session := range w.names {
-		if w.sleeps(session) && !w.sleepers[session].isLost && !w.isUnheard(session) && !w.isAnswerDown() && w.acts.IntN(2) == 0 {
+		if w.sleeps(session) && !(w.isSilent && w.sleepers[session].isLost) && !w.isUnheard(session) && !w.isAnswerDown() && w.acts.IntN(2) == 0 {
 			asleep[session] = w.sleepers[session].mark.ID
 			w.adds(entry{kind: mailEntry, session: session})
 		}

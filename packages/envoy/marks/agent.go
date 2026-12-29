@@ -2,6 +2,7 @@ package marks
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"time"
 
@@ -75,10 +76,12 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 
 // Agent is what an owner's record holds of one agent.
 //
-// MarkID is the id of its mark. MarkStore is the identity of the store in which the owner set that mark, or which
-// refused it for good. MarkEndedAs is the reason with which somebody else has ended the mark, and then the owner writes none
-// again for this suspend. IsMarkOver says that the store has taken the owner's own end of it. An agent that runs with a mark that is not
-// over is owed that end. SuspendedAt is the time of the first mark of this suspend, which each later one keeps.
+// MarkID is the id of its mark in force, and MarkStore the identity of the store in which that mark stands, or which
+// refused it for good. OpenID is the id of a mark that the owner is about to write in OpenStore, or has written without
+// knowing yet that it stands. A process can write only a mark that its record names, so an end of either one is an end of
+// this suspend. MarkEndedAs is the reason with which somebody else has ended it, and then the owner writes no mark again
+// for it. IsMarkOver says that the store has taken the owner's own end. An agent that runs with a mark that is not over
+// is owed that end. SuspendedAt is the time of the first mark of this suspend, which each later one keeps.
 // Mail and Roles are the answers "nothing waits" to this mark that the owner has kept, and on which it froze the agent.
 // IsDeleted says that the owner deletes the agent (Delete).
 //
@@ -87,6 +90,8 @@ type Agent struct {
 	State       AgentState `json:"state"`
 	MarkID      string     `json:"mark_id,omitempty"`
 	MarkStore   string     `json:"mark_store,omitempty"`
+	OpenID      string     `json:"open_id,omitempty"`
+	OpenStore   string     `json:"open_store,omitempty"`
 	MarkEndedAs string     `json:"mark_ended_as,omitempty"`
 	IsMarkOver  bool       `json:"is_mark_over,omitempty"`
 	SuspendedAt time.Time  `json:"suspended_at,omitzero"`
@@ -97,11 +102,39 @@ type Agent struct {
 
 // IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and no mark is owed its end.
 func (a Agent) IsAtRest() bool {
-	return a.State == AgentRunning && (a.MarkID == "" || a.IsMarkOver)
+	return a.State == AgentRunning && (a.EndID() == "" || a.IsMarkOver)
+}
+
+// EndID is the id under which the owner's own end of the agent's mark goes, empty for an agent that has none.
+func (a Agent) EndID() string { return cmp.Or(a.MarkID, a.OpenID) }
+
+// Names reports whether an end with id ends the present suspend. An operator's end of a mark that nobody can decode has an
+// id of its own, and no suspend begins before the owner's end stands in its place.
+func (a Agent) Names(id string) bool {
+	return id != "" && (id == a.MarkID || id == a.OpenID) || id == native.UndecodableMarkID && a.EndID() != ""
+}
+
+// HasOpenMark reports whether the owner may have written the open mark in store and does not know it.
+func (a Agent) HasOpenMark(store string) bool { return a.OpenID != "" && a.OpenStore == store }
+
+// Ended is the agent once end, by somebody else, was found: the owner's own end goes under the same id and with the same
+// reason, also where that end has gone by then.
+func (a Agent) Ended(end native.Mark) Agent {
+	if end.ID != native.UndecodableMarkID {
+		a.MarkID = end.ID
+	}
+	a.MarkID, a.OpenID, a.OpenStore, a.MarkEndedAs = a.EndID(), "", "", end.Reason
+	return a
+}
+
+// Marked is the agent once its open mark stands (ActMarked).
+func (a Agent) Marked() Agent {
+	a.MarkID, a.MarkStore, a.OpenID, a.OpenStore = a.OpenID, a.OpenStore, "", ""
+	return a
 }
 
 // AllowsComplete reports whether the owner's complete key may name store as far as this agent goes: the agent works,
-// somebody has ended its mark, or its mark was set in store. From complete on, a missing mark counts as ended.
+// somebody has ended its mark, or its mark stands in store. From complete on, a missing mark counts as ended.
 func (a Agent) AllowsComplete(store string) bool {
 	return a.State == AgentRunning || a.MarkID == "" || a.MarkEndedAs != "" || a.MarkStore == store
 }
@@ -170,16 +203,18 @@ const (
 	ActLookAgain
 	// ActKeep is the answer kept in the record (Agent.Keep).
 	ActKeep
-	// ActMark is the mark written under a new id, on the number that was found. The record of an agent that is
-	// suspending takes the id first, without the answers to the old one, and each other record once the
-	// store has taken the mark. Such an agent is then started.
+	// ActMark is a mark written on the number that was found. The record names it as its open one before: under a new
+	// id, or under that of the open mark where the record has one in this store.
 	ActMark
+	// ActMarked is the open mark in force (Agent.Marked), since a look or an answer to it says that the store has taken
+	// it. An agent that is not suspending is started in the same change.
+	ActMarked
 	// ActEnd is the mark ended.
 	ActEnd
 	// ActStart is a suspended agent started. One that is suspending goes on working, and one that is
 	// starting already is not started again.
 	ActStart
-	// ActEnded is the reason of the end kept as MarkEndedAs, in the change that starts the agent (ActStart).
+	// ActEnded is that end kept (Agent.Ended), in the change that starts the agent (ActStart).
 	ActEnded
 	// ActOver is the end of the record's mark written over what was found, the same one where an end was found, and
 	// IsMarkOver set once the store has taken it. A look proves no end by itself: a server can be behind, or unable to
@@ -200,6 +235,8 @@ func (a Act) String() string {
 		return "keep"
 	case ActMark:
 		return "mark"
+	case ActMarked:
+		return "marked"
 	case ActEnd:
 		return "end"
 	case ActStart:
@@ -222,12 +259,17 @@ func (a Act) String() string {
 // where a server that is behind still shows it. store is empty where nobody could read the identity, and no mark counts
 // as lost then.
 //
-// before is what the owner found in an earlier look, else nil. For an agent that runs, that is the look at least
-// SecondLookAfter ago for which it was told ActLookAgain. For each other one, it is the look at least SecondLookAfter
-// ago whose write the store refused because the key had changed. No other refusal says anything about the key. Told
-// ActStart then, the owner first tries once more to write the mark of an agent that is not suspending:
-// only a key that holds nothing twice and refuses both writes holds a value that nobody can read, and the owner does
-// without that mark.
+// before is what the owner found in an earlier look, else nil. For an agent that runs, and for one that is suspending
+// under a mark that it has, that is the look at least SecondLookAfter ago for which it was told ActLookAgain. For each
+// other one, it is the look at least SecondLookAfter ago whose write the store refused because the key had changed. No
+// other refusal says anything about the key. Told ActStart then, the owner first tries once more to write the mark of an
+// agent that is not suspending: only a key that holds nothing twice and refuses both writes holds a value that nobody can
+// read, and the owner does without that mark.
+//
+// An agent that is suspending has one mark, which the process that has opened it writes once. It can have landed, been
+// answered and been lost, and after a second write that answer would freeze the agent over mail that came in between. So
+// the suspend is given up where that mark is lost, or where two looks do not show it. The open mark of any other agent is
+// written again under the same id: such an agent is started once that mark stands, and no answer freezes it.
 func (a Agent) JudgeMark(store string, found Found, before *Found) Act {
 	mark, err := native.DecodeMark(found.Data)
 	isKnown := found.Data != nil && err == nil
@@ -236,19 +278,31 @@ func (a Agent) JudgeMark(store string, found Found, before *Found) Act {
 		return a.judgeOwedEnd(found, isKnown, mark, before)
 	case a.MarkEndedAs != "":
 		return ActNone
-	case isKnown && mark.ID == a.MarkID:
-		if mark.State == native.MarkStateEnded {
-			return ActEnded
-		}
-		if store != "" && a.MarkStore != store {
-			return ActMark
+	case isKnown && mark.State == native.MarkStateEnded && a.Names(mark.ID):
+		return ActEnded
+	case isKnown && mark.State == native.MarkStateStands && a.stands(mark.ID, store):
+		if mark.ID == a.OpenID && store != "" {
+			return ActMarked
 		}
 		return ActNone
+	case a.State == AgentSuspending && a.EndID() != "":
+		if isLost := store != "" && store != cmp.Or(a.OpenStore, a.MarkStore); !isLost && (before == nil || !found.equal(*before)) {
+			return ActLookAgain
+		}
+		return ActStart
 	case found.Data == nil && before != nil && before.Data == nil:
 		return ActStart
 	default:
 		return ActMark
 	}
+}
+
+func (a Agent) stands(id, store string) bool {
+	in := a.MarkStore
+	if id == a.OpenID {
+		in = a.OpenStore
+	}
+	return (id == a.MarkID || id == a.OpenID) && (store == "" || in == store)
 }
 
 func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
@@ -258,7 +312,7 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 		return ActEnd
 	case a.IsAtRest():
 		return ActNone
-	case isEnded && mark.ID == a.MarkID, before != nil && found.equal(*before):
+	case isEnded && a.Names(mark.ID), before != nil && found.equal(*before):
 		return ActOver
 	default:
 		return ActLookAgain
@@ -268,6 +322,9 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 // JudgeAnswer judges what the owner found under the key of an answer: fan-out's for native.MarkKindMail, and the role
 // service's for native.MarkKindRoles. before is what it found in the look for which it was told ActLookAgain, else nil.
 func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
+	if answer, err := native.DecodeAnswer(found.Data); err == nil && a.State != AgentRunning && a.OpenID != "" && answer.ID == a.OpenID {
+		return ActMarked
+	}
 	kept := a.Mail
 	if kind == native.MarkKindRoles {
 		kept = a.Roles

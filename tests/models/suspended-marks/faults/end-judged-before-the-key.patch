@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -159,7 +159,8 @@
+@@ -167,7 +167,8 @@
    // brings is one of these too, and says nothing about a key that it does not bring. The owner judges each value
    // by its record alone, and holds no key in memory.
    pure def lookAtMark(x: World, p: str, seen: Mark): World =
@@ -10,13 +10,13 @@
    pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
      begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen })
    pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
-@@ -239,7 +240,8 @@
-     val store = x.knows.get(p)
-     val isIts = op.mark.st != "missing" and op.mark.id == r.id
+@@ -258,7 +259,8 @@
+     val isIts = op.mark.st != "missing" and names(r, op.mark.id)
+     val itsStore = if (op.mark.id == r.open) r.openStore else r.store
      if (op.at == 1) {
--      if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
+-      if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: endId(r), verdict: "end" })
 +      if (op.verdict == "end") go(x, p, { ...op, mark: x.marks.get(op.s) })
-+      else if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
-       else if (isOwed(r)) go(x, p, { ...op, was: r.id, verdict: "over" })
++      else if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: endId(r), verdict: "end" })
+       else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (isIts) op.mark.id else endId(r), verdict: "over" })
        else if (r.st == "running" or r.isEnded) drop(x, p)
        else if (isIts and op.mark.st == "ended")

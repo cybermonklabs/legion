@@ -1,6 +1,6 @@
-// Package marks holds the rules on a suspended session's mark that more than one part applies: what
-// a reader concludes from the store of marks, when mail waits, which owners set marks, and who may
-// see a suspended session. It reads no store and no clock.
+// Package marks holds the rules on a suspended session's mark that more than one part applies: what a reader concludes
+// from the store of marks, when mail waits, which owners set marks, and what an owner does with what it finds. It reads
+// no store and no clock.
 package marks
 
 import (

@@ -1,11 +1,13 @@
 package markcheck
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -83,6 +85,41 @@ func TestEnds1TheOperatorEndsAMarkWhileBothServicesAreStopped(t *testing.T) {
 	c.operatorEnds("a1")
 	c.startedBy(native.MarkEndOperator, "a1")
 	c.losesRoles("a1")
+}
+
+func TestEnds1AnEndStaysUntilItsOwnerIsBack(t *testing.T) {
+	t.Parallel()
+	operatorsProgram(t)
+	c := begin(t)
+	c.sleepers("a1", "a2")
+	c.owner.ends()
+	c.operatorEnds("a1")
+	c.movesBack("a2")
+	ends := map[string]native.Mark{"a1": c.ended("a1"), "a2": c.ended("a2")}
+	for session, reason := range map[string]string{"a1": native.MarkEndOperator, "a2": native.MarkEndMoved} {
+		require.Equal(t, reason, ends[session].Reason)
+		require.Empty(t, c.lifetime(session), "no end by somebody else goes by its age")
+	}
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	c.startedBy(native.MarkEndOperator, "a1")
+	c.startedBy(native.MarkEndMoved, "a2")
+	for session, end := range ends {
+		c.isOver(session, math.MaxInt64)
+		require.Equal(t, end, c.ended(session), "the owner has written the same end")
+		require.NotEmpty(t, c.lifetime(session))
+	}
+}
+
+// lifetime is the Nats-TTL with which the mark of session was written, empty for none.
+func (c *rigCase) lifetime(session string) string {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	store, err := c.js.Stream(ctx, marksStore)
+	require.NoError(c.t, err)
+	stored, err := store.GetLastMsgForSubject(ctx, markKey(ownerA, session).subject())
+	require.NoError(c.t, err)
+	return stored.Header.Get(jetstream.MsgTTLHeader)
 }
 
 func TestEnds2ASessionsOwnEndWhileFanOutIsStopped(t *testing.T) {

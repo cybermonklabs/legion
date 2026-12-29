@@ -150,6 +150,7 @@ test_suite(
 # A control waits for what its fault keeps from coming until its limit, so the limit is what it costs. Each is twice the
 # time that its case takes on four processors, and 20 seconds at least.
 _LIMITS = {
+    "TestEnds1AnEndStaysUntilItsOwnerIsBack": 25,
     "TestEnds1EndsWhileFanOutIsStopped": 25,
     "TestEnds2ASessionsOwnEndWhileFanOutIsStopped": 25,
     "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet": 25,
@@ -217,6 +218,12 @@ _FAULTS = [
         "//packages/envoy/marks/markstore",
         "TestLoss13AReaderOfTheOwnerThatStandsStillIsTold",
         "the owner tells of the reader that stands still",
+    ),
+    (
+        "end-by-somebody-else-goes-by-its-age",
+        "//packages/envoy/marks/markstore",
+        "TestEnds1AnEndStaysUntilItsOwnerIsBack",
+        "no end by somebody else goes by its age",
     ),
     (
         "end-from-before-the-restore",

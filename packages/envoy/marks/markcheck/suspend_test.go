@@ -498,8 +498,7 @@ func TestSuspend12TwoProcessesOfAnOwnerReadSideBySide(t *testing.T) {
 	testwait.Eventually(t, "the agent has the message", func() bool { return first.has("now") })
 	require.True(t, second.frozen())
 	require.GreaterOrEqual(t, other.gaps.Load(), int64(3), "owner-2 looked at marks that its reader had not brought")
-	require.Nil(t, c.owner.stalled.Load(), "no process takes the other one's reading for a standstill")
-	require.Nil(t, other.stalled.Load())
+	require.Zero(t, c.owner.stalls.Load()+other.stalls.Load(), "no process takes the other one's reading for a standstill")
 }
 
 func TestWakeOneSlowSessionHoldsNoOtherBack(t *testing.T) {

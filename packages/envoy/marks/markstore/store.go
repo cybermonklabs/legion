@@ -3,7 +3,6 @@ package markstore
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -24,7 +23,6 @@ type Store struct {
 	conn   *nats.Conn
 	api    bus.JetStreamAPI
 	writer string
-	endTTL time.Duration
 }
 
 // New returns the store of marks over conn, which must send nothing again after a reconnect
@@ -37,7 +35,7 @@ func New(conn *nats.Conn, writer string, unreadable *metrics.Counter) (*Store, e
 	}
 	api := bus.JetStreamAPI{Requests: conn, Unreadable: unreadable}
 	api.RegisterUnreadableSeries(stream, writer)
-	return &Store{conn: conn, api: api, writer: writer, endTTL: native.MarkEndedTTL}, nil
+	return &Store{conn: conn, api: api, writer: writer}, nil
 }
 
 // Value is what the store holds under one key: its bytes, nil where the key is missing, and the revision

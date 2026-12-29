@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
-	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -754,7 +753,7 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	stalled := *c.owner.stalled.Load()
 	require.Positive(t, stalled.Pending)
 	require.Positive(t, stalled.Delivered, "the block before can be read")
-	require.Equal(t, markstore.Behind{Owner: ownerA, Stream: marksStore, Reader: reader, Pending: stalled.Pending, Delivered: stalled.Delivered}, stalled)
+	require.Equal(t, []string{ownerA, marksStore, reader}, []string{stalled.Owner, stalled.Stream, stalled.Reader})
 	c.passes(3)
 	require.NotNil(t, c.owner.stalled.Load(), "a pass that brings the block before again ends no report")
 	standing, _ := c.standing(ownerA, "a2")

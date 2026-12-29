@@ -23,7 +23,7 @@
 // other, and all are told. So a store of marks that has no room for an end hides no wake: the mark is judged as one
 // without a list. "Mail waits" stays true until the mark ends. Where the servers have lost it, it is written again under
 // its mark and with its time, since an alert reads how long mail has waited, and nothing else has to be read for that. No
-// other mark takes that time over.
+// other mark takes that time over, and a later time that another owner of the slice has written does not change it.
 //
 // A copy above the one that "nothing waits" names makes that answer wrong. Where the session's record cannot be read,
 // mail waits then, though the agent may have handled that copy before it was frozen: a start for nothing costs less
@@ -33,21 +33,22 @@
 //
 // Up to 16 marks are worked on side by side, since a message to a topic can make many due at once. What is due is of
 // one of three classes: a copy came, the mark or a list changed, and the background. The background is a slice's
-// start, the comparisons and what has failed, but for a wake that could not be written, which stays a wake. A start
+// start, the comparisons and what has failed, but for a wake that has failed, which stays a wake. A start
 // makes every mark due, and working on those takes seconds. So wakes go first, and the background gets at most half of
 // the workers. One worker each takes changes and the background first, so a busy topic leaves neither out, and one
 // takes wakes alone.
 //
 // Each call that waits for a server ends after 5 seconds. Once one has got no answer, no more than two of its kind are
-// under way until one gets its answer, and all others fail at once. So a store that hangs holds back the marks that
-// need it, and any other for one deadline at most.
+// under way for its class until one gets its answer, and all others of the class fail at once. So a store that hangs
+// holds back the marks that need it, any other for one deadline at most, and no class by the calls of another.
 //
 // # While the store of marks is silent
 //
 // The slice's own answer then stands in for the mark. It is judged in the same way, but for what only a mark that was
-// read allows: nothing is ended or refused, and a mark without an answer gets none. So an end, a move or another owner
-// says that mail waits, as a missing list does: its agent may be frozen, and nobody else would start it. A mark that
-// cannot be read counts the same, and mail waits under it at once.
+// read allows: nothing is ended or refused, and no mark gets its first "nothing waits". So an end, a move or another
+// owner says that mail waits, as a missing list does: its agent may be frozen, and nobody else would start it. The mark
+// that was read last counts, whatever the stored answer names, since the servers can bring back the answer to an older
+// one. A mark that cannot be read counts the same, and mail waits under it at once.
 //
 // A mark that is missing after a loss of the store is judged like that too, until the complete key of its owner names
 // the present store: the owner may only not have written it again yet. The Watch reads that key with each question, and
@@ -78,5 +79,8 @@
 //
 // Mail waits when it may wait. So an unknown record, a list from before a loss of the log, and an answer
 // that was given under other stores all say that mail waits: the owner starts the agent, which reads its
-// mail and is suspended again.
+// mail and is suspended again. What says so without the newest copy, as a listener that serves the session, counts also
+// while the slice does not know that copy yet.
+//
+// An answer rests on the stores that the slice names at the start of the work and still names right before the write.
 package marks

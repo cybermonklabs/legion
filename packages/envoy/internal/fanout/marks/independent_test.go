@@ -87,9 +87,16 @@ func TestEachResultNeedsItsOwnCallsAlone(t *testing.T) {
 					}
 					r.store.fail(map[string]string{"mark": "read", "end": "end"}[call], errNoLeader)
 					r.slice.fail(call, errNoLeader)
+					made := func() int {
+						return r.slice.count(call) + r.store.count(map[string]string{"mark": "read", "end": "end"}[call])
+					}
+					before := made()
 					row.happens(r)
 					r.passes(5 * time.Second)
 					isTold := len(r.takesFailures()) > 0
+					if made() > before && call != "none" && !isTold {
+						t.Errorf("%q has failed, and nobody is told", call)
+					}
 					for _, want := range row.results {
 						switch isNeeded := slices.Contains(want.needs, call); {
 						case want.holds(r):

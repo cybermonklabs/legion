@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -193,7 +193,7 @@
- 			return false, nil
- 		}
- 		compared := comparison{newest, w.stores, w.list}
--		if !isAnswered || !w.known.isComparedWith(compared) {
-+		if !isAnswered || w.hasSpoken && !w.known.isComparedWith(compared) {
- 			var doesWait bool
- 			doesWait, err = w.mailWaits(ctx, newest, isAnswered && newest > w.answer.UpTo.Copy)
- 			if doesWait {
+@@ -222,7 +222,7 @@
+ 	newest, isKnown := w.slice.Newest(w.of.Session)
+ 	now := comparison{newest, w.stores, w.list}
+ 	isAnswered := w.isAnswered()
+-	if !isKnown || !isAnswered || !w.known.isComparedWith(now) {
++	if !isKnown || !isAnswered || w.hasSpoken && !w.known.isComparedWith(now) {
+ 		doesWait, err := w.mailWaits(ctx, newest, isAnswered && newest > w.answer.UpTo.Copy)
+ 		if doesWait {
+ 			w.waits()

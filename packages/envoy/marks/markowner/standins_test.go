@@ -59,6 +59,8 @@ type hub struct {
 	began    time.Time
 	acts     map[string]int
 	overlaps int
+	// unheard is how many of the next writes of a mark land without an answer.
+	unheard int
 	// overtakes is what another process does right before this one writes a mark.
 	overtakes func(store string, at markstore.Look, mark native.Mark)
 }
@@ -211,7 +213,14 @@ func (h *hub) Set(ctx context.Context, store string, at markstore.Look, mark nat
 	if err != nil {
 		return 0, &markstore.Refused{Op: "set", Err: err}
 	}
-	return h.put(at, data, "mark of "+at.Key.Session+" in "+store)
+	revision, err := h.put(at, data, "mark of "+at.Key.Session+" in "+store)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err == nil && h.unheard > 0 {
+		h.unheard--
+		return 0, &markstore.Outage{Op: "set", Err: context.DeadlineExceeded}
+	}
+	return revision, err
 }
 
 func (h *hub) End(ctx context.Context, at markstore.Look, reason string, when time.Time) (uint64, error) {

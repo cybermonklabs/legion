@@ -33,11 +33,17 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   So a look brings the key's value, an older one, or nothing.
   What the owner's reader brings is judged like a look, and what it does not bring says nothing.
   The owner judges each value by the agent's record alone, and remembers no key.
-  Its reader can stop before a value that no server can read, and then it brings no mark at all.
+  Its reader can stop before a block of the store that its server cannot open, and then it brings no mark at all.
+
+- **The owner's record:** it names a mark before a process writes it, as the open one beside the mark in force.
+  An end of either one ends the suspend.
+  A suspend that is in progress has one mark, which one process writes once.
+  Where a look does not show that mark, the suspend is given up.
+  The mark of an agent that sleeps or starts is written again until it stands.
 
 - **The repair after a loss of the marks:** each process of the owner reads the identity of the store at the start of a pass, and remembers it.
   The record of an agent says in which store its mark was set, and a mark of another store is written again.
-  A process writes `complete` once the record allows it: the agent works, its mark is over or not begun, or it was set in the store that the process knows.
+  A process writes `complete` once the record allows it: the agent works, its suspend has ended or has no mark in force, or that mark stands in the store that the process knows.
   Right before a write of a mark or of `complete`, the process asks for the identity again.
 
 ## What is searched whole, and what by chance
@@ -66,7 +72,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `wakesBeforeTheMinute` | A copied message wakes its sleeping agent without fan-out's comparison of each minute, as long as no store has lost anything. |
 | `markedKeepsRole` | No soft claim takes a role from a session whose mark stands or is unknown, or whose suspended agent has not signed in again, unless an end or an operator let the role go. |
 | `workingKeepsRole` | No soft claim takes a role from an agent that has signed in and is not silent. |
-| `endHolds` | A mark that ended stays ended in its store: only a mark with a new id replaces it. |
+| `endHolds` | A mark that ended stays ended in its store. Once somebody else than the owner has ended a suspend, no mark of that suspend is written again, for as long as the store holds that end or the owner has seen it. |
 | `lateEndHarmless` | An agent's own end never ends the mark of a later agent. |
 | `endNotRefusedForGood` | Once every part runs, no mark stands over an agent that works. |
 | `listStays` | The read service never judges that a list may end while the session's mark stands or is unknown. |
@@ -139,8 +145,9 @@ The third case that the design accepts, a loss of the role service's leases toge
   The model starts the agent at once, which allows more orders.
   In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second, and it writes an owed end after one look that finds no mark that stands, not after two.
 
-- An end stays for 72 hours, and the server closes each connection of an owner within 15 minutes, for good.
-  So an act of the owner that rests on a value from before the end writes nothing any more once the end has gone by its age.
+- Only the owner's own end goes by its age, after 72 hours, and the server closes each connection of an owner within 15 minutes, for good.
+  So an act of the owner that rests on a value from before the end writes nothing any more once the end has gone.
+  An end by an operator or by fan-out stays until the owner has written its own over it.
 
 - The store of marks has room.
   A full one refuses a mark, and its agent stays awake, or an end, which is tried again.

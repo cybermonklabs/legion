@@ -40,9 +40,10 @@ type Options struct {
 	// What another process of the owner did first is no failure. A pass that could not put every mark right after a
 	// loss of the store names the sessions, for complete stays unwritten until it can.
 	Passed, Failed func(error)
-	// Stalled is told of the owner's reader of the keys of kind that stands still: at two waits in a row that brought
-	// nothing it had values to bring after one and the same number. It is told again after each such wait, and once with
-	// nil when the reader has nothing left to bring. A program raises an alarm on one that lasts.
+	// Stalled is told of the owner's reader of the keys of kind that stands still: two waits in a row brought nothing,
+	// it had values to bring after both, and it brought none to any other process meanwhile. From then on it is told after
+	// each wait that brings nothing, and once with nil when the reader has nothing left to bring. A program raises an
+	// alarm on one that lasts.
 	Stalled func(kind string, at *markstore.Behind)
 	// Unreadable is told of a mark that nobody can read. For a value that cannot be decoded that is at each look. A key
 	// that no server reads looks like a missing one, so there it is once the store has refused the write a second time, of
@@ -352,7 +353,7 @@ func (l *Loop) putsRight(ctx context.Context, session string, unanswered *silenc
 }
 
 type standstill struct {
-	at     *markstore.Behind
+	last   *markstore.Behind
 	isTold bool
 }
 
@@ -360,13 +361,15 @@ func (l *Loop) follows(kind string, still *standstill, looks []markstore.Look, e
 	var behind *markstore.Behind
 	switch {
 	case errors.As(err, &behind):
-		if still.at != nil && still.at.Delivered == behind.Delivered {
-			still.isTold = true
+		still.isTold = still.isTold || behind.IsAt(still.last)
+		still.last = behind
+		if still.isTold {
 			l.options.Stalled(kind, behind)
 		}
-		still.at = behind
 		return nil
-	case err == nil && len(looks) == 0:
+	case len(looks) > 0:
+		still.last = nil
+	case err == nil:
 		if still.isTold {
 			l.options.Stalled(kind, nil)
 		}
@@ -460,6 +463,11 @@ func (l *Loop) judgesOnce(ctx context.Context, look seen, before *note) error {
 		return row.Save(ctx, agent.Keep(look.Key.Kind, look.Found), "")
 	case marks.ActStart:
 		return l.starts(ctx, row, agent, look, wordsOfAnswer(look.Look))
+	case marks.ActMarked:
+		if err := l.takes(ctx, row, agent, look, "mark: lost, and written again"); err != nil {
+			return err
+		}
+		return l.judgesOnce(ctx, look, nil)
 	case marks.ActLookAtMark:
 		return l.looksAtMark(ctx, look.Key.Session)
 	default:
@@ -513,10 +521,10 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	if err != nil {
 		return err
 	}
-	if agent.State != marks.AgentRunning {
+	store := l.storeNow()
+	if agent.State == marks.AgentSuspended || agent.State == marks.AgentStarting {
 		before = l.refusal(session, look.began)
 	}
-	store := l.storeNow()
 	act := agent.JudgeMark(store, look.Found, before.about(agent.MarkID, store))
 	l.remembers(look, agent, act)
 	switch act {
@@ -534,13 +542,16 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	switch act {
 	case marks.ActMark:
 		return l.sets(ctx, row, agent, look, store)
+	case marks.ActMarked:
+		return l.takes(ctx, row, agent, look, "mark: lost, and written again")
 	case marks.ActEnd:
 		return l.ends(ctx, row, agent, look, store)
 	case marks.ActStart:
-		if agent.State != marks.AgentSuspending {
-			if err := l.sets(ctx, row, agent, look, store); !isStoreRefusal(err) {
-				return err
-			}
+		if agent.State == marks.AgentSuspending {
+			return l.starts(ctx, row, agent, look, "mark: lost, or never written")
+		}
+		if err := l.sets(ctx, row, agent, look, store); !isStoreRefusal(err) {
+			return err
 		}
 		l.options.Unreadable(session)
 		agent.MarkStore = store
@@ -550,8 +561,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		if err != nil {
 			return err
 		}
-		agent.MarkEndedAs = mark.Reason
-		return l.starts(ctx, row, agent, look, wordsOfMark(look.Look))
+		return l.starts(ctx, row, agent.Ended(mark), look, wordsOfMark(look.Look))
 	case marks.ActOver:
 		return l.closes(ctx, row, agent, look, store)
 	default:
@@ -566,25 +576,21 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	if err := l.isStillIn(ctx, store); err != nil {
 		return err
 	}
-	session, recorded := look.Key.Session, agent.MarkID
-	isSuspending := agent.State == marks.AgentSuspending
-	agent.MarkID, agent.MarkStore = newID(), store
-	if isSuspending {
-		agent.Mail, agent.Roles = marks.Found{}, marks.Found{}
-		if agent.SuspendedAt.IsZero() {
-			agent.SuspendedAt = time.Now().UTC().Truncate(time.Millisecond)
-		}
+	session := look.Key.Session
+	if !agent.HasOpenMark(store) {
+		agent.OpenID, agent.OpenStore = newID(), store
+		agent.SuspendedAt = cmp.Or(agent.SuspendedAt, time.Now().UTC().Truncate(time.Millisecond))
 		if err := row.Save(ctx, agent, ""); err != nil {
 			return err
 		}
-		recorded = agent.MarkID
 	}
 	host, title := row.Label()
-	revision, err := l.keys.Set(ctx, store, look.Look, native.Mark{State: native.MarkStateStands, ID: agent.MarkID, At: agent.SuspendedAt,
-		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)})
+	mark := native.Mark{State: native.MarkStateStands, ID: agent.OpenID, At: agent.SuspendedAt,
+		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)}
+	revision, err := l.keys.Set(ctx, store, look.Look, mark)
 	switch {
 	case isStoreRefusal(err) && look.Data == nil:
-		l.notesRefusal(session, recorded, store)
+		l.notesRefusal(session, agent.MarkID, store)
 	case err == nil || isStoreRefusal(err):
 		l.forgetsRefusal(session)
 	}
@@ -592,14 +598,11 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 		return err
 	}
 	l.wrote(session, store, revision)
-	if isSuspending {
-		return nil
+	data, err := native.EncodeMark(mark)
+	if err != nil {
+		return err
 	}
-	why := ""
-	if agent.State == marks.AgentSuspended {
-		why = "mark: lost, and written again"
-	}
-	return row.Save(ctx, agent.Start(), why)
+	return l.judgesMark(ctx, seen{markstore.Look{Key: look.Key, Found: marks.Found{Data: data, Revision: revision}}, time.Now()}, nil)
 }
 
 func isStoreRefusal(err error) bool { return errors.Is(err, markstore.ErrChanged) }
@@ -628,13 +631,13 @@ func (l *Loop) forgetsRefusal(session string) {
 	delete(l.refused, session)
 }
 
-func reasonOf(row Row, agent marks.Agent) string {
+func reasonOf(row Row, agent marks.Agent, id string) string {
 	switch {
+	case agent.MarkEndedAs != "" && id == agent.MarkID:
+		return agent.MarkEndedAs
 	case row == nil || agent.IsDeleted:
 		return native.MarkEndDeleted
-	case agent.MarkEndedAs != "":
-		return agent.MarkEndedAs
-	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
+	case agent.EndID() != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
 		return native.MarkEndGaveUp
 	default:
 		return native.MarkEndResumed
@@ -642,7 +645,11 @@ func reasonOf(row Row, agent marks.Agent) string {
 }
 
 func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent), time.Now())
+	found, err := native.DecodeMark(look.Data)
+	if err != nil && !agent.IsAtRest() {
+		return l.closes(ctx, row, agent, look, store)
+	}
+	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())
 	if err != nil {
 		return err
 	}
@@ -651,7 +658,8 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 
 func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	session := look.Key.Session
-	revision, err := l.keys.Set(ctx, store, look.Look, endOf(row, agent, look.Look))
+	end := endOf(row, agent, look.Look)
+	revision, err := l.keys.Set(ctx, store, look.Look, end)
 	if err == nil {
 		l.forgetsRefusal(session)
 		return l.isOver(ctx, row, agent, session, store, revision)
@@ -661,6 +669,9 @@ func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen
 			l.options.Unreadable(session)
 		}
 		l.notesRefusal(session, agent.MarkID, store)
+	}
+	if found, noMark := native.DecodeMark(look.Data); noMark == nil && agent.MarkEndedAs == "" && agent.Names(found.ID) && found.State == native.MarkStateEnded {
+		return errors.Join(err, row.Save(ctx, agent.Ended(found), ""))
 	}
 	return err
 }
@@ -675,19 +686,28 @@ func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, 
 }
 
 func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
-	if found, err := native.DecodeMark(look.Data); err == nil && found.State == native.MarkStateEnded && found.ID == agent.MarkID {
-		return found
-	}
 	host, title := row.Label()
-	return native.Mark{State: native.MarkStateEnded, ID: agent.MarkID, At: time.Now(), Reason: reasonOf(row, agent),
+	end := native.Mark{State: native.MarkStateEnded, ID: agent.EndID(), At: time.Now(), Reason: reasonOf(row, agent, agent.EndID()),
 		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)}
+	if found, err := native.DecodeMark(look.Data); err == nil && found.State == native.MarkStateEnded && agent.Names(found.ID) {
+		end, end.ID = found, agent.Ended(found).MarkID
+	}
+	return end
+}
+
+// takes has the open mark in force, and starts an agent that does not run.
+func (l *Loop) takes(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
+	if agent.State == marks.AgentSuspending {
+		return row.Save(ctx, agent.Marked(), "")
+	}
+	return l.starts(ctx, row, agent.Marked(), look, why)
 }
 
 func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
 	next, was := agent.Start(), row.Agent()
 	if next.State == was.State {
 		why = ""
-		if next.MarkEndedAs == was.MarkEndedAs && next.MarkStore == was.MarkStore {
+		if next.MarkEndedAs == was.MarkEndedAs && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {
 			return nil
 		}
 	}

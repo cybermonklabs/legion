@@ -60,8 +60,8 @@ func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (
 }
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of
-// stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a value that the
-// server cannot read hides all behind it. A caller settles that by ListSubjects.
+// stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a block of the stream
+// that the server cannot open hides all behind it. A caller settles that by ListSubjects.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
 	stored, err := storedValue(ctx, api, stream, struct {
 		Seq     uint64 `json:"seq"`

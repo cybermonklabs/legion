@@ -1,21 +1,13 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -642,11 +642,15 @@
- }
- 
- func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-+	if agent.IsAtRest() {
-+		return nil
-+	}
- 	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent), time.Now())
--	if err != nil {
--		return err
-+	if err == nil {
-+		l.wrote(look.Key.Session, store, revision)
+@@ -650,6 +650,10 @@
+ 		return l.closes(ctx, row, agent, look, store)
  	}
--	return l.isOver(ctx, row, agent, look.Key.Session, store, revision)
-+	agent.IsMarkOver = true
-+	return errors.Join(err, row.Save(ctx, agent, ""))
- }
- 
- func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+ 	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())
++	if err != nil && !agent.IsAtRest() {
++		agent.IsMarkOver = true
++		return errors.Join(err, row.Save(ctx, agent, ""))
++	}
+ 	if err != nil {
+ 		return err
+ 	}

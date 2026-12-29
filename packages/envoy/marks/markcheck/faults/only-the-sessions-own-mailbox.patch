@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -244,7 +244,7 @@
+@@ -273,7 +273,7 @@
  		return true, nil
  	case err != nil:
  		return false, err
@@ -8,4 +8,4 @@
 +	case record.IsMissing || record.Store != w.stores.Records:
  		return true, nil
  	}
- 	copied := marks.Copy{}
+ 	if marks.Waits(marks.Copy{}, record.Place, marks.Copy{Mailbox: w.stores.Mailbox}) {

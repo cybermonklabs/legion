@@ -1,16 +1,16 @@
 --- a/packages/envoy/marks/markstore/owner.go
 +++ b/packages/envoy/marks/markstore/owner.go
-@@ -282,7 +282,12 @@
- }
- 
- func (o *Owner) put(ctx context.Context, op string, at Look, mark native.Mark) (uint64, error) {
--	_, write, err := markWrite(at.connection.conn, o.name, at.Key.Session, mark, o.endTTL)
+@@ -297,7 +297,12 @@
+ 	if mark.State == native.MarkStateEnded {
+ 		goesAfter = o.endTTL
+ 	}
+-	_, write, err := markWrite(at.connection.conn, o.name, at.Key.Session, mark, goesAfter)
 +	over, err := o.client(ctx, op)
 +	if err != nil {
 +		return 0, err
 +	}
 +	at.connection = connection{conn: over.conn}
-+	_, write, err := markWrite(over.conn, o.name, at.Key.Session, mark, o.endTTL)
++	_, write, err := markWrite(over.conn, o.name, at.Key.Session, mark, goesAfter)
  	if err != nil {
  		return 0, &Refused{Op: op, Err: err}
  	}

@@ -8,7 +8,8 @@ import (
 	"time"
 )
 
-// MarkEndedTTL is how long an end stays in the store of marks: the Nats-TTL of its write.
+// MarkEndedTTL is how long the owner's own end stays in the store of marks: the Nats-TTL of its write. An end by an
+// operator or by fan-out has none, and stays until the owner has written its own over it.
 const MarkEndedTTL = MarkEndedTTLSeconds * time.Second
 
 // Mark is the value of mark.<owner>.<session>: whether the agent is suspended, under an id that no

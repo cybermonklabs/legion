@@ -55,6 +55,18 @@ func through[T any](ctx context.Context, l *line, call func(context.Context) (T,
 	})
 }
 
+// calls are what one class of work reads and writes. Each class has lines of its own, so a call that hangs in one
+// class keeps no other class from asking.
+type calls struct {
+	slice   Slice
+	records Records
+	store   Store
+}
+
+func boundedCalls(slice Slice, records Records, store Store) calls {
+	return calls{&boundedSlice{Slice: slice}, &boundedRecords{records: records}, &boundedStore{store: store}}
+}
+
 type boundedSlice struct {
 	Slice
 	logEnd, firstHeld, lastOfList, stored, write line

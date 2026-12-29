@@ -66,7 +66,9 @@ func NewWatch(news News, answers Answers, owners marks.Owners, now func() time.T
 // stores hold now. The slice has taken over before: what its former owner has answered until then is among it. owns
 // answers from memory, and is called until Detach returns.
 func (w *Watch) Attach(m *Marks, owns func(session string) bool) {
-	m.takes(owns, w.adds(m, owns), background)
+	of, known := w.adds(m, owns)
+	m.takes(owns, known, background)
+	of.asking.Done()
 	for _, loop := range []chan struct{}{w.asks, w.lists} {
 		select {
 		case loop <- struct{}{}:
@@ -75,22 +77,22 @@ func (w *Watch) Attach(m *Marks, owns func(session string) bool) {
 	}
 }
 
-func (w *Watch) adds(m *Marks, owns func(session string) bool) (known map[Name]struct{}) {
+func (w *Watch) adds(m *Marks, owns func(session string) bool) (of *attachment, known map[Name]struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.slices[m] = &attachment{owns: owns}
+	of = &attachment{owns: owns}
+	of.asking.Add(1)
+	w.slices[m] = of
 	if w.isSilent {
 		m.StoreIsSilent()
 	}
-	return maps.Clone(w.known)
+	return of, maps.Clone(w.known)
 }
 
 func (m *Marks) takes(owns func(session string) bool, names map[Name]struct{}, as class) {
 	for of := range names {
 		if owns(of.Session) {
-			m.mu.Lock()
-			m.learns(of, as)
-			m.mu.Unlock()
+			m.hears(of, as)
 		}
 	}
 }

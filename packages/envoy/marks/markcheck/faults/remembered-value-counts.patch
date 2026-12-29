@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -63,6 +63,7 @@
+@@ -64,6 +64,7 @@
  	store   string
  	turns   map[string]chan struct{}
  	first   map[native.MarkKeyName]note
@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  }
-@@ -426,8 +427,31 @@
+@@ -429,8 +430,31 @@
  	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  

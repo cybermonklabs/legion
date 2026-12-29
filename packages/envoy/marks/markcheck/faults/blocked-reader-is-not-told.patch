@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/markstore/owner.go
 +++ b/packages/envoy/marks/markstore/owner.go
-@@ -202,7 +202,7 @@
- 		if reader.CachedInfo().NumPending == 0 {
- 			return nil, nil
+@@ -209,7 +209,7 @@
+ 		if err = kvpublish.GrantRefusal(over.conn, before, next); err != nil {
+ 			return nil, &Refused{Op: op, Err: err}
  		}
 -		return nil, o.behind(ctx, op, over, bucket)
 +		return nil, nil

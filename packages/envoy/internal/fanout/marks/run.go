@@ -43,7 +43,7 @@ func (m *Marks) Run(ctx context.Context, failed func(error)) {
 func (m *Marks) works(ctx context.Context, order []class, failed func(error)) {
 	for ctx.Err() == nil {
 		m.findsReady()
-		of, idle := m.next(order)
+		of, as, idle := m.next(order)
 		if idle != nil {
 			select {
 			case <-ctx.Done():
@@ -51,8 +51,8 @@ func (m *Marks) works(ctx context.Context, order []class, failed func(error)) {
 			}
 			continue
 		}
-		found := m.settle(ctx, of)
-		m.finish(of, found)
+		found := m.settle(ctx, of, as)
+		m.finish(of, as, found)
 		if found.isUnreadable {
 			found.err = errors.Join(errUnreadable, found.err)
 		}
@@ -110,11 +110,11 @@ func (m *Marks) waitsNoLonger(of Name) {
 	}
 }
 
-func (m *Marks) next(order []class) (of Name, idle <-chan struct{}) {
+func (m *Marks) next(order []class) (of Name, as class, idle <-chan struct{}) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.hasStarted {
-		return Name{}, m.idle
+		return Name{}, background, m.idle
 	}
 	for _, as := range order {
 		for of := range m.due[as] {
@@ -124,16 +124,15 @@ func (m *Marks) next(order []class) (of Name, idle <-chan struct{}) {
 			delete(m.due[as], of)
 			delete(m.failed, of)
 			m.busy[of] = as
-			return of, nil
+			return of, as, nil
 		}
 	}
-	return Name{}, m.idle
+	return Name{}, background, m.idle
 }
 
-func (m *Marks) finish(of Name, found outcome) {
+func (m *Marks) finish(of Name, as class, found outcome) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	as := m.busy[of]
 	delete(m.busy, of)
 	switch {
 	case found.isUnread:

@@ -13,7 +13,7 @@
 //
 //  1. It asks which store of marks there is.
 //  2. It looks at the mark of each agent that is not at rest. A mark that the record has from another store is lost:
-//     the loop writes it again under a new id, and the agent is started.
+//     the loop writes it again under a new id, and the agent is started. A suspend that is still in progress is given up.
 //  3. Where the complete key does not name the store, it reads every record, and writes the key once each one allows
 //     it (marks.Agent.AllowsComplete). A row that cannot be read holds back this key alone, and so does a mark
 //     that cannot be written in another store than the one in its record. A mark that nobody can read holds it back for
@@ -63,15 +63,24 @@
 // Where the record has changed under a look, the loop judges the same value by the new record: another look could find
 // an older one, and a wake would be lost.
 //
-// The record of an agent that is suspending takes a new id before the store does, so that an answer to it is never one
-// to another mark. Each other record takes it after the store, so that the agent sleeps on under the old id until its
-// mark stands again.
+// A record names a mark before the loop writes it, as its open one beside the one in force. So each mark that a process
+// has sent, or can still send, has a name in the record, and an end of either one ends the suspend, also where somebody
+// ends a mark right after a process has written it and stopped. Once a look or an answer says that the open mark stands,
+// it is the one in force. Another store gets another open mark, and nothing else puts one in its place.
 //
-// A missing or an older value counts only once a second look, begun 5 seconds after the first one, has found it again:
-// a server can be a moment behind. For the same reason the mark of an agent that is suspending is not written over a
-// value that is older than what this process has written since the last pass. For each other agent the store decides,
-// since a mark can be lost right after it was written. That the store refuses a write says something about the key only
-// where the key has changed, and not where a right is missing.
+// An agent that is suspending has one mark in all, written once by the process that has put its id into the record. Where
+// that mark is lost, or two looks do not show it, the suspend is given up. The program can suspend the agent again later.
+// A second write would not be safe: the first can have landed, been answered and been lost, and that answer would freeze
+// the agent over mail that came in between. The open mark of an agent that sleeps or starts is written again by every
+// process, under the same id. It starts the agent once it stands, so no answer to it freezes anybody.
+//
+// A look can be older than the record. So it can open a second mark while the one in force stands, and then the next look
+// that shows the one in force leaves both alone.
+//
+// An older value counts as missing, and a missing one only once a second look, begun 5 seconds after the first one, has
+// found it again: a server can be a moment behind. The mark of an agent that sleeps or starts needs no second look, since
+// the store refuses a write over anything newer. That it refuses one says something about the key only where the key has
+// changed, and not where a right is missing.
 //
 // A suspend that is given up ends its mark at once, but takes at most a second for it, since what the reader brings
 // next waits meanwhile, a wake of another session among it. The record owes the end, and the next pass makes it.

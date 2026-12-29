@@ -17,6 +17,7 @@ Use it for sessions whose marks stand although their agents will not run again, 
 It needs neither fan-out nor the read service.
 Each session then loses the roles that its mark kept.
 If the owner still runs and still holds an agent as suspended, it starts the agent in its next pass.
+If it comes back later, it does so then, however long it was away: the end stays until the owner has written its own over it.
 
 For each session the command prints the mark that it read and writes the end on the condition that the mark is still that one.
 Then it reads the mark back and prints what the store holds.
@@ -48,20 +49,33 @@ A reader stops before a block of the store that its own server cannot open, and 
 The owner's program then tells the owner, the stream, the reader, how many values the reader has to bring, and the number of the last one that it brought.
 It tells that again until the reader has nothing left to bring.
 
-Until then, a mark behind the block that the owner does not expect goes on standing.
+Until then, the owner does not find a mark that none of its records names.
+No process of an owner leaves such a mark, so there is one only where the owner's database has lost a record or the servers have lost the end of a mark.
 If its agent has crashed, no other session can take over the roles of that session.
 The agents that the owner has suspended still wake, since it looks at the keys of each one by itself.
+
+The report names one of these readers.
+Each step below takes its stream and its reader from the report.
+
+| Stream | Reader | Keys |
+| --- | --- | --- |
+| `KV_envoy_session_marks` | `marks-<owner>` | `mark.<owner>.*` and `complete.<owner>`: the owner's marks |
+| `KV_envoy_fanout` | `marks-<owner>` | `mail.<owner>.*`: the answers of fan-out |
+| `KV_envoy_role_succession` | `marks-<owner>` | `roles.<owner>.*`: the answers of the role service |
+
+Steps 1 and 2 need the login of an operator of NATS, and steps 3 and 4 the login with which `fanout marks end` runs.
+No login of an owner has these rights.
 
 1. Find the server that leads the reader:
 
    ```sh
-   nats consumer info KV_envoy_session_marks marks-<owner>
+   nats consumer info <stream> marks-<owner>
    ```
 
 2. Let another server lead it:
 
    ```sh
-   nats consumer cluster step-down KV_envoy_session_marks marks-<owner>
+   nats consumer cluster step-down <stream> marks-<owner>
    ```
 
    If that server can open the block, the report ends, and the owner finds each hidden mark by its next pass.
@@ -70,13 +84,16 @@ The agents that the owner has suspended still wake, since it looks at the keys o
    Its number is above the one in the report:
 
    ```sh
-   nats req '$JS.API.STREAM.MSG.GET.KV_envoy_session_marks' '{"seq":<number + 1>,"next_by_subj":"$KV.envoy_session_marks.mark.<owner>.*"}'
+   nats req '$JS.API.STREAM.MSG.GET.<stream>' '{"seq":<number + 1>,"next_by_subj":"$KV.<bucket>.<keys>"}'
    ```
 
+   The bucket is the stream's name without `KV_`.
    If the leader finds nothing, it cannot open the block either.
    Fan-out's log then names the owner and the session of each mark that it cannot read, and `envoy_unreadable_subject_total` counts them.
 
-4. The server of step 1 has a damaged copy of the stream.
+4. If a mark stands whose agent is gone, end it with `fanout marks end`.
+
+5. The server of step 1 has a damaged copy of the stream.
    Repair that copy before the server leads again.
 
 ## Exit codes

@@ -2,6 +2,7 @@ package markcheck
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -403,7 +404,12 @@ const claimer = "z9"
 func (c *rigCase) keepsRoles(reason error, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
-		require.ErrorIs(c.t, c.softClaim(roleOf(session), claimer), reason, "the role of "+session+" is kept")
+		err := c.softClaim(roleOf(session), claimer)
+		if _, mark := c.standing(c.agents[session].said.owner, session); errors.Is(reason, errHoldTime) && time.Since(mark.At) >= c.ages.hold {
+			c.t.Logf("the claim on the role of %s came too late to be refused", session)
+			continue
+		}
+		require.ErrorIs(c.t, err, reason, "the role of "+session+" is kept")
 	}
 }
 

@@ -92,6 +92,16 @@ func standsAs(id string) native.Mark {
 	return native.Mark{State: native.MarkStateStands, ID: id, At: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC), Host: "host", Title: "title"}
 }
 
+// lifetime is the Nats-TTL with which the mark of session was written, empty for none.
+func (r rig) lifetime(t *testing.T, session string) string {
+	t.Helper()
+	key, err := native.MarkKey(owner, session)
+	require.NoError(t, err)
+	stored, err := r.js.GetLastMsg(stream, "$KV."+native.MarksBucket+"."+key)
+	require.NoError(t, err)
+	return stored.Header.Get("Nats-TTL")
+}
+
 func (r rig) set(t *testing.T, session, id string) uint64 {
 	t.Helper()
 	revision, err := r.store.Set(testwait.Context(t), r.read(t, session), standsAs(id))
@@ -130,29 +140,19 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.Equal(t, second, mark.ID)
 	})
 
-	t.Run("an end goes by itself and takes no later mark along", func(t *testing.T) {
+	t.Run("an end stays until its owner has written its own over it", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		r.make(t, "identity-a", 0)
 		r.complete(t)
-		store := over(t, r.conn)
-		store.SetEndTTL(time.Second)
-		for _, session := range []string{"ses_a", "ses_b"} {
-			r.set(t, session, first)
-			_, err := store.End(ctx, r.read(t, session), native.MarkEndResumed, time.Now())
-			require.NoError(t, err)
-			standing, mark := r.standing(t, session)
-			require.Equal(t, marks.Ended, standing)
-			require.Equal(t, native.MarkEndResumed, mark.Reason)
-			require.Equal(t, first, mark.ID)
-		}
-		r.set(t, "ses_a", second)
-		testwait.Until(t, "the end of ses_b has gone", func() (marks.Standing, bool) {
-			standing, _ := r.standing(t, "ses_b")
-			return standing, standing == marks.Absent
-		})
-		standing, _ := r.standing(t, "ses_a")
-		require.Equal(t, marks.Stands, standing)
-		_, err := r.store.End(ctx, r.read(t, "ses_b"), native.MarkEndResumed, time.Now())
+		r.set(t, "ses_a", first)
+		_, err := r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
+		require.NoError(t, err)
+		standing, mark := r.standing(t, "ses_a")
+		require.Equal(t, marks.Ended, standing)
+		require.Equal(t, native.MarkEndOperator, mark.Reason)
+		require.Equal(t, first, mark.ID)
+		require.Empty(t, r.lifetime(t, "ses_a"))
+		_, err = r.store.End(ctx, r.read(t, "ses_b"), native.MarkEndOperator, time.Now())
 		require.ErrorIs(t, err, markstore.ErrNoMark)
 	})
 

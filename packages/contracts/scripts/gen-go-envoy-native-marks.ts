@@ -8,6 +8,7 @@ import {
   MARK_COMPLETE_KEY_KIND,
   MARK_END_REASONS,
   MARK_ENDED_TTL_SECONDS,
+  UNDECODABLE_MARK_ID,
   MARK_HOST_MAX_BYTES,
   MARK_MAX_BYTES,
   MARK_OWNER_MAX_BYTES,
@@ -29,6 +30,7 @@ const RENDERED = new Set([
   "ANSWER_STATES",
   "ANSWER_REFUSAL_REASONS",
   "MARK_ENDED_TTL_SECONDS",
+  "UNDECODABLE_MARK_ID",
   "MARK_OWNER_MAX_BYTES",
   "MARK_OWNER_PATTERN",
   "MARK_HOST_MAX_BYTES",
@@ -77,8 +79,12 @@ ${goWordList("AnswerState", "answerStates", "state", "ANSWER_STATES", ANSWER_STA
 // The reasons of a refusal. Generated from ANSWER_REFUSAL_REASONS.
 ${goWordList("AnswerRefusal", "answerRefusalReasons", "reason", "ANSWER_REFUSAL_REASONS", ANSWER_REFUSAL_REASONS)}
 
-// MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
+// MarkEndedTTLSeconds is how long the owner's own end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = ${MARK_ENDED_TTL_SECONDS}
+
+// UndecodableMarkID is the id of an operator's end over a mark that nobody can decode. Generated from
+// UNDECODABLE_MARK_ID.
+const UndecodableMarkID = "${UNDECODABLE_MARK_ID}"
 
 // The bounds of the fields: an owner token's bytes, and the UTF-8 bytes of a machine's label and of a
 // title. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES and MARK_TITLE_MAX_BYTES.

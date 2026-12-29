@@ -2366,12 +2366,6 @@
           "tests": ["emptyLookEndsNothingTest", "lateFirstMarkTest"]
         },
         {
-          "name": "end-of-another-counts-as-ones-own",
-          "patch": "tests/models/suspended-marks/faults/end-of-another-counts-as-ones-own.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["lateMarkOverAnotherEndTest"]
-        },
-        {
           "name": "old-connection-comes-back",
           "patch": "tests/models/suspended-marks/faults/old-connection-comes-back.patch",
           "violates": "holdsAtEachStep",
@@ -2435,7 +2429,7 @@
           "name": "end-is-not-noted",
           "patch": "tests/models/suspended-marks/faults/end-is-not-noted.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["endIsNotNotedTest", "endSeenBeforeALossTest"]
+          "tests": ["endSeenBeforeALossTest"]
         },
         {
           "name": "complete-before-the-marks",
@@ -2468,10 +2462,28 @@
           "tests": ["startingAgentIsNotMarkedAgainTest"]
         },
         {
-          "name": "mark-written-again-under-its-id",
-          "patch": "tests/models/suspended-marks/faults/mark-written-again-under-its-id.patch",
+          "name": "mark-of-a-suspend-is-written-twice",
+          "patch": "tests/models/suspended-marks/faults/mark-of-a-suspend-is-written-twice.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["markWrittenAgainUnderItsIdTest"]
+          "tests": ["oldAnswersFreezeNobodyTest"]
+        },
+        {
+          "name": "repair-is-noted-after-its-write",
+          "patch": "tests/models/suspended-marks/faults/repair-is-noted-after-its-write.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["repairEndedBeforeItIsNotedTest", "repairOfAStartingAgentEndedTest"]
+        },
+        {
+          "name": "open-mark-replaces-the-one-in-force",
+          "patch": "tests/models/suspended-marks/faults/open-mark-replaces-the-one-in-force.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endOfTheMarkInForceBesideAnOpenOneTest"]
+        },
+        {
+          "name": "end-by-somebody-else-goes-by-its-age",
+          "patch": "tests/models/suspended-marks/faults/end-by-somebody-else-goes-by-its-age.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["operatorsEndOutlastsTheOwnerTest"]
         }
       ],
       "depths": {
@@ -2495,7 +2507,7 @@
               "members": [
                 "answer-without-the-id",
                 "freeze-by-an-old-process",
-                "mark-written-again-under-its-id",
+                "mark-of-a-suspend-is-written-twice",
                 "starting-agent-is-not-marked-again"
               ]
             },
@@ -2520,11 +2532,19 @@
               ]
             },
             {
+              "name": "record-faults",
+              "part": "scripted",
+              "members": [
+                "repair-is-noted-after-its-write",
+                "open-mark-replaces-the-one-in-force",
+                "end-by-somebody-else-goes-by-its-age"
+              ]
+            },
+            {
               "name": "late-write-faults",
               "part": "scripted",
               "members": [
                 "empty-look-proves-an-end",
-                "end-of-another-counts-as-ones-own",
                 "old-connection-comes-back"
               ]
             },
@@ -2554,7 +2574,7 @@
             "workers": 4,
             "heap": "4G",
             "timeouts": {
-              "hold": "170m",
+              "hold": "160m",
               "witness": "10m",
               "fault": "10m",
               "transpile": "8m"

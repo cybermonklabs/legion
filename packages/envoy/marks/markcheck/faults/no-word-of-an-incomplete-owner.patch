@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/watch.go
 +++ b/packages/envoy/internal/fanout/marks/watch.go
-@@ -250,7 +250,7 @@
+@@ -252,7 +252,7 @@
  	w.mu.Lock()
  	defer w.mu.Unlock()
  	if isRead {

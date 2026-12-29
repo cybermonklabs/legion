@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -364,12 +365,82 @@ func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	require.Empty(t, brought)
 	var behind *markstore.Behind
 	require.ErrorAs(t, err, &behind)
-	require.Equal(t, markstore.Behind{Owner: owner, Stream: stream, Reader: topology.OwnerReaderName(owner), Pending: 1}, *behind)
+	require.WithinDuration(t, time.Now(), behind.Created, time.Minute)
+	require.Equal(t, markstore.Behind{Owner: owner, Stream: stream, Reader: topology.OwnerReaderName(owner), Pending: 1, Created: behind.Created}, *behind)
 
 	side := r.open(t)
 	require.NoError(t, r.js.DeleteStream(stream))
 	_, err = side.Look(testwait.Context(t), native.MarkKindMark, "ses_a")
 	require.ErrorAs(t, err, &outage, "no store")
+}
+
+func TestOnlyTheOwnersOwnEndGoesByAge(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	ctx := testwait.Context(t)
+	side := r.open(t)
+	side.SetEndTTL(time.Second)
+	outside := over(t, testnats.Connect(t, r.server.AdminURL, nats.ReconnectBufSize(-1)))
+	reasons := []string{native.MarkEndOperator, native.MarkEndSession, native.MarkEndMoved}
+	for _, session := range reasons {
+		set(t, side, "ses_"+session, first)
+		reading, err := outside.Read(ctx, owner, "ses_"+session)
+		require.NoError(t, err)
+		_, err = outside.End(ctx, reading, session, time.Now())
+		require.NoError(t, err)
+	}
+	time.Sleep(3 * time.Second)
+	for _, session := range reasons {
+		at := look(t, side, native.MarkKindMark, "ses_"+session)
+		end, err := native.DecodeMark(at.Data)
+		require.NoError(t, err, "it stays however long its owner is away")
+		require.Equal(t, session, end.Reason)
+		_, err = side.Set(ctx, "identity-a", at, end)
+		require.NoError(t, err)
+		testwait.Eventually(t, "the same end by its owner has gone", func() bool { return look(t, side, native.MarkKindMark, "ses_"+session).Data == nil })
+	}
+}
+
+func TestTheEndOfAMarkThatNobodyCanDecodeSaysWhoWroteIt(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	ctx := testwait.Context(t)
+	side := r.open(t)
+	outside := over(t, testnats.Connect(t, r.server.AdminURL, nats.ReconnectBufSize(-1)))
+	for _, session := range []string{"ses_a", "ses_b"} {
+		key, err := native.MarkKey(owner, session)
+		require.NoError(t, err)
+		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"state":"later"}`))
+		require.NoError(t, err)
+	}
+	reading, err := outside.Read(ctx, owner, "ses_a")
+	require.NoError(t, err)
+	_, err = outside.End(ctx, reading, native.MarkEndOperator, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, native.UndecodableMarkID, idIn(t, look(t, side, native.MarkKindMark, "ses_a")))
+	_, err = side.End(ctx, look(t, side, native.MarkKindMark, "ses_b"), native.MarkEndDeleted, time.Now())
+	require.NoError(t, err)
+	require.NotEqual(t, native.UndecodableMarkID, idIn(t, look(t, side, native.MarkKindMark, "ses_b")), "the next suspend would take it for its own end")
+}
+
+func TestAWaitThatBringsNothingTellsOfWhatCameMeanwhile(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	relay := testnats.StartUnansweredRelayOn(t, r.server.AdminURL, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+topology.OwnerReaderName(owner))
+	side := sideOf(t, func(context.Context) (*nats.Conn, error) {
+		return testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)), nil
+	})
+	require.Empty(t, changes(t, r.open(t), native.MarkKindMark, 0))
+	relay.Arm(1000)
+	var writing sync.WaitGroup
+	writing.Go(func() {
+		time.Sleep(300 * time.Millisecond)
+		set(t, r.open(t), "ses_a", first)
+	})
+	_, err := side.Changes(testwait.Context(t), native.MarkKindMark, time.Second)
+	writing.Wait()
+	var behind *markstore.Behind
+	require.ErrorAs(t, err, &behind, "nothing was pending when the wait began")
 }
 
 func TestAReaderThatTheOwnerMayNotAskIsRefused(t *testing.T) {
