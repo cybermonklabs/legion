@@ -764,16 +764,16 @@ func (r *stepModelsLive) run(name string, body func()) {
 		r.t, r.d.t, r.dispatch.t, r.failedAt = t, t, t, ""
 		started := time.Now()
 		defer func() {
-			at := r.failedAt
-			if t.Failed() && r.watching {
-				r.watching = false
-				if failed, why := r.joinWatches(); failed != "" {
-					t.Errorf("%s", why)
-					at = failed
-				}
-			}
 			r.t, r.d.t, r.dispatch.t = parent, parent, parent
 			if t.Failed() {
+				at := r.failedAt
+				if r.watching {
+					r.watching = false
+					if failed, why := r.watchFailure(true); failed != "" && failed != at {
+						t.Errorf("%s", why)
+						at = failed
+					}
+				}
 				if at == "" {
 					at = "none of its named assertions (a wait or a read of its own)"
 				}
@@ -797,6 +797,8 @@ var (
 	stepModelsPrinting sync.Mutex
 	stepModelsSlots    = make(chan struct{}, stepModelsControlsAtOnce)
 )
+
+var stepModelsFaultArmed, stepModelsFaultOrdered atomic.Bool
 
 func (r *stepModelsLive) runControls(controls ...stepModelsControl) {
 	r.t.Run("controls", func(t *testing.T) {
@@ -850,7 +852,7 @@ func (r *stepModelsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	if r.watching {
 		r.watching = false
-		if failed, why := r.joinWatches(); failed != "" {
+		if failed, why := r.watchFailure(true); failed != "" && failed != assertion {
 			r.t.Logf("the chain also failed at %s: %s", assertion, fmt.Sprintf(format, args...))
 			r.failedAt = failed
 			r.t.Fatalf("%s", why)
@@ -1865,17 +1867,14 @@ type stepModelsLaunchKey struct {
 	number  uint64
 }
 
-const stepModelsStopOrder = "the stopped launch's retirement order"
-
 type stepModelsStopWatch struct {
-	done    chan struct{}
-	reads   []stepModelsObservation
-	notes   []string
-	state   string
-	last    time.Duration
-	counted bool
-	failed  string
-	why     string
+	done   chan struct{}
+	reads  []stepModelsObservation
+	notes  []string
+	state  string
+	last   time.Duration
+	failed string
+	why    string
 }
 
 func (r *stepModelsLive) watchStop(stop stepModelsStop) {
@@ -1885,6 +1884,10 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	}
 	r.watches[stop.issue.name] = watch
 	r.watching = true
+	faultFirst := len(r.watches) == 1
+	if !faultFirst {
+		stepModelsFaultArmed.Store(true)
+	}
 	deadline := stop.asked.Add(stepModelsWait)
 	go func() {
 		defer close(watch.done)
@@ -1896,16 +1899,36 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 			read, cancel := context.WithDeadline(context.Background(), deadline)
 			var snapshot stepModelsTaskLaunches
 			err := r.readWorkflow(read, stop.issue, &snapshot)
-			answered := time.Now().UTC()
+			late := read.Err() != nil
 			cancel()
-			if !answered.Before(deadline) {
+			if late {
 				return
 			}
 			if err != nil {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
 			}
-			watch.last, watch.counted = asked.Sub(stop.asked), true
+			if stepModelsFaultArmed.Load() {
+				if faultFirst {
+					if stepModelsFaultOrdered.Load() {
+						watch.failed, watch.why = "the stopped launch's read", "probe: an injected read failure on the first stop, after the second stop's ordering violation"
+						return
+					}
+				} else {
+					stepModelsFaultOrdered.Store(true)
+					for i := range snapshot.Attempts {
+						if snapshot.Attempts[i].ID != stop.attempt {
+							continue
+						}
+						for j := range snapshot.Attempts[i].Launches {
+							snapshot.Attempts[i].Launches[j].EndedAt = nil
+							snapshot.Attempts[i].Launches[j].Retired = true
+						}
+					}
+				}
+			}
+			watch.last = asked.Sub(stop.asked)
+			answered := time.Now().UTC()
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
 			if assertion != "" {
@@ -1928,7 +1951,6 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 }
 
 func (r *stepModelsLive) watchFailure(wait bool) (string, string) {
-	failed, why := "", ""
 	for _, stop := range r.stops {
 		watch := r.watches[stop.issue.name]
 		if watch == nil {
@@ -1943,35 +1965,18 @@ func (r *stepModelsLive) watchFailure(wait bool) (string, string) {
 				continue
 			}
 		}
-		if watch.failed == "" {
-			continue
-		}
-		if failed == "" || (failed != stepModelsStopOrder && watch.failed == stepModelsStopOrder) {
-			failed, why = watch.failed, watch.why
+		if watch.failed != "" {
+			return watch.failed, watch.why
 		}
 	}
-	return failed, why
+	return "", ""
 }
 
 func (r *stepModelsLive) reportWatches(wait bool) {
 	r.t.Helper()
-	if failed, _ := r.watchFailure(wait); failed == "" {
-		return
+	if failed, why := r.watchFailure(wait); failed != "" {
+		r.fails(failed, "%s", why)
 	}
-	r.watching = false
-	failed, why := r.joinWatches()
-	r.fails(failed, "%s", why)
-}
-
-func (r *stepModelsLive) joinWatches() (string, string) {
-	r.t.Helper()
-	failed, why := r.watchFailure(true)
-	for _, stop := range r.stops {
-		if watch := r.watches[stop.issue.name]; watch != nil && watch.failed != "" && watch.why != why {
-			r.t.Logf("another stop watcher also failed at %s: %s", watch.failed, watch.why)
-		}
-	}
-	return failed, why
 }
 
 func stepModelsStopNote(stop stepModelsStop, state string, since time.Duration) string {
@@ -2072,11 +2077,7 @@ func (r *stepModelsLive) awaitStopEnded() {
 	for _, stop := range r.stops {
 		watch := r.watches[stop.issue.name]
 		left[stop.issue.name] = watch.state
-		switch {
-		case !watch.counted:
-			r.note("no read of the launch of %s's stopped task %s answered inside the bound of %s, so none was counted",
-				stop.issue.key, stop.task, stepModelsWait)
-		case watch.state != "retired":
+		if watch.state != "retired" {
 			r.note("the last counted read of the launch of %s's stopped task %s started %s after the stop request, inside the bound of %s",
 				stop.issue.key, stop.task, watch.last.Round(time.Millisecond), stepModelsWait)
 		}
@@ -2131,11 +2132,11 @@ func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunche
 			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), stop.asked.Format(time.RFC3339Nano))
 	}
 	if launch.Retired && launch.EndedAt == nil {
-		return seen, "", stepModelsStopOrder, fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired with no recorded end; a stopped launch is retired only with its matched end",
+		return seen, "", "the stopped launch's retirement order", fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired with no recorded end; a stopped launch is retired only with its matched end",
 			launch.Number, stop.attempt, stop.issue.key)
 	}
 	if launch.Retired && stop.outside && launch.ScopeEndedAt == nil {
-		return seen, "", stepModelsStopOrder, fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s, outside work, retired with no scope end; outside work is retired only with its scope end",
+		return seen, "", "the stopped launch's retirement order", fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s, outside work, retired with no scope end; outside work is retired only with its scope end",
 			launch.Number, stop.attempt, stop.issue.key)
 	}
 	seen.Attempt, seen.Launch, seen.Session = held.ID, launch.Number, launch.Session
