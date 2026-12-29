@@ -488,6 +488,31 @@ type MessageDelivery struct {
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
 
+// The values of CommentDelivery.WriteReceipt.
+const (
+	WriteReceiptPending = "pending"
+	WriteReceiptWritten = "written"
+)
+
+// WriteReceipts are the values comment_deliveries.write_receipt holds.
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten}
+
+// WriteReceiptStepSQL is the one rule by which a write moves comment_deliveries.write_receipt:
+// the assignments of write_receipt and write_receipt_at for an update of that table that proposes
+// the SQL value proposed, a text or null. A receipt only goes forward, from null to pending to
+// written, so a proposal at or below the stored step, null included, leaves both columns as they
+// are, and one above it stores it with the transaction's now(). Two builds that write one attempt
+// during a roll therefore never take a receipt back.
+func WriteReceiptStepSQL(proposed string) string {
+	advances := "(" + writeReceiptStep("("+proposed+")::text") + " > " + writeReceiptStep("write_receipt") + ")"
+	return "write_receipt = case when " + advances + " then (" + proposed + ")::text else write_receipt end, " +
+		"write_receipt_at = case when " + advances + " then now() else write_receipt_at end"
+}
+
+func writeReceiptStep(value string) string {
+	return "(case " + value + " when '" + WriteReceiptPending + "' then 1 when '" + WriteReceiptWritten + "' then 2 else 0 end)"
+}
+
 const connectedOnlyMark = "connected_only"
 
 // ConnectedOnlyMarks are the non-null markers for connected-only message delivery.
