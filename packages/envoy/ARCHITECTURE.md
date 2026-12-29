@@ -408,8 +408,11 @@ The three share one module, which pins their dependency versions, and one image;
   It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
   Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
-- Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request first (`refs.PullRequestHeadLock`) and settles its item in the same transaction.
-  A write without that lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
+- Every write of a pull request's head, delivery row or item first takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
+  The item has that name with one trailing `.git` taken off, once.
+  The write settles its item in the same transaction only where it holds the lock of the item's own name.
+  A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
+  A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
   While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
   A write that changes stored runs or deliveries locks their heads, their items and their runs, in that order, before the lock of the delivery change log.

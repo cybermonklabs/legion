@@ -176,7 +176,7 @@ end $$;
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
+    v_repo text := lower(p_repo);
     v_keys text[];
     v_unread boolean;
     v_own_claimed boolean;
@@ -221,7 +221,7 @@ end $$;
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void
 language sql security definer set search_path = pg_catalog, public, pg_temp as $$
 -- The words of a stored head have been unread since its last event, however late the fill reaches it.
-select public.settle_pull_request_item_claim_marks(p_repo, p_number, jsonb_build_array(jsonb_build_object('head_sha', '',
+select public.settle_pull_request_item_claim_marks(regexp_replace(lower(p_repo), '\.git$', ''), p_number, jsonb_build_array(jsonb_build_object('head_sha', '',
     'first_unread_at', coalesce((select min(h.event_at) from public.pull_request_heads h
         where regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(p_repo), '\.git$', '') and h.number = p_number), now()))))
 $$;

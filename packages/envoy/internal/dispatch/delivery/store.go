@@ -255,9 +255,13 @@ func withPullRequestHeadLock(ctx context.Context, pool *store.Pool, repo string,
 	return tx.Commit(ctx)
 }
 
+// rowsAheadOfDeliveries locks, in their one order, the rows that a write of the moved delivery rows stamps. A spelling
+// that is not the name of its item leaves the heads of the other spellings to the settlement, which locks them before it
+// waits for a head that this transaction may already hold.
 const rowsAheadOfDeliveries = `, heads as materialized (
 		select h.number from pull_request_heads h
 		join moved on regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(moved.repo), '\.git$', '') and h.number = moved.number
+			and (lower(h.repo) = lower(moved.repo) or lower(moved.repo) = regexp_replace(lower(moved.repo), '\.git$', ''))
 		order by h.repo, h.number for update of h
 	), items as materialized (
 		select i.number from pull_request_items i

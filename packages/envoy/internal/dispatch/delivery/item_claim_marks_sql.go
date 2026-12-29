@@ -41,7 +41,7 @@ create trigger pull_request_item_claim_marks_notify after insert on public.pull_
 create function public.settle_pull_request_item_claim_marks(p_repo text, p_number integer, p_writes jsonb default '[]') returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
+    v_repo text := lower(p_repo);
     v_seen_ids bigint[];
     v_writes jsonb;
 begin
@@ -128,6 +128,8 @@ begin
     delete from public.pull_request_item_claim_marks m where m.id = any(v_seen_ids);
 end $$;
 
+-- Each write names its item. The name of an item can itself end in .git, so only a writer that reads a repository as it
+-- is stored elsewhere takes one .git off.
 create function public.maintain_pull_request_item_claims(p_writes jsonb, p_writer boolean default false) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -138,15 +140,14 @@ begin
         v_marked := coalesce(nullif(current_setting('dispatch.pull_request_item_writers', true), ''), '[]')::jsonb;
     end if;
     insert into public.pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via, own_issue_keys, own_unread, own_words_unread)
-    select distinct n.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
+    select distinct w.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
     from jsonb_to_recordset(p_writes) w(repo text, number integer, head_sha text, head_ref text, read_via text,
         own_issue_keys text[], own_unread boolean, own_words_unread boolean)
-    cross join lateral (select regexp_replace(lower(w.repo), '\.git$', '') as repo) n
-    where n.repo <> '' and w.number > 0 and not (v_marked ? (n.repo || '#' || w.number::text));
+    where w.repo <> '' and w.number > 0 and not (v_marked ? (w.repo || '#' || w.number::text));
     for r in
         select item.repo, item.number, item.writes
         from (
-            select regexp_replace(lower(w.value->>'repo'), '\.git$', '') as repo, (w.value->>'number')::integer as number,
+            select w.value->>'repo' as repo, (w.value->>'number')::integer as number,
                 jsonb_agg(w.value) as writes
             from jsonb_array_elements(p_writes) w(value)
             group by 1, 2

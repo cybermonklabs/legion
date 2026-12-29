@@ -63,12 +63,34 @@ func (r *Reconcile) reconcileObservedItemClaims(ctx context.Context, now time.Ti
 	})
 }
 
+// itemSpelling is a spelling of the repository of the item named item. One trailing .git comes off a spelling, so a name
+// that still ends in .git has lost another.
+func itemSpelling(item string) string {
+	if strings.HasSuffix(item, ".git") {
+		return item + ".git"
+	}
+	return item
+}
+
+// storedSpelling is the spelling that a stored head of an item has, its own name first.
+const storedSpelling = `
+	select repo from pull_request_heads
+	where regexp_replace(lower(repo), '\.git$', '') = $1 and number = $2
+	order by lower(repo) = $1 desc, repo limit 1`
+
+// lockItemHeads locks the heads of every spelling of an item, as its settlement does. A head write under another
+// spelling's lock takes its head before the item, so a holder of the item's own lock has to do so too.
+const lockItemHeads = `
+	select from pull_request_heads h
+	where regexp_replace(lower(h.repo), '\.git$', '') = $1 and h.number = $2
+	order by h.repo for no key update`
+
 func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
 	if !budget.reserve(maxAttributionCalls) {
 		return nil
 	}
 	defer budget.settle(maxAttributionCalls, maxAttributionCalls)
-	_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, pull.Repo, pull.Number, now, false)
+	_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, itemSpelling(pull.Repo), pull.Number, now, false)
 	return err
 }
 
@@ -87,7 +109,7 @@ const deferItemRead = `
 	where repo = $1 and number = $2 and (item_claims_unread or item_words_unread or own_words_owed_head is not null)`
 
 func deferObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequestKey, now time.Time) error {
-	_, err := pool.Exec(ctx, deferItemRead, refs.RepoKey(pull.Repo), pull.Number, now)
+	_, err := pool.Exec(ctx, deferItemRead, pull.Repo, pull.Number, now)
 	return err
 }
 
@@ -101,14 +123,17 @@ func refuseObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequ
 		if err := lockHeadLinkReadOf(ctx, tx, pull.Repo, pull.Number); err != nil {
 			return err
 		}
-		return refuseItemWords(ctx, tx, refs.RepoKey(pull.Repo), pull.Number, now)
+		if err := store.ExecLockWait(ctx, tx, lockItemHeads, pull.Repo, pull.Number); err != nil {
+			return err
+		}
+		return refuseItemWords(ctx, tx, pull.Repo, refreshItemClaims, pull.Number, now)
 	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func refuseItemWords(ctx context.Context, tx pgx.Tx, item string, number int, now time.Time) error {
+func refuseItemWords(ctx context.Context, tx pgx.Tx, item, settle string, number int, now time.Time) error {
 	tag, err := tx.Exec(ctx, `
 		update pull_request_items set item_claims_gone_since = coalesce(item_claims_gone_since, $3::timestamptz)
 		where repo = $1 and number = $2 and (item_claims_unread or item_words_unread or own_words_owed_head is not null)`, item, number, now)
@@ -118,25 +143,38 @@ func refuseItemWords(ctx context.Context, tx pgx.Tx, item string, number int, no
 	if _, err := tx.Exec(ctx, deferItemRead, item, number, now); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, refreshItemClaims, item, number)
+	_, err = tx.Exec(ctx, settle, item, number)
 	return err
 }
 
-const refreshItemClaims = `select refresh_pull_request_item_claims($1, $2)`
+const (
+	refreshItemClaims = `select refresh_pull_request_item_claims($1, $2)`
+	markItemClaims    = `insert into pull_request_item_claim_marks (repo, number) values ($1, $2)`
+)
 
+// storeReadWords stores the words of a head that tx wrote under the lock of head.Repo as it is spelled. A refresh also
+// writes the rows of the other spellings, which a settlement locks before it waits for this head. So a head whose
+// spelling is not the name of its item leaves the refresh to the settlement of a mark.
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
-	if head.itemWordsRefused {
-		return refuseItemWords(ctx, tx, item, head.Number, time.Now())
-	}
-	if evidence == nil || !evidence.whole || !strings.EqualFold(evidence.check.facts.Repo, head.Repo) {
+	if !head.itemWordsRefused && (evidence == nil || !evidence.whole || !strings.EqualFold(evidence.check.facts.Repo, head.Repo)) {
 		return nil
+	}
+	settle := markItemClaims
+	if strings.ToLower(head.Repo) == item {
+		settle = refreshItemClaims
+		if err := store.ExecLockWait(ctx, tx, lockItemHeads, item, head.Number); err != nil {
+			return err
+		}
+	}
+	if head.itemWordsRefused {
+		return refuseItemWords(ctx, tx, item, settle, head.Number, time.Now())
 	}
 	stored, err := storeItemWords(ctx, tx, head.Repo, head.Number, evidence.ownInputs(itemAnswerOf(head, false).head))
 	if err != nil || !stored {
 		return err
 	}
-	_, err = tx.Exec(ctx, refreshItemClaims, item, head.Number)
+	_, err = tx.Exec(ctx, settle, item, head.Number)
 	return err
 }
 
@@ -171,18 +209,17 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	if err != nil {
 		return err
 	}
-	item := refs.RepoKey(pull.Repo)
 	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := lockHeadLinkReadOf(ctx, tx, item, pull.Number); err != nil {
+		if err := lockHeadLinkReadOf(ctx, tx, pull.Repo, pull.Number); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2)`, item, pull.Number)
+		_, err := tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2)`, pull.Repo, pull.Number)
 		return err
 	}); err != nil {
 		return fmt.Errorf("settle the item claims of %s#%d before its input read: %w", pull.Repo, pull.Number, err)
 	}
 	var itemBefore string
-	if err := r.pool.QueryRow(ctx, `select xmin::text from pull_request_items where repo = $1 and number = $2`, item, pull.Number).Scan(&itemBefore); err != nil {
+	if err := r.pool.QueryRow(ctx, `select xmin::text from pull_request_items where repo = $1 and number = $2`, pull.Repo, pull.Number).Scan(&itemBefore); err != nil {
 		return fmt.Errorf("read the item %s#%d before its input read: %w", pull.Repo, pull.Number, err)
 	}
 	used++
@@ -235,8 +272,15 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	defer rollbackOnItsOwnContext(ctx, tx)
 	var written headWritten
 	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		if err := LockPullRequestHead(ctx, tx, pull.Repo, pull.Number); err != nil {
-			return err
+		spelling := itemSpelling(pull.Repo)
+		if err := tx.QueryRow(ctx, storedSpelling, pull.Repo, pull.Number).Scan(&spelling); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read the spelling %s#%d is stored under: %w", pull.Repo, pull.Number, err)
+		}
+		if err := lockStoredPullRequestHeads(ctx, tx, []string{pull.Repo, spelling}, []int{pull.Number, pull.Number}); err != nil {
+			return fmt.Errorf("lock the head of %s#%d: %w", pull.Repo, pull.Number, err)
+		}
+		if err := store.ExecLockWait(ctx, tx, lockItemHeads, pull.Repo, pull.Number); err != nil {
+			return fmt.Errorf("lock the head rows of %s#%d: %w", pull.Repo, pull.Number, err)
 		}
 		var overtaken bool
 		if err := tx.QueryRow(ctx, `
@@ -245,7 +289,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 					and (event_at > $3::timestamptz
 						or (event_at = $3::timestamptz and
 							(head_sha, base_ref, head_ref, title) is distinct from ($4::text, $5::text, $6::text, $7::text))))`,
-			pull.Repo, pull.Number, payload.UpdatedAt, payload.Head.SHA, payload.Base.Ref, payload.Head.Ref, payload.Title).Scan(&overtaken); err != nil {
+			spelling, pull.Number, payload.UpdatedAt, payload.Head.SHA, payload.Base.Ref, payload.Head.Ref, payload.Title).Scan(&overtaken); err != nil {
 			return err
 		}
 		if overtaken {
@@ -253,7 +297,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		}
 		if _, err := tx.Exec(ctx, `
 			update pull_request_items set own_claims_unread = false, own_words_unread = false
-			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false) and xmin::text = $3`, item, pull.Number, itemBefore); err != nil {
+			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false) and xmin::text = $3`, pull.Repo, pull.Number, itemBefore); err != nil {
 			return err
 		}
 		attributed, err := r.attributor.headAttribution(ctx, silentLog, tx, facts, headRepo)
@@ -261,7 +305,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 			return err
 		}
 		attributed.messages = facts.CommitMessages
-		head := headRow(pull.Repo, "", payload, attributed, &now)
+		head := headRow(spelling, "", payload, attributed, &now)
 		head.attributionCheck = &headAttributionCheck{attributor: r.attributor, facts: facts, headRepo: headRepo}
 		written, err = upsertPullRequestHeadInTx(ctx, tx, r.events, head)
 		if err != nil {
@@ -274,7 +318,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		if !stored {
 			return fmt.Errorf("the head of %s#%d overtook its input read", pull.Repo, pull.Number)
 		}
-		_, err = tx.Exec(ctx, refreshItemClaims, item, pull.Number)
+		_, err = tx.Exec(ctx, refreshItemClaims, pull.Repo, pull.Number)
 		return err
 	})
 	if err != nil {

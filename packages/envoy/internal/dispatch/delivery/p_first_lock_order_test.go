@@ -30,15 +30,17 @@ func grantedAdvisoryLocks(t *testing.T, ctx context.Context, pool *store.Pool, p
 	return count
 }
 
-func TestPullRequestHeadLockNormalizesGitSuffix(t *testing.T) {
+func TestPullRequestHeadLockTakesTheDeployedKeyOfEachSpelling(t *testing.T) {
 	t.Parallel()
+	const deployed = `select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0))`
 	for _, tc := range []struct {
-		name string
-		hold string
-		wait string
+		name, hold, wait string
+		waits            bool
 	}{
-		{name: "bare blocks dot-git", hold: "example/repo", wait: "Example/Repo.git"},
-		{name: "dot-git blocks bare", hold: "Example/Repo.git", wait: "example/repo"},
+		{"a bare name", "example/repo", "Example/Repo", true},
+		{"a .git name", "Example/Repo.git", "example/repo.git", true},
+		{"a repeated suffix", "example/repo.git.git", "Example/Repo.git.git", true},
+		{"another spelling", "example/repo", "Example/Repo.git", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,8 +52,8 @@ func TestPullRequestHeadLockNormalizesGitSuffix(t *testing.T) {
 				t.Fatalf("begin holder tx: %v", err)
 			}
 			defer func() { _ = holder.Rollback(context.Background()) }()
-			if err := lockHeadLinkReadOf(ctx, holder, tc.hold, 42); err != nil {
-				t.Fatalf("hold lock for %q: %v", tc.hold, err)
+			if _, err := holder.Exec(ctx, deployed, tc.hold, 42); err != nil {
+				t.Fatalf("hold the deployed lock for %q: %v", tc.hold, err)
 			}
 
 			waiterPool, waiterPID := oneConnectionPool(t, pool)
@@ -70,14 +72,18 @@ func TestPullRequestHeadLockNormalizesGitSuffix(t *testing.T) {
 				done <- tx.Commit(ctx)
 			}()
 
-			if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, waiterPID, done); answeredEarly {
-				t.Fatalf("lockHeadLinkReadOf(%q, 42) finished (%v) while %q was held", tc.wait, early, tc.hold)
+			early, answered := storetest.WaitForQueuedBehind(t, holder, waiterPID, done)
+			if answered == tc.waits {
+				t.Fatalf("lockHeadLinkReadOf(%q, 42) finished=%t (%v) while a deployed build holds %q, want it to wait=%t", tc.wait, answered, early, tc.hold, tc.waits)
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release holder lock: %v", err)
 			}
-			if err := testwait.Receive(t, "lockHeadLinkReadOf to finish after release", done); err != nil {
-				t.Fatalf("lockHeadLinkReadOf(%q, 42): %v", tc.wait, err)
+			if !answered {
+				early = testwait.Receive(t, "lockHeadLinkReadOf to finish after release", done)
+			}
+			if early != nil {
+				t.Fatalf("lockHeadLinkReadOf(%q, 42): %v", tc.wait, early)
 			}
 		})
 	}
@@ -723,7 +729,7 @@ func TestPullRequestWriterMarksAccumulateUntilTransactionEnd(t *testing.T) {
 	`).Scan(&marked); err != nil {
 		t.Fatalf("read writer marks: %v", err)
 	}
-	want := []string{"example/alpha#42", "example/beta#43", "example/zebra#41"}
+	want := []string{"example/alpha#42", "example/alpha.git#42", "example/beta.git#43", "example/zebra#41", "example/zebra.git#41"}
 	if !slices.Equal(marked, want) {
 		t.Fatalf("writer marks = %q, want %q", marked, want)
 	}

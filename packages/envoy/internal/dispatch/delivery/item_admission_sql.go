@@ -39,14 +39,14 @@ func pullRequestItemNamedSQL(observed, projects string) string {
 
 func pullRequestItemObserved(repo, number, heads, deliveries string) string {
 	return `(exists (select from public.pull_request_items i where i.repo = ` + repo + ` and i.number = ` + number + `)
-				or exists (select from ` + heads + ` h where lower(h.repo) = ` + repo + ` and h.number = ` + number + `)
-				or exists (select from ` + deliveries + ` d where lower(d.repo) = ` + repo + ` and d.number = ` + number + `))`
+				or exists (select from ` + heads + ` h where regexp_replace(lower(h.repo), '\.git$', '') = ` + repo + ` and h.number = ` + number + `)
+				or exists (select from ` + deliveries + ` d where regexp_replace(lower(d.repo), '\.git$', '') = ` + repo + ` and d.number = ` + number + `))`
 }
 
 func pullRequestItemAdmissionSQL() string {
 	return `create or replace function public.pull_request_repository_named_unseen(p_repo text, p_projects text[]) returns boolean
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
-select ` + store.RepositoryNamedByHiddenSQL("array[p_repo, p_repo || '.git']", "unseen.projects") + `
+select ` + store.RepositoryNamedByHiddenSQL("array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git']", "unseen.projects") + `
 from (select array(select p.key from public.projects p
 	where not exists (select from unnest(p_projects) seen(key) where seen.key = p.key)) as projects offset 0) unseen
 $$;

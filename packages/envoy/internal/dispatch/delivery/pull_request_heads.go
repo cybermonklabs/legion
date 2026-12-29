@@ -2855,7 +2855,7 @@ func (a *Attributor) freshPullRequestHead(
 		refusal = err
 	}
 	if refusal != nil && observedItemReadRefused(refusal) {
-		if refuseErr := refuseObservedItemRead(ctx, pool, PullRequestKey{Repo: repoFull, Number: number}, now); refuseErr != nil {
+		if refuseErr := refuseObservedItemRead(ctx, pool, PullRequestKey{Repo: refs.RepoKey(repoFull), Number: number}, now); refuseErr != nil {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, refuseErr)
 		}
 	}

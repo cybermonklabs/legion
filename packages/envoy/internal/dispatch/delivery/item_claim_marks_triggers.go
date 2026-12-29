@@ -14,7 +14,7 @@ const (
 	itemClaimDeliveryInputs = `repo, number, title, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
                 attribution_head_repo, attribution_inputs_stale`
-	itemClaimHeadWrite = `jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)`
+	itemClaimHeadWrite = `jsonb_build_object('repo', regexp_replace(lower(h.repo), '\.git$', ''), 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)`
 )
 
 func itemClaimRemovedHeadsSQL(removed string) string {
@@ -50,7 +50,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
 
 func itemClaimRemovedDeliveriesSQL(removed string) string {
 	return `select jsonb_agg(jsonb_build_object(
-            'repo', d.repo, 'number', d.number, 'head_sha', '',
+            'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', case when not n.unread then
                 array(
                     select distinct i.key
@@ -174,16 +174,16 @@ declare
     v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from new_rows f where f.head_sha <> '';
     elsif tg_op = 'DELETE' then
-        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from old_rows f where f.head_sha <> '' and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(f.repo), '\.git$', '') and i.number = f.number);
     else
-        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from (
             select repo, number, head_sha from new_rows
@@ -202,11 +202,11 @@ declare
     v_removed jsonb;
 begin
     if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number, 'head_sha', '')) into v_writes from new_rows d;
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(d.repo), '\.git$', ''), 'number', d.number, 'head_sha', '')) into v_writes from new_rows d;
     elsif tg_op = 'DELETE' then
         select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o;
     else
-        select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number, 'head_sha', '')) into v_writes from (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(d.repo), '\.git$', ''), 'number', d.number, 'head_sha', '')) into v_writes from (
             select ` + itemClaimDeliveryInputs + ` from new_rows
             except
             select ` + itemClaimDeliveryInputs + ` from old_rows
@@ -245,7 +245,7 @@ begin
     with urls as materialized (
         select u.url, regexp_match(u.url, '` + refs.GitHubItemLinkPattern + `') as part from unnest(v_urls) u(url)
     ), affected (repo, number) as (
-        select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
+        select regexp_replace(part[1] || '/' || part[2], '\.git$', ''), part[3]::integer from urls where part is not null and length(part[3]) <= 9
         union
         select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
     )
@@ -290,13 +290,13 @@ begin
         select distinct lower(l.url) as url
         from public.issue_external_links l join subtree s on s.key = l.issue_key
     ), affected (repo, number) as (
-        select h.repo, h.number from public.pull_request_heads h
+        select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h
         where h.issue_key in (select key from subtree)
             or h.item_claim_issue_keys && (select array_agg(key) from subtree)
             or h.commit_keys && (select array_agg(key) from subtree)
             or h.commit_trailer_keys && (select array_agg(key) from subtree)
         union
-        select d.repo, d.number from public.delivery_pull_requests d
+        select regexp_replace(lower(d.repo), '\.git$', ''), d.number from public.delivery_pull_requests d
         where d.issue_key in (select key from subtree)
             or d.item_claim_issue_keys && (select array_agg(key) from subtree)
             or d.attribution_title_keys && (select array_agg(key) from subtree)

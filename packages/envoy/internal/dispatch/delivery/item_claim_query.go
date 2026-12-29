@@ -58,7 +58,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete`
 	}
 	return `with norm as (
-    select regexp_replace(lower(` + source.repo + `), '\.git$', '') as repo
+    select lower(` + source.repo + `) as repo
 ), heads as materialized (
     select ` + itemClaimHeadColumns + `
     from ` + source.heads + ` h cross join norm n

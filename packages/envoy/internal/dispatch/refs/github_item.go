@@ -11,13 +11,16 @@ import (
 const GitHubItemLinkPattern = `^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$`
 
 // GitHubItemLinkIssueKeysSQL returns the SQL expression matching every issue_external_links row
-// that links the normalized repository ($repoExpr) and positive integer item number ($numberExpr).
-// The repository expression is matched both bare and with a trailing .git suffix.
+// that links the item named repoExpr with the positive integer number numberExpr. The name is in
+// lower case with one trailing .git taken off. So an address spells it with that .git, or as it
+// is where it does not itself end in .git: that address would be another item's.
 func GitHubItemLinkIssueKeysSQL(repoExpr, numberExpr string) string {
 	item := store.GitHubItemOfLink("l.url")
+	repo, number := "("+repoExpr+")::text", "("+numberExpr+")::text"
 	var addresses []string
-	for _, page := range []string{"/pull/", "/issues/", ".git/pull/", ".git/issues/"} {
-		addresses = append(addresses, "("+repoExpr+")::text || '"+page+"' || ("+numberExpr+")::text")
+	for _, page := range []string{"/pull/", "/issues/"} {
+		addresses = append(addresses, repo+" || '.git"+page+"' || "+number,
+			"case when right("+repo+", 4) <> '.git' then "+repo+" || '"+page+"' || "+number+" end")
 	}
 	return `select distinct l.issue_key
 		from public.issue_external_links l

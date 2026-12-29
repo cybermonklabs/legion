@@ -24,7 +24,7 @@ func TestTheLinksOfAnItemAreFoundByItsAddress(t *testing.T) {
 			insert into issue_external_links (issue_key, url, kind)
 				select 'LNK-' || 1 + row_number() over () % 5, scheme || repo || page || tail, 'url' from
 					unnest(array['https://github.com/', ' HTTPS://me@www.GitHub.com:443/', 'https://gitlab.com/', 'see https://github.com/']) scheme,
-					unnest(array['acme/a', 'Acme/A.git', 'acme/a-b', 'x/acme/a']) repo,
+					unnest(array['acme/a', 'Acme/A.git', 'acme/a-b', 'x/acme/a', 'acme/twice.git.git', 'acme/once.git']) repo,
 					unnest(array['', '/pull/7', '/issues/7', '/pull/70', '/pull/07', '/pulls/7', '/pull/7x', '/pull/12345678901']) page,
 					unnest(array['', '/files', '?x=/acme/a/pull/7', '#top', ' and words']) tail`)
 		return err
@@ -49,7 +49,8 @@ func TestTheLinksOfAnItemAreFoundByItsAddress(t *testing.T) {
 		repo   string
 		number int64
 		linked bool
-	}{{"acme/a", 7, true}, {"acme/a", 70, true}, {"acme/a", 12345678901, true}, {"acme/a-b", 7, true}, {"acme/a", 8, false}, {"acme/b", 7, false}} {
+	}{{"acme/a", 7, true}, {"acme/a", 70, true}, {"acme/a", 12345678901, true}, {"acme/a-b", 7, true}, {"acme/a", 8, false}, {"acme/b", 7, false},
+		{"acme/twice.git", 7, true}, {"acme/twice", 7, false}, {"acme/once", 7, true}, {"acme/once.git", 7, false}} {
 		want := keys(`select distinct l.issue_key from issue_external_links l cross join lateral regexp_match(lower(l.url), $3) part
 			where regexp_replace(part[1] || '/' || part[2], '\.git$', '') = $1 and part[3] = $2::bigint::text`, item.repo, item.number, GitHubItemLinkPattern)
 		if (len(want) != 0) != item.linked {

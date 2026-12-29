@@ -47,7 +47,18 @@ func ReadPullRequestItemUses(ctx context.Context, q store.Queryer, pulls []PullR
 // ReadPullRequestItemUsesWithAnswers classifies the exact response-only head evidence without
 // storing it. q and the viewer's grants must share one snapshot; only admitted targets leave it.
 func ReadPullRequestItemUsesWithAnswers(ctx context.Context, q store.Queryer, pulls []PullRequestKey, projects []string, everyProject, open bool, answers HeadAnswers) ([]PullRequestItemUse, error) {
-	return readItemUsesWithAnswers(ctx, q, pulls, projects, everyProject, open, answers)
+	items := make([]PullRequestKey, len(pulls))
+	for index, pull := range pulls {
+		items[index] = PullRequestKey{Repo: refs.RepoKey(pull.Repo), Number: pull.Number}
+	}
+	var evidence []byte
+	if len(pulls) != 0 && !answers.empty() {
+		var err error
+		if evidence, err = answers.itemArgs(ctx, q, pulls); err != nil {
+			return nil, fmt.Errorf("prepare response-only pull request evidence: %w", err)
+		}
+	}
+	return readItemUses(ctx, q, items, projects, everyProject, open, evidence)
 }
 
 // ReadGitHubItemUse classifies an item of repository (owner/name) against projects, the ones its
@@ -81,7 +92,7 @@ func ReadGitHubItemUse(ctx context.Context, q store.Queryer, repository, kind, i
 	default:
 		return GitHubItemUse{}, fmt.Errorf("a GitHub item has no kind %q", kind)
 	}
-	uses, err := readItemUsesWithAnswers(ctx, q, pulls, projects, everyProject, open, HeadAnswers{})
+	uses, err := readItemUses(ctx, q, pulls, projects, everyProject, open, nil)
 	if err != nil {
 		return GitHubItemUse{}, err
 	}
@@ -178,58 +189,65 @@ const itemRepositoryNames = `repository_identities as materialized (` + store.Re
 		where asked.name = $1
 	)`
 
+// itemHeadRecords is each commit that the item of a pull request holds, and each that a mark still owes it. A write that
+// does not settle its item leaves the commit in the mark alone.
+const itemHeadRecords = `(
+			select repo, number, head_sha, head_ref, read_via from pull_request_item_heads
+			union all
+			select repo, number, lower(head_sha), coalesce(head_ref, ''), regexp_replace(lower(coalesce(read_via, '')), '\.git$', '')
+			from pull_request_item_claim_marks where head_sha <> ''
+		)`
+
 const itemCommitQuery = `
 	with ` + itemRepositoryNames + `, heading (repo, number) as (
-		select h.repo, h.number from pull_request_heads h
+		select regexp_replace(lower(h.repo), '\.git$', ''), h.number from pull_request_heads h
 		where (lower(h.repo) = any(array(select name from names)) or lower(h.read_via) = any(array(select name from names)))
 			and starts_with(lower(h.head_sha), lower($2))
 		union
-		select f.repo, f.number from pull_request_former_heads f
+		select regexp_replace(lower(f.repo), '\.git$', ''), f.number from pull_request_former_heads f
 		where starts_with(lower(f.head_sha), lower($2)) and (lower(f.repo) = any(array(select name from names)) or exists (
 			select from pull_request_heads h
 			where lower(h.repo) = lower(f.repo) and h.number = f.number and lower(h.read_via) = any(array(select name from names))))
 		union
-		select ih.repo, ih.number from pull_request_item_heads ih
+		select ih.repo, ih.number from ` + itemHeadRecords + ` ih
 		where (ih.repo = any(array(select name from names)) or ih.read_via = any(array(select name from names)))
 			and starts_with(ih.head_sha, lower($2))
 	)
-	select distinct lower(repo), number from heading`
+	select repo, number from heading`
 
 const itemBranchQuery = `
 	with ` + itemRepositoryNames + `, heading (repo, number) as (
-		select h.repo, h.number from pull_request_heads h
+		select regexp_replace(lower(h.repo), '\.git$', ''), h.number from pull_request_heads h
 		where h.head_ref = $2 and (lower(h.read_via) = any(array(select name from names))
 			or (lower(h.repo) = any(array(select name from names)) and h.read_via is null and pull_request_head_in_repo(h.repo, h.number)
 				and not exists (select from delivery_pull_requests d
 					where lower(d.repo) = lower(h.repo) and d.number = h.number
 						and lower(d.attribution_head_repo) <> all(array(select name from names)))))
 		union
-		select ih.repo, ih.number from pull_request_item_heads ih
+		select ih.repo, ih.number from ` + itemHeadRecords + ` ih
 		where ih.head_ref = $2 and (ih.read_via = any(array(select name from names))
 			or (ih.repo = any(array(select name from names)) and ih.read_via = '' and pull_request_head_in_repo(ih.repo, ih.number)
 				and not exists (select from delivery_pull_requests d
 					where lower(d.repo) = ih.repo and d.number = ih.number
 						and lower(d.attribution_head_repo) <> all(array(select name from names)))))
 	)
-	select distinct lower(repo), number from heading`
+	select repo, number from heading`
 
-func readItemUsesWithAnswers(ctx context.Context, q store.Queryer, pulls []PullRequestKey, projects []string, everyProject, open bool, answers HeadAnswers) ([]PullRequestItemUse, error) {
+// readItemUses classifies pulls, each by the name that pull_request_items holds, with the encoded response-only evidence
+// of HeadAnswers.itemArgs where there is any.
+func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, projects []string, everyProject, open bool, evidence []byte) ([]PullRequestItemUse, error) {
 	if len(pulls) == 0 {
 		return nil, nil
 	}
 	repositories := make([]string, len(pulls))
 	numbers := make([]int, len(pulls))
 	for index, pull := range pulls {
-		repositories[index], numbers[index] = refs.RepoKey(pull.Repo), pull.Number
+		repositories[index], numbers[index] = pull.Repo, pull.Number
 	}
 	relations, claimQuery, observed := "", "public.pull_request_item_current_claims(p.repo, p.number)", "c.observed"
 	args := []any{repositories, numbers}
-	if !answers.empty() {
-		encoded, err := answers.itemArgs(ctx, q, pulls)
-		if err != nil {
-			return nil, fmt.Errorf("prepare response-only pull request evidence: %w", err)
-		}
-		args = append(args, encoded)
+	if evidence != nil {
+		args = append(args, evidence)
 		relations = itemAnswerReadRelations + ", "
 		claimQuery = itemAnswerClaimQuery
 		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads", "item_effective_deliveries")
@@ -249,7 +267,7 @@ func readItemUsesWithAnswers(ctx context.Context, q store.Queryer, pulls []PullR
 			select p.repo, p.number, p.place, true as present
 			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
 			union all
-			select other.name, p.number, p.place, other.present
+			select regexp_replace(other.name, '\.git$', ''), p.number, p.place, other.present
 			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
 			join repository_names other on other.asked = p.repo
 		), `+relations+`claims as materialized (

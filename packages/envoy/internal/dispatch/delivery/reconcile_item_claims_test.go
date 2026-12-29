@@ -431,9 +431,82 @@ func TestARefusedReadLeavesTheKeyOfItsRequestUnmarked(t *testing.T) {
 		t.Errorf("the refusal is stored: %t, and marked the key %d times; want it stored and the key unmarked", refused, marks)
 	}
 	if err := pgx.BeginFunc(keyed, rig.pool, func(tx pgx.Tx) error {
-		return refuseItemWords(keyed, tx, gadgetsRepo, number, time.Now())
+		return refuseItemWords(keyed, tx, gadgetsRepo, refreshItemClaims, number, time.Now())
 	}); err != nil || marks != 1 {
 		t.Errorf("control: the same write in a transaction of the request marked the key %d times, %v; want once", marks, err)
+	}
+}
+
+func TestARefusedReadReachesItsItemFromEachSpelling(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []string{"Acme/Gadgets", "Acme/Gadgets.git"} {
+		t.Run(repo, func(t *testing.T) {
+			t.Parallel()
+			const number = 789
+			rig := newItemProtectionRig(t)
+			if err := QueueObservedPullRequest(rig.ctx, rig.pool, repo, number); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/"+repo+"/pulls/789", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+			if err := NewAttributor().RefreshPullRequestHead(rig.ctx, rig.pool, fake.newTestClient(), nil, nil, repo, number, time.Now()); err != nil {
+				t.Fatalf("refresh the head that GitHub refuses: %v", err)
+			}
+			var refused, deferred bool
+			if err := rig.pool.QueryRow(rig.ctx, `select item_claims_gone_since is not null, item_claims_retry_after is not null
+				from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&refused, &deferred); err != nil {
+				t.Fatal(err)
+			}
+			if !refused || !deferred {
+				t.Errorf("the item stores the refusal: %t, and waits to be read again: %t; want both", refused, deferred)
+			}
+		})
+	}
+}
+
+func TestAWordReadKeepsTheSpellingOfTheHeadItStores(t *testing.T) {
+	t.Parallel()
+	const number = 790
+	for _, tc := range []struct {
+		name, given, item, want string
+		stored                  bool
+	}{
+		{"a head stored with .git", "Acme/Gadgets.git", "acme/gadgets", "Acme/Gadgets.git", true},
+		{"a queued name", "Acme/Gadgets.git", "acme/gadgets", "acme/gadgets", false},
+		{"a queued name with a repeated suffix", "Acme/Gadgets.git.git", "acme/gadgets.git", "acme/gadgets.git.git", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			if tc.stored {
+				rig.spelledHead(t, tc.given, number, "stored", rig.own)
+				rig.settle(t)
+			} else if err := QueueObservedPullRequest(rig.ctx, rig.pool, tc.given, number); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
+			path := "GET /repos/" + tc.item + "/pulls/790"
+			fake.handle(path, func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, firstSourcePullJSON(number, pull)) })
+			fake.handle(path+"/commits", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, firstSourceCommitsJSON(number, pull)) })
+			r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+			r.readsEveryWord = true
+			if err := r.readObservedItemClaims(rig.ctx, PullRequestKey{Repo: tc.item, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls)); err != nil {
+				t.Fatal(err)
+			}
+			var heads []string
+			if err := rig.pool.QueryRow(rig.ctx, `select array_agg(repo || ' ' || head_sha order by repo) from pull_request_heads where number = $1`, number).Scan(&heads); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{tc.want + " " + firstSourceHead(number)}; !slices.Equal(heads, want) {
+				t.Errorf("the read stores the heads %q, want %q", heads, want)
+			}
+			var read string
+			if err := rig.pool.QueryRow(rig.ctx, `select coalesce(own_inputs->>'head_sha', '') from pull_request_items where repo = $1 and number = $2 and not item_words_unread`,
+				tc.item, number).Scan(&read); err != nil || read != firstSourceHead(number) {
+				t.Errorf("the item %s holds the words of %q, %v, want those of the read head", tc.item, read, err)
+			}
+		})
 	}
 }
 
