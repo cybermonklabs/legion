@@ -891,7 +891,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 path = label[2:].replace(":", "/", 1).lstrip("/")
                 if applies(path, directory, words):
                     ran.add(path)
-        deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files and path in ran}
+        deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files}
         kept = {
             path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
         }
@@ -900,7 +900,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         }
         moves = allocate_moves(
             {path: scanned[key]["calls"] for path, key in checked.items() if path not in old_files}, deleted, kept,
-            {path for path in deleted if old_tables.get(path)},
+            {path for path in deleted if old_tables.get(path) or path not in ran},
         ) if deleted else {}
         for path, key in checked.items():
             current = scanned[key]

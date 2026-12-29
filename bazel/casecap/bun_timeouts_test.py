@@ -417,7 +417,7 @@ class BunTimeoutTest(TestCase):
         split = {"a.test.ts": source("60_000", row("one")), "b.test.ts": source("60_000", row("two"))}
         older = {**old, "older.test.ts": source("60_000", row("two"))}
         renamed = 'import {test} from "bun:test";\ntest("two", () => {});\n'
-        opaque = source("60_000", row("two", ", wait()"))
+        opaque = source("60_000", row("two", ", wait()")) + "function wait() { return 5_000; }\n"
         guarded = 'import {{setDefaultTimeout, test}} from "bun:test";\n{}setDefaultTimeout(50_000);{}\ntest("g", () => {{}});\n'
         rebound = (
             'import {{{} as setup, setDefaultTimeout, test}} from "bun:test";\n'
@@ -438,9 +438,9 @@ class BunTimeoutTest(TestCase):
             "r": ('describe("d", () => {\n  if (globalThis.off) return;\n  test("r", () => {});\n});\n',
                   'describe("d", () => {\n  test("r", () => {});\n});\n'),
             "v": ('let run = test;\nrun("v", () => {});\n', 'let run = test;\nrun("v", () => {});\n'),
-            "x": ('const cases = [] as number[];\ntest.each(cases)("x %s", () => {});\n',
+            "x": ('const cases = [1, 2];\ntest.each(cases)("x %s", () => {});\n',
                   'const cases = [1, 2];\ntest.each(cases)("x %s", () => {});\n'),
-            "s": ('const xs = [] as number[];\ntest.each([...xs])("s %s", () => {});\n',
+            "s": ('const xs = [1, 2];\ntest.each([...xs])("s %s", () => {});\n',
                   'const xs = [1, 2];\ntest.each([...xs])("s %s", () => {});\n'),
             "p": ('test("p", () => {});\n', 'for (const n of [1, 2, 3]) test("p", () => {});\n'),
             "ex": ('process.exit(0);\ntest("ex", () => {});\n', 'test("ex", () => {});\n'),
@@ -456,10 +456,15 @@ class BunTimeoutTest(TestCase):
             "la": ('let label = "la";\nlabel = "lb";\ntest(label, () => {});\n', 'let label = "la";\ntest(label, () => {});\n'),
             "gl": ('globalThis.gl = "old";\ntest(gl, () => {});\n', 'globalThis.gl = "new";\ntest(gl, () => {});\n'),
             "sa": ('const same = "sa";\ntest(same, () => {});\n', 'const same = "sa";\ntest(same, () => {});\n'),
+            "mu": ('let unused = 0, name = "seed";\nname = "old";\ntest(unused + name, () => {});\n',
+                   'let unused = 0, name = "seed";\nname = "new";\ntest(unused + name, () => {});\n'),
+            "tl": ('process[`exit`](0);\ntest("tl", () => {});\n', 'test("tl", () => {});\n'),
+            "cw": ('const exit = "cwd";\nprocess[exit]();\ntest("cw", () => {});\n',
+                   'const exit = "cwd";\nprocess[exit]();\ntest("cw", () => {});\n'),
         }
         setter = (
-            'import {beforeEach, setDefaultTimeout, test} from "bun:test";\nsetDefaultTimeout(60_000);\nbeforeEach(() => {});\n'
-            'function reset(set) { set(5_000); }\nreset(setDefaultTimeout);\n' + row("one") + row("two")
+            'import {{beforeEach, setDefaultTimeout, test}} from "bun:test";\nsetDefaultTimeout(60_000);\nbeforeEach(() => {{}});\n'
+            '{}\n' + row("one").replace("{", "{{").replace("}", "}}") + row("two").replace("{", "{{").replace("}", "}}")
         )
         resets = {
             "h": ("60_000", 'reset();\ntest("h", () => {});\nfunction reset() { setDefaultTimeout(5_000); }\n'),
@@ -544,6 +549,8 @@ class BunTimeoutTest(TestCase):
                 rose("ch2.test.ts", 4, "row", '["ch %s","each",1]', 5000, 60000),
                 rose("la2.test.ts", 4, "row", '["label",1]', 5000, 60000),
                 rose("gl2.test.ts", 4, "row", '["gl",1]', 5000, 60000),
+                rose("mu2.test.ts", 5, "row", '["unused + name",1]', 5000, 60000),
+                rose("tl2.test.ts", 3, "row", '["tl",1]', 5000, 60000),
             ]),
             ("a reset of the default in a function, under an if or in a describe, removed in the move", {
                 f"{name}.test.ts": f'import {{describe, setDefaultTimeout, test}} from "bun:test";\nsetDefaultTimeout({limit});\n{body}'
@@ -562,11 +569,16 @@ class BunTimeoutTest(TestCase):
                 rose("a.test.ts", 4, "row", one, 5000, 60000),
                 rose("b.test.ts", 4, "row", two, 5000, 60000),
             ]),
-            ("a reset through the default setter passed as a value, removed in the move", {"old.test.ts": setter}, split, {}, [
+            *((f"a reset through the default setter {how}, removed in the move", {"old.test.ts": setter.format(reset)}, split, {}, [
                 *(rose(file, 3, "hook", hook, 5000, 60000) for file in ("a.test.ts", "b.test.ts")),
                 rose("a.test.ts", 4, "row", one, 5000, 60000),
                 rose("b.test.ts", 4, "row", two, 5000, 60000),
-            ]),
+            ]) for how, reset in (
+                ("passed as a value", "function reset(set) { set(5_000); }\nreset(setDefaultTimeout);"),
+                ("in an object", "const configure = {setDefaultTimeout};\nconfigure.setDefaultTimeout(5_000);"),
+            )),
+            ("a declaration held by a deleted file and a deleted file no base target ran", older, split,
+             {"unselected": {"older.test.ts"}}, None),
             ("a moved row beside a new row carries no default or hook", old, {
                 "a.test.ts": source("60_000", row("one"), row("fresh", ", 5_000")),
                 "b.test.ts": source("60_000", row("two")),
@@ -638,6 +650,9 @@ class BunTimeoutTest(TestCase):
         no_move = {
             "the old file kept untouched": [rose("a.test.ts", 2, "default", default, 5000, 60000)],
             "a declaration held by two deleted files": [rose("a.test.ts", 2, "default", default, 5000, 60000)],
+            "a declaration held by a deleted file and a deleted file no base target ran": [
+                rose("a.test.ts", 2, "default", default, 5000, 60000),
+            ],
             "a declaration held by two deleted files, one with first-adoption table bounds": [
                 rose("a.test.ts", 2, "default", default, 5000, 60000),
             ],

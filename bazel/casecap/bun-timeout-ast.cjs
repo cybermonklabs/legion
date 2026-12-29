@@ -322,9 +322,10 @@ function scan(file, text) {
         const [declaration] = declarations;
         if (ts.isImportSpecifier(declaration) || ts.isNamespaceImport(declaration) || ts.isImportClause(declaration))
           return false;
-        if (inside(declaration)) return false;
         const statement = topStatement(declaration);
-        if (!statement || assigned.has(own)) return true;
+        if (statement && assigned.has(own)) return true;
+        if (inside(declaration)) return false;
+        if (!statement) return true;
         roots.push(statement);
         return !!ts.forEachChild(statement, (grand) => refused(grand, false) || undefined);
       }
@@ -340,7 +341,11 @@ function scan(file, text) {
     const target = ts.skipParentheses(call.expression);
     if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
     const owner = ts.skipParentheses(target.expression);
-    const name = simple(target.name ?? target.argumentExpression);
+    const name = ts.isPropertyAccessExpression(target)
+      ? target.name.text
+      : ts.isStringLiteralLike(target.argumentExpression)
+        ? target.argumentExpression.text
+        : null;
     return (
       ts.isIdentifier(owner) &&
       ((owner.text === "process" && ["exit", "kill", "abort"].includes(name)) || (owner.text === "Bun" && name === "exit"))
@@ -349,6 +354,13 @@ function scan(file, text) {
   // Whether the file hands Bun's default setter on as a value, so that no scan sees what it sets.
   const setters = new Set(["setDefaultTimeout", "jest.setTimeout", "jest", "*"]);
   let setterValue = false;
+  function exposed(node) {
+    if (ts.isIdentifier(node) && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node)
+      return aliases.get(types.getShorthandAssignmentValueSymbol(node.parent));
+    if (ts.isIdentifier(node) && ts.isExportSpecifier(node.parent))
+      return aliases.get(types.getExportSpecifierLocalTargetSymbol(node.parent));
+    return callee(node);
+  }
   function exposes(node) {
     if (setterValue || ts.isTypeNode(node) || ts.isImportDeclaration(node)) return;
     if (
@@ -357,7 +369,7 @@ function scan(file, text) {
         ts.isIdentifier(node) &&
         (named(node) || ((ts.isVariableDeclaration(node.parent) || ts.isBindingElement(node.parent)) && node.parent.name === node))
       ) &&
-      setters.has(callee(node))
+      setters.has(exposed(node))
     ) {
       const parent = node.parent;
       setterValue = !(
