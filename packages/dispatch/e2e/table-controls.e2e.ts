@@ -1320,8 +1320,10 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press("j");
+  await expect(page.locator("[data-inbox-selected]")).toHaveCount(1);
   await page.keyboard.press("x");
   await expect(control(page.getByTestId("main-content"), CONTROL.selectionBar)).toBeVisible();
   await page.goto("/projects/CORE/issues");
@@ -4163,7 +4165,9 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         );
       } finally {
         holding = false;
+        const answers = held.map((route) => route.request().response());
         for (const route of held.splice(0)) await route.continue();
+        await Promise.all(answers);
       }
       await expect(bar).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
