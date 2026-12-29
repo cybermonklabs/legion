@@ -206,6 +206,11 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
@@ -219,11 +224,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
-	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	event, err := s.appendCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},

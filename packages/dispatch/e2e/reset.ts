@@ -312,6 +312,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
+  server_process_session_recording:
+    "each live server process's registration that it records each use of an agent session (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
   server_build_announcements:
@@ -337,7 +339,11 @@ const kept: Readonly<Record<string, string>> = {
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   agent_sessions:
-    "the record of each session's first use (migration 20261229080001), which no process writes yet",
+    "the record of each session's first use (migration 20261229080001), which the key fill writes once for each session of the events before it",
+  key_fill_control:
+    "the key fill's one row (migration 20261229080302), whether an operator has paused it or it has stopped itself, and the pace it keeps to, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
+  key_fills:
+    "how far the key fill has come in each table (migration 20261229080201), which the fill writes after a boot",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   session_projects_filled: "marks a fill done",

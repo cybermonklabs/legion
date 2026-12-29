@@ -1,9 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +17,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+var undeclaredRules struct {
+	sync.Mutex
+	refusals map[string]bool
+}
+
+type expectsUndeclaredRules struct{}
+
+func recordUndeclaredRule(ctx context.Context, route string, rule store.OwnerRule) {
+	if expected, _ := ctx.Value(expectsUndeclaredRules{}).(*atomic.Int64); expected != nil {
+		expected.Add(1)
+		return
+	}
+	if _, served := ctx.Value(mountKey{}).(*mount); !served {
+		return
+	}
+	undeclaredRules.Lock()
+	defer undeclaredRules.Unlock()
+	if undeclaredRules.refusals == nil {
+		undeclaredRules.refusals = map[string]bool{}
+	}
+	undeclaredRules.refusals[fmt.Sprintf("%s: %q", route, rule)] = true
+}
+
+func refusedUndeclaredRules() []string {
+	undeclaredRules.Lock()
+	defer undeclaredRules.Unlock()
+	return slices.Sorted(maps.Keys(undeclaredRules.refusals))
+}
 
 func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	t.Parallel()
@@ -26,11 +61,12 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		{"/owner-rule-declared", []store.OwnerRule{rule}, nil},
 	} {
 		var got error
+		var heard atomic.Int64
 		var roles []string
 		made := madeUpRow()
 		made.Versions, made.Pattern, made.OwnerRules = onlyV2, row.pattern, row.rules
 		made.Handler = func(w http.ResponseWriter, r *http.Request) {
-			ctx := store.WithViewer(r.Context(), store.Viewer{})
+			ctx := context.WithValue(store.WithViewer(r.Context(), store.Viewer{}), expectsUndeclaredRules{}, &heard)
 			readRole := func(tx pgx.Tx) error {
 				var role string
 				err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role)
@@ -57,6 +93,9 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		}
 		if !errors.Is(got, row.want) {
 			t.Errorf("%s: the owner read answered %v, want %v", row.pattern, got, row.want)
+		}
+		if refused := heard.Load(); refused != 0 != (row.want != nil) {
+			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)
 		}
 		switch {
 		case len(roles) == 0 || roles[0] != store.RequestRole:

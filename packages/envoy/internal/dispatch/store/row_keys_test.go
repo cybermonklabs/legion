@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -13,6 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func (l RowSecurityList) fillStatement(name string) (string, error) {
+	return l.keyStatement(name, l.fillRows(name), false)
+}
 
 func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {
 	t.Helper()
@@ -116,6 +121,17 @@ func wantBelongings(t *testing.T, database *Store, classes RowSecurityList, want
 	}
 }
 
+func keyRows(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
+	t.Helper()
+	fills := make([]keyFill, len(tables))
+	for index, table := range tables {
+		fills[index] = keyFill{table: table}
+	}
+	if err := database.fillKeys(context.Background(), discardLog, classes, fills); err != nil {
+		t.Fatalf("fill the keys: %v", err)
+	}
+}
+
 func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
@@ -155,6 +171,210 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 			t.Errorf("the key of a row of %s cannot be filled: %v", name, err)
 		}
 	}
+}
+
+func keepKeysOutOfTheDeliveryLog(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `alter table delivery_runs disable trigger delivery_runs_changed`)
+	changeRow(t, database, `alter table delivery_run_jobs disable trigger delivery_run_jobs_changed`)
+}
+
+func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
+	keepKeysOutOfTheDeliveryLog(t, database)
+	ctx := context.Background()
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA"})
+	plant(t, database, "repo_projects", map[string]any{"repo": "org/owned", "project": "ALPHA"})
+	plant(t, database, "pull_request_heads", map[string]any{"repo": "Org/Owned", "number": 7, "issue_key": "BETA-1", "state": "open"})
+	plant(t, database, "pull_request_window_files", map[string]any{"repo": "org/owned", "number": 7})
+	plant(t, database, "delivery_runs", map[string]any{"repo": "org/owned", "run_id": 3, "pr_number": 7, "kind": "deploy"})
+	plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/owned", "run_id": 3, "name": "build"})
+	for sha := range 300 {
+		plant(t, database, "branch_commits", map[string]any{"repo": "org/owned", "branch": "main", "sha": fmt.Sprint(sha)})
+	}
+	plant(t, database, "branch_commits", map[string]any{"repo": "org/nobodys", "branch": "main", "sha": "a"})
+	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
+	wantBelongings(t, database, classes, map[string]string{
+		"pull_request_heads where number = 7":        "ALPHA - - BETA false {}",
+		"pull_request_window_files where number = 7": "ALPHA - - BETA false {}",
+		"delivery_runs where run_id = 3":             "ALPHA - - BETA false {}",
+		"delivery_run_jobs where run_id = 3":         "ALPHA - - BETA false {}",
+		"branch_commits where sha = '299'":           "ALPHA - -",
+		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
+	})
+
+	owned := map[string]any{"repo": "org/owned"}
+	changeRow(t, database, `update repo_projects set project = 'BETA' where repo = 'org/owned'`)
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+		t.Fatalf("give the repository's rows their new owner: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"pull_request_heads where number = 7":        "BETA - - BETA false {}",
+		"pull_request_window_files where number = 7": "BETA - - BETA false {}",
+		"delivery_run_jobs where run_id = 3":         "BETA - - BETA false {}",
+		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
+	})
+	var left int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from branch_commits where repo = 'org/owned' and project_key is distinct from 'BETA'`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d commits of the repository kept another key than its new owner's (%v)", left, err)
+	}
+
+	changeRow(t, database, `delete from repo_projects where repo = 'org/owned'`)
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+		t.Fatalf("take the repository's rows from their owner: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"pull_request_heads where number = 7": "- deployment {} BETA false {}",
+		"branch_commits where sha = '0'":      "- deployment {}",
+	})
+}
+
+func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_reviews", "delivery_runs", "delivery_run_jobs")
+	keepKeysOutOfTheDeliveryLog(t, database)
+	ctx := context.Background()
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
+	}
+	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
+	for _, number := range []int{1, 2} {
+		plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": number, "state": "open"})
+		plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": number, "state": "APPROVED"})
+		plant(t, database, "delivery_runs", map[string]any{"repo": "org/repo", "run_id": number, "pr_number": number, "kind": "deploy"})
+		plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/repo", "run_id": number})
+	}
+	keyRows(t, database, classes, "pull_request_heads", "pull_request_reviews", "delivery_runs", "delivery_run_jobs")
+	wantBelongings(t, database, classes, map[string]string{
+		"pull_request_reviews where number = 1": "ALPHA - -  false {}",
+		"delivery_run_jobs where run_id = 1":    "ALPHA - -  false {}",
+	})
+
+	refused := errors.New("the write that moved the pull request failed")
+	move := func(outcome error) error {
+		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = 'BETA-1', target_project_key = 'BETA' where repo = 'org/repo' and number = 1`); err != nil {
+				return err
+			}
+			if err := classes.copyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": "org/repo", "number": 1}); err != nil {
+				return err
+			}
+			return outcome
+		})
+	}
+	if err := move(refused); !errors.Is(err, refused) {
+		t.Fatalf("move the pull request in a transaction that fails: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{"pull_request_reviews where number = 1": "ALPHA - -  false {}"})
+	if err := move(nil); err != nil {
+		t.Fatalf("move the pull request: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"pull_request_reviews where number = 1": "ALPHA - - BETA false {}",
+		"delivery_runs where run_id = 1":        "ALPHA - - BETA false {}",
+		"delivery_run_jobs where run_id = 1":    "ALPHA - - BETA false {}",
+		"pull_request_reviews where number = 2": "ALPHA - -  false {}",
+		"delivery_run_jobs where run_id = 2":    "ALPHA - -  false {}",
+	})
+}
+
+func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "workflow_nodes", "workflow_tuples")
+	ctx := context.Background()
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "made_by": map[string]any{"kind": "session", "id": "maker"}})
+	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "role", "to_kind": "value", "to_id": "tester"})
+	keyRows(t, database, classes, "workflow_nodes", "workflow_tuples")
+	wantBelongings(t, database, classes, map[string]string{
+		"workflow_nodes where id = 's1'":      "- session:maker {}",
+		"workflow_tuples where kind = 'role'": "- session:maker {} {} false {}",
+	})
+
+	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "part_of", "to_kind": "issue", "to_id": "ALPHA-1", "asserted": true})
+	changeRow(t, database, `update workflow_nodes set project_key = 'ALPHA', owner = null, parties = null where id = 's1'`)
+	if err := classes.copyKeys(ctx, database.Pool, "workflow_nodes", map[string]any{"kind": "step", "id": "s1"}); err != nil {
+		t.Fatalf("give the node's tuples its new place: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"workflow_tuples where kind = 'role'":    "ALPHA - - {} false {}",
+		"workflow_tuples where kind = 'part_of'": "ALPHA - - {ALPHA} false {}",
+	})
+}
+
+func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "refs", "graph_nodes")
+	ctx := context.Background()
+	const (
+		file    = "11111111-1111-4111-8111-111111111111"
+		comment = "22222222-2222-4222-8222-222222222222"
+		citing  = "33333333-3333-4333-8333-333333333333"
+	)
+	changeRow(t, database, `alter table comment_watermarks disable trigger comment_watermarks_guard`)
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA", "number": 1})
+	plant(t, database, "artifacts", map[string]any{"id": file, "session_id": "ses", "slug": "note", "kind": "doc", "ref_key": "agent/ses/note"})
+	for _, number := range []int{1, 2} {
+		plant(t, database, "artifact_versions", map[string]any{"artifact_id": file, "number": number})
+	}
+	plant(t, database, "document_blocks", map[string]any{"artifact_id": file, "block_id": "b1"})
+	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 1, "text": "the first version"})
+	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "BETA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
+	plant(t, database, "comments", map[string]any{"id": citing, "issue_key": "BETA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
+	plant(t, database, "refs", map[string]any{"from_kind": "artifact", "from_id": file, "to_kind": "comment", "to_id": comment})
+	plant(t, database, "refs", map[string]any{"from_kind": "comment", "from_id": citing, "to_kind": "artifact", "to_id": "agent/ses/note"})
+	plant(t, database, "graph_nodes", map[string]any{"kind": "block", "id": "agent/ses/note#b1"})
+	keyRows(t, database, classes, "artifact_versions", "artifacts", "document_blocks", "document_block_texts", "comments", "refs", "graph_nodes")
+	wantBelongings(t, database, classes, map[string]string{
+		"artifacts where session_id = 'ses'":    "- session:ses {}",
+		"document_blocks where block_id = 'b1'": "- session:ses {}",
+		"refs where from_kind = 'comment'":      "BETA - - {} true {}",
+		"graph_nodes where kind = 'block'":      "- session:ses {} {} false {}",
+	})
+
+	changeRow(t, database, `update artifact_versions set authors = '[{"kind":"session","id":"ses","project":"ALPHA"}]' where number = 2`)
+	if err := classes.copyKeys(ctx, database.Pool, "artifact_versions", map[string]any{"artifact_id": file, "number": 2}); err != nil {
+		t.Fatalf("give the file's rows the key of its newest version: %v", err)
+	}
+	if err := classes.copyKeys(ctx, database.Pool, "artifacts", map[string]any{"id": file}); err != nil {
+		t.Fatalf("give the file's derived rows its newest key: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"artifacts where session_id = 'ses'":     "ALPHA - -",
+		"document_blocks where block_id = 'b1'":  "ALPHA - -",
+		"graph_nodes where kind = 'block'":       "ALPHA - - {} false {}",
+		"refs where from_kind = 'artifact'":      "ALPHA - - {BETA} false {}",
+		"refs where from_kind = 'comment'":       "BETA - - {ALPHA} false {}",
+		"artifact_versions where number = 1":     "- session:ses {}",
+		"document_block_texts where version = 1": "- session:ses {}",
+	})
+
+	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 2, "text": "the private version", "project_key": "ALPHA"})
+	plant(t, database, "doc_snapshots", map[string]any{"artifact_id": file, "name": "private", "version": 2})
+	keyRows(t, database, classes, "doc_snapshots")
+	plant(t, database, "artifact_versions", map[string]any{"artifact_id": file, "number": 3, "owner": "session:ses", "parties": "{}"})
+	if err := classes.copyKeys(ctx, database.Pool, "artifact_versions", map[string]any{"artifact_id": file, "number": 3}); err != nil {
+		t.Fatalf("give the file's rows the next writer's key: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"artifacts where session_id = 'ses'":     "- session:ses {}",
+		"document_blocks where block_id = 'b1'":  "- session:ses {}",
+		"graph_nodes where kind = 'block'":       "- session:ses {} {} false {}",
+		"refs where from_kind = 'artifact'":      "- session:ses {} {BETA} false {}",
+		"refs where from_kind = 'comment'":       "BETA - - {} true {}",
+		"artifact_versions where number = 2":     "ALPHA - -",
+		"document_block_texts where version = 2": "ALPHA - -",
+		"doc_snapshots where name = 'private'":   "ALPHA - -",
+	})
 }
 
 func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
@@ -200,6 +420,68 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 		t.Fatalf("give the repository's rows their new owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{"commit_pull_reads where sha = 'a'": "BETA - -"})
+}
+
+func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "refs")
+	ctx := context.Background()
+	const (
+		quoted  = "11111111-1111-4111-8111-111111111111"
+		quoting = "22222222-2222-4222-8222-222222222222"
+		other   = "33333333-3333-4333-8333-333333333333"
+	)
+	author := map[string]any{"kind": "session", "id": "ses"}
+	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "ALPHA"}, "project_key": "ALPHA"})
+	plant(t, database, "messages", map[string]any{"id": quoting, "target": "session:ses", "author": map[string]any{"kind": "session", "id": "ses", "project": "BETA"}, "in_reply_to": quoted,
+		"replies_to_quote": "the quoted words", "project_key": "BETA"})
+	plant(t, database, "messages", map[string]any{"id": other, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "GAMMA"}, "project_key": "GAMMA"})
+	plant(t, database, "refs", map[string]any{"from_kind": "message", "from_id": quoting, "to_kind": "message", "to_id": quoted})
+	keyRows(t, database, classes, "messages", "refs")
+	plant(t, database, "message_deliveries", map[string]any{"message_id": quoting, "attempt": 1, "delivery": "btw", "state": "sent"})
+	plant(t, database, "events", map[string]any{"type": "message.created", "payload": map[string]any{"id": quoting}, "actor": author})
+	keyRows(t, database, classes, "message_deliveries", "events")
+	wantBelongings(t, database, classes, map[string]string{
+		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA} false {}",
+	})
+
+	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoted)
+	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]any{"id": quoted}); err != nil {
+		t.Fatalf("copy the quoted message's new key: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
+	})
+
+	changeRow(t, database, `update refs set to_id = $1 where from_kind = 'message'`, other)
+	changeRow(t, database, `update messages set body = 'elsewhere', author = '{"kind":"session","id":"other"}' where id = $1`, quoted)
+	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]any{"id": quoted}); err != nil {
+		t.Fatalf("copy the quoted message's owner: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
+	})
+
+	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
+	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]any{"id": quoting}); err != nil {
+		t.Fatalf("copy the quoting message's writer key: %v", err)
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
+	})
 }
 
 func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {

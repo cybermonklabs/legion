@@ -68,6 +68,7 @@ go_test(
         "coverage_test.go",
         "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
+        "key_fill_order_test.go",
         "limits_test.go",
         "lock_order_test.go",
         "lock_waits_test.go",

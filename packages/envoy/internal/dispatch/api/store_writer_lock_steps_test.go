@@ -274,7 +274,7 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 			}))
 			r.settleIntents(t, answered.ID)
 			settledCommentDeliveries(t, r.database, answered.ID)
-			session := r.fresh("lock-steps-session")
+			session := r.usedSession(t, ctx, "lock-steps-session")
 			if _, err := r.database.Pool.Exec(ctx, `
 				update comment_deliveries
 				set state = 'failed', error = 'the send did not land', envelope_id = null, session_id = $2
@@ -821,7 +821,7 @@ func (r *storeWriterRig) askFollow() storeWriter {
 			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-follower")
+			session := r.usedSession(t, ctx, "lock-steps-follower")
 			actor := model.Actor{Kind: "session", ID: session}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -848,7 +848,7 @@ func (r *storeWriterRig) askCreate() storeWriter {
 			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-asker")
+			session := r.usedSession(t, ctx, "lock-steps-asker")
 			actor := model.Actor{Kind: "session", ID: session}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -872,7 +872,7 @@ func (r *storeWriterRig) approvalRetry() storeWriter {
 			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			actor := model.Actor{Kind: "session", ID: session}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -927,7 +927,7 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			created(t, "write the version that moves the approval request to its agent", dispatchRequest(t, r.handler, http.MethodPost,
 				"/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 					"name": "spec.md", "content": "# Spec\n\nWhat the writers write, as " + session + " reads it.\n",
@@ -1394,6 +1394,15 @@ func (r *storeWriterRig) settleIntents(t *testing.T, posts ...string) {
 func (r *storeWriterRig) fresh(prefix string) string {
 	r.named++
 	return fmt.Sprintf("%s-%d", prefix, r.named)
+}
+
+func (r *storeWriterRig) usedSession(t *testing.T, ctx context.Context, prefix string) string {
+	t.Helper()
+	session := r.fresh(prefix)
+	if _, err := store.RecordSessionUse(ctx, r.database.Pool, store.SessionUse{Session: session}); err != nil {
+		t.Fatalf("record the first use of %s: %v", session, err)
+	}
+	return session
 }
 
 func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {

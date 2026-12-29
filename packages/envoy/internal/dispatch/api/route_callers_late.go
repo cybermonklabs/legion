@@ -63,7 +63,7 @@ func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
-		actor, err := recordedActor(r, caller, human, supplied)
+		actor, err := judgedActor(r, caller, human, supplied)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -188,7 +188,7 @@ func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.Ha
 			if !ok {
 				return
 			}
-			acting, err = bearerSessionActor(r, caller, supplied)
+			acting, err = judgedSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != addressed {
 			s.refuseCaller(w, r, rule)
@@ -201,7 +201,7 @@ func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.Ha
 func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.requestWriter(r, v2Body[projectControllerInput](r).Actor)
+		writer, err := s.judgedWriter(r, v2Body[projectControllerInput](r).Actor)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -254,7 +254,7 @@ func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.Han
 func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.requestWriter(r, nil)
+		writer, err := s.judgedWriter(r, nil)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -289,7 +289,7 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.requestWriter(r, nil)
+		writer, err := s.judgedWriter(r, nil)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -426,7 +426,7 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 				}
 				supplied = upload.input.supplied
 			}
-			_, err := bearerSessionActor(r, caller, supplied)
+			_, err := judgedSessionActor(r, caller, supplied)
 			return true, err
 		})
 		defer prepared.close()

@@ -15,10 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -153,6 +153,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			return model.Actor{}, false, err
 		}
 	}
+	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -212,7 +215,7 @@ func (s *server) recheckBrokerWriter(r *http.Request, q queryer, prior model.Act
 
 func brokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
-	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	oneProject := heldToOneProject(caller)
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
@@ -318,12 +321,14 @@ const sessionRecordsLimit = 4096
 type sessionRecord struct {
 	session string
 	person  string
+	use     store.SessionUse
 }
 
 type sessionRecords struct {
-	mu    sync.Mutex
-	order list.List
-	items map[string]*list.Element
+	mu     sync.Mutex
+	order  list.List
+	items  map[string]*list.Element
+	missed map[missedRecord]int
 }
 
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
@@ -342,8 +347,12 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := access.TieSession(ctx, s.deps.Store.Pool, session, person); err != nil {
+	made, err := s.tieSession(ctx, s.deps.Store.Pool, session, person)
+	if err != nil {
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	if !made {
+		return nil
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
