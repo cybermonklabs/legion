@@ -588,8 +588,6 @@ filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = [
-        "docker-call.py",
-        "docker-call.sh",
         "install-key-file-model-route.sh",
         "loopback-dsn.sh",
         "model-endpoint.sh",

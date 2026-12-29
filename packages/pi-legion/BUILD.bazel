@@ -569,7 +569,6 @@ bun_test(
     tools = _PLUGIN_TOOLS + [
         "git",
         "jq",
-        "platform_python",
     ],
 )
 
