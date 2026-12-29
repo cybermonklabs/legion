@@ -1,10 +1,12 @@
 package pgdsn
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -568,12 +570,14 @@ func TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt(t *testing.T) {
 		"postgres://?host=/tmp&user=sa@project.iam":                                  {"postgres://?host=/tmp&user=sa%40project.iam", "sa@project.iam", ""},
 		"postgres:///legion?host=/cloudsql/p:r:i&user=sa@project.iam":                {"postgres:///legion?host=/cloudsql/p:r:i&user=sa%40project.iam", "sa@project.iam", "legion"},
 		"postgres://legion@db.invalid:5432/legion?user=sa@project.iam":               {"postgres://legion@db.invalid:5432/legion?user=sa%40project.iam", "sa@project.iam", "legion"},
+		"postgres://db.invalid:5432?password=ab@cd":                                  {"postgres://db.invalid:5432?password=ab%40cd", "", ""},
+		"postgres://legion:pa?password=x@db.invalid/legion":                          {"postgres://legion:pa%3Fpassword=x@db.invalid/legion", "legion", "legion"},
 	} {
 		if err := Refusal("postgres_dsn", refused); err == nil {
 			t.Errorf("Refusal(%q) = nil, want it refused", refused)
 		}
 		if err := Refusal("postgres_dsn", decoded.dsn); err != nil {
-			t.Errorf("Refusal(%q) = %v, want the %%40 form kept", decoded.dsn, err)
+			t.Errorf("Refusal(%q) = %v, want the repaired form kept", decoded.dsn, err)
 		}
 		config, err := pgconn.ParseConfig(decoded.dsn)
 		if err != nil {
@@ -610,8 +614,11 @@ func TestADatabaseNameHoldingAnAtIsRefusedWrittenEitherWay(t *testing.T) {
 
 type pgURLCorpus struct {
 	Accepted []struct {
-		URL          string `json:"url"`
-		LibpqRefuses string `json:"libpq_refuses"`
+		URL              string  `json:"url"`
+		Password         *string `json:"password"`
+		Bare             string  `json:"bare"`
+		LibpqRefuses     string  `json:"libpq_refuses"`
+		ValidatorRefuses string  `json:"validator_refuses"`
 	} `json:"accepted"`
 	Refused []struct {
 		URL   string `json:"url"`
@@ -619,14 +626,8 @@ type pgURLCorpus struct {
 	} `json:"refused"`
 }
 
-var spillFaults = map[string]bool{
-	"a host holds a raw @":                    true,
-	"an @ sits between the first / and the ?": true,
-}
-
-var queryValueAt = map[string]bool{}
-
-func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
+func sharedPgURLCorpus(t *testing.T) pgURLCorpus {
+	t.Helper()
 	body, err := os.ReadFile("../scripts/fixtures/pg-url.json")
 	if err != nil {
 		t.Fatal(err)
@@ -635,6 +636,19 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	if err := json.Unmarshal(body, &corpus); err != nil {
 		t.Fatal(err)
 	}
+	if len(corpus.Accepted) == 0 || len(corpus.Refused) == 0 {
+		t.Fatalf("the corpus accepts %d URLs and refuses %d; want some of each", len(corpus.Accepted), len(corpus.Refused))
+	}
+	return corpus
+}
+
+var spillFaults = map[string]bool{
+	"a host holds a raw @":                    true,
+	"an @ sits between the first / and the ?": true,
+}
+
+func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
+	corpus := sharedPgURLCorpus(t)
 	spills := 0
 	for _, refused := range corpus.Refused {
 		if !spillFaults[refused.Fault] {
@@ -648,18 +662,51 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	if spills != len(spillFaults) {
 		t.Fatalf("the corpus holds %d spill faults, want %d: it no longer names them as this row reads", spills, len(spillFaults))
 	}
-	if len(corpus.Accepted) == 0 {
-		t.Fatal("the corpus accepts no URL")
-	}
+
 	for _, accepted := range corpus.Accepted {
 		err := Refusal("postgres_dsn", accepted.URL)
 		queryKey := err != nil && strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+queryKeyWords)
 		switch {
-		case queryValueAt[accepted.URL] && err == nil:
-			t.Errorf("Refusal(%q) = nil, want the unencoded @ in its query value refused", accepted.URL)
+		case accepted.ValidatorRefuses != "":
+			if err == nil || !strings.Contains(err.Error(), accepted.ValidatorRefuses) {
+				t.Errorf("Refusal(%q) = %v, want a refusal naming %q", accepted.URL, err, accepted.ValidatorRefuses)
+			}
 		case accepted.LibpqRefuses != "" && queryKey:
-		case !queryValueAt[accepted.URL] && err != nil:
+		case err != nil:
 			t.Errorf("Refusal(%q) = %v, want the corpus's accepted URL kept", accepted.URL, err)
+		}
+	}
+}
+
+func TestWithoutPasswordSplitsAsLibpq(t *testing.T) {
+	t.Parallel()
+	corpus := sharedPgURLCorpus(t)
+	for _, accepted := range corpus.Accepted {
+		wantPassword, wantGiven := "", accepted.Password != nil
+		if wantGiven {
+			wantPassword = *accepted.Password
+		}
+		bare, password, given, err := WithoutPassword(accepted.URL)
+		if err != nil || bare != accepted.Bare || password != wantPassword || given != wantGiven {
+			t.Errorf("WithoutPassword(%q) = %q, %q, %t, %v; want %q, %q, %t, nil",
+				accepted.URL, bare, password, given, err, accepted.Bare, wantPassword, wantGiven)
+			continue
+		}
+		if URLHasPassword(bare) {
+			t.Errorf("WithoutPassword(%q) left a password in its URL", accepted.URL)
+		}
+	}
+	for _, refused := range corpus.Refused {
+		bare, password, given, err := WithoutPassword(refused.URL)
+		switch {
+		case err == nil:
+			t.Errorf("WithoutPassword(%q) split it; want it refused: %s", refused.URL, refused.Fault)
+		case strings.Contains(err.Error(), "not-a-secret"):
+			t.Errorf("WithoutPassword(%q)'s refusal %q quotes the password", refused.URL, err)
+		}
+		if bare != "" || password != "" || given {
+			t.Errorf("WithoutPassword of a refused URL returned credentials: bare empty %t, password empty %t, given %t",
+				bare == "", password == "", given)
 		}
 	}
 }
@@ -723,6 +770,61 @@ func TestConnectErrorRedactsThePasswordOutOfWhatItWraps(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "db.internal:5432") {
 			t.Errorf("error does not name the host:port it failed to reach: %v", err)
+		}
+	}
+}
+
+func TestNoKindOfPasswordIsPrintedHoweverTheDSNWritesIt(t *testing.T) {
+	const server = "127.0.0.1:1"
+	keywords := "host=127.0.0.1 port=1 user=legion dbname=legion sslmode=disable password="
+	escaped := func(password string) string { return strings.ReplaceAll(url.QueryEscape(password), "+", "%20") }
+	forms := map[string]func(password string) string{
+		"a URL as typed": func(password string) string {
+			return "postgres://legion:" + password + "@" + server + "/legion?sslmode=disable"
+		},
+		"an escaped URL": func(password string) string {
+			return "postgres://legion:" + escaped(password) + "@" + server + "/legion?sslmode=disable"
+		},
+		"an escaped ?password": func(password string) string {
+			return "postgres://legion@" + server + "/legion?sslmode=disable&password=" + escaped(password)
+		},
+		"a ?password with no user":     func(password string) string { return "postgres://" + server + "?password=" + password },
+		"a second parameter, no user":  func(password string) string { return "postgres://" + server + "?sslmode=disable&password=" + password },
+		"an ?sslpassword with no user": func(password string) string { return "postgres://" + server + "?sslpassword=" + password },
+		"keywords as typed":            func(password string) string { return keywords + password },
+		"a space after the =":          func(password string) string { return keywords + " " + password },
+		"a quoted keyword": func(password string) string {
+			return keywords + "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(password) + "'"
+		},
+	}
+	holdsPart := func(text string) bool {
+		return strings.Contains(text, "madeuphead") || strings.Contains(text, "zqtail")
+	}
+	for kind, between := range map[string]string{
+		"a bare %": "%", "a % and one hex digit": "%f", "%ff": "%ff", "a byte of no UTF-8": "\xff",
+		"a space": " ", "a quote": "'", "a double quote": `"`, "an @": "@", "a :": ":", "a /": "/", `a \`: `\`,
+	} {
+		for form, dsn := range forms {
+			t.Run(kind+"/"+form, func(t *testing.T) {
+				dsn := dsn("madeuphead" + between + "zqtail")
+				err := Refusal("DATABASE_URL", dsn)
+				if err == nil {
+					config, driver := pgconn.ParseConfig(dsn)
+					if driver == nil {
+						password := cmp.Or(Setting(dsn, "password"), Setting(dsn, "sslpassword"))
+						driver = errors.New("cannot dial `host=" + config.Host + " user=" + config.User + " password=" + password + "`")
+						if !holdsPart(driver.Error()) {
+							t.Fatalf("the planted error %q holds none of the password, so this row tests nothing for it", driver)
+						}
+					}
+					if err = ConnectError("DATABASE_URL", dsn, driver); !errors.Is(err, driver) {
+						t.Errorf("ConnectError = %v, which does not unwrap to the driver's error", err)
+					}
+				}
+				if holdsPart(err.Error()) {
+					t.Errorf("the error %q holds a part of the password", err)
+				}
+			})
 		}
 	}
 }

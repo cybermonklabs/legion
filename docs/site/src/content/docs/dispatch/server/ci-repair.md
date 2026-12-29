@@ -111,6 +111,8 @@ No pass stores that a range is finished: a range is finished once its receipt wi
 A range whose recorded receipt window is complete stays in discovery after its receipts age out of the receipt stream.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
+The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
+
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
