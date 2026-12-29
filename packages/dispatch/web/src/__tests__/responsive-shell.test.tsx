@@ -238,15 +238,13 @@ test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop
   expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
 });
 
-test("the compact header opens the bar with one tap, where no key can be pressed", async () => {
-  const user = userEvent.setup();
+test("the compact header holds the counts and no Search control of its own", async () => {
   renderShellAt(390);
 
-  const search = await screen.findByRole("button", { name: "Search and actions" });
-  expect(search.getAttribute("aria-expanded")).toBe("false");
-  await user.click(search);
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
-  expect(search.getAttribute("aria-expanded")).toBe("true");
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeNull()
+  );
+  expect(screen.queryByRole("button", { name: "Search and actions" })).toBeNull();
 });
 
 test("the issue page on a phone opens the bar with one tap of its own header", async () => {
