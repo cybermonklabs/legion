@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type widgetAccepted struct {
@@ -33,6 +35,17 @@ type widgetAgentMark struct {
 func (widgetAgentMark) SessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
+
+type widgetSessionWrite struct {
+	Session string `json:"session"`
+	State   string `json:"state"`
+}
+
+func (body *widgetSessionWrite) SessionsAddressed(*http.Request) []string {
+	return []string{body.Session}
+}
+
+var _ routing.SessionAddressing = (*widgetSessionWrite)(nil)
 
 type widgetIssueMark struct {
 	Pinned *bool `json:"pinned"`
@@ -183,6 +196,60 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	if run := keyedRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, "alice", "gate-key-1"); run.Code != http.StatusOK || replayed(run) {
 		t.Fatalf("the person's accept under the refused request's key: answered %d %s (replayed %v), want a run of its own",
 			run.Code, run.Body.String(), replayed(run))
+	}
+}
+
+func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
+	t.Parallel()
+	registration := func(t *testing.T, body requestBody, unread bool) string {
+		t.Helper()
+		registries := withRouteRegistry(packageRegistries().declarations())
+		registries.api.rows = append(slices.Clone(registries.api.rows), func(*server) routeRow {
+			row := madeUpRow()
+			row.Method, row.Pattern = http.MethodPost, "/widget-session-writes"
+			row.Scope, row.Sight = scopeDeployment, sightUntilPrivate
+			row.Body, row.OfINFRA979 = body, unread
+			return row
+		})
+		return registerRefusalOf(t, registries)
+	}
+	for _, body := range []requestBody{
+		{Kind: bodyJSON, Type: widgetSessionWrite{}},
+		{Kind: bodyJSON, Type: widgetAgentMark{}},
+		{Kind: bodyJSON, Type: widgetSessionWrite{}, Optional: true},
+		{Kind: bodyStateUnion, Arms: map[string]any{"written": widgetSessionWrite{}}},
+		{Kind: bodyKindUnion, Arms: map[string]any{"session": widgetSessionWrite{}}},
+		{Kind: bodyUpload, Type: widgetIssueMark{}},
+		{Kind: bodyJSON, Type: widgetIssueMark{}, Sensitive: true},
+	} {
+		if refusal := registration(t, body, false); refusal != "" {
+			t.Fatalf("api.Register refused a supported body declaration %+v: %s", body, refusal)
+		}
+	}
+	for _, test := range []struct {
+		name   string
+		body   requestBody
+		unread bool
+	}{
+		{"upload", requestBody{Kind: bodyUpload, Type: widgetSessionWrite{}}, false},
+		{"sensitive JSON", requestBody{Kind: bodyJSON, Type: widgetSessionWrite{}, Sensitive: true}, false},
+		{"sensitive state union", requestBody{Kind: bodyStateUnion, Arms: map[string]any{"written": widgetSessionWrite{}}, Sensitive: true}, false},
+		{"sensitive kind union", requestBody{Kind: bodyKindUnion, Arms: map[string]any{"session": widgetSessionWrite{}}, Sensitive: true}, false},
+		{"no body", requestBody{Kind: bodyNone, Type: widgetSessionWrite{}}, false},
+		{"raw bytes", requestBody{Kind: BodyBytes, Type: widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
+		{"undecoded row", requestBody{Kind: bodyJSON, Type: widgetSessionWrite{}}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			refusal := registration(t, test.body, test.unread)
+			if !strings.Contains(refusal, "routing.SessionAddressing") {
+				t.Fatalf("api.Register refused %q, want the unread SessionAddressing declaration refused", refusal)
+			}
+			for _, operation := range []string{"POST /api/v1/widget-session-writes:", "POST /api/v2/widget-session-writes:"} {
+				if !strings.Contains(refusal, operation) {
+					t.Errorf("api.Register refused %q without identifying %s", refusal, operation)
+				}
+			}
+		})
 	}
 }
 

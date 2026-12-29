@@ -1079,6 +1079,10 @@ func undecodableRoutes(routes []apiRoute) []string {
 	var faults []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
+		if (!route.decoded() || route.Body.Sensitive ||
+			(route.Body.Kind != bodyJSON && route.Body.Kind != bodyStateUnion && route.Body.Kind != bodyKindUnion)) && addressesSessions(route.Body) {
+			faults = append(faults, name+": its Body implements routing.SessionAddressing, which requires a non-sensitive JSON body decoded before the authority gate")
+		}
 		switch {
 		case route.decoded():
 			decoder, err := newV2Decoder(route)

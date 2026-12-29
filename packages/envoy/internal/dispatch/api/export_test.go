@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -28,9 +27,6 @@ func GoingToolsLeftOut() []string {
 
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route Route) string { return route.route.Description }
-
-// BodyTypes is the types that route's body can have, one for each arm of a union.
-func BodyTypes(route Route) []reflect.Type { return bodyTypes(route.route.Body) }
 
 // Errorf is a refusal of the server's own, as a body's check gives one.
 func Errorf(code apicode.Code, format string, args ...any) error {
