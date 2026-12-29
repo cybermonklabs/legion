@@ -28,7 +28,7 @@ func TestTheWebhookListenerPullsItsRepairsDurable(t *testing.T) {
 	webhookSeed, webhookPublic := testnats.User(t)
 	plainSeed, plainPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: webhookPublic, Grant: streamNamesServerGrant(natsgrant.WebhookListener("example-hub"))},
+		testnats.GrantedUser{Public: webhookPublic, Grant: streamNamesServerGrant(natsgrant.WebhookListener("example-hub", storeWords))},
 		testnats.GrantedUser{Public: plainPublic, Grant: streamNamesServerGrant(natsgrant.Host("example-host-a"))},
 	)
 	admin := testnats.Connect(t, server.AdminURL)

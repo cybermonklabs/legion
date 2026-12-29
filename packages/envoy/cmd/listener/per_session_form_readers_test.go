@@ -64,9 +64,9 @@ type formServer struct {
 func startFormServer(t *testing.T) *formServer {
 	t.Helper()
 	grants := [3]natsgrant.Permissions{
-		byDispatch: natsgrant.Dispatch("forms-dispatch"),
-		byWebhook:  natsgrant.WebhookListener("forms-webhook"),
-		byListener: natsgrant.Listener("forms-listener"),
+		byDispatch: natsgrant.Dispatch("forms-dispatch", storeWords),
+		byWebhook:  natsgrant.WebhookListener("forms-webhook", storeWords),
+		byListener: natsgrant.Listener("forms-listener", storeWords),
 	}
 	var seeds [3]string
 	var users []testnats.GrantedUser
