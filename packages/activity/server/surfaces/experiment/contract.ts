@@ -282,9 +282,10 @@ export const experimentSchema = z.strictObject({
         mergedAt: timestampSchema,
         kind: z.enum(mergeKinds),
         /**
-         * Paths the merge facts list and why a file could not be read. The reason is null for a
-         * file the facts read in full. For an unread file the item keeps the provider's reason or
-         * uses `the merge facts give no reason for this file`. The list is null without paths.
+         * Unread paths and paths with a complete read that found a proof declaration. Earlier
+         * facts identify proof files by path. A complete proof file read gives a null reason.
+         * Otherwise the path uses the smallest nonempty provider reason in UTF-8 byte order or
+         * `the merge facts give no reason for this file`. The list is null without paths.
          */
         changedPaths: z.array(changedPathSchema).nullable(),
       })

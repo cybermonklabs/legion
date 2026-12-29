@@ -127,6 +127,7 @@ interface FileRow {
   after: number | null;
   complete: number;
   reason: string | null;
+  hasProofDeclaration: number;
 }
 
 const factKey = (row: {
@@ -507,7 +508,7 @@ function filesOf(db: Database, ids: string, project: string | null) {
     .query<FileRow, Bindings>(
       `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha, f.kind,
          f.old_path AS oldPath, f.new_path AS newPath, f.status, f.sorry_before AS before,
-         f.sorry_after AS after, f.complete, f.reason
+         f.sorry_after AS after, f.complete, f.reason, f.has_proof_declaration AS hasProofDeclaration
        FROM experiment_merge_files f
        JOIN experiment_merge_reads r USING (experiment_id, requested_since)
        WHERE f.experiment_id IN (SELECT value FROM json_each($ids)) AND r.project = $project
@@ -515,7 +516,9 @@ function filesOf(db: Database, ids: string, project: string | null) {
     )
     .all({ ids, project })) {
     const key = factKey(row);
-    files.set(key, [...(files.get(key) ?? []), row]);
+    const saved = files.get(key);
+    if (saved === undefined) files.set(key, [row]);
+    else saved.push(row);
   }
   return files;
 }
@@ -524,21 +527,25 @@ function compareBytes(left: string, right: string) {
   return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
 
-function changedPaths(files: readonly FileRow[]) {
+function changedPaths(group: readonly FactRow[], files: ReadonlyMap<string, FileRow[]>) {
   const byPath = new Map<string, string | null>();
-  for (const { newPath, oldPath, complete, reason } of files) {
-    const path = newPath ?? oldPath;
-    if (path === null) continue;
-    if (complete === 1) {
-      byPath.set(path, null);
-      continue;
+  for (const fact of group) {
+    const legacy = fact.evidence === "complete" || fact.evidence === "incomplete";
+    for (const file of files.get(factKey(fact)) ?? []) {
+      const { newPath, oldPath, complete, reason, hasProofDeclaration } = file;
+      const path = newPath ?? oldPath;
+      if (path === null) continue;
+      if (complete === 1) {
+        if (legacy ? touchesProof(file) : hasProofDeclaration === 1) byPath.set(path, null);
+        continue;
+      }
+      const saved = byPath.get(path);
+      if (
+        saved === undefined ||
+        (saved !== null && reason && (!saved || compareBytes(reason, saved) < 0))
+      )
+        byPath.set(path, reason ?? "");
     }
-    const saved = byPath.get(path);
-    if (
-      saved === undefined ||
-      (saved !== null && reason && (!saved || compareBytes(reason, saved) < 0))
-    )
-      byPath.set(path, reason ?? "");
   }
   if (byPath.size === 0) return null;
   return [...byPath]
@@ -744,7 +751,7 @@ export function readMerges(
         sha: fact.sha,
         mergedAt: iso(mergedAt ?? 0),
         kind,
-        changedPaths: changedPaths(group.flatMap((each) => files.get(factKey(each)) ?? [])),
+        changedPaths: changedPaths(group, files),
       };
     })
     .sort(
@@ -773,7 +780,7 @@ export function readMerges(
           sha: fact.sha,
           committedAt: at === null ? null : iso(at),
           kind: agreedKind(group, files).kind,
-          changedPaths: changedPaths(own),
+          changedPaths: changedPaths(group, files),
         });
     } else if (touches || group.some((each) => each.evidence !== "no_proof_path")) {
       counted("unresolved");

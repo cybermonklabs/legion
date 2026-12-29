@@ -655,25 +655,44 @@ describe("the merge facts step, through a recording store", () => {
       complete,
       reason,
     });
+    const definitions = {
+      before_count: 1,
+      after_count: 0,
+      declarations: [
+        { side: "before", kind: "def", name: "sampleDefinition", count: 1 },
+        { side: "after", kind: "def", name: "sampleDefinition", count: 0 },
+      ],
+    };
+    const theorem = {
+      before_count: 0,
+      after_count: 0,
+      declarations: [{ side: "after", kind: "theorem", name: "sampleTheorem", count: 0 }],
+    };
     const segments = [
       {
         repo: "acme/Original",
         files: [
           file("shared/Proof.lean", 0, "read blocked"),
           file("refused/Proof.lean", 0, "zipped source unreadable"),
+          file("src/OnlyDefinitions.lean", 0, "file listing refused"),
+          file("src/Unverified/Proof.lean", 0, "file evidence missing"),
           file("unexplained/Proof.lean", 0, ""),
           file("with-reason/Proof.lean", 0),
-          file("\u{10400}/Proof.lean", 1),
+          { ...file("\u{10400}/Proof.lean", 1), ...theorem },
         ],
       },
       {
         repo: "acme/renamed",
         files: [
-          file("shared/Proof.lean", 1, "stale failure"),
+          { ...file("shared/Proof.lean", 1, "stale failure"), ...theorem },
+          { ...file("src/Invariant.lean", 1), ...theorem },
           file("refused/Proof.lean", 0, "Archive unavailable"),
+          { ...file("src/OnlyDefinitions.lean", 1), ...definitions },
+          { ...file("src/OtherDefinitions/Proof.lean", 1), ...definitions },
+          file("src/Unverified/Proof.lean", 1),
           file("unexplained/Proof.lean", 0),
           file("with-reason/Proof.lean", 0, "permission denied"),
-          file("\uFF21/Proof.lean", 1),
+          { ...file("\uFF21/Proof.lean", 1), ...theorem },
         ],
       },
     ];
@@ -683,7 +702,7 @@ describe("the merge facts step, through a recording store", () => {
         (reverse ? segments.toReversed() : segments).map(({ repo, files }, index) => {
           const id = index === 0 ? experiment : "exp-two";
           const attribution = { experimentId: id, runKey: `fixture-launch-${index}`, repo };
-          const evidence = { ...attribution, files, evidence: "incomplete" };
+          const evidence = { ...attribution, files, evidence: "declarations_incomplete" };
           return [
             id,
             [
@@ -700,6 +719,9 @@ describe("the merge facts step, through a recording store", () => {
     const expectedPaths = [
       { path: "refused/Proof.lean", reason: "Archive unavailable" },
       { path: "shared/Proof.lean", reason: null },
+      { path: "src/Invariant.lean", reason: null },
+      { path: "src/OnlyDefinitions.lean", reason: "file listing refused" },
+      { path: "src/Unverified/Proof.lean", reason: "file evidence missing" },
       { path: "unexplained/Proof.lean", reason: "the merge facts give no reason for this file" },
       { path: "with-reason/Proof.lean", reason: "permission denied" },
       { path: "\uFF21/Proof.lean", reason: null },
@@ -975,6 +997,56 @@ describe("the merge facts step, through a recording store", () => {
     );
     expect(delivered.pulls.map((pull) => pull.kind)).toEqual(["proof"]);
   });
+
+  test.each(["definitions first", "theorem first"] as const)(
+    "keeps proof paths from equivalent rows in one segment, %s",
+    async (order) => {
+      const path = "src/Repeated/Proof.lean";
+      const unread = "src/Repeated/Unavailable.lean";
+      const evidence = (kind: string) => ({
+        evidence: "declarations_complete",
+        files: [
+          {
+            ...proofDrop[0],
+            old_path: path,
+            new_path: path,
+            before_count: 0,
+            after_count: 0,
+            declarations: [{ side: "after", kind, name: "sampleDeclaration", count: 0 }],
+          },
+          {
+            ...proofDrop[0],
+            old_path: unread,
+            new_path: unread,
+            before_count: null,
+            after_count: null,
+            complete: 0,
+            reason: kind === "def" ? "working tree unavailable" : "file read refused",
+          },
+        ],
+      });
+      const rows = [evidence("def"), evidence("theorem")];
+      const { store } = answering({
+        [experiment]: [
+          coverage(),
+          ...(order === "definitions first" ? rows : rows.toReversed()).flatMap((row) => [
+            mergeRow("repeated-merge", 7, "2026-12-25 10:00:00.000", row),
+            { ...commitRow("repeated-push", "direct", "2026-12-25 12:00:00.000"), ...row },
+          ]),
+        ],
+      });
+      using db = model();
+      const { pulls, commits } = await refreshed(db, store);
+      const changedPaths = [
+        { path, reason: null },
+        { path: unread, reason: "file read refused" },
+      ];
+      expect({ pulls, commits }).toMatchObject({
+        pulls: [{ sha: "repeated-merge", changedPaths }],
+        commits: [{ sha: "repeated-push", changedPaths }],
+      });
+    }
+  );
 
   test("a changed file reason survives refresh and does not affect its merge verdict", async () => {
     using db = model();
@@ -1476,7 +1548,9 @@ describe("a read model at experiment.010", () => {
   const oldModel = () => {
     const { db } = openModel(
       ":memory:",
-      migrations.filter(({ id }) => id !== "experiment.008" && id !== "experiment.011")
+      migrations.filter(
+        ({ id }) => !["experiment.008", "experiment.011", "experiment.015"].includes(id)
+      )
     );
     model([experiment], db);
     db.run("INSERT INTO surface_preparations VALUES (?, 'g0', ?, NULL, NULL, NULL)", [
@@ -1518,7 +1592,7 @@ describe("a read model at experiment.010", () => {
     expect(readMerges(db, [experiment], from, to, "g1", project).source.version).toBe("v1");
   });
 
-  test("a model at experiment.010 without experiment.008 opens, adds the reason column, and reads an older unread file with the fallback", () => {
+  test("an older populated model keeps its proof paths and supplies a missing file reason", () => {
     using db = oldModel();
     const segment = JSON.stringify([4001, repo, "1"]);
     db.run(
@@ -1535,14 +1609,14 @@ describe("a read model at experiment.010", () => {
        VALUES (?, ?, ?, 'old-file', 'merge', 4001, ?, 7, ?, 'matched', 'incomplete')`,
       [experiment, from, segment, repo, from + 1]
     );
-    db.run(
+    const insertFile = db.query(
       `INSERT INTO experiment_merge_files
          (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
           sorry_before, sorry_after, complete)
-       VALUES (?, ?, ?, 'old-file', 'merge', 'old/Proof.lean', 'old/Proof.lean', 'modified',
-          1, NULL, 0)`,
-      [experiment, from, segment]
+       VALUES (?, ?, ?, 'old-file', 'merge', ?, ?, 'modified', 1, ?, ?)`
     );
+    insertFile.run(experiment, from, segment, "old/Proof.lean", "old/Proof.lean", null, 0);
+    insertFile.run(experiment, from, segment, "old/Kept/Proof.lean", "old/Kept/Proof.lean", 0, 1);
     migrate(db, migrations);
     expect(db.query("SELECT reason FROM experiment_merge_files").get()).toEqual({ reason: null });
     expect(readMerges(db, [experiment], from, to, "g0", project).delivered.merges).toBeNull();
@@ -1552,9 +1626,9 @@ describe("a read model at experiment.010", () => {
     ]);
     const { delivered } = readMerges(db, [experiment], from, to, "g0", project);
     expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });
-    const paths = delivered.pulls[0]?.changedPaths;
-    expect(paths?.map(({ path }) => path)).toEqual(["old/Proof.lean"]);
-    // The Experiment API specifies the fallback when an older unread file has no saved reason.
-    expect(paths?.[0]?.reason).toBe("the merge facts give no reason for this file");
+    expect(delivered.pulls[0]?.changedPaths).toEqual([
+      { path: "old/Kept/Proof.lean", reason: null },
+      { path: "old/Proof.lean", reason: "the merge facts give no reason for this file" },
+    ]);
   });
 });

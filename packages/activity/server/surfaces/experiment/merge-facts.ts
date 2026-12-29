@@ -51,7 +51,7 @@ import { scopedHourPieces } from "./scoped-hours";
  * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
  * `sorry_before` and `sorry_after` (null where the file does not exist on that side or the read
  * could not count it), `complete` (0 where the read could not read or count the file with
- * certainty) and the provider's optional `reason`. The read lists only entries with a proof side.
+ * certainty), the provider's optional `reason`, and whether its declarations include a proof.
  *
  * `experiment.003` keeps its fourth text, an earlier form of `experiment_merge_files`.
  * `experiment.005` drops each of the four tables that any text of `experiment.003` made and
@@ -127,6 +127,13 @@ export const mergeFactsMigrations: readonly Migration[] = [
     id: "experiment.011",
     sql: "ALTER TABLE experiment_merge_reads ADD COLUMN project TEXT;",
   },
+  {
+    id: "experiment.015",
+    sql: `
+      ALTER TABLE experiment_merge_files ADD COLUMN has_proof_declaration INTEGER NOT NULL DEFAULT 0
+        CHECK (has_proof_declaration IN (0, 1));
+    `,
+  },
 ];
 
 /**
@@ -167,6 +174,24 @@ const instant = z.union([
     .pipe(z.int()),
 ]);
 const text = z.string().nullable().optional();
+const proofDeclarationKinds: Readonly<Record<string, true>> = {
+  theorem: true,
+  lemma: true,
+  Theorem: true,
+  Lemma: true,
+  Fact: true,
+  Remark: true,
+  Corollary: true,
+  Proposition: true,
+  Property: true,
+};
+const declarationKind = z
+  .union([
+    z.object({ kind: z.string() }),
+    z.tuple([z.string(), z.string(), z.string().nullable(), whole]),
+  ])
+  .transform((declaration) => (Array.isArray(declaration) ? declaration[1] : declaration.kind));
+
 const factRow = z.object({
   kind: z.enum(["coverage", "merge", "commit"]),
   project: z.string(),
@@ -196,15 +221,22 @@ const factRow = z.object({
   evidence: text,
   files: z
     .array(
-      z.object({
-        old_path: z.string(),
-        new_path: z.string(),
-        status: z.string().min(1),
-        before_count: whole.pipe(z.int().nonnegative()).nullable(),
-        after_count: whole.pipe(z.int().nonnegative()).nullable(),
-        complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
-        reason: z.string().optional(),
-      })
+      z
+        .object({
+          old_path: z.string(),
+          new_path: z.string(),
+          status: z.string().min(1),
+          before_count: whole.pipe(z.int().nonnegative()).nullable(),
+          after_count: whole.pipe(z.int().nonnegative()).nullable(),
+          complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
+          declarations: z.array(declarationKind).nullish(),
+          reason: z.string().optional(),
+        })
+        .transform(({ declarations, ...file }) => ({
+          ...file,
+          hasProofDeclaration:
+            declarations?.some((kind) => Object.hasOwn(proofDeclarationKinds, kind)) ?? false,
+        }))
     )
     .nullable()
     .optional(),
@@ -264,14 +296,14 @@ function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
   const sorted = (row: FactRow) =>
     JSON.stringify(
       (row.files ?? [])
-        .map(({ reason: _reason, ...file }) => file)
+        .map(({ reason: _reason, hasProofDeclaration: _hasProofDeclaration, ...file }) => file)
         .sort((a, b) =>
           `${a.old_path}\u0000${a.new_path}`.localeCompare(`${b.old_path}\u0000${b.new_path}`)
         )
     );
   const [first] = group;
   return group.every((row) => row.evidence === first.evidence && sorted(row) === sorted(first))
-    ? { evidence: first.evidence ?? "", files: first.files ?? [] }
+    ? { evidence: first.evidence ?? "", files: group.flatMap((row) => row.files ?? []) }
     : { evidence: "disagree", files: [] };
 }
 
@@ -403,8 +435,8 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
   const file = db.query(
     `INSERT INTO experiment_merge_files
        (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-        sorry_before, sorry_after, complete, reason)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        sorry_before, sorry_after, complete, reason, has_proof_declaration)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const answer of answers) {
     const { experimentId, since } = answer;
@@ -464,7 +496,8 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
           entry.before_count,
           entry.after_count,
           entry.complete,
-          entry.reason ?? null
+          entry.reason ?? null,
+          entry.hasProofDeclaration ? 1 : 0
         );
     }
   }
