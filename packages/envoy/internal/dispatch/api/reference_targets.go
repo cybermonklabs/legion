@@ -32,18 +32,29 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
+	targets, err := s.prepareReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
+}
+
+func (s *server) prepareReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees bool) ([]displaymodel.ReferenceTarget, error) {
+	targets, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.ReferenceTarget, error) {
+		reader := s.readDisplayTrees(ctx, trees)
+		targets, err := s.referenceTargets(ctx, caller, who, raw, reader)
+		if err != nil {
+			return nil, err
+		}
+		reader.resolve()
+		return targets, nil
+	})
+	return targets, err
 }
 
 func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
