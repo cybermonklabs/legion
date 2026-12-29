@@ -27,9 +27,7 @@ A parallel test in the same test process clones such a copy instead of building 
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
 It reserves the most processes its schedule runs at once before its first start that runs beside another of its own.
 
-In Bazel, the memory parts (each target that runs one test of `fullMarginParts`, `writeLimitParts`, `storedMemoryParts` or `coldEditParts`) run beside the other tests, one part at a time.
-A part's bounds read the peak of the servers it starts (`peakAboveIdle` resets a server's `VmHWM` through `/proc/<pid>/clear_refs` and reads it again), which no other process changes.
-Each part takes the one `dispatch_memory_part` resource (`resources:dispatch_memory_part:1`, which `.bazelrc` declares with `--local_resources=dispatch_memory_part=1`) and reserves `cpu:N`, the 90th percentile of the cores it used alone, read once a second.
-`dispatch_memory_test` and its history, decode-cap and write-limit parts still run alone (`exclusive-if-local`).
+In Bazel, the memory parts (each target that runs one test of `fullMarginParts`, `writeLimitParts`, `storedMemoryParts` or `coldEditParts`) take the tags of `dispatch_memory_test` (`cpu:16` and `exclusive-if-local`), so on the machine that runs Bazel each runs alone, as `dispatch_memory_test` and its history, decode-cap and write-limit parts do.
+The five small full-margin targets are the exception: they carry `cpu:4` and `resources:memory:4000` and share the runner (#16111).
 Each part, and `TestEachMemoryPartRunsInExactlyOneTarget` in `dispatch_memory_test`, reads the `-test.run` and `-test.skip` of every target that runs the memory binary (`memory_selectors.bzl` writes them to the file `DISPATCH_MEMORY_SELECTORS` names) and the tests the binary declares (its `-test.list`).
 It fails when a target's `-test.run` selects no declared test, when a part is no declared test, or when other than one target selects a part.

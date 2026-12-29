@@ -5,7 +5,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
-load(":memory_selectors.bzl", "memory_part_selectors", "memory_part_tags")  # keep
+load(":memory_selectors.bzl", "memory_part_selectors")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "LINE_SERVERS", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
@@ -1148,41 +1148,6 @@ _MEMORY_COLD_EDIT_PARTS = {
 }
 
 # keep
-_MEMORY_PART_CPUS = {
-    "dispatch_full_margin_memory_test": 4,
-    "dispatch_full_margin_memory_empty_footnotes_test": 4,
-    "dispatch_full_margin_memory_empty_list_items_test": 4,
-    "dispatch_full_margin_memory_paren_underscores_test": 4,
-    "dispatch_full_margin_memory_two_column_tables_test": 4,
-    "dispatch_full_margin_memory_html_spans_test": 4,
-    "dispatch_full_margin_memory_hard_breaks_test": 4,
-    "dispatch_full_margin_memory_images_test": 4,
-    "dispatch_memory_write_limits_headings_test": 4,
-    "dispatch_memory_write_limits_paren_underscores_test": 4,
-    "dispatch_memory_write_limits_table_rows_test": 4,
-    "dispatch_memory_write_limits_prose_test": 4,
-    "dispatch_memory_write_limits_list_items_test": 4,
-    "dispatch_memory_write_limits_breaks_code_test": 4,
-    "dispatch_memory_stored_empty_footnotes_test": 4,
-    "dispatch_memory_stored_empty_quotes_test": 4,
-    "dispatch_memory_stored_list_items_test": 4,
-    "dispatch_memory_stored_headings_test": 4,
-    "dispatch_memory_stored_empty_list_items_test": 4,
-    "dispatch_memory_stored_tables_links_test": 4,
-    "dispatch_memory_stored_breaks_images_spans_test": 4,
-    "dispatch_memory_stored_delimiters_footnotes_test": 4,
-    "dispatch_memory_stored_escapes_test": 4,
-    "dispatch_memory_cold_edit_empty_footnotes_test": 4,
-    "dispatch_memory_cold_edit_empty_quotes_test": 4,
-    "dispatch_memory_cold_edit_list_items_test": 4,
-    "dispatch_memory_cold_edit_headings_test": 4,
-    "dispatch_memory_cold_edit_empty_list_items_test": 4,
-    "dispatch_memory_cold_edit_tables_links_test": 4,
-    "dispatch_memory_cold_edit_breaks_images_spans_test": 4,
-    "dispatch_memory_cold_edit_delimiters_footnotes_test": 4,
-}
-
-# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -1283,10 +1248,6 @@ go_test_part(
         deadline = 60,
         services = [service],
         shared = True,
-        tags = memory_part_tags(
-            "dispatch_memory_test",
-            _MEMORY_PART_CPUS[name],
-        ),
     )
     for parts, service in [
         (_FULL_MARGIN_MEMORY_HEAVIEST_PARTS, "postgres_large"),
