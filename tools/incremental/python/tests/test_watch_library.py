@@ -762,6 +762,7 @@ def test_what_python_announces_is_left_out_and_c_code_is_not(library: str, tmp_p
         tmp_path,
         """
         import ctypes, sys
+        sys.addaudithook(lambda event, args: event in ("open", "os.listdir") and sys._getframe())
         sys.path.insert(0, os.getcwd())
         import module_here
         open("words.txt").read()

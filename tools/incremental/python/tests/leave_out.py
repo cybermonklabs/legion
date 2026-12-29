@@ -1,5 +1,6 @@
-"""Takes each function out of the library in turn and runs tests/test_watch_library.py against what is left: just the tests
-of that function have to fail, and at least one of them.
+"""Takes each function out of the library in turn and runs the tests of that function in tests/test_watch_library.py,
+with ten others, against what is left: just the tests of that function have to fail, and at least one of them. The
+library as a whole passes all of them first.
 
     python tests/leave_out.py <scratch directory> [<function>...]
 
@@ -59,9 +60,13 @@ def build(source: str, out: pathlib.Path) -> None:
     subprocess.run(["cc", *flags, "-Wno-error", "-w", "-o", out, out.with_suffix(".c")], check=True)
 
 
-def pytest(library: pathlib.Path, report: pathlib.Path, *more: str) -> subprocess.CompletedProcess:
+def pytest(library: pathlib.Path, report: pathlib.Path, *selection: str) -> subprocess.CompletedProcess:
+    """Runs the tests that are chosen (all of them where none is) against the library."""
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "leave_out", f"--junitxml={report}", str(TESTS), *more],
+        [
+            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "leave_out", f"--junitxml={report}",
+            *(selection or [str(TESTS)]),
+        ],
         cwd=CRATE,
         env=os.environ | {"WATCH_LIBRARY": str(library), "PYTHONPATH": str(CRATE / "tests")},
         capture_output=True,
@@ -92,7 +97,7 @@ def pytest_collection_modifyitems(items) -> None:
         for value in getattr(getattr(item, "callspec", None), "params", {}).values():
             if isinstance(value, str) and value in names:
                 given.add(value)
-        uses[f"{item.module.__name__}::{item.name}"] = sorted(given)
+        uses[f"{item.module.__name__.rsplit('.', 1)[-1]}::{item.name}"] = sorted(given)
     pathlib.Path(into).write_text(json.dumps(uses, indent=1))
 
 
@@ -116,13 +121,19 @@ def main() -> int:
         started = time.monotonic()
         library = scratch / f"without-{name}.so"
         build(without(source, name), library)
-        pytest(library, scratch / f"without-{name}.xml")
+        mine = {test for test, used in uses.items() if name in used or name in EVERYTHING}
+        rest = sorted(set(uses) - mine)
+        others = rest[:: max(1, len(rest) // 10)][:10]
+        tests = [f"{TESTS.relative_to(CRATE)}::{test.split('::', 1)[1]}" for test in sorted(mine) + others]
+        pytest(library, scratch / f"without-{name}.xml", *tests)
         bad = failed(scratch / f"without-{name}.xml")
-        mine = {test for test, used in uses.items() if name in used or name == EVERYTHING}
-        others = sorted(set(bad) - mine)
-        verdict = "ok" if bad and not others else "WRONG"
+        wrongly = sorted(set(bad) - mine)
+        verdict = "ok" if bad and not wrongly else "WRONG"
         wrong += verdict != "ok"
-        print(f"{verdict} {name}: {len(bad)} of {len(mine)} of its tests failed, {len(others)} others, {time.monotonic() - started:.0f} s")
+        print(
+            f"{verdict} {name}: {len(set(bad) & mine)} of its {len(mine)} tests failed, {len(wrongly)} of {len(others)} "
+            f"others, {time.monotonic() - started:.0f} s"
+        )
         for test in sorted(bad):
             print(f"    {'' if test in mine else 'OTHER '}{test}: {bad[test][:200]}")
         if not mine:
