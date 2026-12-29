@@ -112,8 +112,8 @@ export async function decisionContext(work: DispatchItem, facts: JudgeFacts, own
 }
 
 async function principleText(value: Principles, path: string, cut?: string) {
-  if ("text" in value) return { source: `${path}#principles.text`, text: value.text };
-  if ("path" in value) {
+  if (value.text !== undefined) return { source: `${path}#principles.text`, text: value.text };
+  if (value.path !== undefined) {
     const source = resolve(dirname(path), value.path);
     return { source, text: await Bun.file(source).text() };
   }

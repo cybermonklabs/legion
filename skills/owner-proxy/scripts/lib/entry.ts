@@ -20,14 +20,14 @@ export interface ProxyEntry extends Record<string, unknown> {
   arrived?: string;
 }
 
-const itemTypes = new Set([
-  "found", "judging", "verdict_before", "verdict", "owner_wait", "retry", "intent", "sending",
-  "sent", "confirmed", "unknown", "cancelled", "stale_caught", "next_due", "followed", "owner_answer",
-]);
-const proxyTypes = new Set([
+const itemTypes = [
+  "found", "slot_free", "judging", "verdict_before", "verdict", "owner_wait", "retry", "intent",
+  "sending", "sent", "confirmed", "unknown", "cancelled", "stale_caught", "next_due", "followed", "owner_answer",
+];
+const proxyTypes = [
   "start", "stop", "cursor", "wake", "report", "principle_line", "principle_retired", "mode_hold",
-  "mode_hold_cleared", "round", "shadow_report", "handled",
-]);
+  "mode_hold_cleared", "round", "shadow_report", "handled", "event_wait",
+];
 const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
@@ -57,8 +57,8 @@ export function parseEntry(value: unknown): ProxyEntry {
   if (!isDeepStrictEqual(raw, JSON.parse(JSON.stringify(raw)))) throw new Error("An entry must contain JSON values");
   const type = text(raw.type, "type");
   const validator = registered.get(type);
-  const itemType = itemTypes.has(type);
-  if (!itemType && !proxyTypes.has(type) && !validator) throw new Error(`Unknown entry type: ${type}`);
+  const itemType = itemTypes.includes(type);
+  if (!itemType && !proxyTypes.includes(type) && !validator) throw new Error(`Unknown entry type: ${type}`);
   const kind = text(raw.kind, "kind");
   if (!/^[a-z][a-z0-9_]*$/.test(kind)) throw new Error("Invalid entry.kind");
   const id = text(raw.id, "id");
