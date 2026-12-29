@@ -44,6 +44,15 @@ func Lookup(name string) (Tool, bool) {
 	if tool, bound := settingTool(name); bound {
 		return tool, true
 	}
+	if tool, bound := barTool(name, documentActWrites, documentActSpecs); bound {
+		return tool, true
+	}
+	if tool, bound := barTool(name, threadWrites, threadSpecs); bound {
+		return tool, true
+	}
+	if tool, bound := barTool(name, askWrites, askSpecs); bound {
+		return tool, true
+	}
 	index, found := specIndex[name]
 	if !found {
 		return Tool{}, false

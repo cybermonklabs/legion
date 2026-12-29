@@ -63,7 +63,8 @@ func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
 // Writes lists typed write metadata for planning in generated tool order. It
 // grants no route access and is not part of the agent's read catalogue.
 func Writes() []Tool {
-	writes := make([]Tool, 0, len(fieldWrites)+len(wordsWrites)+len(settingWrites))
+	writes := make([]Tool, 0, len(fieldWrites)+len(wordsWrites)+len(settingWrites)+
+		len(documentActWrites)+len(threadWrites)+len(askWrites))
 	for _, spec := range toolspec.DispatchTools {
 		if write, found := fieldWrites[spec.Name]; found {
 			writes = append(writes, write.tool(spec))
@@ -71,9 +72,18 @@ func Writes() []Tool {
 			writes = append(writes, write.tool(spec))
 		} else if write, found := settingWrites[spec.Name]; found {
 			writes = append(writes, write.tool(spec))
+		} else if write, found := documentActWrites[spec.Name]; found {
+			writes = append(writes, write.tool(spec))
+		} else if write, found := threadWrites[spec.Name]; found {
+			writes = append(writes, write.tool(spec))
+		} else if write, found := askWrites[spec.Name]; found {
+			writes = append(writes, write.tool(spec))
 		}
 	}
-	return appendSettingWrites(writes)
+	writes = appendSettingWrites(writes)
+	writes = appendBarWrites(writes, documentActWrites, documentActSpecs)
+	writes = appendBarWrites(writes, threadWrites, threadSpecs)
+	return appendBarWrites(writes, askWrites, askSpecs)
 }
 
 var fieldWrites = map[string]fieldWrite{

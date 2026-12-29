@@ -22,6 +22,9 @@ type Lookups struct {
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 	Document  func(ctx context.Context, issue, artifact string) (canonicalIssue, artifactID string, err error)
 	Words     func(ctx context.Context, tool string, args map[string]any) (Words, error)
+	// Record resolves the record a Record row acts on - a document, a thread or an ask - with
+	// that person's visibility, and returns it as the row's own snapshot.
+	Record func(ctx context.Context, tool string, args map[string]any) (json.RawMessage, error)
 }
 
 // Words is what a text or send row changes as the person sees it: the record it acts on, the
@@ -87,6 +90,8 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 			value = change.issue.Key
 		case "ask":
 			value = change.ask.ID
+		case "artifact", "comment":
+			value = change.record.ID
 		case "project":
 			value = change.project
 		case "person":
@@ -159,6 +164,8 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 			item = change.project
 		case goingtools.Setting:
 			item = settingItem(change)
+		case goingtools.Record:
+			item, issue = change.record.ID, change.record.Issue
 		default:
 			item, issue = change.issue.Key, change.issue.Key
 		}
@@ -222,6 +229,7 @@ type fieldChange struct {
 	person   string
 	settings projectSnapshot
 	member   personSnapshot
+	record   recordSnapshot
 }
 
 func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args map[string]any, preview bool) (fieldChange, error) {
@@ -272,6 +280,10 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 		}
 	case goingtools.Setting:
 		if err := readSettingTarget(ctx, lookups, tool, args, &change); err != nil {
+			return change, err
+		}
+	case goingtools.Record:
+		if err := readRecordTarget(ctx, lookups, tool, args, &change); err != nil {
 			return change, err
 		}
 	default:
