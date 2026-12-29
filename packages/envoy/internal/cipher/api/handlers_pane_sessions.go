@@ -199,7 +199,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
 		switch {
 		case held.Bound && held.Person == "":
-			refusal = fmt.Sprintf("the session name %s is held with no expiry by an identity whose person this broker cannot tell, so no pane registers it", held.Session)
+			refusal = fmt.Sprintf("the session name %s is held with no expiry by an identity whose person this broker cannot tell", held.Session)
 		case held.Bound:
 			refusal = fmt.Sprintf("the session name %s is held under its live session binding by an identity that this broker resolves to another person than the one this machine's exchange entry names, and that binding refuses no registration once it lapses", held.Session)
 		case held.Person == "":
