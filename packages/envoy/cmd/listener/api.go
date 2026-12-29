@@ -2058,9 +2058,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		if brokerToken {
 			mayRecord, unjudged = d.judgeClaimant(ctx, r, body.SessionID)
 		}
-		standing, before := d.sessions.Lookup(body.SessionID)
-		if mayRecord && sameProjects(standing.Projects, registeringProjects(r)) {
-			d.consumers.admitHeld(r, body.SessionID)
+		_, before := d.sessions.Lookup(body.SessionID)
+		if mayRecord {
+			d.admitStored(r, body.SessionID)
 		}
 		// The registration is rewritten as self-subscribed through this listener from one read of
 		// the stream leader's record, written at that read's revision
@@ -2383,7 +2383,7 @@ func (d *listenerDeps) recordClaimant(ctx context.Context, r *http.Request, sess
 		return fmt.Errorf("record the role claimant's credential: %w", err)
 	}
 	if recorded {
-		d.consumers.admitHeld(r, sessionID)
+		d.admitStored(r, sessionID)
 		d.consumers.resumeHeld(r, sessionID)
 	}
 	if !brokerToken {
@@ -2757,6 +2757,7 @@ type registeredSession struct {
 	dropped       []string
 	epochChanged  bool
 	returning     bool
+	rescoped      bool
 	leftOut       []filterLeftOut
 }
 
@@ -3023,8 +3024,9 @@ func (d *listenerDeps) registerPass(
 	if !slices.Equal(row.Topics, plan.Topics) {
 		return registered, false, nil, nil
 	}
-	_, before := d.sessions.Lookup(body.SessionID)
+	standing, before := d.sessions.Lookup(body.SessionID)
 	registered.returning = before != session.Live
+	registered.rescoped = !entryScope(standing).known || !sameProjects(projects, standing.Projects)
 	if outcome.relayed() {
 		previous, err := d.sessions.Get(body.SessionID)
 		registered.epochChanged = err != nil || previous.Delivery != session.DeliveryConsumer || previous.Epoch != outcome.epoch
@@ -3144,7 +3146,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		for _, role := range released {
 			warnings = append(warnings, hold.releasedRoleWarning(role))
 		}
-		if registered.returning {
+		if registered.returning || registered.rescoped {
 			for _, role := range renewal.Set {
 				startHandover(*d.delivery, role, runKeptRoleDrain)
 			}
@@ -3385,6 +3387,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		if registered.unchanged {
+			d.admitStored(r, body.SessionID)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
@@ -3422,6 +3425,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			answerFailure(err)
 			return
 		}
+		d.admitStored(r, body.SessionID)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}

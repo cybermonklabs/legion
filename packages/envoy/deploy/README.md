@@ -435,6 +435,7 @@ Once the bucket exists, a rolling update of a listener reads it at once, and lis
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
 A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch, reads no bucket either: it takes no broker token, which the setting refuses beside `ENVOY_AGENT_SECRETS_URL`, and relays no session.
+Its walks of the kept lanes hand over a project's role only to a holder whose session entry names that project, or that is a service's session, and leave each other lane to the next walk of a listener that reads the bucket.
 
 ### Listener settings
 

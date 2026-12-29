@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -141,7 +142,11 @@ func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, name
 	}
 	admitted, _ := d.consumers.admissions.of(sessionID)
 	kept, mark, err = d.sessions.NarrowCredentialWithin(ctx, sessionID, named, lasts, leavesOut(admitted, named))
-	d.consumers.admissions.narrow(sessionID, named)
+	before := uint64(math.MaxUint64)
+	if _, revision, held := d.sessions.CachedWithRevision(sessionID); held && err == nil {
+		before = revision
+	}
+	d.consumers.admissions.narrowBefore(before, sessionID, named)
 	return kept, mark, err
 }
 
@@ -243,6 +248,16 @@ func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logg
 	private := newPrivateProjects(conn, logger)
 	private.static = bus.ConnectsAsStaticUser(lookup)
 	return private
+}
+
+func walkedPrivateProjects(cfg config.Service, private *privateProjects) func() (projects []string, readable bool) {
+	switch {
+	case private != nil:
+		return private.current
+	case cfg.NoSessionConsumerGrant:
+		return func() ([]string, bool) { return nil, false }
+	}
+	return nil
 }
 
 func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {

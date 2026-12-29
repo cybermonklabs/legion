@@ -123,6 +123,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	handler.client, handler.machineID = client, cfg.MachineID
 	handler.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	handler.consumerGrant.setRefused(delivery.grantRefused)
+	handler.privateProjects = walkedPrivateProjects(cfg, private)
 	handler = wireTestRoleForwarder(t, handler)
 	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &handler, privateProjects: private})
 	mux := http.NewServeMux()
@@ -289,7 +290,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			var backoff stateClock
 			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
 			if noGrant && l.deps.privateProjects != nil {
-				t.Errorf("the listener beside envoy-dispatch reads the private projects; want no copy, since nothing it serves reads them")
+				t.Errorf("the listener beside envoy-dispatch reads the private projects; want no copy, since its grant does not read their bucket")
 			}
 			if !noGrant {
 				testwait.Until(t, "today's relays to have the server refuse their list at the start", func() (string, bool) {

@@ -298,6 +298,7 @@ type edgeAdmissions struct {
 
 type edgeAdmission struct {
 	projects []string
+	revision uint64
 	at       time.Time
 }
 
@@ -306,16 +307,28 @@ const edgeAdmissionGrace = relayPruneInterval
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.put(sessionID, projects, 0)
+}
+
+func (a *edgeAdmissions) admitAt(sessionID string, projects []string, revision uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.admitted[sessionID].revision <= revision {
+		a.put(sessionID, projects, revision)
+	}
+}
+
+func (a *edgeAdmissions) put(sessionID string, projects []string, revision uint64) {
 	if a.admitted == nil {
 		a.admitted = map[string]edgeAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), revision: revision, at: time.Now()}
 }
 
-func (a *edgeAdmissions) narrow(sessionID string, named []string) {
+func (a *edgeAdmissions) narrowBefore(revision uint64, sessionID string, named []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if admission, admitted := a.admitted[sessionID]; admitted {
+	if admission, admitted := a.admitted[sessionID]; admitted && admission.revision < revision {
 		admission.projects = session.KeptProjects(admission.projects, named)
 		a.admitted[sessionID] = admission
 	}

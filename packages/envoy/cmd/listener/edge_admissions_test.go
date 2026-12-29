@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -54,4 +55,27 @@ func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 	if projects, admitted := admissions.of(deregistered); !admitted || len(projects) != 1 || projects[0] != "PRIV" {
 		t.Errorf("%s admitted again reads %v, %t; want [PRIV], true", deregistered, projects, admitted)
 	}
+}
+
+func TestAnOlderEntryNeitherReplacesNorNarrowsAnAdmission(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_admitted_order"
+	admissions := &edgeAdmissions{}
+	requireNames := func(when string, want ...string) {
+		t.Helper()
+		if projects, _ := admissions.of(sessionID); !slices.Equal(projects, want) {
+			t.Fatalf("%s the admission names %v, want %v", when, projects, want)
+		}
+	}
+	admissions.admitAt(sessionID, []string{"INFRA", "PRIV"}, 8)
+	admissions.admitAt(sessionID, []string{"OSS"}, 7)
+	requireNames("after the claim of an older entry", "INFRA", "PRIV")
+	admissions.narrowBefore(8, sessionID, []string{"INFRA"})
+	requireNames("after a narrowing that the entry overtook", "INFRA", "PRIV")
+	admissions.narrowBefore(9, sessionID, []string{"INFRA"})
+	requireNames("after a narrowing that wrote the entry", "INFRA")
+	admissions.admit(sessionID, []string{"PRIV"})
+	requireNames("after a registration that has not written its entry", "PRIV")
+	admissions.admitAt(sessionID, []string{"OSS"}, 3)
+	requireNames("after a claim of an entry in a bucket made again", "OSS")
 }

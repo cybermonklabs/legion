@@ -1391,6 +1391,21 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
+	private := privateProjectsFor(cfg, client.Connection, logger, os.LookupEnv)
+	var stopPrivate func()
+	var privateDone chan struct{}
+	if private != nil {
+		private.refresh(context.Background())
+		var privateCtx context.Context
+		privateCtx, stopPrivate = context.WithCancel(context.Background())
+		privateDone = make(chan struct{})
+		go func() {
+			defer close(privateDone)
+			ticker := time.NewTicker(privateProjectsRefresh)
+			defer ticker.Stop()
+			private.run(privateCtx, ticker.C)
+		}()
+	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
@@ -1434,6 +1449,7 @@ func main() {
 		consumerHold:           consumerCopyHold,
 		deferredUnplaceable:    newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		roleKeepDrains:         newRoleKeepGuards(),
+		privateProjects:        walkedPrivateProjects(cfg, private),
 		followedWakes:          &followedWakeMemo{},
 		handoff:                handoff,
 		handoffGiveUpWindow:    legionHandoffWindow(),
@@ -1510,20 +1526,7 @@ func main() {
 		sockets.repositories, sockets.laneRefused = repositories, laneRefused
 		repositories.refresh(context.Background())
 	}
-	private := privateProjectsFor(cfg, client.Connection, logger, os.LookupEnv)
-	var stopPrivate func()
-	var privateDone chan struct{}
 	if private != nil {
-		private.refresh(context.Background())
-		var privateCtx context.Context
-		privateCtx, stopPrivate = context.WithCancel(context.Background())
-		privateDone = make(chan struct{})
-		go func() {
-			defer close(privateDone)
-			ticker := time.NewTicker(privateProjectsRefresh)
-			defer ticker.Stop()
-			private.run(privateCtx, ticker.C)
-		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
 			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -959,6 +960,20 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		if judged.turnsOnHolder {
+			withheld, err := keptRoleWithheld(ctx, cfg, role, holder)
+			if err != nil {
+				result.end = roleKeepDrainFailed
+				return result, fmt.Errorf("read the projects of role %s's holder %s before its kept message at %d: %w", role, holder, stored.Sequence, err)
+			}
+			if withheld {
+				cfg.logger.LogEvent(slog.LevelInfo, "listener kept role drain left the lane: the entry of the role's holder does not name the role's project",
+					slog.String("role", role),
+					slog.String("session_id", holder),
+					slog.Uint64("sequence", stored.Sequence))
+				judged = keptCopyVerdict{step: keptCopyWait, item: judged.item}
+			}
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }
@@ -1091,6 +1106,30 @@ func (c leaderRoleClaims) RoleClaim(ctx context.Context, role string) (store.Rol
 	return c.registry.RoleClaimFromLeader(ctx, role)
 }
 
+func keptRoleWithheld(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string) (bool, error) {
+	project, _ := contracts.ParseRoleClaimKey(role)
+	if cfg.privateProjects == nil || project == "" || project == contracts.NoProject {
+		return false, nil
+	}
+	private, readable := cfg.privateProjects()
+	if readable && !slices.Contains(private, project) {
+		return false, nil
+	}
+	reads := func(entry session.SessionEntry) bool {
+		return serviceEntry(entry) || slices.Contains(entry.Projects, project)
+	}
+	if entry, err := cfg.sessions.Get(holder); err == nil && reads(entry) {
+		return false, nil
+	}
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	entry, err := cfg.sessions.RefreshFromLeader(readCtx, holder)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return true, nil
+	}
+	return err == nil && !reads(entry), err
+}
+
 func keptCopyKeptBy(kind bus.KeptCopyKind) string {
 	switch kind {
 	case bus.KeptCopyOutbox:
@@ -1156,12 +1195,13 @@ const (
 )
 
 type keptCopyVerdict struct {
-	step      keptCopyStep
-	item      contracts.Envelope
-	at        time.Time
-	report    func()
-	publishes bool
-	drop      keptRoleDrop
+	step          keptCopyStep
+	item          contracts.Envelope
+	at            time.Time
+	report        func()
+	publishes     bool
+	turnsOnHolder bool
+	drop          keptRoleDrop
 }
 
 func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
@@ -1220,15 +1260,15 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	verdict := beforeForward(item, holder, entry, seen)
 	switch verdict.kind {
 	case forwardAllowed:
-		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
+		return keptCopyVerdict{step: keptCopyForward, item: item, at: at, turnsOnHolder: true}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, untold)
 		judged := endDrop(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable})
-		judged.publishes = true
+		judged.publishes, judged.turnsOnHolder = true, true
 		return judged
 	default:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, keptCopyUntold{})
-		return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: report, turnsOnHolder: true}
 	}
 }
 

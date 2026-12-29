@@ -13,6 +13,12 @@ body: |-
   now keeps the messages that the remaining projects do not cover, and the session's GitHub
   topics, until the registration has ended, whichever listener runs it. Then it delivers the
   messages that the session may read, so a GitHub event of a repository that the old and the new
-  project share reaches the session. Where the registration fails, those messages wait for up to
-  4.5 seconds. A claim that takes a controller's role and then fails to record its projects now
-  also ends the notices of the role's former holder at once.
+  project share reaches the session. Where the registration fails, the listener keeps those
+  messages for the 4.5 seconds that the registration could have taken, and then judges each one
+  when the server next delivers it, 1, 2, 4 seconds and so on after the delivery before it, up to
+  30 seconds. A role claim or a refused registration that ends late no longer changes the projects
+  by which an edge listener judges a session that has registered or claimed again since. A claim
+  that takes a controller's role and then fails to record its projects now also ends the notices of
+  the role's former holder at once. A message kept for a role of a private project now waits while
+  the projects recorded for the session that holds the role do not name that project, and it
+  reaches the session once a claim or a registration records the project.

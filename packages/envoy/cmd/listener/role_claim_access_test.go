@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -322,6 +323,160 @@ func TestARoleClaimLandsWhereTheReadOfTheSessionsRecordDoesNotAnswer(t *testing.
 	}
 }
 
+func (c *accessCase) keepForRole(t *testing.T, role string) contracts.Envelope {
+	t.Helper()
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, "kept for "+role)
+	kept, err := keepRoleMessage(*c.rig.deps.delivery, role, item, bus.ForwardKeep(item.Topic, bus.Keep{}))
+	if err != nil || kept.sequence == 0 {
+		t.Fatalf("keep a message for %s: stored at %d, %v", role, kept.sequence, err)
+	}
+	return item
+}
+
+func (c *accessCase) requireWaits(t *testing.T, role string) {
+	t.Helper()
+	awaitKeptHandoversIdle(t, c.rig.deps.delivery, role)
+	lane := keptLane{role: role}
+	head, err := readKeptLaneHead(testwait.Context(t), c.rig.harness.client, lane)
+	if err != nil {
+		t.Fatalf("read %s's kept lane: %v", role, err)
+	}
+	if !head.left {
+		t.Fatalf("%s's cursor stands at %d and its last kept message at %d, want the message after the cursor", role, head.cursor.Kept, head.last)
+	}
+	c.requireNone(t)
+}
+
+func (c *accessCase) requireArrivesOnce(t *testing.T, role string, kept ...contracts.Envelope) {
+	t.Helper()
+	requireFrames(t, c.standIn.receive(t, len(kept)), kept...)
+	awaitKeptHandoversIdle(t, c.rig.deps.delivery, role)
+	sweepOnce(testwait.Context(t), *c.rig.deps.delivery)
+	c.requireNone(t)
+}
+
+type unrecordedClaim struct {
+	name   string
+	status int
+	claim  func(*testing.T, *accessCase, *knownLeaderReads) *httptest.ResponseRecorder
+}
+
+func unrecordedClaims() []unrecordedClaim {
+	claimWhoseSecondRead := func(answers func(*testing.T, *accessCase) (restore func(), err error)) func(*testing.T, *accessCase, *knownLeaderReads) *httptest.ResponseRecorder {
+		return func(t *testing.T, c *accessCase, reads *knownLeaderReads) *httptest.ResponseRecorder {
+			t.Helper()
+			restore := func() {}
+			reads.arm(accessSession, func(_ context.Context, n int) (err error) {
+				if n == 2 {
+					restore, err = answers(t, c)
+				}
+				return err
+			}, nil)
+			claim := c.claimWith(t, c.rig.caller, c.token("PRIV"), accessSession)
+			reads.disarm()
+			restore()
+			return claim
+		}
+	}
+	return []unrecordedClaim{
+		{"the second read of the session's record fails", http.StatusServiceUnavailable, claimWhoseSecondRead(func(*testing.T, *accessCase) (func(), error) {
+			return func() {}, bus.ErrPublishDenied
+		})},
+		{"the projects are not stored", http.StatusRequestEntityTooLarge, claimWhoseSecondRead(func(t *testing.T, c *accessCase) (func(), error) {
+			return limitMessageSize(t, c.rig.relayRig, "KV_"+bus.SessionBucket, 1), nil
+		})},
+		{"the token does not prove the session's key", http.StatusOK, func(t *testing.T, c *accessCase, _ *knownLeaderReads) *httptest.ResponseRecorder {
+			other := ciphertokentest.NewCaller(t)
+			return c.claimWith(t, other, c.tokenOf(other, "eve@example.com", "PRIV"), accessSession)
+		}},
+	}
+}
+
+// TestAPrivateRolesKeptMessageWaitsUntilTheHoldersEntryNamesItsProject: a session of INFRA claims a
+// role of the private project PRIV, and the claim lands without changing the session's projects. The
+// role's kept message stays on its lane, and it arrives once when a claim or a registration of the
+// session records PRIV.
+func TestAPrivateRolesKeptMessageWaitsUntilTheHoldersEntryNamesItsProject(t *testing.T) {
+	t.Parallel()
+	for _, way := range unrecordedClaims() {
+		for _, later := range []struct {
+			name string
+			act  func(*testing.T, *accessCase)
+		}{
+			{"a claim", func(t *testing.T, c *accessCase) {
+				requireStatus(t, c.private.claimAs(t, c.token("PRIV"), accessSession, accessRole), http.StatusOK, "the claim that names PRIV")
+			}},
+			{"a registration", func(t *testing.T, c *accessCase) {
+				c.register(t, http.StatusOK, c.token("PRIV"), c.topics("PRIV")...)
+			}},
+		} {
+			t.Run(way.name+", then "+later.name, func(t *testing.T) {
+				t.Parallel()
+				c, reads := newClaimCase(t, false)
+				c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+				c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
+				c.requireNone(t)
+				kept := c.keepForRole(t, accessRole)
+
+				requireStatus(t, way.claim(t, c, reads), way.status, "the claim that leaves the session's projects")
+				c.requireHolds(t, accessRole)
+				c.requireWaits(t, accessRole)
+
+				later.act(t, c)
+				c.requireArrivesOnce(t, accessRole, kept)
+			})
+		}
+	}
+}
+
+// TestTheSweepLeavesAPrivateRolesKeptMessageUntilTheHoldersEntryNamesItsProject: a sweep leaves the
+// messages on their lane while the holder's entry does not name PRIV, also on the listener beside
+// Dispatch, which reads no list of private projects, and the next sweep once the entry names PRIV
+// hands each over once, in the order they were kept.
+func TestTheSweepLeavesAPrivateRolesKeptMessageUntilTheHoldersEntryNamesItsProject(t *testing.T) {
+	t.Parallel()
+	c, _ := newClaimCase(t, false)
+	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+	c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
+	c.requireNone(t)
+	c.rig.deps.delivery.takeoverFaults = &takeoverFaultHooks{}
+	setTakeoverFaults(t, *c.rig.deps.delivery, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+	other := ciphertokentest.NewCaller(t)
+	requireStatus(t, c.claimWith(t, other, c.tokenOf(other, "eve@example.com", "PRIV"), accessSession), http.StatusOK, "the claim that leaves the session's projects")
+	kept := []contracts.Envelope{c.keepForRole(t, accessRole), c.keepForRole(t, accessRole)}
+
+	beside := *c.rig.deps.delivery
+	beside.privateProjects = walkedPrivateProjects(config.Service{NoSessionConsumerGrant: true}, nil)
+	for name, cfg := range map[string]listenerDeliveryHandlerConfig{"ordinary": *c.rig.deps.delivery, "beside Dispatch": beside} {
+		t.Log("a sweep of the listener:", name)
+		sweepOnce(testwait.Context(t), cfg)
+		c.requireWaits(t, accessRole)
+	}
+
+	requireStatus(t, c.private.claimAs(t, c.token("PRIV"), accessSession, accessRole), http.StatusOK, "the claim that names PRIV")
+	sweepOnce(testwait.Context(t), beside)
+	c.requireArrivesOnce(t, accessRole, kept...)
+}
+
+// TestAPublicRolesKeptMessageReachesAHolderWhoseEntryDoesNotNameItsProject: a session of INFRA claims
+// a role of the public project OSS, or one of no project, and the role's kept message arrives.
+func TestAPublicRolesKeptMessageReachesAHolderWhoseEntryDoesNotNameItsProject(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"OSS.access-reviewer", "access-reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			c, _ := newClaimCase(t, false)
+			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+			c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
+			c.requireNone(t)
+			kept := c.keepForRole(t, role)
+			c.private.read(t)
+			requireStatus(t, c.private.claimAs(t, c.token("INFRA"), accessSession, role), http.StatusOK, "the claim of "+role)
+			c.requireArrivesOnce(t, role, kept)
+		})
+	}
+}
+
 func endNoRead(c *accessCase, reads *knownLeaderReads) {
 	clock := c.rig.harness.sessionClock
 	onStillClock(c.rig.deps, clock)
@@ -495,6 +650,76 @@ func TestAnEdgeKeepsTheProjectsOfARegistrationThatOvertakesARoleClaim(t *testing
 			}
 			c.rig.tick(t)
 			c.requireFollows(t, event)
+		})
+	}
+}
+
+// TestAnEdgeKeepsTheAdmissionOfANewerRegistration: a session registers again while an older request of
+// its own still runs: a claim that has written its projects on the session's entry, or a registration
+// that is refused for a topic. The entry and the edge listener's admission name the projects of the
+// newer registration, and a record of one arrives.
+func TestAnEdgeKeepsTheAdmissionOfANewerRegistration(t *testing.T) {
+	t.Parallel()
+	newer := []string{"INFRA", "PRIV"}
+	for _, row := range []struct {
+		name   string
+		status int
+		during func(entries *bucketWriteProbe, overtake func())
+		older  func(*testing.T, *accessCase) *httptest.ResponseRecorder
+	}{
+		{"than a claim that has written the entry", http.StatusOK, func(entries *bucketWriteProbe, overtake func()) {
+			entries.answer = func(write observedBucketWrite) error {
+				if write.key == accessSession && strings.Contains(string(write.value), `"projects":["OSS"]`) {
+					overtake()
+				}
+				return nil
+			}
+		}, func(t *testing.T, c *accessCase) *httptest.ResponseRecorder {
+			return c.rig.call(t, http.MethodPost, c.token("OSS"), "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"OSS.access-reviewer"}`, accessSession))
+		}},
+		{"than a registration that is refused", http.StatusForbidden, func(entries *bucketWriteProbe, overtake func()) {
+			entries.beforeUpdate = func(key string) {
+				if key == accessSession {
+					overtake()
+				}
+			}
+		}, func(t *testing.T, c *accessCase) *httptest.ResponseRecorder {
+			return c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var c *accessCase
+			var token string
+			var armed atomic.Bool
+			var overtaking *httptest.ResponseRecorder
+			entries := &bucketWriteProbe{}
+			row.during(entries, func() {
+				if armed.CompareAndSwap(true, false) {
+					c.rig.harness.sessionClock.Advance(time.Millisecond)
+					overtaking = c.rig.subscribe(t, token, accessSession, c.topics(newer...)...)
+				}
+			})
+			c = newSwapCase(t, session.WithSessionBucketWrap(entries.wrap))
+			c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now)
+			token = c.token(newer...)
+			c.register(t, http.StatusOK, c.token("INFRA", "OSS"), c.topics("INFRA", "OSS")...)
+			c.requireNone(t)
+
+			armed.Store(true)
+			older := row.older(t, c)
+			if overtaking == nil {
+				t.Fatalf("UNKNOWN: no registration ran during the older request, which answered %d %s", older.Code, older.Body)
+			}
+			requireStatus(t, overtaking, http.StatusOK, "the newer registration")
+			requireStatus(t, older, row.status, "the older request")
+
+			if after := c.recorded(t, true); !slices.Equal(after.entry, newer) || !slices.Equal(after.admitted, newer) {
+				t.Fatalf("after both the session's projects read %+v, want %v on its entry and its admission", after, newer)
+			}
+			stored := c.record(t, "PRIV", true)
+			requireFrames(t, c.standIn.receive(t, 1), stored)
+			c.requireNone(t)
 		})
 	}
 }

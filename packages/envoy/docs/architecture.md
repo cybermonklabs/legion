@@ -1756,6 +1756,14 @@ the message's age, and the forward's headers carry the same time (`Envoy-Keep-Si
 it, not from the copy's own store time (`keptCopyStart`), so a message moved from holder to holder
 ends, with its dead letter, one window after its publish.
 
+A copy on the lane of a private project's role is forwarded only to a holder whose session entry names that project, or to one that a service credential registered (`keptRoleWithheld`).
+For any other holder the walk, a handover's or the sweep's, stops at the first copy inside its keep, as a walk with no live holder does: the cursor stays before that copy, the later copies of the lane wait behind it in their stored order, and a copy whose keep ended is still dropped.
+The project is the role's own, so every copy of such a lane waits for the same reason, and no copy on the lane of a public project's role, or of a role of no project, waits for this rule.
+A copy on such a public lane whose own text tells of a private project is forwarded, and the holder's relay judges it as it judges every other frame.
+The waiting copies are handed over by the claim of the role that records the project for its holder, by the holder's next registration that changes the projects of its entry, or else by the next sweep.
+While the listener holds no list of private projects that it may act on, it leaves the lane of each role whose project the holder's entry does not name in the same way.
+The listener beside Dispatch reads no such list, so it always leaves such a lane to the walk of another listener.
+
 A receipt tells a sender that a session of the role took its message: that the holder's session
 answered the frame done to the relay that sent it, which is the message delivered into that
 session. Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is
