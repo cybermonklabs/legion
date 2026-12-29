@@ -1667,6 +1667,36 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	}
 }
 
+func TestASearchRecordNamesASharedReadWhoseEmptyKindFallsBack(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "PASSRECORD", "Lighthouse keeper roster", "The keeper logs the tide.")
+	awaitBackgroundWrites(t, served)
+	for _, row := range []struct {
+		limit int
+		want  string
+	}{
+		{1000, "wide"},
+		{1, "wide-fallback"},
+	} {
+		served.bm25PassLimits = searchBM25PassLimits{scanned: row.limit, taken: row.limit}
+		response := wantStatus(t, row.want, dispatchRequest(t, handler, http.MethodGet,
+			"/api/v1/search?q=lighthouse&keywords_only=true", nil, "alice"), http.StatusOK)
+		if got := searchReadPath(t, database, served, row.want, response); got != row.want {
+			t.Errorf("pass limit %d: record path=%q, want %q", row.limit, got, row.want)
+		}
+		body := decodeBody[displaymodel.SearchResponse](t, response)
+		if body.Total != 1 || body.Reachable != 1 || body.TotalCapped || len(body.Results) != 1 ||
+			body.Limit != searchDefaultLimit || body.Offset != 0 || body.Degraded != "" {
+			t.Errorf("pass limit %d: total=%d reachable=%d capped=%t results=%d limit=%d offset=%d degraded=%q",
+				row.limit, body.Total, body.Reachable, body.TotalCapped, len(body.Results), body.Limit, body.Offset, body.Degraded)
+		}
+		if len(body.Results) == 1 && (body.Results[0].Kind != "issue" || body.Results[0].ID != issue.Key) {
+			t.Errorf("pass limit %d: result=%s/%s, want issue/%s", row.limit, body.Results[0].Kind, body.Results[0].ID, issue.Key)
+		}
+	}
+}
+
 // A route search's record names the handler's whole time and the status it wrote, a failure after
 // its page was found included: an answered search (ok, 200); one whose page's items could not be
 // read, through a hook only tests set (failed, 500), whose steps up to that read all fit in its
