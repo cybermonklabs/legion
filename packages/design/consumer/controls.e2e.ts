@@ -458,6 +458,49 @@ test("a text button takes the rest of its line and cuts a long label with an ell
   }
 });
 
+test("a text button pressed with aria-pressed draws its words heavier and keeps its colour", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const look = (name: string) =>
+    textButtons(page)
+      .getByRole("button", { name, exact: true })
+      .evaluate((button) => {
+        const line = button.closest("p")?.getBoundingClientRect();
+        const face = button.getBoundingClientRect();
+        return {
+          pressed: button.getAttribute("aria-pressed"),
+          weight: getComputedStyle(button).fontWeight,
+          colour: getComputedStyle(button).color,
+          width: face.width,
+          lineWidth: line?.width,
+        };
+      });
+  for (const [name, weight] of [
+    ["Only open issues", "500"],
+    ["1 unassigned", "400"],
+  ] as const) {
+    const button = textButtons(page).getByRole("button", { name, exact: true });
+    const before = await look(name);
+    expect(before.pressed, `${name} before a press`).toBe("false");
+    expect(before.weight, `${name} weight before a press`).toBe(weight);
+    await button.click();
+    const pressed = await look(name);
+    expect(pressed.pressed, `${name} after a press`).toBe("true");
+    expect(pressed.weight, `${name} weight when pressed`).toBe("600");
+    expect(pressed.colour, `${name} colour when pressed`).toBe(before.colour);
+    await button.click();
+    const after = await look(name);
+    expect(after.pressed, `${name} after a second press`).toBe("false");
+    expect(after.weight, `${name} weight after a second press`).toBe(weight);
+  }
+  const inline = await look("1 unassigned");
+  expect(inline.lineWidth, "the line of words around 1 unassigned").toBeDefined();
+  expect(inline.width, "1 unassigned takes only its words' width").toBeLessThan(
+    (inline.lineWidth ?? 0) / 2
+  );
+});
+
 test("the tooltip has its role and description link on hover and on keyboard focus", async ({
   page,
 }) => {

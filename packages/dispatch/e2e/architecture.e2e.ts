@@ -402,6 +402,7 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
     for (const { from, link, repo } of [
       { from: 20, link: upper, repo: "legion/arch" },
       { from: -20, link: lower, repo: "acme/infra" },
+      { from: 20, link: lower, repo: "acme/infra" },
     ]) {
       await expect(upper).not.toHaveAttribute("aria-disabled");
       await expect(lower).not.toHaveAttribute("aria-disabled");
