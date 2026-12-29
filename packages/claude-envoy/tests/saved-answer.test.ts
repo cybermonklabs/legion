@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
-import { writeFile } from "node:fs/promises"
+import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -12,6 +13,7 @@ import {
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
+import { personIdentity } from "../src/claude-record-takeover"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -342,3 +344,111 @@ test("a saved answer that Dispatch refuses for good is told to the session as on
   await runtime.close()
   await refused
 })
+
+const retryOf = ({ body }: Fixture, mode: "aside" | "steer") => ({
+  subject,
+  raw: personSendFrame({ session: sessionId, eventId: "retry", messageId, body, attempt: 2, mode }),
+})
+
+/** A session whose older release took a message, which left no word of the mode it came in. */
+async function takenBeforeUpdate(): Promise<Fixture> {
+  const f = await fixture("where is the dashboard?")
+  await f.runtime.append(
+    (["aside", "steer"] as const).map((mode) =>
+      f.runtime.record("completion", {
+        identity: personIdentity(binding, messageId, 1, mode),
+        confirmation: "confirmed",
+        outcome: {
+          kind: "legacy-unknown",
+          shown: "unknown",
+          evidence: {
+            kind: "take",
+            source: "an older release",
+            fingerprint: messageId,
+            takenAt: 50,
+          },
+        },
+      }),
+    ),
+  )
+  return f
+}
+
+const ask = async () => "the answer"
+const TOLD = { error: SHOWN_BEFORE_UPDATE_REFUSAL }
+
+for (const host of HOSTS) {
+  test.each(["aside", "steer"] as const)(
+    `on ${host}, a Retry as %s of a message that an older release took stays hidden, and its person is told once, also after a restart`,
+    async (mode) => {
+      const f = await takenBeforeUpdate()
+      const retry = retryOf(f, mode)
+      const dispatch = answersAtDispatch()
+      const { reply } = dispatch
+      expect(
+        await sideQuestionsOn(host, f, f.runtime, { ask, reply }).enqueue(retry, openDelivery),
+      ).toBe(true)
+      await f.runtime.close()
+      const next = runtimeOn(f.records)
+      expect(
+        await sideQuestionsOn(host, f, next, { ask, reply }).enqueue(retry, openDelivery),
+      ).toBe(true)
+      expect(dispatch.sent.map(({ key: _, ...words }) => words)).toEqual([TOLD])
+    },
+  )
+
+  test(`on ${host}, a Retry of a message that this build showed stays hidden, and nobody is told`, async () => {
+    const f = await fixture("where is the dashboard?")
+    const uuid = "the-shown-row"
+    await f.runtime.attribute(f.identity, uuid)
+    const line = { type: "user", sessionId, uuid, message: { role: "user", content: f.body } }
+    await appendFile(join(f.configDir, `${sessionId}.jsonl`), `${JSON.stringify(line)}\n`)
+    const effect = await f.runtime.find(f.identity)
+    if (effect === undefined) throw new Error("the message's own row was not found")
+    await f.runtime.complete(f.identity, { kind: "conversation", shown: true, effect })
+    const retry = retryOf(f, "steer")
+    const { reply, sent } = answersAtDispatch()
+    expect(
+      await sideQuestionsOn(host, f, f.runtime, { ask, reply }).enqueue(retry, openDelivery),
+    ).toBe(true)
+    expect(sent).toEqual([])
+  })
+
+  test(`on ${host}, a Retry that stays hidden is done where Dispatch refuses the word for its person`, async () => {
+    const f = await takenBeforeUpdate()
+    const retry = retryOf(f, "steer")
+    const dispatch = answersAtDispatch()
+    const { reply } = dispatch
+    dispatch.answers(new DispatchServiceError("NOT_FOUND", 404, "no such message"))
+    const delivery = sideQuestionsOn(host, f, f.runtime, { ask, reply })
+    expect(await delivery.enqueue(retry, openDelivery)).toBe(true)
+    expect(await delivery.enqueue(retry, openDelivery)).toBe(true)
+    expect(dispatch.sent).toHaveLength(1)
+  })
+
+  test(`on ${host}, a Retry whose person cannot be told yet holds up no later message`, async () => {
+    const f = await takenBeforeUpdate()
+    const retry = retryOf(f, "steer")
+    const answered = Promise.withResolvers<void>()
+    const { reply, stored } = answersAtDispatch()
+    const delivery = sideQuestionsOn(host, f, f.runtime, {
+      ask,
+      reply: async (target, result) => {
+        if (result.error !== undefined) await answered.promise
+        await reply(target, result)
+      },
+    })
+    const waiting = delivery.enqueue(retry, openDelivery)
+    const raw = personSendFrame({
+      session: sessionId,
+      eventId: "question",
+      messageId: "55555555-5555-4555-8555-555555555555",
+      body: "what blocks it?",
+      mode: "btw",
+    })
+    expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+    expect(stored).toEqual([{ body: "the answer" }])
+    answered.resolve()
+    expect(await waiting).toBe(true)
+  })
+}

@@ -905,6 +905,7 @@ export function createModUserTurnRouter<Effort>(
           actorId: acceptingSessionId,
           checkRecipient: checked,
           handled: () => false,
+          stoppedAt: () => undefined,
           handle: async () => {
             checked()
             await runtime.append([
