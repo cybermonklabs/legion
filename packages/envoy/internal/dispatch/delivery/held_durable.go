@@ -405,7 +405,6 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 
 func (d *heldDurable) stop(ctx context.Context) {
 	d.StopDelivering(ctx)
-	d.forgetAckFloor()
 	if d.hold == nil {
 		return
 	}

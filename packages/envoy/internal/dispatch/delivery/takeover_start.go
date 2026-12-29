@@ -97,11 +97,7 @@ func filterOf(config natsgo.ConsumerConfig) string {
 // whose claim was not written, is handed over again.
 func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 	if startsAtTheTip(deployed) {
-		next := ends.last + 1
-		if streamCreatedAfter(deployed, ends) {
-			return startPlan{start: firstMessage(ends), pastEnd: next}
-		}
-		return startPlan{start: next}
+		return startPlan{start: ends.last + 1}
 	}
 	floor := bus.AckFloor(consumerPosition(deployed))
 	if streamCreatedAfter(deployed, ends) {

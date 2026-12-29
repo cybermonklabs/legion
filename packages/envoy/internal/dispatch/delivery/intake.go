@@ -635,7 +635,7 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 			"subject", msg.Subject, "error", err)
 		return 0, false
 	}
-	return meta.NumDelivered, meta.NumDelivered >= allowed
+	return meta.NumDelivered, meta.NumDelivered > allowed
 }
 
 type deliveriesKey struct{}
