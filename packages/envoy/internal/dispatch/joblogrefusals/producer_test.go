@@ -428,10 +428,19 @@ func TestAMarkGhReadCannotKeepFailsTheStepAndItsLogScansAsLost(t *testing.T) {
 // pagesGH is a gh whose `gh api --paginate` reads its first page and fails on its second, as gh
 // does: the page it read on stdout, then the failed page's body (PAGE_ANSWER), then gh's words for
 // that page on stderr (PAGE_WORDS), and exit 1. gh-read.sh asks no GH_DEBUG log of a paginated call
-// it runs alone, and pagesGH writes none. GET /rate_limit shows no budget at 0: the core budget is
-// left.
+// it runs alone, and pagesGH writes none. GET /rate_limit (`gh api rate_limit --jq <filter>`, which
+// gh-read.sh asks once the read exits 1), logged to RATE_CALLS, shows no budget at 0: the core
+// budget is left. Where RATE_WORDS is set, GitHub refuses that read instead, and gh fails on it as
+// on any refused answer: the answer's body (RATE_ANSWER) on stdout, which gh api prints whole in
+// place of its --jq filter's output, gh's words for it (RATE_WORDS) on stderr, and exit 1.
 const pagesGH = `#!/usr/bin/env bash
-if [ "$1 $2" = "api rate_limit" ]; then echo 0; exit 0; fi
+if [ "$1 $2" = "api rate_limit" ]; then
+  printf '%s\n' "$*" >> "$RATE_CALLS"
+  if [ -z "$RATE_WORDS" ]; then echo 0; exit 0; fi
+  [ -z "$RATE_ANSWER" ] || printf '%s\n' "$RATE_ANSWER"
+  printf '%s\n' "$RATE_WORDS" >&2
+  exit 1
+fi
 printf '%s\n' '{"total_count":101,"workflow_runs":[]}'
 [ -z "$PAGE_ANSWER" ] || printf '%s\n' "$PAGE_ANSWER"
 printf '%s\n' "$PAGE_WORDS" >&2
@@ -448,34 +457,57 @@ const frontDoorList = `gh api repos/example/widgets/actions/workflows/frontdoor-
 // passing job's receipt counts it, and the reader reads the log as refused (round 11's red team:
 // it was marked nothing, the receipt said 0 whole and the job was owed no row). A failed page gh's
 // line names no status of (no answer) leaves the loss token lost=unread, so the receipt says lost
-// and the log reads marks_lost, unknown. A page gh's line shows as no refusal (a 403 whose own
-// message is one of the six, a 500) leaves neither, and the passing job is owed no row. Mutants:
-// m-PAGEp (a failed page's status is not read from gh's line): the secondary 403 is not marked;
-// fails. m-UNREADp (a failed page with no status leaves no token): the receipt is 0 whole; fails.
+// and the log reads marks_lost, unknown. So does a 422 on page 2 whose words name no limit: a 422
+// is a refusal by x-ratelimit-remaining: 0 or a retry-after alone (the case file's 422 rows), and
+// gh-read.sh reads no header of this answer (round 13's red team: it read 0 whole). A page gh's
+// line shows as no refusal (a 403 whose own message is one of the six, a 500) leaves neither, and
+// the passing job is owed no row. GET /rate_limit, which gh-read.sh asks once after the failed read
+// (no row asks it more), is an answer of its own: where GitHub refuses it, beside a 500 on page 2,
+// it is marked under the class the one rule gives gh's words for it, the receipt counts it and the
+// reader reads the job refused (round 13's red team: its stderr was dropped, the receipt said
+// 0 whole); answered, beside the same 500, it leaves nothing. Mutants: m-PAGEp (a failed page's
+// status is not read from gh's line): the secondary 403 is not marked; fails. m-UNREADp (a failed
+// page with no status leaves no token): the receipt is 0 whole; fails. m-PROBEp (GET /rate_limit's
+// answer is not classified): the refused probe is not marked; fails. m-422LOSTp (an unread 422
+// leaves no token): the 422's receipt is 0 whole; fails.
 func TestAPaginatedReadsFailedPageIsMarkedOrItsReceiptSaysLost(t *testing.T) {
 	const secondary = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
+	const primary = "API rate limit exceeded for installation ID 1."
 	for _, c := range []struct {
-		name, words, answer string
-		class               string // the mark's class, "" for none
-		receipt, result     string // result "" is no row
+		name, words, answer   string
+		rateWords, rateAnswer string // GET /rate_limit refused: gh's words and the body; "" answers it
+		class                 string // the mark's class, "" for none
+		receipt, result       string // result "" is no row
 	}{
 		{"a secondary limit's 403 on page 2", "gh: " + secondary + " (HTTP 403)",
 			`{"message":"` + secondary + `","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits","status":"403"}`,
-			Secondary, "1 whole", ResultRefused},
+			"", "", Secondary, "1 whole", ResultRefused},
 		{"page 2 not answered", "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", "",
-			"", "0 lost", ResultMarksLost},
+			"", "", "", "0 lost", ResultMarksLost},
 		{"a 403 on page 2 whose own message is one of the six", "gh: Resource not accessible by integration (HTTP 403)",
 			`{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow","status":"403"}`,
-			"", "0 whole", ""},
-		{"a server error on page 2", "gh: Server Error (HTTP 500)", `{"message":"Server Error"}`, "", "0 whole", ""},
+			"", "", "", "0 whole", ""},
+		{"a server error on page 2", "gh: Server Error (HTTP 500)", `{"message":"Server Error"}`, "", "", "", "0 whole", ""},
+		{"a 500 on page 2 beside a refused probe", "gh: Server Error (HTTP 500)", `{"message":"Server Error"}`,
+			"gh: " + primary + " (HTTP 429)",
+			`{"message":"` + primary + `","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-the-primary-rate-limit","status":"429"}`,
+			Primary, "1 whole", ResultRefused},
+		{"a 422 on page 2 whose only rate evidence its headers hold", "gh: Validation Failed (HTTP 422)",
+			`{"message":"Validation Failed","errors":[{"resource":"WorkflowRun","field":"branch","code":"invalid"}],"documentation_url":"https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow","status":"422"}`,
+			"", "", "", "0 lost", ResultMarksLost},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			rateCalls := filepath.Join(t.TempDir(), "rate-calls")
 			script := `source "$1"; if ! gh_wait_reset ` + frontDoorList + ` > /dev/null; then echo "::warning::Could not list older front-door runs; none were cancelled."; fi`
 			run := runJob(t, t.TempDir(), pagesGH, script, "source .github/scripts/gh-read.sh\ngh_wait_reset "+frontDoorList,
-				"PAGE_WORDS="+c.words, "PAGE_ANSWER="+c.answer)
+				"PAGE_WORDS="+c.words, "PAGE_ANSWER="+c.answer, "RATE_WORDS="+c.rateWords, "RATE_ANSWER="+c.rateAnswer,
+				"RATE_CALLS="+rateCalls)
 			if run.status != 0 {
 				t.Fatalf("the step exited %d, want 0 (front-door passes)\n%s", run.status, run.log)
+			}
+			if asked, err := os.ReadFile(rateCalls); err != nil || strings.Count(string(asked), "\n") != 1 {
+				t.Errorf("gh-read.sh asked GET /rate_limit %q (%v); want once\n%s", asked, err, run.log)
 			}
 			kept := strings.Count(run.marks, "github-rate-refusal class=")
 			if c.class == "" && kept != 0 || c.class != "" && (kept != 1 || !strings.HasPrefix(run.marks, "github-rate-refusal class="+c.class+" ")) {
