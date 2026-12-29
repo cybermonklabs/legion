@@ -778,7 +778,12 @@ type stepModelsControl struct {
 	body func(*stepModelsLive)
 }
 
-var stepModelsPrinting sync.Mutex
+const stepModelsControlsAtOnce = 8
+
+var (
+	stepModelsPrinting sync.Mutex
+	stepModelsSlots    = make(chan struct{}, stepModelsControlsAtOnce)
+)
 
 func (r *stepModelsLive) runControls(controls ...stepModelsControl) {
 	r.t.Run("controls", func(t *testing.T) {
@@ -810,6 +815,8 @@ func (r *stepModelsLive) parallel(parent *testing.T, name string, body func(*ste
 			fmt.Printf("== %s\n%s%s\n", name, notes.String(), verdict)
 		})
 		t.Parallel()
+		stepModelsSlots <- struct{}{}
+		defer func() { <-stepModelsSlots }()
 		started = time.Now()
 		if r.compared == nil {
 			c.fails("the comparison", "the run's own comparison did not complete, so the control has no honest verdicts to change")
