@@ -22,9 +22,10 @@ func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Durati
 }
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message on the listener's own lane,
-// one whose sender gave it a shorter life than the stream does, and a CI copy that only refers to another message.
+// a session's list, one whose sender gave it a shorter life than the stream does, and a CI copy that only refers to another
+// message.
 func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Duration) bool {
-	if bus.ListenerOwnLaneOf(stored.Subject) != "" || maxAge > 0 && stored.EndsBefore(maxAge) {
+	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, bus.ListTopicPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
 		return true
 	}
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(stored.Subject)

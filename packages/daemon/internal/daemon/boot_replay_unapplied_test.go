@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -171,6 +172,57 @@ func TestABootReplayGoesOnPastATerminalFactThatFailsAndLeavesItUnapplied(t *test
 				t.Errorf("after a second replay the alert lines number %d, want 1: one alert of a fact for each boot", got)
 			}
 		})
+	}
+}
+
+func TestABootReplayLeavesTheTerminalFactOfAClaimInTaskCustodyToItsTaskObservation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1},
+		take.TeamRun, worker); err != nil {
+		t.Fatal(err)
+	}
+	plain := terminalClaims(t, "legion", 2)
+	custody := supervise.Claim{Token: worker, Project: "legion", Tree: custodyTestIssue, Issue: custodyTestIssue, Role: claim.RoleImplementer,
+		Generation: 1, State: supervise.StateReady}
+	claims := append([]supervise.Claim{custody}, plain...)
+	logged := &testlog.Buffer{}
+	log := slog.New(slog.NewJSONHandler(logged, nil))
+	alerts, err := alertline.NewRoute(ctx, log, "LEGION", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &failingTerminalHandler{}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, handlers: []intake.Handler{handler}, log: log, alerts: alerts,
+		dispatchProject: "LEGION", limits: replayLimits}
+
+	if err := w.replayTerminal(ctx, claims, bootTimeout); err != nil {
+		t.Fatalf("the replay = %v, want the boot to go on", err)
+	}
+	applied := appliedFacts(t, w, claims)
+	if applied[terminalEventID(custody, custody.State)] {
+		t.Errorf("the replay applied %s of %s, a claim in task custody; want it left to the claim's task observation",
+			terminalEventID(custody, custody.State), custody.Token)
+	}
+	for _, c := range plain {
+		if !applied[terminalEventID(c, c.State)] {
+			t.Errorf("the replay left %s of %s unapplied, want the fact of a claim outside task custody applied", terminalEventID(c, c.State), c.Token)
+		}
+	}
+	if got := handler.count(); got != len(plain) {
+		t.Errorf("the handler applied %d facts, want %d", got, len(plain))
+	}
+	if lines := jsonLines(t, logged, taskCustodyTerminalLine); len(lines) != 1 || lines[0]["count"] != float64(1) {
+		t.Errorf("the custody lines = %+v, want one that counts one claim", lines)
 	}
 }
 

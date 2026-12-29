@@ -28,20 +28,56 @@ import (
 const afterMergeProject = "ACME"
 
 type afterMergeGitHub struct {
-	mu         sync.Mutex
-	carries    map[string][]string
-	holds      map[string][]string
-	failing    []string
-	pulls      map[int]map[string]any
-	pullStatus map[int]int
-	compares   map[string]int
-	pullReads  map[int]int
+	mu                sync.Mutex
+	carries           map[string][]string
+	holds             map[string][]string
+	heads             map[string]string
+	tags              map[string]string
+	failing           []string
+	pulls             map[int]map[string]any
+	pullStatus        map[int]int
+	compares          map[string]int
+	pullReads         map[int]int
+	beforeExactBranch func()
 }
 
 func (g *afterMergeGitHub) carry(branch string, commits ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.carries[branch] = append(g.carries[branch], commits...)
+}
+
+func (g *afterMergeGitHub) shadowBranchWithTag(name, branchHead, tagHead string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.heads[name], g.tags[name] = branchHead, tagHead
+}
+
+func (g *afterMergeGitHub) exactBranch(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	g.mu.Lock()
+	head := g.branchHead(branch)
+	before := g.beforeExactBranch
+	g.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	if head == "" {
+		http.NotFound(w, r)
+		return
+	}
+	fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+branch, head)
+}
+
+// branchHead is called with the fixture lock held.
+func (g *afterMergeGitHub) branchHead(branch string) string {
+	if head := g.heads[branch]; head != "" {
+		return head
+	}
+	if commits := g.carries[branch]; len(commits) > 0 {
+		return commits[len(commits)-1]
+	}
+	return ""
 }
 
 func (g *afterMergeGitHub) hold(merge string, commits ...string) {
@@ -83,11 +119,19 @@ func (g *afterMergeGitHub) compare(w http.ResponseWriter, r *http.Request) {
 	base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 	g.mu.Lock()
 	g.compares[base+"..."+head]++
+	if tag := g.tags[base]; tag != "" {
+		base = tag
+	}
 	failing := slices.Contains(g.failing, base) || slices.Contains(g.failing, head)
 	carried, branch := g.carries[base]
 	behind := slices.Contains(carried, head)
 	if !branch {
 		behind = slices.Contains(g.holds[base], head)
+		for branch := range g.carries {
+			if base == g.branchHead(branch) {
+				behind = behind || slices.Contains(g.carries[branch], head)
+			}
+		}
 	}
 	g.mu.Unlock()
 	switch {
@@ -135,24 +179,28 @@ func (g *afterMergeGitHub) pull(w http.ResponseWriter, r *http.Request) {
 }
 
 func afterMergePull(issue string, number int, head, headRef, base, merge, mergedAt string) map[string]any {
+	const repo = "acme/widgets"
+	repositoryID, pullID := testPullIDs(repo, number)
+	repository := map[string]any{"id": repositoryID, "full_name": repo}
 	var mergeCommit any
 	if merge != "" {
 		mergeCommit = merge
 	}
 	return map[string]any{
-		"number": number, "title": issue + ": the work", "body": "",
-		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		"id": pullID, "number": number, "title": issue + ": the work", "body": "",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 		"user":     map[string]any{"login": "alice"}, "labels": []any{},
 		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": mergeCommit,
 		"created_at": "2026-11-20T09:00:00Z",
-		"head":       map[string]any{"ref": headRef, "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base":       map[string]any{"ref": base},
+		"head":       map[string]any{"ref": headRef, "sha": head, "repo": repository},
+		"base":       map[string]any{"ref": base, "repo": repository},
 	}
 }
 
 type afterMergeRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 	github   *afterMergeGitHub
 	issues   int
 }
@@ -166,6 +214,16 @@ const afterMergeReadToken = "test-after-merge-installation"
 
 func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSource) *afterMergeRig {
 	t.Helper()
+	options, github := afterMergeGitHubOptions(t, source)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
+	if source != nil && deps.GitHub != nil {
+		t.Fatal("the results token source enabled the App client")
+	}
+	return &afterMergeRig{handler: handler, database: database, github: github, served: served}
+}
+
+func afterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSource) (testServerOptions, *afterMergeGitHub) {
+	t.Helper()
 	options := testServerOptions{resultsGitHubTokenSource: source}
 	if source == nil {
 		options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}
@@ -173,6 +231,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	github := &afterMergeGitHub{
 		carries: map[string][]string{}, holds: map[string][]string{},
 		pulls: map[int]map[string]any{}, pullStatus: map[int]int{},
+		heads: map[string]string{}, tags: map[string]string{},
 		compares: map[string]int{}, pullReads: map[int]int{},
 	}
 	mux := http.NewServeMux()
@@ -184,7 +243,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
@@ -193,6 +252,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 		fmt.Fprint(w, `[]`)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", github.compare)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch}", github.exactBranch)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", github.pull)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -207,11 +267,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 		mux.ServeHTTP(w, r)
 	}})
 	options.githubAPIBase = upstream
-	handler, database, deps, _ := newRegisteredTestServer(t, options)
-	if source != nil && deps.GitHub != nil {
-		t.Fatal("the results token source enabled the App client")
-	}
-	return &afterMergeRig{handler: handler, database: database, github: github}
+	return options, github
 }
 
 func (r *afterMergeRig) issue(t *testing.T, title, verification string) string {

@@ -361,6 +361,23 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	}
 }
 
+func TestAReportOfANoticeOfANegativeCountOfCopiesEndsItWithOneWarning(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	report := laneReport{"evt-negative", "delivery_failed", "notifications.role.legion-legion-legion-1-architect", "pull-request-missing on LEGION-2",
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: -1}, "legion-outbox:7", "ses_live"}
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold: %v", err)
+	}
+	if got := queuedNotices(t, pool); len(got) != 0 ||
+		strings.Count(logged.String(), `level=WARN msg="outbox notice not re-held: it names a negative count of copies sent"`) != 1 || !strings.Contains(logged.String(), " resends=-1") {
+		t.Fatalf("queued %v, log %q; want no copy and one warning naming the count -1", got, logged.String())
+	}
+}
+
 func confirmedAnswer(reason, holder string) error {
 	return fmt.Errorf(`publish notice: listener returned 504 Gateway Timeout: {"reason":%q,"holder":%q}: %w`, reason, holder,
 		notify.ErrNotDelivered{Reason: reason, Holder: holder})
@@ -1086,7 +1103,7 @@ func TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive(t *testing.T) {
 		return err
 	}
 
-	kept := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, notice.PublishKey(row), refused())
+	kept := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, notice.PublishKey(row), notify.Published{}, refused())
 	if !errors.Is(kept, notify.ErrHolderUnresponsive) || errors.Is(kept, errNoticeWaits) {
 		t.Fatalf("answer to an unresponsive holder = %v, want the row kept and retried on its backoff", kept)
 	}
@@ -1098,7 +1115,7 @@ func TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive(t *testing.T) {
 	}
 
 	state = "gone"
-	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, notice.PublishKey(row), refused()); dropped != nil {
+	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, notice.PublishKey(row), notify.Published{}, refused()); dropped != nil {
 		t.Fatalf("answer to a holder that is gone = %v, want the notice finished undelivered", dropped)
 	}
 }
@@ -1117,7 +1134,8 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
+	notice := record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: phase.Implementing,
+		Reason: "Legion starts no role of the next change of " + root.Key + ": the head its branch starts from is not recorded."}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 72
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1132,14 +1150,14 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); !errors.Is(held, errNoticeWaits) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), notify.Published{}, noHolder); !errors.Is(held, errNoticeWaits) {
 		t.Fatalf("answer for an architect whose start is queued = %v, want the notice held for it (errNoticeWaits)", held)
 	}
 
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); finished != nil {
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), notify.Published{}, noHolder); finished != nil {
 		t.Fatalf("answer for an architect with no claim and no start queued = %v, want the notice finished undelivered", finished)
 	}
 }
@@ -1162,7 +1180,8 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
+	notice := record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: phase.Implementing,
+		Reason: "Legion starts no role of the next change of " + root.Key + ": the head its branch starts from is not recorded."}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 74
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1177,14 +1196,14 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); !errors.Is(held, errNoticeWaits) || !wait.OnlyRoutine(held) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), notify.Published{}, noHolder); !errors.Is(held, errNoticeWaits) || !wait.OnlyRoutine(held) {
 		t.Fatalf("answer for a failed architect whose start is queued = %v, want the notice held for it as a routine wait (errNoticeWaits)", held)
 	}
 
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); finished != nil {
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), notify.Published{}, noHolder); finished != nil {
 		t.Fatalf("answer for a failed architect with no start queued = %v, want the notice finished undelivered", finished)
 	}
 }
@@ -1235,12 +1254,13 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	}}
 	runner := &outbox{supervisor: sup, records: landing, pool: pool, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
+	notice := record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: phase.Implementing,
+		Reason: "Legion starts no role of the next change of " + root.Key + ": the head its branch starts from is not recorded."}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 73
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
 
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); !errors.Is(held, errNoticeWaits) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), notify.Published{}, noHolder); !errors.Is(held, errNoticeWaits) {
 		t.Fatalf("answer for an architect whose start made its claim between the notice's two reads = %v, want the notice held for it (errNoticeWaits)", held)
 	}
 	if landing.land != nil {

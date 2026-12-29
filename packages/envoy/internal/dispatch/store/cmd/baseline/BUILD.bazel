@@ -1,16 +1,31 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load(":history_fixture.bzl", "baseline_history")
+
+exports_files(
+    ["history-fixture.sh"],
+    visibility = ["//visibility:private"],
+)
 
 go_library(
     name = "baseline_lib",
     srcs = [
+        "catalog.go",
         "compare.go",
         "cut.go",
         "driver.go",
+        "dump.go",
         "inventory.go",
         "main.go",
+        "manifest.go",
+        "postdata.go",
         "prove.go",
+        "source.go",
+        "tables.go",
         "varying.go",
+        "versions.go",
+    ],
+    embedsrcs = [
+        "release-driver.go.txt",
+        "source-driver.go.txt",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",
     visibility = ["//visibility:private"],
@@ -21,7 +36,9 @@ go_library(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_pmezard_go_difflib//difflib",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
     ],
 )
 
@@ -38,15 +55,17 @@ go_test(
         "cut_test.go",
         "driver_fixture_test.go",
         "driver_test.go",
+        "dump_test.go",
         "helpers_test.go",
         "inventory_test.go",
         "main_test.go",
+        "postdata_test.go",
         "prove_test.go",
         "source_driver_test.go",
         "source_metadata_test.go",
         "varying_test.go",
     ],
-    # The pinned-history builds run only in the proof part below.
+    # The pinned-history proofs run only in the proof part below.
     args = [
         "-test.skip",
         anchored([
@@ -55,6 +74,7 @@ go_test(
         ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
+    data = glob(["testdata/**"]),
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
     tags = [
@@ -69,31 +89,18 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/pgdsn",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
-# Keep the real commits from a fixed, independently chosen point on upstream main to the oldest
-# pin. The source and release pins come from the embedded baseline SQL; for each one the digest is
-# `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum`.
-# keep
-baseline_history(
-    name = "baseline_history",
-    depth = 11,
-    main = "055ea8883d68512432aa89faf5919e96b39781fa",
-    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
-    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
-    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
-    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
-    tags = ["manual"],
-)
-
-# The proof builds both historical drivers from the declared Git fixture and its Go module proxy.
-# It runs in every merge group, not on each pull request that reaches the store.
 # keep
 go_test_part(
     name = "baseline_prove_test",
@@ -108,11 +115,15 @@ go_test_part(
         ]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
-    data = [":baseline_history"],
+    data = [
+        "history-fixture.sh",
+        "history_fixture.bzl",
+        "history_pins.json",
+        "@baseline_history_inputs//:fixture",
+    ],
     deadline = 240,
     env = {
-        "BASELINE_HISTORY": "$(rlocationpath :baseline_history)",
-        "CGO_ENABLED": "0",
+        "BASELINE_HISTORY": "$(rlocationpath @baseline_history_inputs//:fixture)",
     },
     tags = [
         "cpu:40",
@@ -121,7 +132,6 @@ go_test_part(
     ],
     tools = [
         "git",
-        "go",
         "postgresql",
     ],
 )

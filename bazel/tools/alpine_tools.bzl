@@ -27,7 +27,13 @@ _WRAPPER = """#!/bin/sh
 # {program} of Alpine {release}, run by the repository's musl loader with its own libraries.
 # It finds itself through its links with the PATH's readlink, or the system's where a caller's PATH
 # holds none (a fixture that names only git), as it takes the system's /bin/sh.
-readlink=$(command -v readlink) || readlink=/usr/bin/readlink
+case "${{readlink+x}}:$-" in
+    x:*|*a*) readlink=$(command -v readlink) || readlink=/usr/bin/readlink ;;
+    *)
+        readlink=readlink
+        command -v readlink >/dev/null || readlink=/usr/bin/readlink
+        ;;
+esac
 self=$("$readlink" -f -- "$0") || exit 2
 here=${{self%/*/*}}
 p=$here/pkg
