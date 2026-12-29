@@ -69,14 +69,18 @@ The evidence records both daemon source inventories, both adapter hashes, the ex
 An empty adapter diff is valid for two fixed arms; identical daemon production code is also a valid positive regression comparison.
 `LEGION_E2E_REPO_ROOT` names the checkout to every arm.
 
-The broker-client binding starts at the driver's direct imports, `github.com/sjawhar/envoy/cipheraddr` and `github.com/sjawhar/envoy/cipherclient`.
-For each arm, `go list -deps -json -tags e2e` resolves those roots from that arm's daemon module in its own workspace, including `go.work` and the daemon module's `replace github.com/sjawhar/envoy => ../envoy`.
-The census names and SHA-256-hashes every selected Go, native and embedded source in their transitive Envoy dependency closure, including the public facade, `internal/cipherclient` and its dependencies.
-It also records each package's import edges and the selected external dependency module paths, versions and sums.
-The arm's Envoy packages must resolve inside that arm's `packages/envoy`; an outside source, unversioned external replacement or unrecorded `GOFLAGS` source overlay fails binding.
-The normalized censuses must match exactly before any driver is built.
-An unrelated Envoy server, test or documentation edit does not block the proof, but any different selected broker-client source, dependency edge or dependency module does.
-The environment, toolchain versions, module/workspace metadata hashes and census files retain the resolution provenance.
+The broker-client binding starts at `cipheraddr` and `cipherclient` under the Envoy import prefix that each arm's own Go metadata resolves.
+For each arm, `go list -deps -json -tags e2e` resolves those roots from that arm's unchanged `packages/daemon` directory and its own workspace or root module.
+The raw census names and SHA-256-hashes every selected Go, native and embedded source in the transitive in-repository client closure, including packages outside `packages/envoy`.
+It retains exact import edges, external dependency identities, and module/workspace metadata hashes.
+Selected package directories and module provenance must belong to that arm's tree; an outside source, unversioned external replacement or unrecorded `GOFLAGS` source overlay fails binding.
+
+A separate comparison manifest uses repository-relative package identities.
+For Go sources, only parsed import-spec literal spans that resolve to verified in-repository packages are normalized.
+Every other byte, including comments, directives, aliases, expressions and non-import strings, remains exact; native and embedded source bytes receive no normalization.
+The logical package set, filenames, import edges and external module paths, versions, sums and replacement identities must match exactly before any driver is built.
+Layout-only import-prefix differences can match; a changed client expression, selected dependency or other source byte cannot.
+The raw hashes and resolved imports remain available beside the comparison manifest.
 
 The current-source causal control uses the candidate's unchanged adapter and modern accounting.
 Its Go build overlay replaces only `at := k.client.registrationLimiter().Reserve(now)` with `at := now` in `packages/daemon/internal/cipher/registration.go`.
@@ -248,7 +252,7 @@ The 40 held writes are retries: each first write meets the hop's 503, and the ho
 ## Evidence
 
 `BROKER_BOOT_RECOVERY_EVIDENCE_DIR` or `--evidence-dir` names the evidence directory, by default a fresh one under `TMPDIR`, which the script prints and keeps.
-At the evidence root, `sources.log`, `<arm>-sources.json`, `<arm>-client-sources.json`, `<arm>-go-env.json`, `<driver>.test-buildinfo.txt`, `base-adapter.patch`, `base-daemon.patch`, `unpaced-registration.patch` and `unpaced-registration.go.txt` retain the source, module, adapter and single-fault provenance where applicable.
+At the evidence root, `sources.log`, `<arm>-sources.json`, `<arm>-client-sources.json`, `<arm>-client-comparison.json`, `<arm>-go-env.json`, `<driver>.test-buildinfo.txt`, `base-adapter.patch`, `base-daemon.patch`, `unpaced-registration.patch` and `unpaced-registration.go.txt` retain the source, module, comparison, adapter and single-fault provenance where applicable.
 The unpaced source manifest differs from the candidate's only in the registration source hash and shares its broker-client census and adapter.
 The driver binary hashes and preflight logs are kept there as well.
 Each run has a directory of its own, including `candidate-all/`, `candidate-paced-all/` and `unpaced-all/`, holding:

@@ -148,6 +148,26 @@ case_historical() (
   grep -qxF 'declare -x DISPATCH_METRICS_ADDR="127.0.0.1:10005"' "$ROOT/launch.env" || fail 'historical metrics address was dropped'
 )
 
+case_step_name() (
+  export LOADTEST_ROOT=$work/step-name LOADTEST_SRC=$here
+  unset LOADTEST_DIE_FILE
+  local length name output status
+  for length in 184 185 200 212 214; do
+    printf -v name '%*s' "$length" ''
+    name=${name// /s}
+    status=0
+    output=$(bash "$here/run-step.sh" "$name" --unknown value 2>&1) || status=$?
+    ((status != 0)) || fail "run-step.sh accepted a step with unknown flags"
+    if ((length == 184)); then
+      [[ $output == *"unknown flag '--unknown'"* ]] ||
+        fail "the boundary name did not reach flag validation: $output"
+    else
+      [[ $output == *"step name"* && $output == *"184"* && $output != *"unknown flag"* ]] ||
+        fail "the $length-byte name was not refused before launch: $output"
+    fi
+  done
+)
+
 case_record_without_key() (
   rig record-without-key
   cp -- "$fixtures/build-record-before-migrate-step.json" "$BIN/envoy-dispatch.json"
@@ -680,6 +700,23 @@ case_start_dispatch() (
   expect_trace $'stop dispatch\nlaunch older-dispatch dispatch_kept'
 )
 
+case_pg_statements() (
+  rig pg-statements
+  local command
+  sql() { printf 'sql %s\n' "$1" >>"$trace"; }
+  psql_db() { printf 'psql %s\n' "$1" >>"$trace"; }
+  running() { return 1; }
+  : >"$trace"
+  for command in create reset table; do
+    if (cmd_pg_statements "$command") 2>"$ROOT/notes"; then fail "pg-statements $command ran without the stack's Postgres"; fi
+    grep -qF 'stack.sh start first' "$ROOT/notes" || fail "the pg-statements $command refusal did not name stack.sh start"
+  done
+  expect_trace ''
+  running() { [ "$1" = postgres ]; }
+  for command in create reset table; do cmd_pg_statements "$command"; done
+  expect_trace $'sql dispatch\nsql dispatch\npsql dispatch'
+)
+
 case_seed_record() (
   rig seed-record
   local record=$BIN/envoy-dispatch.json damage seeded
@@ -780,6 +817,11 @@ run_case() {
 }
 
 failed=0
+for name in pg-statements step-name; do
+  [[ ${1:-all} == all || $1 == "$name" ]] || continue
+  run_case "$name" "case_${name//-/_}"
+  [[ ${1:-all} == all ]] || exit "$failed"
+done
 case ${1:-all} in
   all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse | nats-module) ;;
   *) fail "unknown case: $1" ;;
