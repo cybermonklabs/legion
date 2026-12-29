@@ -1,0 +1,519 @@
+name: Warm selection hosted proof
+on:
+  push:
+    branches: [scratch/infra-6469-warm-selection-proof]
+    paths: [.github/workflows/infra-6469-warm-selection-proof.yaml]
+permissions:
+  contents: read
+jobs:
+  replay:
+    if: github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/scratch/infra-6469-warm-selection-proof'
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    env:
+      LEGION_BASE_SHA: 83ab55460208415300f2982dcb2629466bbc5563
+      LEGION_BASE_KIND: pull-request
+      REGISTRY_MODE: head
+      REGISTRY_BASE_SHA: 83ab55460208415300f2982dcb2629466bbc5563
+      REGISTRY_HEAD_SHA: d288db01f2b652468840df0c4a6bfc91c378f85a
+      TESTED_SHA: d288db01f2b652468840df0c4a6bfc91c378f85a
+      BAZELISK_SKIP_WRAPPER: '1'
+      BAZEL_REPOSITORY_CACHE: ''
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - name: Free disk space
+        id: free-disk
+        background: true
+        working-directory: .
+        run: |
+          df -h /
+          # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
+          # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /opt/hostedtoolcache/{PyPy,Python,Ruby,node} \
+            /opt/{az,google,microsoft,pipx} \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/julia* \
+            /usr/local/share/chromium \
+            /usr/share/az_* \
+            /usr/share/miniconda \
+            /home/packer \
+            {/etc/skel,/home/runner}/.rustup
+          # The tests' own Docker keeps its images elsewhere.
+          sudo docker image prune --all --force || true
+          if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+            rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+            echo '::warning::Could not reserve disk space for CI reports.'
+          fi
+          df -h /
+
+      - name: Check out the trusted historical first parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 83ab55460208415300f2982dcb2629466bbc5563
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the historical pull request merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: source
+          ref: d288db01f2b652468840df0c4a6bfc91c378f85a
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify the historical merge and its first parent
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$TESTED_SHA" ]]
+          [[ $(git rev-parse 'HEAD^{tree}') == b1d08a1e5c594a648334248b940fc7035bb990ed ]]
+          [[ $(git -C "$GITHUB_WORKSPACE" rev-parse HEAD) == "$LEGION_BASE_SHA" ]]
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$TESTED_SHA"
+          [[ $(git rev-parse 'HEAD^1') == "$LEGION_BASE_SHA" ]]
+          [[ $(git rev-parse 'HEAD^2') == dda8d914650173b587e7785a6558e55059e0e157 ]]
+          git update-ref refs/remotes/origin/main "$LEGION_BASE_SHA"
+          [[ -z $(git status --porcelain) ]]
+          printf 'USE_BAZEL_VERSION=%s\n' "$(<"$GITHUB_WORKSPACE/.bazelversion")" >> "$GITHUB_ENV"
+          printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'Reviewed workflow %s, tested historical merge %s, comparison base %s\n' 17f0cf4a00a78330b2fb0dd9add1996274cf99fc "$TESTED_SHA" "$LEGION_BASE_SHA"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          # A same-repository run without a cache setting fails and names it. A fork's run and a run
+          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Use the pull request build toolchain
+        run: |
+          set -euo pipefail
+          # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
+          # the pinned bytes against the release publisher before inventory reads the new graph.
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
+          reader="$GITHUB_WORKSPACE/.github/actions/setup-bazel"
+          target_bazel="$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel"
+          binary=$target_bazel
+          export PYTHONSAFEPATH=1
+          if ! cmp -s .bazelversion "$GITHUB_WORKSPACE/.bazelversion" ||
+             ! cmp -s .github/ci-tools.yaml "$GITHUB_WORKSPACE/.github/ci-tools.yaml"; then
+            export CI_TOOLS_MANIFEST="$PWD/.github/ci-tools.yaml"
+            case "$(uname -m)" in
+              x86_64) row=bazel; machine=x86_64 ;;
+              aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
+              *) echo '::error::No Bazel pin for this runner architecture.'; exit 1 ;;
+            esac
+            version=$(ci_tools_field "$row" version)
+            if [[ ! "$version" =~ ^[0-9][A-Za-z0-9._-]*$ || "$version" != "$(tr -d '[:space:]' < .bazelversion)" ]]; then
+              echo '::error::The pull request must pin the same Bazel version in .bazelversion and .github/ci-tools.yaml.'
+              exit 1
+            fi
+            digest=$(ci_tools_digest "$row")
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            binary="$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel"
+            mkdir -p "$(dirname "$binary")"
+            if [[ "$version" != "$USE_BAZEL_VERSION" || "$digest" != "$BAZELISK_VERIFY_SHA256" ]]; then
+              asset="bazel-$version-linux-$machine"
+              release="$(curl --fail --silent --show-error --location --max-time 30 \
+                "https://releases.bazel.build/$version/release/$asset.sha256")"
+              if [[ "${release%%[[:space:]]*}" != "$digest" ]]; then
+                echo '::error::The proposed Bazel checksum does not match the official release.'
+                exit 1
+              fi
+              ci_tools_fetch "$row" "$binary"
+              chmod +x "$binary"
+            fi
+            [[ "$(sha256sum "$binary" | cut -d' ' -f1)" == "$digest" ]]
+          fi
+          [[ -x "$target_bazel" && -x "$binary" ]]
+          printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
+          head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
+          target_go=$(bash "$reader/go-version.sh")
+          if [[ "$head_go" != "$target_go" ]]; then
+            printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
+          fi
+
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+
+          stage = runpy.run_path(sys.argv[1])["stage"]
+          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+
+      - name: Restore the verified historical selection
+        run: |
+          set -euo pipefail
+          mkdir -p "$BEP_DIR"
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          cat > "$selected" <<'TARGETS'
+          //:all_files
+          //:architecture_tree
+          //:biome_config
+          //:check_private_names_rest
+          //:gazelle_sources
+          //:gazelle_test
+          //:tree
+          //packages/daemon/internal/daemon:daemon_claude_envoy_build
+          //packages/daemon/internal/daemon:daemon_plugin_pack_test
+          //packages/daemon/internal/daemon:daemon_plugin_releases
+          //packages/daemon/internal/daemon:daemon_step_models_chain_plugins
+          //packages/daemon/internal/daemon:daemon_step_models_chain_test
+          //packages/daemon/internal/daemon:daemon_step_models_chain_test_run
+          //packages/daemon/internal/daemon:daemon_step_models_chain_test_service
+          //packages/envoy-client:all_files
+          //packages/envoy-client:architecture_files
+          //packages/envoy-client:bun_test
+          //packages/envoy-client:bun_test_ci_report
+          //packages/envoy-client:bun_test_ci_report_airlock
+          //packages/envoy-client:bun_test_ci_report_airlock_inner
+          //packages/envoy-client:bun_test_ci_report_airlock_inputs
+          //packages/envoy-client:bun_test_ci_report_inner
+          //packages/envoy-client:bun_test_ci_report_inputs
+          //packages/envoy-client:bun_test_ci_report_long_output
+          //packages/envoy-client:bun_test_ci_report_long_output_inner
+          //packages/envoy-client:bun_test_ci_report_long_output_inputs
+          //packages/envoy-client:bun_test_ci_result_refusal_log
+          //packages/envoy-client:bun_test_ci_result_refusal_log_inner
+          //packages/envoy-client:bun_test_ci_result_refusal_log_inputs
+          //packages/envoy-client:bun_test_ci_results
+          //packages/envoy-client:bun_test_ci_results_airlock
+          //packages/envoy-client:bun_test_ci_results_airlock_inner
+          //packages/envoy-client:bun_test_ci_results_airlock_inputs
+          //packages/envoy-client:bun_test_ci_results_grants
+          //packages/envoy-client:bun_test_ci_results_grants_inner
+          //packages/envoy-client:bun_test_ci_results_grants_inputs
+          //packages/envoy-client:bun_test_ci_results_inner
+          //packages/envoy-client:bun_test_ci_results_inputs
+          //packages/envoy-client:bun_test_comment_mention
+          //packages/envoy-client:bun_test_comment_mention_inner
+          //packages/envoy-client:bun_test_comment_mention_inputs
+          //packages/envoy-client:bun_test_connections
+          //packages/envoy-client:bun_test_connections_inputs
+          //packages/envoy-client:bun_test_delivery
+          //packages/envoy-client:bun_test_delivery_inputs
+          //packages/envoy-client:bun_test_design_gate_advice
+          //packages/envoy-client:bun_test_design_gate_advice_inner
+          //packages/envoy-client:bun_test_design_gate_advice_inputs
+          //packages/envoy-client:bun_test_device_login
+          //packages/envoy-client:bun_test_device_login_inputs
+          //packages/envoy-client:bun_test_dispatch
+          //packages/envoy-client:bun_test_dispatch_cli
+          //packages/envoy-client:bun_test_dispatch_cli_arguments_results
+          //packages/envoy-client:bun_test_dispatch_cli_arguments_results_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_asks_reads_state
+          //packages/envoy-client:bun_test_dispatch_cli_asks_reads_state_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_entry_decision_block_api
+          //packages/envoy-client:bun_test_dispatch_cli_entry_decision_block_api_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_entry_refusals
+          //packages/envoy-client:bun_test_dispatch_cli_entry_refusals_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_entry_user_agent
+          //packages/envoy-client:bun_test_dispatch_cli_entry_user_agent_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_envoy_json_subscriptions
+          //packages/envoy-client:bun_test_dispatch_cli_envoy_json_subscriptions_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_nested
+          //packages/envoy-client:bun_test_dispatch_cli_nested_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_refusals
+          //packages/envoy-client:bun_test_dispatch_cli_refusals_inputs
+          //packages/envoy-client:bun_test_dispatch_cli_uploads
+          //packages/envoy-client:bun_test_dispatch_cli_uploads_inputs
+          //packages/envoy-client:bun_test_dispatch_config_cli
+          //packages/envoy-client:bun_test_dispatch_config_cli_inputs
+          //packages/envoy-client:bun_test_dispatch_config_shapes
+          //packages/envoy-client:bun_test_dispatch_config_shapes_inputs
+          //packages/envoy-client:bun_test_dispatch_inputs
+          //packages/envoy-client:bun_test_dispatch_io
+          //packages/envoy-client:bun_test_dispatch_io_inputs
+          //packages/envoy-client:bun_test_dispatch_keyed_resend
+          //packages/envoy-client:bun_test_dispatch_keyed_resend_inner
+          //packages/envoy-client:bun_test_dispatch_keyed_resend_inputs
+          //packages/envoy-client:bun_test_dispatch_proxy
+          //packages/envoy-client:bun_test_dispatch_proxy_inputs
+          //packages/envoy-client:bun_test_dispatch_proxy_process
+          //packages/envoy-client:bun_test_dispatch_proxy_process_exit_line
+          //packages/envoy-client:bun_test_dispatch_proxy_process_exit_line_inputs
+          //packages/envoy-client:bun_test_dispatch_proxy_process_exit_line_missing_settings
+          //packages/envoy-client:bun_test_dispatch_proxy_process_exit_line_missing_settings_inputs
+          //packages/envoy-client:bun_test_dispatch_proxy_process_inputs
+          //packages/envoy-client:bun_test_dispatch_proxy_process_sighup_credential
+          //packages/envoy-client:bun_test_dispatch_proxy_process_sighup_credential_inputs
+          //packages/envoy-client:bun_test_dispatch_proxy_process_signals_statuses
+          //packages/envoy-client:bun_test_dispatch_proxy_process_signals_statuses_inputs
+          //packages/envoy-client:bun_test_dispatch_stack_ready
+          //packages/envoy-client:bun_test_dispatch_stack_ready_inner
+          //packages/envoy-client:bun_test_dispatch_stack_ready_inputs
+          //packages/envoy-client:bun_test_dispatch_subcommands
+          //packages/envoy-client:bun_test_dispatch_subcommands_inputs
+          //packages/envoy-client:bun_test_followers
+          //packages/envoy-client:bun_test_followers_inner
+          //packages/envoy-client:bun_test_followers_inputs
+          //packages/envoy-client:bun_test_inputs
+          //packages/envoy-client:bun_test_issue_blocker
+          //packages/envoy-client:bun_test_issue_blocker_inner
+          //packages/envoy-client:bun_test_issue_blocker_inputs
+          //packages/envoy-client:bun_test_long
+          //packages/envoy-client:bun_test_long_inputs
+          //packages/envoy-client:bun_test_moved_approval_advice
+          //packages/envoy-client:bun_test_moved_approval_advice_inner
+          //packages/envoy-client:bun_test_moved_approval_advice_inputs
+          //packages/envoy-client:bun_test_native_roles
+          //packages/envoy-client:bun_test_native_roles_inputs
+          //packages/envoy-client:bun_test_nats_auth
+          //packages/envoy-client:bun_test_nats_auth_inputs
+          //packages/envoy-client:bun_test_nats_credential
+          //packages/envoy-client:bun_test_nats_credential_expiry
+          //packages/envoy-client:bun_test_nats_credential_expiry_inputs
+          //packages/envoy-client:bun_test_nats_credential_inputs
+          //packages/envoy-client:bun_test_nats_stall
+          //packages/envoy-client:bun_test_nats_stall_inputs
+          //packages/envoy-client:bun_test_newer_subject_delivery
+          //packages/envoy-client:bun_test_newer_subject_delivery_inputs
+          //packages/envoy-client:bun_test_result_role
+          //packages/envoy-client:bun_test_result_role_inner
+          //packages/envoy-client:bun_test_result_role_inputs
+          //packages/envoy-client:bun_test_retired_document_read
+          //packages/envoy-client:bun_test_retired_document_read_inner
+          //packages/envoy-client:bun_test_retired_document_read_inputs
+          //packages/envoy-client:bun_test_session_stall
+          //packages/envoy-client:bun_test_session_stall_inputs
+          //packages/envoy-client:bun_test_settings
+          //packages/envoy-client:bun_test_settings_inputs
+          //packages/envoy-client:bun_test_standalone_nkey
+          //packages/envoy-client:bun_test_standalone_nkey_inputs
+          //packages/envoy-client:bun_test_transport
+          //packages/envoy-client:bun_test_transport_inputs
+          //packages/envoy-client:bun_test_typed_block_insert
+          //packages/envoy-client:bun_test_typed_block_insert_inner
+          //packages/envoy-client:bun_test_typed_block_insert_inputs
+          //packages/envoy-client:gazelle_files
+          //packages/envoy-client:sleep_rule
+          //packages/envoy-client:sleep_rule_files
+          //packages/envoy-client:tree
+          //packages/envoy-client:typecheck
+          //packages/pi-legion:bun_test_controller_p0_t36
+          //packages/pi-legion:bun_test_controller_p0_t36_inner
+          //packages/pi-legion:bun_test_controller_p0_t36_runfile_kinds
+          //packages/pi-legion:bun_test_controller_p0_t36_service
+          //packages/pi-legion:bun_test_controller_p0_t36_tracked
+          //packages/pi-legion:bun_test_controller_p0_t37
+          //packages/pi-legion:bun_test_controller_p0_t37_inner
+          //packages/pi-legion:bun_test_controller_p0_t37_runfile_kinds
+          //packages/pi-legion:bun_test_controller_p0_t37_service
+          //packages/pi-legion:bun_test_controller_p0_t37_tracked
+          //packages/pi-legion:bun_test_controller_p0_t38
+          //packages/pi-legion:bun_test_controller_p0_t38_inner
+          //packages/pi-legion:bun_test_controller_p0_t38_runfile_kinds
+          //packages/pi-legion:bun_test_controller_p0_t38_service
+          //packages/pi-legion:bun_test_controller_p0_t38_tracked
+          //packages/pi-legion:bun_test_controller_p0_texts
+          //packages/pi-legion:bun_test_controller_p0_texts_inner
+          //packages/pi-legion:bun_test_controller_p0_texts_runfile_kinds
+          //packages/pi-legion:bun_test_controller_p0_texts_service
+          //packages/pi-legion:bun_test_controller_p0_texts_tracked
+          //packages/pi-legion:rig_plugins
+          //scripts/conflicts:lint
+          //scripts/dispatch:lint
+          //scripts/github-apps:lint
+          //scripts/owner-proxy-audit:lint
+          //scripts/owner-proxy:lint
+          //scripts/sessions:lint
+          //scripts:bun_test_semantic_line_breaks_guides
+          TARGETS
+          printf '%s  %s\n' 1b99abbd5604462490a75ae944718aad27336a87df3538f3d3cabe10b703abc3 "$selected" | sha256sum -c
+          [[ $(wc -l < "$selected") -eq 172 ]]
+          cp "$selected" "$BEP_DIR/affected-targets.txt"
+          printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          printf '%s\n' "$TESTED_SHA" "$LEGION_BASE_SHA" b1d08a1e5c594a648334248b940fc7035bb990ed 17f0cf4a00a78330b2fb0dd9add1996274cf99fc > "$BEP_DIR/source-commits.txt"
+          grep -Fx 'build --spawn_strategy=worker,linux-sandbox,local' "$HOME/.bazelrc"
+          grep -E '^test --test_env=LEGION_TEST_SANDBOX=linux-sandbox-[a-f0-9]{12}$' "$HOME/.bazelrc"
+          # Keep the shared cache read-only. Force fresh test attempts for the sandbox proof.
+          printf '%s\n' 'build --noremote_upload_local_results' 'test --nocache_test_results' >> "$HOME/.bazelrc"
+      - name: Install the proposed Go release for the build
+        if: env.LEGION_BUILD_GO_VERSION != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
+          cache: false
+
+      - name: Export the Go release used by the build
+        if: env.LEGION_BUILD_GO_VERSION != ''
+        run: |
+          set -euo pipefail
+          unset GOROOT
+          [[ "$(go env GOVERSION)" == "go$LEGION_BUILD_GO_VERSION" ]]
+          printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
+
+      - name: Locate Bazel test reports
+        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          # with-tools.sh moves each requires-docker test into this cgroup to close its network,
+          # and linux-sandbox mounts /sys read-only, so the test may write this one directory.
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - wait: free-disk
+
+      - name: Report free space before build
+        run: df -h /
+
+      - name: Build and test
+        # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          export GITHUB_EVENT_NAME=pull_request
+          trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+            bazel() { ci_bazel_run "$@"; }
+          else
+            mkdir -p "$BEP_DIR"
+            "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
+            bazel() { command "${BAZEL:-bazel}" "$@"; }
+          fi
+          # A remote cache lookup holds a job slot without reserving local execution resources.
+          bazel_flags=(--config=ci --remote_download_minimal
+            --nobuild_runfile_links
+            --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            "--repository_cache=$BAZEL_REPOSITORY_CACHE"
+            --jobs=64)
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          # A selection that the selector step did not complete for this head may miss a test, and
+          # "no eligible tests" from it would pass. Without a complete one, test every target.
+          if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+            echo '::warning::No complete selection of affected targets for this head; test every target.'
+            printf '//...\n' > "$selected"
+          fi
+          patterns="--target_pattern_file=$selected"
+          sandbox_line=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc" || true)
+          if [[ ! "$sandbox_line" =~ ^test\ --test_env=LEGION_TEST_SANDBOX=linux-sandbox-[0-9a-f]{12}$ ]]; then
+            echo "::error::$HOME/.bazelrc needs exactly one test line with --test_env=LEGION_TEST_SANDBOX=linux-sandbox-<12 hex digits>, which setup-bazel writes."
+            exit 1
+          fi
+          # Affected labels can include native Arm tests not runnable on this x86 runner.
+          # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+          # Preserve the invocation syntax read by the deadline inventory.
+          # A pull request's small tests run first, so a run that ends during the rest of the build keeps
+          # their results, and its build stops at the first failure. A compile beside a test takes the
+          # processors that the test's time limit counts on, so what the small tests need is built before
+          # them. The other runs build first, because the merge bot reads the failed targets of a staging
+          # run from one of the two event files. The merge train runs this step with no event name.
+          phases=(build test)
+          keep_going=1
+          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+            phases=(test-build test build)
+            keep_going=0
+          fi
+          result=0
+          for phase in "${phases[@]}"; do
+            status=0
+            if [[ $phase == test-build ]]; then
+              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
+                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+                --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
+              # bazel test repeats this build's events, except a failure that does not come back.
+              if [[ $status == 0 ]]; then rm -f -- "$BEP_DIR/test-build.json"; fi
+              # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
+              rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
+            elif [[ $phase == build ]]; then
+              bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
+                --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+                --build_event_json_file="$BEP_DIR/build.json" \
+                --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
+            else
+              # Tests that start together share this runner's four processors, so fewer jobs than a build.
+              bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
+                --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+                --build_event_json_file="$BEP_DIR/bep.json" \
+                --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+              # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+              # the complete selection above.
+              if [[ $status == 4 ]]; then status=0; fi
+              # Saved now, because a build that fills the disk leaves a later step no room to write it.
+              recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+              if [[ ${phases[-1]} == build && -f "$recorder" ]]; then
+                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
+                  echo '::warning::The record of the tests could not be saved before the build.'
+              fi
+            fi
+            if [[ $result == 0 ]]; then result=$status; fi
+            # The tests need what the build made. The build does not need the tests.
+            if [[ $phase == build && $status != 0 ]]; then break; fi
+            # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
+            case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
+          done
+          exit "$result"
+
+      - name: Release report disk reserve
+        if: always()
+        working-directory: .
+        run: |
+          rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          # Bazel can outlive the step above, and the clean-up below can make it report false failures.
+          # So the record of a stopped command counts only the events that are in its file now.
+          for events in test-build bep build; do
+            stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
+          done
+          df -B1 /
+
+      - name: Stop isolated test Docker
+        if: >-
+          always()
+          && (steps.test-docker.outcome == 'success'
+          || steps.test-docker.outcome == 'failure'
+          || steps.test-docker.outcome == 'cancelled')
+        run: |
+          # A step timeout can leave the Bazel server running with these sandbox mounts.
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+            exit 0
+          fi
+          bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+      - name: Upload the historical run evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: warm-selection-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-bep/
+          retention-days: 14
+          if-no-files-found: error
