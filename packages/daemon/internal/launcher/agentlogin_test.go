@@ -141,7 +141,7 @@ func newLoginRig(t *testing.T, env ...string) *loginRig {
 		stderr: said, requests: map[string]request{}}
 	rig := &loginRig{keyDir: keyDir, tokenFile: tokenFile, binary: binary, commands: &execRoleCommands{}, said: said,
 		delays: make(chan time.Time),
-		env:    append([]string{"PATH=" + fixed, "AGENT_SECRETS_KEY_DIR=" + keyDir, "AGENT_SECRETS_URL=http://broker.test"}, env...)}
+		env:    append([]string{"PATH=" + tools, "AGENT_SECRETS_KEY_DIR=" + keyDir, "AGENT_SECRETS_URL=http://broker.test"}, env...)}
 	rig.login = NewAgentLogin(m, shimwire.LauncherStart{ID: "start-9", Generation: 9, Argv: []string{"/bin/sh"}, Env: rig.env,
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester", Directory: "/workspace"}})
 	if rig.login == nil {
