@@ -285,15 +285,6 @@ func (s wakeStore) newWakeReport(keeper *reportKeeper, client *bus.Client, logge
 	}, true
 }
 
-func (s wakeStore) publishWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) *listenerReport {
-	wake, ok := s.newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project })
-	if !ok {
-		return nil
-	}
-	keeper.send(keeper.lifetime, wake)
-	return wake
-}
-
 func (s wakeStore) storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID string, key bus.MsgKey, project wakeProject) error {
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
 	return s.storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, key), project)
@@ -372,9 +363,9 @@ func newWakeReporter(keeper *reportKeeper, client *bus.Client) *wakeReporter {
 	return &wakeReporter{keeper: keeper, client: client, slots: make(chan struct{}, wakeReportsInFlight)}
 }
 
-func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) {
+func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) *listenerReport {
 	if r == nil || r.client == nil {
-		return
+		return nil
 	}
 	wake, ok := r.store.newWakeReport(r.keeper, r.client, logger, report, key, func(ctx context.Context) wakeProject {
 		decided := project(ctx, r.keeper.clock)
@@ -382,15 +373,15 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 		return decided
 	})
 	if !ok {
-		return
+		return nil
 	}
 	select {
 	case r.slots <- struct{}{}:
+		r.keeper.start(r.keeper.lifetime, wake, func() { <-r.slots })
 	default:
 		r.keeper.keep(wake, errFirstTriesFull)
-		return
 	}
-	r.keeper.start(r.keeper.lifetime, wake, func() { <-r.slots })
+	return wake
 }
 
 func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept bool) {
@@ -419,15 +410,16 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key), project, d.wakesWithoutProject)
 }
 
-func startListenerReadyReports(ctx context.Context, keeper *reportKeeper, client *bus.Client, logger *logging.Logger, interval time.Duration) {
+func startListenerReadyReports(ctx context.Context, wakes *wakeReporter, logger *logging.Logger, interval time.Duration) {
 	if interval <= 0 {
 		interval = listenerReadyInterval
 	}
+	keeper, noProject := wakes.keeper, func(context.Context, clock.Clock) wakeProject { return wakeProject{} }
 	go func() {
 		var last *listenerReport
 		for keeper.raising.TryAdd() {
 			if last == nil || !keeper.waits(last) {
-				last = wakeStore{}.publishWakeReport(keeper, client, logger, wakeReport{Kind: wakeKindReady}, freshWakeID(), wakeProject{})
+				last = wakes.report(logger, wakeReport{Kind: wakeKindReady}, freshWakeID(), noProject, nil)
 			}
 			keeper.raising.Done()
 			if keeper.clock.Sleep(ctx, interval) != nil {

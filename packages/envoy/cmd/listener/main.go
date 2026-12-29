@@ -1676,7 +1676,7 @@ func main() {
 	}
 
 	if edge == nil {
-		startListenerReadyReports(summaryCtx, reports, client, logger, listenerReadyInterval)
+		startListenerReadyReports(summaryCtx, wakes, logger, listenerReadyInterval)
 	}
 
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
@@ -1893,7 +1893,8 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
-	if !parts.reports.await(clientCtx, parts.lane.forwards) {
+	handedOver := parts.handovers.await(clientCtx)
+	if !parts.reports.await(clientCtx, parts.lane.forwards) || !handedOver {
 		logger.Warn("a delivery or a report of one still running at shutdown")
 	}
 

@@ -1283,11 +1283,15 @@ Each listener counts each no-project wake it decides, whether or not the publish
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 The shared subject carries every wake and `listener_ready`.
-The listener keeps its own reports, these wakes and the exceptions of messages it could not deliver,
-until NATS has them, however long NATS is away.
+The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
+messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
+raises.
+It keeps no other wake.
+One raised while it delivers a stored message is raised again at that message's next delivery, if it
+has one, and the wake for a role with kept mail is repeated every five minutes.
 It does not end itself for a lost connection.
-It gives one up only where NATS refuses it for good, where 10,000 reports or 32 MiB of them already
-wait, or where the listener itself stops.
+It gives a kept report up only where NATS refuses it for good, where 10,000 reports or 32 MiB of them
+already wait, or where the listener itself stops.
 It then logs one line that names the report and counts it on `envoy_listener_reports_dropped_total`,
 by `kind` and by `cause` (`refused`, `full` or `stopped`).
 The listener's publish route refuses every wake subject, the shared one and each

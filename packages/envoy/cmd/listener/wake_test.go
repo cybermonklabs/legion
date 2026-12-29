@@ -135,7 +135,7 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 			default:
 				key = freshWakeID()
 			}
-			wakeStore{}.publishWakeReport(newTestReportKeeper(t, reportClock), client, logger, report, key, project)
+			publishWakeReport(newTestReportKeeper(t, reportClock), client, logger, report, key, project)
 		})
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
@@ -201,7 +201,7 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reportClock := clocktest.New(start)
 	logs := &lockedBuffer{}
 	testwait.Returns(t, "the report's first try to end", func() {
-		wakeStore{}.publishWakeReport(newTestReportKeeper(t, reportClock), client, logging.NewWithWriter("test", logs),
+		publishWakeReport(newTestReportKeeper(t, reportClock), client, logging.NewWithWriter("test", logs),
 			wakeReport{Kind: wakeKindAgent, Session: "session-released"},
 			agentWakeID("session-released", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	})
@@ -250,7 +250,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	keeper := newTestReportKeeper(t, clocktest.New(time.Unix(0, 0)))
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
-		wakeStore{}.publishWakeReport(keeper, client, logging.NewWithWriter("test", logs),
+		publishWakeReport(keeper, client, logging.NewWithWriter("test", logs),
 			wakeReport{Kind: wakeKindAgent, Session: "session-denied"},
 			agentWakeID("session-denied", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	})
@@ -476,7 +476,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Run("wake.go startListenerReadyReports: the report at the start and each at its interval on the shared subject alone", func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		startListenerReadyReports(ctx, newTestReportKeeper(t, clock.Real()), client, logging.New("test"), 10*time.Millisecond)
+		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client), logging.New("test"), 10*time.Millisecond)
 		testwait.Until(t, "the report at the start and one at the interval to be stored", func() (int, bool) {
 			stored := len(storedWakeCopies(t, client, wakeKindReady, "")[bus.LegionWakeTopic])
 			return stored, stored >= 2

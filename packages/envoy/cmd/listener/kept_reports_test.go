@@ -55,6 +55,12 @@ func publishTestException(client *bus.Client, item contracts.Envelope, reason, r
 	return client.Publish(exception)
 }
 
+func publishWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
+	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }); ok {
+		keeper.send(keeper.lifetime, wake)
+	}
+}
+
 func keptReports(keeper *reportKeeper) []*listenerReport {
 	return keeper.inTurn(func(report *listenerReport) bool { return report.kept })
 }
@@ -270,7 +276,7 @@ func TestTheListenersReportsOutlastAStopOfNATS(t *testing.T) {
 	ready, stopReady := context.WithCancel(t.Context())
 	defer stopReady()
 
-	startListenerReadyReports(ready, rig.keeper, rig.client, rig.cfg.logger, listenerReadyInterval)
+	startListenerReadyReports(ready, rig.deps.wakes, rig.cfg.logger, listenerReadyInterval)
 	before := rig.raiseEachKind("before")
 	testwait.Receive(t, "every first try made before the stop to end", before.tried)
 	testwait.Until(t, "the listener_ready of the start to be stored and the exceptions of role lanes to be heard", func() (string, bool) {
@@ -596,8 +602,11 @@ func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 		item.DedupeKey = strings.Repeat("k", keyBytes) + strconv.Itoa(n)
 		reportAgentWake(rig.deps, rig.cfg.logger, "ses_long_key", bus.MsgIDKey(item), legionEntryRead{})
 	}
-	rig.runClockUntil(t, "every wake to be kept or dropped", func() bool {
-		return len(keptReports(rig.keeper)) == len(rig.unsent())
+	lost := func() int {
+		return len(linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"cause": reportDroppedFull, "level": "ERROR"}))
+	}
+	rig.runClockUntil(t, "every wake to be kept, or named by the ERROR line of one for which there was no room", func() bool {
+		return len(keptReports(rig.keeper))+lost() == wakes
 	})
 	held := 0
 	for _, report := range keptReports(rig.keeper) {
@@ -606,11 +615,7 @@ func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	if held == 0 || held > most {
 		t.Errorf("the keeper holds keys of %d bytes, want some and at most the %d it may hold in all", held, most)
 	}
-	dropped := wakes - len(keptReports(rig.keeper))
-	if lines := linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"cause": reportDroppedFull, "level": "ERROR"}); len(lines) != dropped {
-		t.Errorf("%d ERROR lines name a wake for which there was no room, want %d", len(lines), dropped)
-	}
-	requireDropped(t, rig.keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: int64(dropped)})
+	requireDropped(t, rig.keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: int64(lost())})
 }
 
 func TestADropClearsTheAttemptOfItsOwnReportAlone(t *testing.T) {
@@ -696,13 +701,13 @@ func TestTheKeepersEndWaitsForTheEndOfEachReport(t *testing.T) {
 	}
 }
 
-func (r *keptRig) stopListener(forwards *roleForwarder, atTheLastDrain func()) (stopped <-chan struct{}) {
+func (r *keptRig) stopListener(forwards *roleForwarder, handovers *roleKeepGuards, atTheLastDrain func()) (stopped <-chan struct{}) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
 		stopListener(r.cfg.logger, listenerParts{
 			server: &http.Server{}, client: r.client, lane: roleLane{forwards: forwards}, reports: r.keeper,
-			handovers: newRoleKeepGuards(), caches: []listenerCache{{cache: reportsAtTheLastDrain{stop: atTheLastDrain}}},
+			handovers: handovers, caches: []listenerCache{{cache: reportsAtTheLastDrain{stop: atTheLastDrain}}},
 			clock: r.clock,
 		}, listenerLoops{})
 	}()
@@ -792,7 +797,7 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 				rig.awaitKept(t, 1)
 			}
 			httpEnds := rig.clock.Now().Add(stopHTTPGrace)
-			stopped := rig.stopListener(newRoleForwarder(rig.cfg), func() {})
+			stopped := rig.stopListener(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {})
 			if row.kept {
 				rig.clock.AwaitArmedAt(t, "the end of the stop's first 10 s", httpEnds)
 				rig.clock.Set(httpEnds)
@@ -859,7 +864,7 @@ func TestTheListenersStopWaitsForAReportMadeAfterItsKeeperStopped(t *testing.T) 
 		send: func(context.Context) error { return bus.ErrPublishDenied },
 		lost: func() { close(ending); <-release },
 	}
-	stopped := rig.stopListener(newRoleForwarder(rig.cfg), func() {
+	stopped := rig.stopListener(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {
 		go rig.keeper.send(context.Background(), report)
 		<-ending
 	})
@@ -879,7 +884,7 @@ func TestTheListenersStopWaitsForARoleForwardThatALateDeliveryStarted(t *testing
 		return func() (bus.StoredAck, error) { <-release; return bus.StoredAck{}, errors.New("no answer") }, nil
 	}
 	forwards := newRoleForwarder(cfg)
-	stopped := rig.stopListener(forwards, func() {
+	stopped := rig.stopListener(forwards, newRoleKeepGuards(), func() {
 		forwards.enqueue(roleForward{item: item, sessionID: "ses_a", resolvedAt: cfg.now()})
 		<-started
 	})
@@ -889,16 +894,82 @@ func TestTheListenersStopWaitsForARoleForwardThatALateDeliveryStarted(t *testing
 	rig.requireNamedAtTheStop(t, item)
 }
 
+func TestTheListenersStopWaitsForTheReportsARoleHandoverStillOwes(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	rig := newKeptRig(t, setupPublishTestClientOn(t, url))
+	began, first, between, second := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	a, b := listenerTestEnvelope("notifications.team.owed", "owed-first"), listenerTestEnvelope("notifications.team.owed", "owed-second")
+	handovers := newRoleKeepGuards()
+	handovers.run(func(context.Context) {
+		guard := &keptRoleGuard{}
+		defer guard.letGo()
+		guard.owe(func() {
+			close(began)
+			<-first
+			rig.refuseFanout(a, "ses_a")
+			close(between)
+		})
+		guard.owe(func() {
+			<-second
+			rig.refuseFanout(b, "ses_a")
+		})
+	})
+	testwait.Receive(t, "the handover to owe its reports", began)
+	server.Stop(t)
+	testwait.Until(t, "the listener's client to reconnect", func() (bool, bool) {
+		return rig.client.Connection().IsReconnecting(), rig.client.Connection().IsReconnecting()
+	})
+	httpEnds := rig.clock.Now().Add(stopHTTPGrace)
+	stopped := rig.stopListener(newRoleForwarder(rig.cfg), handovers, func() {})
+	rig.clock.AwaitArmedAt(t, "the end of the stop's first 10 s", httpEnds)
+	rig.clock.Set(httpEnds)
+	rig.requireStopWaits(t, stopped, "a handover owed two reports")
+	close(first)
+	testwait.Receive(t, "the handover's first report to end", between)
+	rig.requireStopWaits(t, stopped, "a handover owed one more report")
+	close(second)
+	testwait.Receive(t, "the listener's stop", stopped)
+	rig.requireNamedAtTheStop(t, a, b)
+}
+
+func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
+	t.Parallel()
+	const interval, ticks = 60 * time.Millisecond, int(reportRetry / (60 * time.Millisecond))
+	rig := newKeptRig(t, setupPublishTestClientOn(t, testnats.URL(t)))
+	for range wakeReportsInFlight {
+		rig.deps.wakes.slots <- struct{}{}
+	}
+	next := rig.clock.Now().Add(interval)
+	startListenerReadyReports(t.Context(), rig.deps.wakes, rig.cfg.logger, interval)
+	key := ""
+	for tick := range ticks {
+		rig.clock.AwaitArmedAt(t, fmt.Sprintf("the loop's wait after tick %d", tick), next)
+		kept := keptReports(rig.keeper)
+		if len(kept) != 1 || kept[0].kind != wakeKindReady || kept[0].tries != 0 || key != "" && kept[0].key != key {
+			t.Fatalf("after tick %d, with every first try taken, %d reports are kept, want one listener_ready, untried, the same at each tick", tick, len(kept))
+		}
+		key = kept[0].key
+		rig.clock.Set(next)
+		next = next.Add(interval)
+	}
+	rig.nextPass(t)
+	awaitNothingUnsent(t, rig.keeper)
+	if stored := storedWakeCopies(t, rig.client, wakeKindReady, "")[bus.LegionWakeTopic]; len(stored) == 0 || stored[0].msgID != key {
+		t.Errorf("the keeper's next pass stored %v, want the listener_ready that waited, %s", stored, key)
+	}
+}
+
 func TestTheReadyLoopRaisesNothingAfterTheListenersStop(t *testing.T) {
 	t.Parallel()
 	rig := newKeptRig(t, setupPublishTestClientOn(t, testnats.URL(t)))
-	startListenerReadyReports(t.Context(), rig.keeper, rig.client, rig.cfg.logger, listenerReadyInterval)
+	startListenerReadyReports(t.Context(), rig.deps.wakes, rig.cfg.logger, listenerReadyInterval)
 	next := rig.clock.Now().Add(listenerReadyInterval)
 	testwait.Until(t, "the loop to wait for its next report", func() ([]time.Time, bool) {
 		armed := rig.clock.Armed()
 		return armed, slices.ContainsFunc(armed, next.Equal)
 	})
-	testwait.Receive(t, "the listener's stop", rig.stopListener(newRoleForwarder(rig.cfg), func() {}))
+	testwait.Receive(t, "the listener's stop", rig.stopListener(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {}))
 	rig.clock.Set(next)
 	select {
 	case <-time.After(100 * time.Millisecond):
@@ -1029,7 +1100,7 @@ func TestTheListenersStopSendsWhatIsKeptBeforeItsClientDrains(t *testing.T) {
 	hold.Restore()
 	testwait.Until(t, "the client to be connected again", func() (bool, bool) { return rig.client.Connected(), rig.client.Connected() })
 
-	testwait.Receive(t, "the listener's stop", rig.stopListener(newRoleForwarder(rig.cfg), func() {}))
+	testwait.Receive(t, "the listener's stop", rig.stopListener(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {}))
 	if stored := exceptionsOf(t, item, storedExceptions(t, owner, item.Topic)); len(stored) != 1 {
 		t.Errorf("the stream holds %d copies of the kept report after the stop, want 1", len(stored))
 	}

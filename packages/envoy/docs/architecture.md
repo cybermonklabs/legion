@@ -2909,7 +2909,8 @@ Exception topics do not produce further exception events.
 ### Kept reports
 
 The listener keeps its own reports until NATS has them (`reportKeeper`, `cmd/listener/kept_reports.go`): its exceptions, the wakes its routes report, and `listener_ready`.
-The first try runs where the report is made, and at most 64 first tries of wake reports run at once (`wakeReportsInFlight`): a wake report past them is kept untried, as one whose first try failed.
+An exception's first try runs where the report is made.
+The wakes and `listener_ready` have theirs in the background, at most 64 at once (`wakeReportsInFlight`): one past them is kept untried, as one whose first try failed.
 A report whose first try failed logs WARN `listener report kept: NATS has not taken it yet, and it is tried until NATS does`, and one loop tries every kept report again: 250 ms after the first of them was kept, then after waits that double up to 15 s.
 A failed try ends that pass for the reports of the same path, JetStream or core NATS, and puts its report last, so one report that NATS cannot take yet holds back no other for long.
 
@@ -2933,7 +2934,7 @@ A report that NATS refused, that found no room, or that was left at the end logs
 The line is ERROR `listener exception publish failed` for an exception and ERROR `legion wake report not published` for a wake, or WARN for a wake that was left at the end.
 The stop waits for that line within its 10 s, also where NATS refused the report just then.
 A report made after that is tried once, and the listener waits for its end after the drain.
-There it first waits for each delivery that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report and a drain without a connection waits for no delivery.
+There it first waits for each role handover and each delivery that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report and a drain without a connection waits for no delivery.
 It begins no other then.
 The drain and all of these waits share 13 s (`stopClientDrain`), however long the steps before them took.
 A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
