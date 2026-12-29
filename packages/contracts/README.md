@@ -52,13 +52,8 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-<<<<<<< 890bb95b664d477e6ce1246e2e2ccb749387ea95
   `listenerwire/native/role_service_generated.go`, `token_generated.go` and
   `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
-=======
-  `listenerwire/native/role_service_generated.go` and `token_generated.go` come from
-  `src/envoy-native-*.ts` in the same way.
->>>>>>> e8e646d4a3dcb55225fbb96f670c338702fd6e24
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
