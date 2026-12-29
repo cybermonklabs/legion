@@ -30,7 +30,7 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 	newTo := []cistore.HeldRecord{record("7", cistore.DecisionNew, true)}
 	changed := []cistore.HeldRecord{record("7", cistore.DecisionTransition, true)}
 	redelivered := []cistore.HeldRecord{record("7", cistore.DecisionRepeat, false)}
-	tooLarge := fmt.Errorf("record example-org/example-repo#7: %w", bus.ErrTooLarge)
+	tooLarge := fmt.Errorf("record example-org/example-repo#7: %w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 	run := heldRunBody("unit", "15368", "feature/x", []any{})
 	suite := map[string]any{
 		"action": "completed",
@@ -89,7 +89,7 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 			recorder := &mockRecorder{heldRecords: row.records, heldErr: row.err}
 			var opts []GitHubOption
 			if row.copies {
-				opts = append(opts, WithCICopies(true, func() int64 { return 12345 }, nil))
+				opts = append(opts, WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345)))
 			}
 			handler := GitHubHandler("s", "@legion", "77", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), opts...)
 			raw, err := json.Marshal(row.body)
