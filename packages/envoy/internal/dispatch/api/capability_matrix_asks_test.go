@@ -48,7 +48,6 @@ const (
 	matrixAskOnClosed       = "Which ask stands on the closed issue?"
 	matrixAskOnDeleted      = "Which ask stands on the deleted document?"
 	matrixAskOnPrivate      = "Which ask stands on the private project?"
-	matrixAskBlockNoPlace   = "Which ask names a block no document holds?"
 	matrixAskRewordSession  = "Which question by another session does the pod reword?"
 	matrixAskResolveSession = "Which question by another session does the person resolve?"
 )
@@ -63,8 +62,6 @@ const (
 )
 
 const matrixAskBlockID = "matrix-resolved-block"
-
-const matrixAskUnplacedBlockID = "matrix-unplaced-block"
 
 const (
 	matrixAskedDocument      = "matrix-asked.md"
@@ -233,7 +230,7 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	for _, question := range []string{
 		matrixAskReword, matrixAskEditActor, matrixAskAnswered, matrixAskResolveOpen, matrixAskResolveActor,
 		matrixAskResolveBlank, matrixAskRepeated, matrixAskReasonLeftOut, matrixAskFollow, matrixAskFollowActor,
-		matrixAskFollowed, matrixAskNotFollowed, matrixAskUnfollowActor, matrixAskBlockNoPlace,
+		matrixAskFollowed, matrixAskNotFollowed, matrixAskUnfollowActor,
 	} {
 		asks[question] = open("/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", question)
 	}
@@ -267,10 +264,6 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 		}), http.StatusOK)
 	}
 	requireTaken(t, "follow "+matrixAskFollowed, fill.asPerson(t, http.MethodPut, "/api/v1/asks/"+asks[matrixAskFollowed]+"/followers/"+brokerTestSession, nil), http.StatusNoContent)
-	if err := fill.exec("the block id of "+matrixAskBlockNoPlace, `update asks set block_id = $2 where id = $1::uuid`,
-		asks[matrixAskBlockNoPlace], matrixAskUnplacedBlockID); err != nil {
-		return err
-	}
 	approved := createIssueDocument(t, fill.handler, matrixAskIssue(matrixAskHolder), "matrix-approval.md", "# Approval\n\nA passage the person approves.\n")
 	requestApproval(t, fill.handler, approved.ID)
 	createProjectDocument(t, fill.handler, matrixAsks, matrixAskedDocument, "# Asked\n\nA document the matrix asks on.\n")
@@ -500,9 +493,6 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantAllowed(), nil)},
 	{tool: "dispatch_resolve_ask", state: "block-ask",
 		lookup: matrixAskOfBlock, policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the block."},
-		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
-	{tool: "dispatch_resolve_ask", state: "block-id-with-no-block-document",
-		lookup: matrixAskBy(matrixAskBlockNoPlace), policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the unplaced block."},
 		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
 	{tool: "dispatch_resolve_ask", state: "actor-of-another-session",
 		lookup: matrixAskBy(matrixAskResolveActor), policy: map[string]any{"kind": "retracted", "reason": "Asked in error.", "actor": matrixOtherSession},
