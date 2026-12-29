@@ -188,6 +188,12 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
+	case config.NATSAuditRead:
+		return natsgrant.AuditRead()
+	case config.NATSAuditDrill:
+		return natsgrant.AuditDrill()
+	case config.NATSAuditDrillControl:
+		return natsgrant.AuditDrillControl()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -309,24 +315,23 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
-// its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
-// for a stepdown entry and natscred.ServiceUser for every other, that names the token's issuer
-// (decideService). While Deps.StreamsOperatorMade is true, every answer but the operator's is the
-// grant so decided less any stream create, update, delete or restore (natsgrant.ForCallout,
-// applied by outsideTheHold to whatever natsgrant.Session or scopeGrant returns, never in place of
-// them, once the hold admits it), so no connection it admits but the operator's makes, changes or
-// removes a stream, while what a kind may reach and the projects it is held to stay scopeGrant's;
-// while it is false, every answer is the grant so decided, stream calls included. The operator
-// entry's grant is the writer hold's phase's (decideOperator), and every other client it would
-// admit is refused while the hold row holds held or cannot be read (outsideTheHold); either reads
-// the row once, after the credential verified, so a client refused for its credential costs the
-// broker's Postgres nothing. A session's answer is held to its deadline once more after that read,
-// the last step of its decision that can wait (answerDeadline): an answer that ran out while the
-// row was read admits nobody, since the decision's 1.5 s budget is longer than an answer of one
-// second holds. The grant it answers is not yet checked, nor its user's life bounded: every answer
-// passes the guard and the cap of userLife in admit (callout.go), whatever decided it. Each answer
-// it admits is placed in the account the layout step of req's server gives its occupant
-// (requestLayout).
+// its account is listed in services in an entry for the CONNECT user it sent (NATSService.User) that
+// names the token's issuer (decideService). While Deps.StreamsOperatorMade is true, every answer
+// but the operator's is the grant so decided less any stream create, update, delete or restore
+// (natsgrant.ForCallout, applied by outsideTheHold to whatever natsgrant.Session or scopeGrant
+// returns, never in place of them, once the hold admits it), so no connection it admits but the
+// operator's makes, changes or removes a stream, while what a kind may reach and the projects it is
+// held to stay scopeGrant's; while it is false, every answer is the grant so decided, stream calls
+// included. The operator entry's grant is the writer hold's phase's (decideOperator), and every
+// other client it would admit is refused while the hold row holds held or cannot be read
+// (outsideTheHold); either reads the row once, after the credential verified, so a client refused
+// for its credential costs the broker's Postgres nothing. A session's answer is held to its deadline
+// once more after that read, the last step of its decision that can wait (answerDeadline): an answer
+// that ran out while the row was read admits nobody, since the decision's 1.5 s budget is longer
+// than an answer of one second holds. The grant it answers is not yet checked, nor its user's life
+// bounded: every answer passes the guard and the cap of natsgrant.CalloutUserLife in admit
+// (callout.go), whatever decided it. Each answer it admits is placed in the account the layout step
+// of req's server gives its occupant (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
 	if refused != nil {
