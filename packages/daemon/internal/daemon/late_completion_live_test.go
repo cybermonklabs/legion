@@ -93,6 +93,7 @@ type lateCompletionLive struct {
 	run                                            fixturegit.Runner
 	implementerCall                                *paneCall
 	testerCall, testerReportCall, testerRepeatCall *paneCall
+	testerChangedCall                              *paneCall
 	taskClient                                     *dispatch.HTTPClient
 	retained, testerRetained                       retainedLaunch
 	implementRecord, testRecord                    handoffRecord
@@ -351,6 +352,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.testerReportCall = r.testerCall.then(r.testing(), true)
 		r.testerRepeatCall = r.testerReportCall.then(map[string]any{"op": "handoff_complete",
 			"summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")}, true)
+		r.testerChangedCall = r.testerRepeatCall.then(map[string]any{"op": "handoff_complete",
+			"summary": "Testing is done; reporting it changed.", "verdict": "pass", "report": r.changedReport()}, true)
 	}
 	r.seedLateCompletionFixture()
 	r.daemon = newRecordingLog(r.log())
@@ -684,6 +687,7 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 				result.text, err, r.testReceipt.ID, r.testerRetained.attempt, r.key)
 		}
 		r.sameInventory("the finished tester's repeat", stood)
+		r.changedRepeatWritesNothing()
 	} else {
 		repeat := map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass",
 			"report": r.report("test")}
@@ -708,6 +712,29 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 		t.Fatalf("%s is in %s after the finished tester's repeat, want %s: a report its launch already wrote moves nothing", r.key, after.Phase, want)
 	}
 	r.testerRepeat = lateAnswer{result: result, lines: lines}
+}
+
+func (r *lateCompletionLive) changedRepeatWritesNothing() {
+	t := r.t
+	t.Helper()
+	call := r.testerChangedCall
+	r.note("the same turn went on to a fourth legion call, the same launch's report with a changed body: %q", call.awaitReached(t, 2*time.Minute))
+	if handoffTaskReport(t, call) == nil {
+		t.Fatalf("the task the engine gave the tester of %s carried no report identity for the changed repeat: %q", r.key, call.task)
+	}
+	stood := r.reportInventory()
+	call.release()
+	result := call.awaitResult(t, 2*time.Minute)
+	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
+	var answered struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(result.text), &answered); err == nil && answered.ID != "" && answered.ID != r.testReceipt.ID {
+		t.Fatalf("the changed repeat of the tester's report was answered receipt %s; want no receipt beside %s", answered.ID, r.testReceipt.ID)
+	}
+	r.sameInventory("the tester's changed repeat", stood)
+	r.sameReport("the tester's", r.testerRetained, r.testReceipt)
+	r.note("read back: the changed repeat of the same launch's report wrote nothing: receipt %s still holds the facts step 4 read back", r.testReceipt.ID)
 }
 
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
@@ -774,6 +801,15 @@ func answeredAsRefused(what string, answer lateAnswer, head string, codes ...str
 
 func (r *lateCompletionLive) report(word string) string {
 	return string(headBody(r.key, word, r.head))
+}
+
+func (r *lateCompletionLive) changedReport() string {
+	body := r.report("test")
+	changed := strings.Replace(body, "worked against", "worked again, later, against", 1)
+	if changed == body {
+		r.t.Fatalf("the test report of %s carries no summary to change: %s", r.key, body)
+	}
+	return changed
 }
 
 func (r *lateCompletionLive) recorded(session, word string, line loggedRecord) handoffRecord {
