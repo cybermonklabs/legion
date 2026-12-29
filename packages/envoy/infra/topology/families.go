@@ -7,31 +7,36 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
 )
 
+// capturedFamilies are the protected families that production's ENVOY_NOTIFICATIONS captured before
+// the topology table widened it, so no run adds a capture of one.
+var capturedFamilies = []string{
+	bus.KeptSessionPrefix + ">",
+	bus.KeptDaemonPrefix + ">",
+	bus.KeptTopicPrefix + "fence.>",
+	contracts.LegionWakeSubject("*"),
+}
+
 // gatedFamilies are the families production does not capture: no run adds a capture of one before
-// the auth service denies the family to each client that is no writer of it.
-var gatedFamilies = []string{
-	"notifications.envoy.mailbox.>",
-	"notifications.envoy.mailbox.hold.barrier",
-	"private.*.notifications.legion.*.wake",
-	"notifications.envoy.agentinput.cut",
-	"notifications.envoy.context.>",
-	"notifications.envoy.retire.*",
-	"notifications.envoy.fanout.owner.>",
-	"notifications.envoy.authority.>",
-	"notifications.envoy.deadletter.*.*",
-	"notifications.envoy.deadletter.r.*.*",
-	"notifications.envoy.catchup.visibility",
-	"notifications.envoy.catchup.witness",
-	"notifications.envoy.hold.barrier",
-	"notifications.envoy.brokerwake.>",
-	"notifications.envoy.notice.>",
-	"notifications.envoy.control.>",
+// the auth service denies the family to each client that is no writer of it. A protected family is
+// one of them unless capturedFamilies names it. The mailbox streams' hold barrier lies in a family
+// of its own writers, and the run judges and names it apart.
+var gatedFamilies = protectedLess(capturedFamilies, bus.MailboxHoldBarrier)
+
+func protectedLess(captured []string, apart ...string) []string {
+	families := slices.Clone(apart)
+	for _, family := range natsgrant.ProtectedFamilies() {
+		if !slices.Contains(captured, family.Capture) {
+			families = append(families, family.Capture)
+		}
+	}
+	return families
 }
 
 type familyTable struct {

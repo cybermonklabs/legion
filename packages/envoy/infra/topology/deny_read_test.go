@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
-	"github.com/sjawhar/envoy/topology"
 )
 
 func builtBy(builders ...natsgrant.Builder) *familyTable {
@@ -157,6 +157,12 @@ func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 			env: map[string]string{}, want: map[string][]string{}},
 		{name: "a family that a wider row covers", captures: []string{"notifications.envoy.mailbox.>"}, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.hold.barrier": nil}},
+		{name: "families that no row of the topology table captures yet", captures: []string{"notifications.envoy.mark.owner.>"}, env: passingEnv(nil), maps: harmlessUsers(),
+			table: builtBy(natsgrant.Builder{Name: "Daemon", Grant: natsgrant.Permissions{Publish: []string{"notifications.envoy.mark.owner.>"}}}),
+			want: map[string][]string{
+				"notifications.envoy.mark.owner.>": {"the builder Daemon, no writer of notifications.envoy.mark.owner.>, can publish on it"},
+				"notifications.envoy.mark.*.*":     {"the builder Daemon, no writer of notifications.envoy.mark.*.*, can publish on it"},
+			}},
 		{name: "a builder no writer of the family that can publish on it", captures: control, env: passingEnv(nil), maps: harmlessUsers(),
 			table: builtBy(natsgrant.Builder{Name: "Listener", Grant: listener}),
 			want:  map[string][]string{"notifications.envoy.control.>": {"the builder Listener, no writer of notifications.envoy.control.>, can publish on it"}}},
@@ -303,17 +309,18 @@ func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	}
 }
 
-// Each protected family the deny read gates is a capture of a row of the table. The break it
-// catches is a family spelt so that no capture ever meets it, which would gate nothing.
-func TestEachGatedFamilyIsACaptureOfTheTable(t *testing.T) {
+// Each family left out of the gate is a protected family by its own name, and a subject that every
+// released listener's stream carries covers it. The breaks it catches are a family left out that
+// production does not capture, which a run would then capture with no deny read, and a name that
+// fits no protected family.
+func TestEachFamilyLeftOutOfTheGateIsOneProductionCaptures(t *testing.T) {
 	t.Parallel()
-	var captures []string
-	for _, store := range topology.Declared() {
-		captures = append(captures, store.Config().Subjects...)
-	}
-	for _, family := range gatedFamilies {
-		if !slices.ContainsFunc(captures, func(capture string) bool { return contracts.FilterCovers(capture, family) }) {
-			t.Errorf("no row of the table captures the gated family %s", family)
+	for _, family := range capturedFamilies {
+		if !slices.ContainsFunc(natsgrant.ProtectedFamilies(), func(row natsgrant.ProtectedFamily) bool { return row.Capture == family }) {
+			t.Errorf("%s is no family of natsgrant.ProtectedFamilies", family)
+		}
+		if !slices.ContainsFunc(bus.StreamCarriedSubjects(), func(subject string) bool { return contracts.FilterCovers(subject, family) }) {
+			t.Errorf("the listener's stream does not carry %s, so production does not capture it", family)
 		}
 	}
 }

@@ -215,9 +215,11 @@ After the cut it refuses the missing stream and its declared consumers, naming h
 `off` holds nothing, makes no missing reserved stream and refuses it. Any other value is a usage
 error.
 
-A protected family is a capture production does not hold: `notifications.envoy.mailbox.>`, the
-private wake capture, each `notifications.envoy.` family the table adds to `ENVOY_NOTIFICATIONS`,
-the old catch-up pair, `notifications.envoy.control.>` and both hold barriers.
+A protected family is a family that only named writers publish and that production does not capture:
+each family of `natsgrant.ProtectedFamilies` but `notifications.envoy.kept.session.>`,
+`notifications.envoy.kept.daemon.>`, `notifications.envoy.kept.fence.>` and
+`notifications.legion.*.wake`, which `ENVOY_NOTIFICATIONS` captures today. The mailbox streams' hold
+barrier, `notifications.envoy.mailbox.hold.barrier`, is judged and named apart from their family.
 This release cannot read that the auth service denies one, so it withholds each row that adds one to
 its stream, by making the stream or by widening its subjects, whatever the inputs.
 For a withheld row `apply` sends no create and no update of the stream, under the hold, after the cut

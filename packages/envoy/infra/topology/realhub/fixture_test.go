@@ -835,9 +835,9 @@ func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
 	require.Positive(t, owed, "the table's unresolved row and held settings print as owed")
 }
 
-// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures.
+// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures, in the
+// order of natsgrant.ProtectedFamilies.
 var notificationFamilies = []string{
-	"private.*.notifications.legion.*.wake",
 	"notifications.envoy.agentinput.cut",
 	"notifications.envoy.context.>",
 	"notifications.envoy.retire.*",
@@ -848,6 +848,7 @@ var notificationFamilies = []string{
 	"notifications.envoy.catchup.visibility",
 	"notifications.envoy.catchup.witness",
 	"notifications.envoy.hold.barrier",
+	"private.*.notifications.legion.*.wake",
 }
 
 // ENVOY_NOTIFICATIONS' row is the table's first, so its owed lines come before the others.
