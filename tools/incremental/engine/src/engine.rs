@@ -2898,7 +2898,9 @@ impl<'a> Engine<'a> {
                 lists.insert(key.clone(), (list.into(), alone, of_list));
             }
             let (list, of_list, places) = &lists[&key];
-            unanswered = unanswered.or_else(|| of_list.first().copied());
+            // A place is no question of the process: the engine found it and answers it itself.
+            let is_asked = |note: &&NoteNo| !matches!(self.store.facts.question(**note), Question::Place(_));
+            unanswered = unanswered.or_else(|| of_list.iter().find(is_asked).copied());
             alone.extend(of_list);
             knows.extend(places.iter().cloned());
             shared.push(list.clone());
