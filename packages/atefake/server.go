@@ -18,14 +18,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
 	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
 	"github.com/sjawhar/legion/atefake/internal/fork/defaults"
+	"github.com/sjawhar/legion/atefake/internal/fork/preview"
+	"github.com/sjawhar/legion/atefake/internal/fork/resources"
+	"github.com/sjawhar/legion/atefake/internal/fork/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
 type Config struct {
@@ -74,6 +79,7 @@ type Server struct {
 
 	mu          sync.Mutex
 	cfg         Config
+	gates       *preview.Gates
 	actors      map[actorID]*localActor
 	workers     map[string]*worker
 	nodes       map[string]nodeState
@@ -123,7 +129,11 @@ func New(cfg Config) (*Server, error) {
 	if workers == nil {
 		workers = map[string]map[string]string{"local": nil}
 	}
-	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{}), budgetTimer: time.After}
+	gates, err := preview.New()
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, gates: gates, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{}), budgetTimer: time.After}
 	s.nodes = make(map[string]nodeState, len(workers))
 	s.orphans = make(map[*process]*localActor)
 	for name, labels := range workers {
@@ -202,16 +212,9 @@ func bump(m *ateapi.ResourceMetadata) {
 func (s *Server) find(id actorID) (*localActor, error) {
 	a := s.actors[id]
 	if a == nil {
-		return nil, status.Errorf(codes.NotFound, "actor %s/%s not found", id.space, id.name)
+		return nil, grpcError(apierror.NotFound("Actor %s not found", resources.ActorRef{Atespace: id.space, Name: id.name}))
 	}
 	return a, nil
-}
-
-func guard(m *ateapi.ResourceMetadata, uid string, version int64) error {
-	if uid != "" && uid != m.GetUid() || version != 0 && version != m.GetVersion() {
-		return status.Error(codes.Aborted, "actor or policy UID/version changed")
-	}
-	return nil
 }
 
 func (s *Server) template(ref *ateapi.ObjectRef) (Template, error) {
@@ -221,12 +224,12 @@ func (s *Server) template(ref *ateapi.ObjectRef) (Template, error) {
 	if t, ok := s.cfg.Templates[ref.GetName()]; ok {
 		return t, nil
 	}
-	return Template{}, status.Errorf(codes.NotFound, "template %s/%s not configured", ref.GetAtespace(), ref.GetName())
+	return Template{}, errActorTemplateNotFound
 }
 
 func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
 	in := r.GetActor()
-	if err := checkRequest(ctx, apivalidation.Validate_CreateActorRequest, r, func() {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_CreateActor_FullMethodName, apivalidation.ValidateCreateActorRequest, r, func() {
 		if in != nil {
 			scrubResourceMetadataForCreate(in.Metadata)
 			in.Status = nil
@@ -237,14 +240,14 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 	}
 	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
 		id := metaID(in.GetMetadata())
-		if s.actors[id] != nil {
-			return nil, status.Error(codes.AlreadyExists, "actor already exists")
-		}
 		if _, err := s.template(in.GetActorTemplate()); err != nil {
 			return nil, err
 		}
 		if in.GetSourceTag() != nil {
 			return nil, status.Error(codes.Unimplemented, "source tags are not supported by the local fake")
+		}
+		if s.actors[id] != nil {
+			return nil, grpcError(apierror.AlreadyExists("Actor %s already exists", id.name))
 		}
 		a := proto.CloneOf(in)
 		a.Metadata = newMetadata(id.space, id.name)
@@ -266,7 +269,7 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 }
 
 func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*ateapi.Actor, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_GetActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_GetActor_FullMethodName, apivalidation.ValidateGetActorRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "GetActor", nil, func() (*ateapi.Actor, error) {
@@ -279,7 +282,7 @@ func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*atea
 }
 
 func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*ateapi.ListActorsResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_ListActorsRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_ListActors_FullMethodName, apivalidation.ValidateListActorsRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "ListActors", nil, func() (*ateapi.ListActorsResponse, error) {
@@ -304,7 +307,7 @@ func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*
 
 func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) (*ateapi.Actor, error) {
 	in := r.GetActor()
-	if err := checkRequest(ctx, apivalidation.Validate_UpdateActorRequest, r, func() {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_UpdateActor_FullMethodName, apivalidation.ValidateUpdateActorRequest, r, func() {
 		if in != nil {
 			scrubResourceMetadataForUpdate(in.Metadata)
 			in.Status = nil
@@ -312,38 +315,49 @@ func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) 
 	}); err != nil {
 		return nil, err
 	}
-	return call(ctx, s, "UpdateActor", nil, func() (*ateapi.Actor, error) {
-		m := in.GetMetadata()
-		a, err := s.find(metaID(m))
-		if err != nil {
-			return nil, err
-		}
-		if m.GetUid() == "" || m.GetVersion() == 0 {
-			return nil, status.Error(codes.InvalidArgument, "update requires UID and version")
-		}
-		if err := guard(a.record.Metadata, m.GetUid(), m.GetVersion()); err != nil {
-			return nil, err
-		}
-		merged := proto.CloneOf(in)
-		merged.Status, merged.Metadata = a.record.Status, a.record.Metadata
-		defaults.Apply(merged)
-		if err := checkUpdate(ctx, apivalidation.Validate_Actor, "actor", merged, a.record); err != nil {
-			return nil, err
-		}
-		st := a.record.Status.State
-		if st != ateapi.ActorState_ACTOR_STATE_SUSPENDED && st != ateapi.ActorState_ACTOR_STATE_RUNNING && st != ateapi.ActorState_ACTOR_STATE_CRASHED {
-			return nil, status.Error(codes.Aborted, "actor has an unfinished transition")
-		}
-		if !proto.Equal(in.GetActorTemplate(), a.record.ActorTemplate) {
-			if st != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
-				return nil, status.Error(codes.FailedPrecondition, "template can change only while suspended")
+	ref := resources.ActorRefFromActor(in)
+	precondition := store.PreconditionFrom(in)
+	var leased *localActor
+	var lease uint64
+	defer func() { s.releaseLease(leased, lease) }()
+	return call(ctx, s, "UpdateActor", func() error {
+		if a := s.actors[metaID(in.GetMetadata())]; a != nil {
+			var err error
+			if lease, err = a.lease.acquire(ctx); err != nil {
+				return err
 			}
-			if _, err := s.template(in.GetActorTemplate()); err != nil {
+			leased = a
+		}
+		return nil
+	}, func() (*ateapi.Actor, error) {
+		if err := precondition.ValidateRequired(); err != nil {
+			return nil, actorWriteError(ref, precondition.UID, err)
+		}
+		a := s.actors[metaID(in.GetMetadata())]
+		if a == nil {
+			return nil, actorWriteError(ref, precondition.UID, store.ErrNotFound)
+		}
+		if err := precondition.Check(a.record.Metadata); err != nil {
+			return nil, actorWriteError(ref, precondition.UID, err)
+		}
+		if a.record.Metadata.GetDeleteTime() != nil {
+			return nil, apierror.FailedPrecondition("Actor %s is being deleted", ref)
+		}
+		updated := proto.CloneOf(in)
+		updated.Status, updated.Metadata = a.record.Status, a.record.Metadata
+		defaults.Apply(updated)
+		if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), updated, a.record, false); len(errs) > 0 {
+			return nil, resources.ToAPIError(errs)
+		}
+		if !proto.Equal(a.record.ActorTemplate, updated.ActorTemplate) {
+			if state := a.record.Status.GetState(); state != suspended {
+				return nil, apierror.FailedPrecondition("actor must be %s to change its actor template (got: %s)", suspended, state)
+			}
+			if _, err := s.template(updated.GetActorTemplate()); err != nil {
 				return nil, err
 			}
-			a.record.ActorTemplate = proto.CloneOf(in.GetActorTemplate())
 		}
-		a.record.WorkerSelector = proto.CloneOf(in.GetWorkerSelector())
+		a.record = updated
 		bump(a.record.Metadata)
 		return proto.CloneOf(a.record), nil
 	})

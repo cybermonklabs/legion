@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const giveUp = 10 * time.Second
@@ -502,6 +503,156 @@ func TestPolicySingleton(t *testing.T) {
 	must(t, err)
 	_, err = c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
 	code(t, err, codes.NotFound)
+}
+
+func updateActor(t *testing.T, c ateapi.ControlClient, ref *ateapi.ObjectRef, change func(*ateapi.Actor)) (*ateapi.Actor, *ateapi.Actor, error) {
+	t.Helper()
+	before := readActor(t, c, ref)
+	in := proto.CloneOf(before)
+	change(in)
+	_, err := c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: in})
+	return before, readActor(t, c, ref), err
+}
+
+func TestUpdateActorMatchesTheFork(t *testing.T) {
+	_, c := fixture(t, Config{})
+	missing := &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "actor-missing"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "test"},
+	}
+	_, err := c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: missing})
+	code(t, err, codes.InvalidArgument)
+	missing.Metadata.Uid, missing.Metadata.Version = "00000000-0000-0000-0000-000000000001", 1
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: missing})
+	if st := status.Convert(err); st.Code() != codes.NotFound || st.Message() != "actor test/actor-missing not found" {
+		t.Fatalf("guarded UpdateActor of a missing actor = %v, want the fork's NotFound \"actor test/actor-missing not found\"", err)
+	}
+}
+
+func TestUpdateActorToMissingTemplateLeavesActor(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) {
+		a.ActorTemplate = &ateapi.ObjectRef{Atespace: "test", Name: "tmpl-missing"}
+	})
+	if state := before.GetStatus().GetState(); state != suspended {
+		t.Fatalf("actor before the update is %s, want %s", state, suspended)
+	}
+	code(t, err, codes.FailedPrecondition)
+	if !proto.Equal(before, after) {
+		t.Fatalf("refused update changed the actor:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+func TestCreateActorResolvesTemplateFirst(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	create := func(template string) error {
+		_, err := c.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: template},
+		}})
+		return err
+	}
+	code(t, create("tmpl-missing"), codes.FailedPrecondition)
+	if st := status.Convert(create("test")); st.Code() != codes.AlreadyExists || st.Message() != "Actor counter already exists" {
+		t.Fatalf("duplicate CreateActor = %v, want the fork's AlreadyExists \"Actor counter already exists\"", st.Err())
+	}
+	_, err := c.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: "test", Name: "other"}})
+	if st := status.Convert(err); st.Code() != codes.NotFound || st.Message() != "Actor test/other not found" {
+		t.Fatalf("GetActor of a missing actor = %v, want the fork's NotFound \"Actor test/other not found\"", err)
+	}
+}
+
+func TestUpdateActorOfDeletingActorLeavesActor(t *testing.T) {
+	s, c, ref, uid, _ := runningWriter(t)
+	del := &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: uid}}
+	must(t, s.SetNodeError("a", status.Error(codes.Unavailable, "node down")))
+	_, err := c.DeleteActor(t.Context(), del)
+	code(t, err, codes.Unavailable)
+	before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) {
+		a.WorkerSelector = selectorOf(map[string]string{"tier": "1"})
+	})
+	if state := before.GetStatus().GetState(); state != deleting || before.GetMetadata().GetDeleteTime() == nil {
+		t.Fatalf("actor after a failed delete is %s with delete_time %v, want %s with a delete_time", state, before.GetMetadata().GetDeleteTime(), deleting)
+	}
+	code(t, err, codes.FailedPrecondition)
+	if !proto.Equal(before, after) {
+		t.Fatalf("refused update changed the actor:\nbefore %s\nafter  %s", before, after)
+	}
+	must(t, s.SetNodeError("a", nil))
+	_, err = c.DeleteActor(t.Context(), del)
+	must(t, err)
+}
+
+func TestUpdateActorWaitsForTheLeaseNotTheState(t *testing.T) {
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	gate := s.Hold("SuspendActor")
+	defer gate.Release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := suspend(ctx, c, ref, uid); done <- err }()
+	select {
+	case <-gate.Entered():
+	case <-time.After(3 * time.Second):
+		t.Fatal("suspend did not reach the gate")
+	}
+	want := selectorOf(map[string]string{"tier": "1"})
+	before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) { a.WorkerSelector = want })
+	code(t, err, codes.Aborted)
+	if !proto.Equal(before, after) {
+		t.Fatalf("update refused for the held lease changed the actor:\nbefore %s\nafter  %s", before, after)
+	}
+	cancel()
+	code(t, <-done, codes.Canceled)
+	waitCallReturned(t, s, ref)
+	before, after, err = updateActor(t, c, ref, func(a *ateapi.Actor) { a.WorkerSelector = want })
+	if state := before.GetStatus().GetState(); state != suspending {
+		t.Fatalf("canceled suspend left %s, want %s", state, suspending)
+	}
+	must(t, err)
+	if after.GetStatus().GetState() != suspending || !proto.Equal(after.GetWorkerSelector(), want) || after.GetMetadata().GetVersion() != before.GetMetadata().GetVersion()+1 {
+		t.Fatalf("update of a SUSPENDING actor:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+func TestEgressPolicyWritesMatchTheFork(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	spec := func() *ateapi.EgressPolicy {
+		return &ateapi.EgressPolicy{Metadata: &ateapi.ResourceMetadata{Atespace: "test", Name: "default"}}
+	}
+	_, err := c.CreateActorEgressPolicy(t.Context(), &ateapi.CreateActorEgressPolicyRequest{Actor: &ateapi.ObjectRef{Atespace: "test", Name: "actor-missing"}, EgressPolicy: spec()})
+	code(t, err, codes.FailedPrecondition)
+	_, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: spec()})
+	code(t, err, codes.InvalidArgument)
+	guarded := spec()
+	guarded.Metadata.Uid, guarded.Metadata.Version = "00000000-0000-0000-0000-000000000001", 1
+	_, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: guarded})
+	code(t, err, codes.NotFound)
+	_, err = c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	code(t, err, codes.NotFound)
+	created, err := c.CreateActorEgressPolicy(t.Context(), &ateapi.CreateActorEgressPolicyRequest{Actor: ref, EgressPolicy: spec()})
+	must(t, err)
+	uid, version := created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
+	for _, opts := range []*ateapi.DeleteOptions{{Uid: guarded.Metadata.Uid}, {Version: version + 1}, {Uid: uid, Version: version + 1}} {
+		_, err = c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default", Options: opts})
+		code(t, err, codes.Aborted)
+	}
+	got, err := c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	must(t, err)
+	if !proto.Equal(created, got) {
+		t.Fatalf("refused deletes changed the policy:\ncreated %s\ngot     %s", created, got)
+	}
+	deleted, err := c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default", Options: &ateapi.DeleteOptions{Uid: uid, Version: version}})
+	must(t, err)
+	if deleted.GetMetadata().GetDeleteTime() == nil {
+		t.Fatalf("deleted policy has no delete_time: %s", deleted)
+	}
 }
 
 func TestCrashRevertColdStartsNewTemplateWithSameVolume(t *testing.T) {

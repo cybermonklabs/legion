@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
+	"github.com/sjawhar/legion/atefake/internal/fork/resources"
+	"github.com/sjawhar/legion/atefake/internal/fork/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,7 +38,8 @@ func (s *Server) checkedActor(id actorID, uid string, version int64) (*localActo
 	if err != nil {
 		return nil, err
 	}
-	if err := guard(a.record.Metadata, uid, version); err != nil {
+	ref := resources.ActorRef{Atespace: id.space, Name: id.name}
+	if err := checkActorPreconditions(ref, store.Precondition{UID: uid, Version: version}, a.record); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -80,19 +83,22 @@ func (l *actorLease) acquire(ctx context.Context) (uint64, error) {
 	return l.generation, nil
 }
 
+func (s *Server) releaseLease(a *localActor, lease uint64) {
+	if lease == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a.lease.generation == lease {
+		a.lease.canceled, a.lease.active = nil, false
+	}
+}
+
 func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID, uid string, version int64, prepare func(*localActor) error, commit func(*localActor) (T, error)) (T, error) {
 	var a *localActor
 	var rev int64
 	var lease uint64
-	defer func() {
-		if lease != 0 {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if a.lease.generation == lease {
-				a.lease.canceled, a.lease.active = nil, false
-			}
-		}
-	}()
+	defer func() { s.releaseLease(a, lease) }()
 	return call(ctx, s, method, func() error {
 		var err error
 		a, err = s.checkedActor(id, uid, version)
@@ -118,7 +124,7 @@ func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID,
 }
 
 func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) (*ateapi.ResumeActorResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_ResumeActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_ResumeActor_FullMethodName, apivalidation.ValidateResumeActorRequest, r, nil); err != nil {
 		return nil, err
 	}
 	var slot *worker
@@ -239,7 +245,7 @@ func (s *Server) detachFromNode(ctx context.Context, a *localActor, target strin
 }
 
 func (s *Server) SuspendActor(ctx context.Context, r *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_SuspendActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_SuspendActor_FullMethodName, apivalidation.ValidateSuspendActorRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return lifecycle(ctx, s, "SuspendActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
@@ -292,7 +298,7 @@ func (s *Server) CompleteSnapshot(ref *ateapi.ObjectRef) error {
 }
 
 func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) (*ateapi.RevertActorResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_RevertActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_RevertActor_FullMethodName, apivalidation.ValidateRevertActorRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return lifecycle(ctx, s, "RevertActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
@@ -387,12 +393,15 @@ func canDetachWithoutWorker(ctx context.Context, st *ateapi.ActorStatus, err err
 }
 
 func (s *Server) DeleteActor(ctx context.Context, r *ateapi.DeleteActorRequest) (*ateapi.Actor, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_DeleteActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_DeleteActor_FullMethodName, apivalidation.ValidateDeleteActorRequest, r, nil); err != nil {
 		return nil, err
 	}
 	id := refID(r.GetActor())
 	return lifecycle(ctx, s, "DeleteActor", id, r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		a.setState(deleting)
+		if a.record.Metadata.DeleteTime == nil {
+			a.record.Metadata.DeleteTime = proto.CloneOf(a.record.Metadata.UpdateTime)
+		}
 		return nil
 	}, func(a *localActor) (*ateapi.Actor, error) {
 		node := s.nodes[a.record.Status.AssignedNode]
