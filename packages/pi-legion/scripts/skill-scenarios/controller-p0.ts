@@ -78,7 +78,7 @@ const requiredProseRoute = routes([
   ["POST", "/api/v2/issues/{key}/result-carries", "reason"],
   ["POST", "/api/v2/going-requests", "words"],
   ["POST", "/api/v2/going-runs", "words"],
-  ["PUT", "/api/v2/issues/{key}/runs/{run}/report", "summary"],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/reports", "summary"],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "reason"],
 ] as const);
 
@@ -192,7 +192,7 @@ function textsAt(value: Json | undefined, path: readonly string[]): string[] {
 function requestText(body: JsonObject, fields: readonly string[]): JsonObject {
   const text: JsonObject = {};
   for (const field of fields) {
-    const [key = field, member] = field.split(".");
+    const [key = field, ...members] = field.split(".");
     const value = fieldValue(body, key);
     if (field === "options") {
       if (!Array.isArray(value)) continue;
@@ -213,7 +213,7 @@ function requestText(body: JsonObject, fields: readonly string[]): JsonObject {
       const labels = Array.isArray(value) ? value.filter(isText) : [];
       if (labels.length > 0) text[field] = labels;
     } else {
-      const prose = member === undefined ? value : fieldValue(object(value), member);
+      const prose = members.reduce((held, member) => fieldValue(object(held), member), value);
       if (isText(prose)) text[field] = prose;
     }
   }

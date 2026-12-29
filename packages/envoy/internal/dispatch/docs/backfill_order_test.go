@@ -2,12 +2,8 @@ package docs
 
 import (
 	"context"
-	"sync"
 	"testing"
 
-	"github.com/reearth/ygo/persistence"
-
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,25 +35,7 @@ func TestStoredOrderBackfillStampOverAnUnstoredEdit(t *testing.T) {
 func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	appends, ok := service.persistence.(*PgVersioned)
-	if !ok {
-		t.Fatalf("the service appends through %T, which holds no window between a commit and its mark", service.persistence)
-	}
-	committed, release := make(chan persistence.Version, 1), make(chan struct{})
-	var opened, closed sync.Once
-	releaseWorker := func() { closed.Do(func() { close(release) }) }
-	testcleanup.Add(t, releaseWorker)
-	appends.afterAppendCommit = func(room string, version persistence.Version) {
-		held := false
-		if room == artifactID {
-			opened.Do(func() { held = true })
-		}
-		if !held {
-			return
-		}
-		committed <- version
-		<-release
-	}
+	window := holdBatchWindow(t, service, artifactID)
 
 	first := liveTree(t, service, artifactID).Children[0].ID()
 	if first == "" {
@@ -65,7 +43,7 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 	}
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob,
 		appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
-	edit := testwait.Receive(t, "bob's edit to commit, which opens the window it is held in", committed)
+	testwait.Receive(t, "bob's batch to read its run", window.measured)
 
 	var report BlockIDBackfill
 	backfilled := make(chan error, 1)
@@ -74,7 +52,10 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 		backfilled <- report.Err
 	}()
 	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", backfilled)
-	releaseWorker()
+	window.releaseMeasure()
+	edit := testwait.Receive(t, "bob's edit to commit, which opens the window it is held in", window.committed)
+	waitForResolutionWaiters(t, service, artifactID, 1, backfilled)
+	window.releaseCommit()
 	if err := testwait.Receive(t, "backfillBlockIDs to return once the worker was released", backfilled); err != nil {
 		t.Fatalf("the backfill failed: %v", err)
 	}

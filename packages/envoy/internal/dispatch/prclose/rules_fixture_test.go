@@ -173,9 +173,14 @@ func (r *rulesRig) pullInRepo(number int, key string, storedAt, updatedAt time.T
 	pull := rulesPull{number: number, key: key, repo: repo, headRepo: headRepo, updated: updatedAt, state: "open"}
 	r.github.mu.Lock()
 	r.github.pulls[number] = pull
+	repositoryID := r.github.repos[repo].id
 	r.github.mu.Unlock()
+	r.exec(`insert into project_repository_ids (project, repo, repository_id)
+		select project_key, lower($2), $3 from issues where key = $1
+		on conflict (project, repo) do nothing`, key, repo, repositoryID)
 	must(r.t, delivery.UpsertPullRequestHead(r.ctx, r.pool, r.broker, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
+		PullRepositoryID: repositoryID, PullRequestID: int64(number),
 		IssueKey: &key, AttributionSource: "title", AttributionReason: key + " mentioned in the title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
 	}))
 }
@@ -495,16 +500,24 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if merged {
 				state = "closed"
 			}
-			encodeFixture(f.t, w, map[string]any{"number": n, "title": pull.title(), "html_url": pull.url(), "state": state,
-				"merged": merged, "locked": pull.locked, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
-				"base": map[string]any{"ref": "main", "repo": map[string]any{"archived": pull.baseArchived}}})
+			encodeFixture(f.t, w, map[string]any{"id": n, "number": n, "title": pull.title(), "html_url": pull.url(), "state": state,
+				"merged": merged, "locked": pull.locked, "updated_at": pull.updated,
+				"head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]any{"id": f.repos[pull.headRepo].id, "full_name": pull.headRepo}},
+				"base": map[string]any{"ref": "main", "repo": map[string]any{"id": f.repos[pull.repo].id, "full_name": pull.repo, "archived": pull.baseArchived}}})
 			return
 		case "GET " + pull.pullPath() + "/commits":
 			if pull.commitStatus != 0 {
 				w.WriteHeader(pull.commitStatus)
 				return
 			}
-			encodeFixture(f.t, w, []any{})
+			if rulesPage(r) != 1 {
+				githubtest.Unexpected(f.t, w, r)
+				return
+			}
+			encodeFixture(f.t, w, []map[string]any{{
+				"sha":    pull.sha(),
+				"commit": map[string]string{"message": "Update the pull request"},
+			}})
 			return
 		case "GET " + pull.eventsPath():
 			f.serveEvents(w, r, n)
@@ -521,6 +534,18 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				if comment.CreatedAt.After(since) {
 					comments = append(comments, comment)
 				}
+			}
+			page := rulesPage(r)
+			pages := 0
+			if len(comments) > 0 {
+				pages = 1
+			}
+			if page < 1 || page > pages+1 {
+				githubtest.Unexpected(f.t, w, r)
+				return
+			}
+			if page > pages {
+				comments = []rulesComment{}
 			}
 			encodeFixture(f.t, w, comments)
 			return
@@ -607,16 +632,14 @@ func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	page := 1
-	if query.Has("page") {
-		page, _ = strconv.Atoi(query.Get("page"))
-	}
+	page := rulesPage(r)
 	events := f.events[number]
-	last := max(1, (len(events)+perPage-1)/perPage)
-	if page < 1 {
+	pages := (len(events) + perPage - 1) / perPage
+	if page < 1 || page > pages+1 {
 		githubtest.Unexpected(f.t, w, r)
 		return
 	}
+	last := max(1, pages)
 	link := func(rel string, target int) string {
 		return fmt.Sprintf(`<%s?per_page=%d&page=%d>; rel="%s"`, githubtest.URL(r, r.URL.Path), perPage, target, rel)
 	}
@@ -639,4 +662,13 @@ func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number
 		events = []rulesEvent{}
 	}
 	encodeFixture(f.t, w, events[(page-1)*perPage:min(page*perPage, len(events))])
+}
+
+func rulesPage(r *http.Request) int {
+	query := r.URL.Query()
+	if !query.Has("page") {
+		return 1
+	}
+	page, _ := strconv.Atoi(query.Get("page"))
+	return page
 }

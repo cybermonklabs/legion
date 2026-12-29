@@ -20,7 +20,7 @@ def _runfile(label):
 
 def delivery_rank_tests():
     for part, step in _STEPS.items():
-        data = [_DRIVER, _DISPATCH, "//:go.work", "//scripts/e2e/lib:reads_delivery_rank"]
+        data = [_DRIVER, _DISPATCH, "//:go_work", "//scripts/e2e/lib:reads_delivery_rank"]
         env = {
             "LEGION_E2E_DRIVER": _runfile(_DRIVER),
             "LEGION_TEST_BUILD_BAZEL": "1",

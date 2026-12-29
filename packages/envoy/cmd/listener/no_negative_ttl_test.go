@@ -249,7 +249,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		})
 		tooLarge := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-origin", "publish.ttl-origin")
 		tooLarge.Source, tooLarge.SourceSession = "agent", "ses_ttl_origin_sender"
-		ended := endedOriginCopy{path: originCopyLane, sentTo: "role ttl-origin", origin: tooLarge.Topic, sequence: 44, item: tooLarge, refusal: &bus.OriginTooLargeError{Origin: tooLarge.Topic}}
+		ended := endedOriginCopy{path: originCopyLane, role: "ttl-origin", origin: tooLarge.Topic, sequence: 44, item: tooLarge, refusal: &bus.OriginTooLargeError{Origin: tooLarge.Topic}}
 		if err := ended.end(rig.ctx, cfg); err != nil {
 			t.Fatalf("the dead letter of a copy too large with its origin was not acknowledged: %v", err)
 		}
@@ -505,7 +505,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		gate := newStartingGate("webhooks", logger)
 		openWebhooks(gate, hooks, publisher, nil, ciStore, nil, func(ctx context.Context, topic string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, topic, renamed.FormerTopic(topic))
-		}, webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) {}))
+		}, webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) (int64, error) { return testCopyEpoch(t, client.JS()), nil }))
 		postHook := func(what string, request *http.Request) {
 			t.Helper()
 			recorder := httptest.NewRecorder()
@@ -546,7 +546,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		})
 
 		const sha = "5a75e5a75e5a75e5a75e5a75e5a75e5a75e5a75e"
-		if err := ciStore.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "42", SHA: sha,
+		if _, err := ciStore.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "42", SHA: sha,
 			CheckName: "build", CheckRunID: 4101, Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
 			t.Fatalf("record the settled check input: %v", err)
 		}
