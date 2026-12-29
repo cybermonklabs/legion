@@ -85,6 +85,7 @@ export type CodexTranscriptEvent =
       readonly endedAt: number | undefined
       readonly at: number
     }
+  | { readonly kind: "tool-failed"; readonly callId: string; readonly at: number }
 
 export type CodexAgentStatus =
   | "pending_init"
@@ -170,6 +171,17 @@ function outputText(output: unknown): string {
   const asRecord = record(output)
   if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"])
   return contentText(output)
+}
+
+const SCRIPT_FAILED = /^Script failed\n/
+
+const FAILED_ITEM_STATUSES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["CommandExecution", ["failed", "declined"]],
+  ["McpToolCall", ["failed"]],
+])
+
+function scriptFailed(output: unknown): boolean {
+  return Array.isArray(output) && SCRIPT_FAILED.test(text(record(output[0])?.["text"]) ?? "")
 }
 
 export const UNDATED_LINE_AT = 0
@@ -778,6 +790,14 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
           const endedAt = millis(payload["completed_at_ms"])
           return [{ at, endedAt, item: decoded, kind: "subagent", startedAt }]
         }
+        const failedStatuses = FAILED_ITEM_STATUSES.get(text(item?.["type"]) ?? "")
+        if (failedStatuses !== undefined) {
+          const callId = text(item?.["id"])
+          const status = text(item?.["status"])
+          return callId !== undefined && status !== undefined && failedStatuses.includes(status)
+            ? [{ at, callId, kind: "tool-failed" }]
+            : []
+        }
         if (item?.["type"] !== "UserMessage") return []
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
@@ -914,7 +934,10 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
                 tools: payload["tools"],
               })
             : outputText(payload["output"])
-        return [{ at, callId, kind: "tool-result", output }]
+        const result: CodexTranscriptEvent = { at, callId, kind: "tool-result", output }
+        return scriptFailed(payload["output"])
+          ? [{ at, callId, kind: "tool-failed" }, result]
+          : [result]
       }
       return []
     }
