@@ -491,7 +491,7 @@ func TestARepairOfAHiddenPullRequestIsToldItsAddressAndNoneOfItsWords(t *testing
 	t.Parallel()
 	const job, log = "Linux / build", "https://example.invalid/runs/123/job/456"
 	const words = "HHH-7-concealed"
-	attempt := report.TaskAttempt{ID: "repair", Task: "work", TaskKey: "default/work", Current: true, FixCheck: reloadFailureCheck,
+	attempt := report.TaskAttempt{ID: custodyTestAttempt, Task: "work", TaskKey: "default/work", Current: true, FixCheck: reloadFailureCheck,
 		Definition: report.AttemptPlanTask{ID: "work", Role: "implementer"}}
 	failure := report.TaskCIFailure{Source: "earlier", Fix: attempt.ID, Round: "round", Repository: liveRepo, Head: reloadFailureHead,
 		Check: reloadFailureCheck, Serial: 1, JobName: new(job), LogURL: new(log)}
