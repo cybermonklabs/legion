@@ -467,6 +467,14 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error
 	return end, errors.Join(refused, err)
 }
 
+// Given says whether an end already got the key of this report or wait, also after the journal has
+// dropped that end. When a file is deleted before an end got its key, no end gets it.
+func (j *Journal) Given(key string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Contains(j.state.Given, key)
+}
+
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
 // keeps at most 1,000 confirmed ends. The oldest go first, but not the newest end of the present
 // conversation, which is one of the 1,000. Confirm returns ErrUnknownTurn for a turn that has not

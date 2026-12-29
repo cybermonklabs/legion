@@ -495,7 +495,13 @@ func TestAKeyIsInOneEndAlsoAfterTheJournalDroppedThatEnd(t *testing.T) {
 			if _, known := r.EndsAfter(first.Turn); known {
 				t.Fatal("the journal still has the first end, so this test shows nothing")
 			}
+			if !r.Given("a") || r.Given("c") {
+				t.Errorf("Given is %v for a, which the dropped end has, and %v for c, which no end has", r.Given("a"), r.Given("c"))
+			}
 			r.wantSaved("the turn after the journal dropped the first end", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "c"), "c")
+			if !r.Given("c") {
+				t.Error("Given is false for c after its end")
+			}
 		})
 	}
 }
@@ -506,6 +512,9 @@ func TestAKeyWithoutItsFileIsForgotten(t *testing.T) {
 	r.wantSaved("the first turn", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a", "b")
 	r.wantSaved("with a deleted", r.end(r.begin(""), launcherwire.EndReasonCompleted, "b"))
 	r.reopen()
+	if r.Given("a") || !r.Given("b") {
+		t.Errorf("Given is %v for a, whose file is gone, and %v for b", r.Given("a"), r.Given("b"))
+	}
 	r.wantSaved("with a there again", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a")
 }
 
