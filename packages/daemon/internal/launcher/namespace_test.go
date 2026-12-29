@@ -77,7 +77,7 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		t.Fatal(err)
 	}
 	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), "GORACE="+os.Getenv("GORACE"), pidOneHelperEnv+"=1")
-	end := time.Now().Add(reentrySpan)
+	end := time.Now().Add(reentrySpan())
 	if deadline, ok := t.Deadline(); ok && deadline.Add(-helperDeadlineGap).Before(end) {
 		end = deadline.Add(-helperDeadlineGap)
 		if left := time.Until(end); left < helperLeastTime {
