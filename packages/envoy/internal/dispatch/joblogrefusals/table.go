@@ -117,7 +117,7 @@ func atoms(text, own []byte) evidence {
 	if gitTransportRefusal(text) {
 		e |= gitTransport
 	}
-	if hosts := urlHost.FindAllSubmatch(text, -1); e != 0 && len(hosts) > 0 {
+	if hosts := urlHost.FindAllSubmatch(text, -1); len(hosts) > 0 {
 		github := false
 		for _, host := range hosts {
 			github = github || gitHubHost(string(host[1]))
