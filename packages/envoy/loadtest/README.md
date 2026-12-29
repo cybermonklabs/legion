@@ -628,6 +628,7 @@ The run looks for each acknowledged write by what only that write left: the even
 The server commits that event with the row.
 The replay puts an upload's marker in the name of a new file or document, and in the summary of a further version of one that is there already.
 The server and later writes add versions of their own to a new document, so only a version with the first one's author and text is the same upload a second time.
+Any other version of that author that has no summary and that no answer names makes the upload not judged: the server gives a block with no id a new one each time, so the same upload can come back with another text.
 A value that is not in its row counts as replaced only under a later event of the same value; otherwise the write is missing.
 Two writes that name one event are one write there and one missing.
 Four routes name no event:

@@ -286,6 +286,7 @@ body: |-
   Preparation takes a life of its own for its 1x clone, `--m1-life`, and stops a graph build that is unfinished five minutes before that clone's delete.
   A dry run with one recall check can name the shape whose first run hosts it, `-recall-host`; copies with a check of their own keep it.
   A campaign makes a run's Job only once the Job that cleans up after it runs and has announced its time, and that Job finds every part of a run by its exact name.
+  The failover check does not judge, and so does not pass, a new document that the server may have stored twice with another text.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

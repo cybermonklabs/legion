@@ -51,7 +51,7 @@ const (
 
 	failoverPathID    = "case when w.v->>'path.id' ~ '^[0-9a-f-]{36}$' then (w.v->>'path.id')::uuid end"
 	failoverDismissed = "substr(w.v->>'row', length('reply:') + 1)::uuid"
-	failoverNewFile   = "a.name = w.marker || '.bin'"
+	failoverNewFile   = "not t.named and a.name = w.marker || '.bin'"
 )
 
 var (
@@ -59,8 +59,13 @@ var (
 
 	// The server and later writes add versions of their own to a new document, so only one with the
 	// first version's author and text repeats the upload.
-	failoverUploaded = "t.summary = w.marker or (not t.named and (" + failoverNewFile + " or (a.name = w.marker || '.md' and (t.number = 1" +
-		" or exists (select 1 from public.artifact_versions o where o.artifact_id = t.artifact_id and o.number = 1 and " + failoverSameVersion + ")))))"
+	failoverUploaded = "t.summary = w.marker or (" + failoverNewFile + ") or (not t.named and a.name = w.marker || '.md' and (t.number = 1" +
+		" or exists (select 1 from public.artifact_versions o where o.artifact_id = t.artifact_id and o.number = 1 and " + failoverSameVersion + ")))"
+
+	// The server gives a block that names no id a new one, so a document that it stored twice can have two texts.
+	failoverUploadedAgain = "e.type = 'artifact.version' and e.payload->'version'->>'named' = 'false' and exists (select 1 from public.artifacts a" +
+		" join public.artifact_versions o on o.artifact_id = a.id and o.number = 1 where a.id = (e.payload->>'artifact_id')::uuid" +
+		" and a.name = w.marker || '.md' and o.authors = e.payload->'version'->'authors')"
 )
 
 func failoverPerson(login string) string {
@@ -82,13 +87,13 @@ func failoverCreate(table, text, owner, event, eventOwner, payload string) *fail
 	}
 }
 
-func failoverUpload(marked []string, owner, version, event, is string) *failoverRule {
+func failoverUpload(marked []string, owner, version, event, is, repeat string) *failoverRule {
 	return &failoverRule{
 		Table: "artifact_versions", Key: "artifact_id, number", Marked: marked, Names: map[string]string{"artifact_id": "artifact.id", "number": "version.number"},
 		From:  "public.artifact_versions t join public.artifacts a on a.id = t.artifact_id",
 		Named: "t.artifact_id = (w.v->>'artifact_id')::uuid and t.number = (w.v->>'number')::int and (" + version + ")",
 		Trace: owner + " and (" + version + ")",
-		Event: event, Is: is,
+		Event: event, Is: is, Repeat: repeat,
 	}
 }
 
@@ -134,10 +139,10 @@ var failoverRules = map[string]*failoverRule{
 	mixUploadRoute: failoverUpload([]string{"summary", "name"}, "a.issue_key = w.v->>'path.key'", failoverUploaded,
 		"e.type in ('artifact.created', 'artifact.version') and "+failoverIssueEvent,
 		"(e.type = 'artifact.created' and e.payload->'artifact'->>'name' in (w.marker || '.bin', w.marker || '.md') and "+failoverSame("e.payload->'artifact'->>'id'", "artifact_id")+
-			") or (e.type = 'artifact.version' and e.payload->'version'->>'summary' = w.marker and "+failoverSame("e.payload->>'artifact_id'", "artifact_id")+")"),
+			") or (e.type = 'artifact.version' and e.payload->'version'->>'summary' = w.marker and "+failoverSame("e.payload->>'artifact_id'", "artifact_id")+")", failoverUploadedAgain),
 	"POST /api/v1/projects/{key}/artifacts": failoverUpload([]string{"name"}, "a.project_key = w.v->>'path.key' and a.issue_key is null and a.session_id is null", failoverNewFile,
 		"e.type = 'artifact.created' and e.artifact_id is not null and e.payload->'artifact'->>'project' = w.v->>'path.key'",
-		"e.payload->'artifact'->>'name' = w.marker || '.bin' and "+failoverSame("e.payload->'artifact'->>'id'", "artifact_id")),
+		"e.payload->'artifact'->>'name' = w.marker || '.bin' and "+failoverSame("e.payload->'artifact'->>'id'", "artifact_id"), ""),
 	"POST /api/v1/issues/{key}/claim": {
 		Table: "issues", Key: "key, claimed_by", Optional: map[string]string{"actor": "actor.id"}, Names: map[string]string{"key": "key", "holder": "claim.actor.id", "at": "claim.at"},
 		From: "public.issues t", Named: "t.key = w.v->>'key'", Holds: "t.claimed_by->>'id' = w.v->>'holder'",

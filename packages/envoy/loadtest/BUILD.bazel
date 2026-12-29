@@ -106,6 +106,7 @@ _FAILOVER_CASES = [
     "TestEachWriteTheMixCanSendHasAFailoverRule",
     "TestTheFailoverIsNotJudgedAfterASecondStart",
     "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
+    "TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice",
     "TestTheFailoverRecordReadsTheLoadsOfferedRate",
     "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
     "TestTheFailoverTimesAServerFromItsLastFailedProbe",
