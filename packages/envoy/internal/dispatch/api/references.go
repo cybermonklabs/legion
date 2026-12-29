@@ -168,6 +168,11 @@ func (s *server) readReferences(
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
 		}
+		safe, err = s.highestEventID(r.Context())()
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
 		query.Through = &safe
 	}
 	trees := wantsDisplayTrees(r)
