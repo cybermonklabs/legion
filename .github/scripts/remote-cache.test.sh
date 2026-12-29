@@ -161,6 +161,7 @@ for name in ("daemon", "web", "exact", "ci"):
     assert bucket not in trace and "uploads/u" not in trace
     header, size, put = list(map(json.loads, trace.splitlines()))
     assert header["run"] == "github:12" and header["scope"] == "shared"
+    assert header["upload_quiescence_confirmed"] is False
     jobs.add(header["job"])
     assert size[1:] == ["size", digest, 7]
     assert put[1:] == ["put", digest, None]
@@ -178,6 +179,7 @@ for case, pending, uploads, ambiguous in (
     assert header["queue_pending"] == pending, (case, header)
     assert header["failed_uploads"] == 0 and header["dropped_uploads"] == 0
     assert header["action_upload_accounting_ambiguous"] is ambiguous, (case, header)
+    assert header["upload_quiescence_confirmed"] is False, (case, header)
     assert [op for _, op, _, _ in events].count("ac_put") == uploads
 
 header, *events = map(json.loads, Path(work, "scratch.jsonl").read_text().splitlines())

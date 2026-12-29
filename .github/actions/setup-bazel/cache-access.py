@@ -50,10 +50,11 @@ def capture(source, destination, run, job, scope, pending, dropped, failed, ambi
         with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as output:
             temp = Path(output.name)
             try:
+                # Stock bazel-remote has no receipt that covers both request handlers and upload workers.
                 print(json.dumps({"format": 1, "run": run, "job": job, "scope": scope,
                                   "queue_pending": pending, "dropped_uploads": dropped,
                                   "failed_uploads": failed, "action_upload_accounting_ambiguous": ambiguous,
-                                  "truncated": truncated}), file=output)
+                                  "upload_quiescence_confirmed": False, "truncated": truncated}), file=output)
                 previous = b""
                 while log.tell() < end:
                     row = log.readline(end - log.tell())

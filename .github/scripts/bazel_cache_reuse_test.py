@@ -16,12 +16,14 @@ class CacheReuseTest(unittest.TestCase):
         self.command = [sys.executable, str(SCRIPT), "--day", "1970-01-01"]
 
     def trace(self, name, rows, *, run="github:1", job="1:ci", scope="shared", pending=0, dropped=0,
-              failed=0, truncated=False, ambiguous=False):
+              failed=0, truncated=False, ambiguous=False, quiescence_confirmed=True):
         path = Path(self.directory, name)
         header = {"format": 1, "run": run, "job": job, "scope": scope, "queue_pending": pending,
                   "dropped_uploads": dropped, "failed_uploads": failed, "truncated": truncated}
         if ambiguous is not None:
             header["action_upload_accounting_ambiguous"] = ambiguous
+        if quiescence_confirmed is not None:
+            header["upload_quiescence_confirmed"] = quiescence_confirmed
         path.write_text("".join(json.dumps(row) + "\n" for row in [header, *rows]))
         return path
 
@@ -155,6 +157,18 @@ class CacheReuseTest(unittest.TestCase):
                 result = self.report(trace)
                 self.assertEqual(result["trace_inventory_complete_and_mature"], ambiguous is False)
                 self.assertEqual(result["cohort_ac_uploads"], 2)
+                self.assertEqual(result["decision"], "UNKNOWN")
+
+    def test_balanced_upload_counts_need_producer_quiescence(self):
+        rows = [[1, "ac_put", A, None]]
+        for confirmed in (False, None, 1, True):
+            with self.subTest(confirmed=confirmed):
+                trace = self.trace("action-cache", rows, quiescence_confirmed=confirmed)
+                result = self.report(trace)
+                self.assertEqual(result["trace_inventory_complete_and_mature"], confirmed is True)
+                self.assertEqual(result["coverage"]["missing_jobs"], 0)
+                self.assertEqual(result["cohort_ac_uploads"], 1)
+                self.assertEqual(result["client_read_coverage"], "UNKNOWN")
                 self.assertEqual(result["decision"], "UNKNOWN")
 
     def test_expected_inventory_is_independent_of_trace_arrivals(self):

@@ -53,6 +53,7 @@ def load(db, paths, through, expected):
                 meta["queue_pending"] or meta["truncated"]
                 or meta.get("dropped_uploads") != 0 or meta.get("failed_uploads") != 0
                 or meta.get("action_upload_accounting_ambiguous") is not False
+                or meta.get("upload_quiescence_confirmed") is not True
             )
             for line in trace:
                 at, op, key, size = json.loads(line)
