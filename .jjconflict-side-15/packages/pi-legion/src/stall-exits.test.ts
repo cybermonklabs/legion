@@ -1,0 +1,316 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
+import {
+  createStallWatchdog,
+  STALL_EXIT_CAP,
+  STALL_EXIT_CODE,
+  type StallCall,
+  type StallStepRecord,
+  type StallWatchdog,
+  type StallWatchdogExits,
+  type StallWatchdogLog,
+} from "@legion/pi-shared/stall-watchdog";
+import type { LegionSessionKind } from "./classify";
+import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
+
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+const START = 1_793_000_000_000;
+
+const WORKER: Extract<LegionSessionKind, { kind: "phase-worker" }> = {
+  kind: "phase-worker",
+  role: "implementer",
+  tree: "INFRA-1200",
+  issue: "INFRA-1274",
+};
+
+const directories: string[] = [];
+
+afterEach(() => {
+  for (const directory of directories.splice(0))
+    rmSync(directory, { recursive: true, force: true });
+});
+
+function stateDir(): string {
+  const directory = mkdtempSync(path.join(tmpdir(), "legion-stall-exits-"));
+  directories.push(directory);
+  return directory;
+}
+
+interface Warnings extends StallWatchdogLog {
+  readonly lines: string[];
+}
+
+function warnings(): Warnings {
+  const lines: string[] = [];
+  return { lines, debug: () => {}, warn: (message) => lines.push(message) };
+}
+
+test("the counter file is the claim's own, so panes sharing a state directory keep their own counts", () => {
+  const directory = stateDir();
+  expect(stallExitsFile(directory, WORKER)).toBe(
+    path.join(directory, "legion-stall-exits-infra-1274-implementer.json")
+  );
+  expect(stallExitsFile(directory, { kind: "root-architect", tree: "INFRA-1200" })).toBe(
+    path.join(directory, "legion-stall-exits-infra-1200-architect.json")
+  );
+
+  const log = warnings();
+  const implementer = createStallExits({
+    stateDir: directory,
+    session: WORKER,
+    now: () => START,
+    log,
+  });
+  const tester = createStallExits({
+    stateDir: directory,
+    session: { ...WORKER, role: "tester" },
+    now: () => START,
+    log,
+  });
+  expect(implementer.write(STALL_EXIT_CAP)).toBe(true);
+  expect(implementer.read()).toBe(STALL_EXIT_CAP);
+  expect(tester.read()).toBe(0);
+});
+
+test("a worker that has ended itself no times reads zero, and the count it wrote survives a relaunch", () => {
+  const directory = stateDir();
+  const log = warnings();
+  const deps = { stateDir: directory, session: WORKER, now: () => START, log };
+  const exits = createStallExits(deps);
+
+  expect(exits.read()).toBe(0);
+  expect(exits.write(1)).toBe(true);
+
+  const written = JSON.parse(
+    readFileSync(stallExitsFile(directory, WORKER), "utf8")
+  ) as StallExitsRecord;
+  expect(written).toEqual({
+    exits: 1,
+    at: new Date(START).toISOString(),
+    who: "infra-1274-implementer",
+  });
+
+  expect(createStallExits(deps).read()).toBe(1);
+  expect(log.lines).toEqual([]);
+});
+
+test("a state directory the worker has yet to make is made by the write", () => {
+  const directory = path.join(stateDir(), "state", "nested");
+  const exits = createStallExits({
+    stateDir: directory,
+    session: WORKER,
+    now: () => START,
+    log: warnings(),
+  });
+  expect(exits.write(1)).toBe(true);
+  expect(exits.read()).toBe(1);
+});
+
+// If this test fails because it is brittle, delete it.
+test("a file that cannot be read, and one that cannot be written, answer so and end nothing", () => {
+  const unreadableDir = stateDir();
+  mkdirSync(stallExitsFile(unreadableDir, WORKER));
+  const unreadableLog = warnings();
+  const unreadable = createStallExits({
+    stateDir: unreadableDir,
+    session: WORKER,
+    now: () => START,
+    log: unreadableLog,
+  });
+  expect(unreadable.read()).toBeUndefined();
+  expect(unreadable.write(1)).toBe(false);
+  expect(unreadableLog.lines).toEqual([
+    "legion: the stall watch could not read its own exit count",
+    "legion: the stall watch could not write its own exit count",
+  ]);
+
+  const unwritableDir = stateDir();
+  symlinkSync(
+    path.join(unwritableDir, "gone", "count.json"),
+    stallExitsFile(unwritableDir, WORKER)
+  );
+  const unwritableLog = warnings();
+  const unwritable = createStallExits({
+    stateDir: unwritableDir,
+    session: WORKER,
+    now: () => START,
+    log: unwritableLog,
+  });
+  expect(unwritable.read()).toBe(0);
+  expect(unwritable.write(1)).toBe(false);
+  expect(unwritableLog.lines).toEqual([
+    "legion: the stall watch could not write its own exit count",
+  ]);
+});
+
+// If this test fails because it is brittle, delete it.
+test("a file holding anything this module did not write is a count the worker will not trust", () => {
+  for (const content of [
+    '{"exits": "two"}',
+    '{"exits": -1}',
+    '{"exits": 1.5}',
+    "{}",
+    "2",
+    "",
+    "x",
+  ]) {
+    const directory = stateDir();
+    writeFileSync(stallExitsFile(directory, WORKER), content);
+    const log = warnings();
+    const exits = createStallExits({
+      stateDir: directory,
+      session: WORKER,
+      now: () => START,
+      log,
+    });
+    expect(exits.read(), content).toBeUndefined();
+    expect(log.lines, content).toEqual([
+      "legion: the stall watch's exit count is not a count it wrote",
+    ]);
+  }
+});
+
+interface LadderRig {
+  readonly watchdog: StallWatchdog;
+  readonly tick: (ms: number) => void;
+  readonly steps: StallStepRecord[];
+  readonly stopped: { readonly call: StallCall; readonly reason: string }[];
+  readonly exitCodes: number[];
+}
+
+function ladder(exits: StallWatchdogExits): LadderRig {
+  let clock = START;
+  const steps: StallStepRecord[] = [];
+  const stopped: { call: StallCall; reason: string }[] = [];
+  const exitCodes: number[] = [];
+
+  return {
+    watchdog: createStallWatchdog({
+      now: () => clock,
+      limits: { ...DEFAULT_STALL_LIMITS, callBoundMs: defaultCallBoundMs("tester") },
+      isIdle: () => false,
+      processes: { tree: () => ({ read: true, processes: [] }), endCall: () => 0 },
+      teller: {
+        tellOverdue: () => ({ evidenceWritten: true, ownerTold: true }),
+        recordStep: (record) => {
+          steps.push(record);
+        },
+        tellStopped: (call, stop) => {
+          stopped.push({ call, reason: stop.reason });
+        },
+      },
+      aborter: { abortTurn: () => {}, sendMessage: () => {} },
+      exits: {
+        counter: exits,
+        exitProcess: (code) => {
+          exitCodes.push(code);
+        },
+      },
+      log: { debug: () => {}, warn: () => {} },
+    }),
+    tick: (ms) => {
+      clock += ms;
+    },
+    steps,
+    stopped,
+    exitCodes,
+  };
+}
+
+async function stall(rig: LadderRig, toolCallId: string): Promise<void> {
+  const input = { command: "sleep 100000", pty: true };
+  rig.watchdog.callRequested({ toolName: "bash", toolCallId, input });
+  rig.watchdog.executionStarted({ toolName: "bash", toolCallId, args: input });
+  rig.tick(10 * MINUTE + SECOND);
+  await rig.watchdog.sweep();
+  rig.tick(2 * MINUTE);
+  await rig.watchdog.sweep();
+  rig.tick(2 * MINUTE);
+  await rig.watchdog.sweep();
+}
+
+function closed(rig: LadderRig, toolCallId: string): void {
+  rig.watchdog.executionEnded({ toolCallId });
+}
+
+// If this test fails because it is brittle, delete it.
+test("the process is ended at most twice, and a third stuck call in one session ends nothing", async () => {
+  const directory = stateDir();
+  const log = warnings();
+  const exits = createStallExits({ stateDir: directory, session: WORKER, now: () => START, log });
+  const rig = ladder(exits);
+
+  await stall(rig, "toolu_1");
+  expect(rig.exitCodes).toEqual([STALL_EXIT_CODE]);
+  expect(exits.read()).toBe(1);
+  closed(rig, "toolu_1");
+
+  await stall(rig, "toolu_2");
+  expect(rig.exitCodes).toEqual([STALL_EXIT_CODE, STALL_EXIT_CODE]);
+  expect(exits.read()).toBe(STALL_EXIT_CAP);
+  closed(rig, "toolu_2");
+
+  await stall(rig, "toolu_3");
+  expect(rig.exitCodes).toEqual([STALL_EXIT_CODE, STALL_EXIT_CODE]);
+  expect(exits.read()).toBe(STALL_EXIT_CAP);
+  expect(rig.stopped).toHaveLength(1);
+  expect(rig.stopped[0]?.call.toolCallId).toBe("toolu_3");
+  expect(rig.stopped[0]?.reason).toContain(`cap of ${STALL_EXIT_CAP}`);
+  expect(rig.steps.filter((step) => step.step === "exit-process")).toHaveLength(3);
+  expect(log.lines).toEqual([]);
+});
+
+test("the count survives the relaunch the exit earns, in the same pod's state directory", async () => {
+  const directory = stateDir();
+  const deps = { stateDir: directory, session: WORKER, now: () => START, log: warnings() };
+
+  const first = ladder(createStallExits(deps));
+  await stall(first, "toolu_1");
+  expect(first.exitCodes).toEqual([STALL_EXIT_CODE]);
+
+  const second = ladder(createStallExits(deps));
+  await stall(second, "toolu_2");
+  expect(second.exitCodes).toEqual([STALL_EXIT_CODE]);
+  expect(createStallExits(deps).read()).toBe(STALL_EXIT_CAP);
+
+  const third = ladder(createStallExits(deps));
+  await stall(third, "toolu_3");
+  expect(third.exitCodes).toEqual([]);
+  expect(third.stopped[0]?.reason).toContain(`cap of ${STALL_EXIT_CAP}`);
+  expect(createStallExits(deps).read()).toBe(STALL_EXIT_CAP);
+});
+
+test("a counter file that cannot be read ends no process and tells the owner", async () => {
+  const directory = stateDir();
+  mkdirSync(stallExitsFile(directory, WORKER));
+  const rig = ladder(
+    createStallExits({ stateDir: directory, session: WORKER, now: () => START, log: warnings() })
+  );
+
+  await stall(rig, "toolu_1");
+  expect(rig.exitCodes).toEqual([]);
+  expect(rig.stopped).toHaveLength(1);
+  expect(rig.stopped[0]?.reason).toContain("the stall exit count could not be read");
+  expect(rig.steps.map((step) => step.step)).toEqual([
+    "end-processes",
+    "abort-turn",
+    "exit-process",
+  ]);
+});
+
+test("a counter file that cannot be written ends no process and tells the owner", async () => {
+  const directory = stateDir();
+  symlinkSync(path.join(directory, "gone", "count.json"), stallExitsFile(directory, WORKER));
+  const rig = ladder(
+    createStallExits({ stateDir: directory, session: WORKER, now: () => START, log: warnings() })
+  );
+
+  await stall(rig, "toolu_1");
+  expect(rig.exitCodes).toEqual([]);
+  expect(rig.stopped).toHaveLength(1);
+  expect(rig.stopped[0]?.reason).toContain("the stall exit count could not be written");
+});
