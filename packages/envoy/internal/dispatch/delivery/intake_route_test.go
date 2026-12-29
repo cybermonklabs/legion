@@ -30,9 +30,12 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+			"id": testPullRequestID("acme/widgets", 42), "state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
+			"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040x", 4241), "repo": headRepositoryJSON("acme/widgets")},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +44,7 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 			return
 		}
 		mustEncode(t, w, []any{
-			map[string]any{"commit": map[string]any{"message": "feat: a widget\n\nOmp-Session: 01a1-test-session", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
+			map[string]any{"sha": fmt.Sprintf("%040x", 4241), "commit": map[string]any{"message": "feat: a widget\n\nOmp-Session: 01a1-test-session", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
 	})
 	client := fake.newTestClient()
@@ -56,6 +59,8 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42",
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
+		"head_sha": fmt.Sprintf("%040x", 4241), "head_ref": "topic", "head_repo": "acme/widgets", "base_ref": "main",
+		"state": "closed", "merged_at": "2024-01-01T02:00:00Z",
 	}
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
@@ -169,9 +174,12 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 	fake.handle("GET /repos/acme/widgets/pulls/7", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 7, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/7",
+			"id": testPullRequestID("acme/widgets", 7), "state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
+			"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040x", 7), "repo": headRepositoryJSON("acme/widgets")},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +188,7 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 			return
 		}
 		mustEncode(t, w, []any{
-			map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
+			map[string]any{"sha": fmt.Sprintf("%040x", 7), "commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
 	})
 	natsClient := intakeTestClient(t)
@@ -190,6 +198,9 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 	topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
 	publishGitHubEnvelope(t, natsClient, topic,
 		`{"kind":"pr","action":"closed","repo":"acme/widgets","number":"7","author":"octocat",`+
+			`"pull_repository_id":"31","pull_request_id":"3100007","head_sha":"`+fmt.Sprintf("%040x", 7)+`",`+
+			`"head_ref":"topic","head_repo":"acme/widgets","base_ref":"main","state":"closed",`+
+			`"merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z",`+
 			`"merged":"true","merge_commit_sha":"abc123","labels":["non-task"],"draft":false,"review":{"state":"approved"}}`)
 	awaitAcknowledged(t, natsClient)
 

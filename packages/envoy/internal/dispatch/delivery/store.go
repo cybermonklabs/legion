@@ -332,18 +332,18 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
 	if _, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, nonNil(sessions), nil,
-		" and not attribution_inputs_stale and attribution_title_only_keys is not null"); err != nil {
+		" and not attribution_inputs_stale and attribution_title_only_keys is not null and "+attributionInputsUnread); err != nil {
 		return err
 	}
 	return backOffAttributionRead(ctx, pool, repo, number, listed)
 }
 
-const attributionGoneBackOff = `
+var attributionGoneBackOff = `
 	update delivery_pull_requests
 	set attribution_gone_since = coalesce(attribution_gone_since, now()),
 		attribution_retry_after = now() + least(interval '1 day',
 			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
-	where repo = $1 and number = $2 and updated_at = $3 and ` + attributionInputsUnread
+	where repo = $1 and number = $2 and updated_at = $3 and (partial or ` + attributionInputsUnread + ` or ` + attributionProofMissing + `)`
 
 func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
 	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
@@ -460,11 +460,27 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
 		where partial and unfetchable_at is null
+			and (attribution_retry_after is null or attribution_retry_after <= now())
 		order by repo, number
 	`)
 }
 
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
+
+var attributionProofMissing = `exists (
+		select from (
+			select h.head_sha, h.base_ref, h.state, h.checked_at, h.read_via, h.credit_origin, h.pull_repository_id, h.pull_request_id
+			from pull_request_heads h
+			where lower(h.repo) = lower(delivery_pull_requests.repo) and h.number = delivery_pull_requests.number
+			order by ` + spellingOrder("h.repo", "delivery_pull_requests.repo") + ` limit 1
+		) h
+		where h.state = 'merged' and h.checked_at is not null and h.read_via is null
+			and h.credit_origin = ` + strconv.Itoa(int(creditWhole)) + `
+			and h.pull_repository_id > 0 and h.pull_request_id > 0
+			and not coalesce(attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
+				and attribution_keys_head = h.head_sha and attribution_keys_base = h.base_ref
+				and attribution_keys_repository_id = h.pull_repository_id
+				and attribution_keys_pull_request_id = h.pull_request_id, false))`
 
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
@@ -475,6 +491,24 @@ func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, li
 		order by merged_at desc nulls last, repo, number
 		limit $1
 	`, limit)
+}
+
+func listUnprovedPullRequests(ctx context.Context, pool *store.Pool, read []DeliveryPullRequest, limit int) ([]DeliveryPullRequest, error) {
+	repos, numbers := make([]string, 0, len(read)), make([]int, 0, len(read))
+	for _, pr := range read {
+		repos, numbers = append(repos, pr.Repo), append(numbers, pr.Number)
+	}
+	return listPullRequests(ctx, pool, `
+		select `+PullRequestColumns+`
+		from delivery_pull_requests
+		where not `+attributionInputsUnread+` and `+attributionProofMissing+` and not partial and unfetchable_at is null
+			and (attribution_retry_after is null or attribution_retry_after <= now())
+			and not exists (
+				select from unnest($2::text[], $3::int[]) as listed(repo, number)
+				where lower(listed.repo) = lower(delivery_pull_requests.repo) and listed.number = delivery_pull_requests.number)
+		order by merged_at desc nulls last, repo, number
+		limit $1
+	`, limit, repos, numbers)
 }
 
 func listPullRequests(ctx context.Context, pool *store.Pool, query string, args ...any) ([]DeliveryPullRequest, error) {

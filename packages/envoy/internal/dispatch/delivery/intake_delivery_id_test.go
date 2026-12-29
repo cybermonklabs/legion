@@ -69,10 +69,12 @@ func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 42, "title": issue + ": a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+			"id": testPullRequestID("acme/widgets", 42), "state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic/widget"},
+			"head": map[string]any{"ref": "topic/widget", "sha": fmt.Sprintf("%040x", 4241), "repo": headRepositoryJSON("acme/widgets")},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +82,7 @@ func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 			mustEncode(t, w, []any{})
 			return
 		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+		mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", 4241), "commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
 	})
 	stamp := run.UTC().Format(time.RFC3339)
 	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
@@ -223,17 +225,19 @@ func TestAMergeDeliveredAgainAfterATaskLabelDeletesItsRow(t *testing.T) {
 		pullReads.Add(1)
 		mustEncode(t, w, map[string]any{
 			"number": 42, "title": issue + ": a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+			"id": testPullRequestID("acme/widgets", 42), "state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label.Load()}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic/widget"},
+			"head": map[string]any{"ref": "topic/widget", "sha": fmt.Sprintf("%040x", 4241), "repo": headRepositoryJSON("acme/widgets")},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("per_page") != "1" {
 			historyPages.Add(1)
 		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+		mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", 4241), "commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
 	})
 	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		historyPages.Add(1)
@@ -299,13 +303,13 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	issue := seedHeadIssue(t, ctx, pool, 951)
 	fake := deliveryGitHub(t, issue, time.Date(2024, 1, 1, 7, 0, 0, 0, time.UTC))
 	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	payload, err := json.Marshal(map[string]string{
+	payload, err := json.Marshal(withTestIDs(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
 		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
 		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
 		"updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-	})
+	}, "acme/widgets", 42))
 	if err != nil {
 		t.Fatal(err)
 	}

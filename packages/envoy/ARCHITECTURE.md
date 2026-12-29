@@ -560,6 +560,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
+- A role claim closes publication admission at the bus update boundary before returning from its bounded write.
+  If the close precedes admission, no later callback can publish; if admission precedes the close, an unanswered write may still take effect.
+  A known nonwrite stays a failed attempt even while a guard reread is unfinished and cannot adopt another attempt's grant.
+  Recovery outside genuine compare-and-swap conflicts requires this attempt's own grant; conflicts keep their separate retry and revision rules.
+  Primary permanent refusals keep their status and no retry advice; recovery and cleanup errors remain diagnostic and do not choose the status or machine-readable code.
+  An uncertain role-topic removal fences a current topic-present interest row even when a successful role reread finds no holder or another session.
+  The fence rewrites the row unchanged at a newer revision and adds no absent topic.
+  If compensation instead observes absence, one counter-silent ownership recheck within the remaining cleanup budget permits restoration only for a clean same-session holder.
+  This is bounded compensation, not an atomic rollback across the role and interest buckets.
+
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 
@@ -748,6 +758,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every delivery spelling takes the accepted inputs, and a completion completes all partial spellings together; a backfill leaves partial rows partial, and an event whose own body was cut still leaves its head incomplete.
   A head created later can take the delivery's whole keys at that head and base, but a stored pass borrows delivery identity only while the proof holds and no head exists under any spelling.
   A statement naming any delivery attribution input clears proof and IDs even when its value is unchanged; changes to the row's repository or number, or to the proof's head, base or version, also invalidate its identity.
+  An accepted whole-history head refresh leaves a matching proven delivery row alone, but marks differing inputs or missing proof for authenticated backfill even when the head digest is unchanged.
+  Legacy delivery rows whose complete-looking inputs lack proof remain eligible for bounded recovery rather than blocking later credit changes permanently.
+  A response under another repository name must first match every positive stored repository or pull-request ID under every head spelling; a missing ID is ignored.
+  With no stored ID, the recorded repository ID decides next, then every delivery row's merge commit or both creation and merge times, or every stored head commit when no delivery row exists.
+  A parent's pull request held through a fork uses the fork's recorded repository ID and its stored head commit, never the fork's own delivery row with the same number.
+  A contradiction refuses that history read; an unidentified delivery stays on its existing retry delay.
+  A refused long-head read certifies no history, but its ordinary head write can store the answer's IDs, so that refusal does not promise to last beyond the pass.
 
 - An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.
   Legacy credit remains unknown, not cut: recovery requires matching current payload metadata and the captured head version, and reuses immutable verified history rather than walking it again.
@@ -833,6 +850,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
   Every writer of `search_items` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
+
+- Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
+  A transaction that waits for longer work outside Postgres first gives that work a limit of its own, and lets its session sit idle for 15 seconds more than that limit: its lock never goes free while the work that it protects still runs.
+  One exception is the close of a deleted document's room: once begun, it runs to its end and may outlive the document's lock, and it closes only the room that it took.
+  Another is a write that computes the edits of a document, which no limit ends: a second after it began its edits, its session may sit idle for 75 seconds, and if the session still ends first, nothing is stored, because the edits run on a copy.
+  The operator's commands that read in transactions of their own have no limit on their work either: their session may sit idle for 5 minutes and 15 seconds, and holds no lock that a write waits for.
+  A lock that a session holds outside a transaction has no such limit.
 
 - Each Go client of the hub that ships connects through `internal/bus` or `natsconn.Connect`, never through `nats.Connect`.
   The one exception is `envoy-infra topology`, which keeps hold of the socket to end a wait for its admission, so it gives `nats.Connect` a `natsconn.ClientDialer` of its own.

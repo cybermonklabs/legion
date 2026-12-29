@@ -1042,10 +1042,10 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 		"GET /repos/acme/widgets/pulls/20/commits": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("page") == "1" {
 				githubtest.LinkNextPage(w, r, 2)
-				encodeCommitPage(t, w, firstPage)
+				encodeCommitPage(t, w, firstPage, "")
 				return
 			}
-			encodeCommitPage(t, w, []string{"fix: the last step\n\nOmp-Session: ses-last"})
+			encodeCommitPage(t, w, []string{"fix: the last step\n\nOmp-Session: ses-last"}, fmt.Sprintf("%040x", 20))
 		},
 	})
 	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), NewAttributor()))
@@ -1076,7 +1076,7 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 		},
 		"GET /repos/acme/widgets/pulls/23": storedPullRequestAnswer(t, 23),
 		"GET /repos/acme/widgets/pulls/23/commits": func(w http.ResponseWriter, _ *http.Request) {
-			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"})
+			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"}, fmt.Sprintf("%040x", 23))
 		},
 	})
 	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), NewAttributor()))
@@ -1118,19 +1118,25 @@ func storedPullRequestAnswer(t *testing.T, number int) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": "feat: unread", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"id": testPullRequestID("acme/widgets", number), "state": "closed", "merged": true, "updated_at": "2024-01-01T01:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "feature"},
+			"merge_commit_sha": fmt.Sprintf("%040x", number+1), "additions": 1, "deletions": 1, "body": "",
+			"head": map[string]any{"ref": "feature", "sha": fmt.Sprintf("%040x", number), "repo": headRepositoryJSON("acme/widgets")},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	}
 }
 
-func encodeCommitPage(t *testing.T, w http.ResponseWriter, messages []string) {
+func encodeCommitPage(t *testing.T, w http.ResponseWriter, messages []string, head string) {
 	t.Helper()
 	commits := make([]map[string]any, len(messages))
 	for i, message := range messages {
-		commits[i] = map[string]any{"commit": map[string]any{"message": message}}
+		commit := fmt.Sprintf("%040x", 0x100000+i)
+		if head != "" && i == len(messages)-1 {
+			commit = head
+		}
+		commits[i] = map[string]any{"sha": commit, "commit": map[string]any{"message": message}}
 	}
 	mustEncode(t, w, commits)
 }
@@ -1287,14 +1293,6 @@ func sizedHistory(number, pageSize int) *servedHistory {
 		})}
 }
 
-// TestOneReconcilePassCompletesASizedHistory: one reconcile pass over the sized case
-// (sizedHistory: 6,829 commits, in the page sizes the comparison of #10241 measured), whose head
-// row no read has reached and whose delivery row's inputs no read has reached, refreshes the head
-// row complete in the head pass and completes the delivery row's inputs in the backfill within
-// attributionBackfillCalls. Both read the whole history, the delivery row since no read ever gave
-// it its sessions, so it stores the session only the oldest commit names, which GitHub's cut list
-// leaves out. The backfill's read costs 32 calls: the pull request, the list's 3 pages and the
-// comparison's 28.
 func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1356,7 +1354,7 @@ func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 	if got, want := count(served[:backfill]), (map[string]int{"pull": 1, "list": 3, "compare": 28}); !maps.Equal(got, want) {
 		t.Errorf("the head pass made %v calls of the history, want %v", got, want)
 	}
-	if got, want := count(served[backfill:]), (map[string]int{"pull": 1, "list": 3, "compare": 28}); !maps.Equal(got, want) || len(served[backfill:]) > attributionBackfillCalls {
+	if got, want := count(served[backfill:]), (map[string]int{"pull": 1}); !maps.Equal(got, want) || len(served[backfill:]) > attributionBackfillCalls {
 		t.Errorf("the backfill made %v calls of the history, want %v, within its %d", got, want, attributionBackfillCalls)
 	}
 }
