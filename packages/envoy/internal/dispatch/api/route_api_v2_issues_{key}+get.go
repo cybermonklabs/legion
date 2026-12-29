@@ -58,7 +58,7 @@ var _ = declareRow(func(s *server) routeRow {
 			" A plan task's needs is null if the plan did not record its dependencies." +
 			childStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
-			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
+			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
 			"includes cancelled_close_seq from its latest close event. This read does not query documents, versions, asks, " +
 			"comments or children. If Dispatch-Trees: 1 is set " +
