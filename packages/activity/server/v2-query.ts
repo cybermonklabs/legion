@@ -60,13 +60,12 @@ function instant(key: string, raw: string): bigint {
     .slice(1, 7)
     .map(Number);
   const [fraction = "", sign, offsetHours = "0", offsetMinutes = "0"] = match.slice(7);
-  // RFC 3339 writes a leap second as :60. No store row and no clock here can hold one, and a date
-  // holding one rolls into the next day, so it is refused before the date is read.
-  if (second > 59) throw invalid(`${key} is not a time: leap seconds are not supported`);
-  // Date.UTC reads a year below 100 as 19xx; setUTCFullYear takes it as given.
+  // Date.UTC reads a year below 100 as 19xx; setUTCFullYear takes it as given. A leap second would
+  // roll the date into the next day, so the calendar is read with 59 in its place and the leap
+  // second is refused after it: a malformed date keeps the ordinary reason (T5b, 29 December).
   const local = new Date(0);
   local.setUTCFullYear(year, month - 1, day);
-  local.setUTCHours(hour, minute, second);
+  local.setUTCHours(hour, minute, Math.min(second, 59));
   const offset = Number(offsetHours) * 60 + Number(offsetMinutes);
   if (
     local.getUTCFullYear() !== year ||
@@ -78,6 +77,8 @@ function instant(key: string, raw: string): bigint {
     Number(offsetMinutes) > 59
   )
     throw notTime();
+  // RFC 3339 writes a leap second as :60. No store row and no clock here can hold one.
+  if (second > 59) throw invalid(`${key} is not a time: leap seconds are not supported`);
   if (/[^0]/.test(fraction.slice(9)))
     throw invalid(`${key} must name a whole nanosecond: a finer time cannot be served`);
   const at = local.getTime() - (sign === "-" ? -offset : offset) * 60_000;

@@ -274,6 +274,16 @@ test.each([
   ["from at a leap second", { from: "2026-12-26T23:59:60Z" }, leapSecond("from")],
   ["to at a leap second", { to: "2026-12-27T00:59:60Z" }, leapSecond("to")],
   [
+    "from on a day that does not exist, at a leap second",
+    { from: "2026-02-30T23:59:60Z" },
+    notTime("from"),
+  ],
+  [
+    "from at a leap second with a fraction finer than a nanosecond",
+    { from: "2026-02-28T23:59:60.1234567891Z" },
+    leapSecond("from"),
+  ],
+  [
     "from equal to to",
     { to: window.from },
     "from must be before to: the window [from, to) is half-open",
