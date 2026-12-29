@@ -21,7 +21,7 @@ module suspended_marks_owner_test {
 
   // The servers lose the first mark without a word, while P is about to end it. The end stays owed, so no suspend begins
   // before the store has taken an end, and P's late one hits no mark of the next suspend.
-  run newMarkSurvivesAQuietLossTest = from(late).then(steps("P", 1)).then(do(loseQuietly(w, "a"))).then(asks("Q", "mark")).then(asks("Q", "mark")).then(freezes("Q"))
+  run newMarkSurvivesAQuietLossTest = from(late).then(steps("P", 1)).then(do(loseQuietly(w, "a"))).then(asks("Q", "mark")).then(settles("Q")).then(freezes("Q"))
     .expect(w.quiet == Set() and kept(w, "a"))
     .then(steps("P", 1)).then(claims)
     .expect(markedKeepsRole and kept(w, "a"))
@@ -29,7 +29,7 @@ module suspended_marks_owner_test {
   // The servers lose the end too that Q wrote, so Q's next mark gets the number on which P read the first one. P's late end
   // takes it away, which the design accepts until Q's next pass. The mark after it counts as any other.
   run endAfterTwoQuietLossesTest = from(late).then(steps("P", 1)).then(do(loseQuietly(w, "a"))).then(asks("Q", "mark")).then(do(loseQuietly(w, "a")))
-    .then(asks("Q", "mark")).then(freezes("Q"))
+    .then(settles("Q")).then(freezes("Q"))
     .expect(w.quiet == Set() and kept(w, "a"))
     .then(steps("P", 1))
     .expect(not(kept(w, "a")))
@@ -80,7 +80,7 @@ module suspended_marks_owner_test {
   // The servers lose the mark without a word. Under it lies nothing, or the end of an earlier mark.
   run ownerOnlyHearsItsReaderTest = from(ready).then(freezes("P")).then(do(loseQuietly(w, "a"))).then(rests)
     .expect(markedKeepsRole)
-  run olderEndIsLeftTest = from(ready).then(marks("P")).then(gives("P")).then(asks("P", "mark")).then(asks("P", "mark")).then(freezes("P"))
+  run olderEndIsLeftTest = from(ready).then(marks("P")).then(gives("P")).then(asks("P", "mark")).then(settles("P")).then(freezes("P"))
     .then(do(loseQuietly(w, "a")))
     .expect(w.marks.get("a").st == "ended" and w.records.get("a").st == "suspended")
     .then(rests)
@@ -175,7 +175,7 @@ module suspended_marks_owner_test {
     .expect(isOwedNothing(w.records.get("a")))
     .then(do(through(w, "P")))
     .expect(not(kept(w, "a")) and isOwedNothing(w.records.get("a")))
-    .then(learns("Q")).then(asks("Q", "mark")).then(freezes("Q"))
+    .then(learns("Q")).then(settles("Q")).then(freezes("Q"))
     .expect(w.records.get("a").st == "suspended" and kept(w, "a"))
     .then(rests)
     .expect(w.broken == Set())
@@ -226,7 +226,7 @@ module suspended_marks_owner_test {
   // The same, and Q goes on after a loss. Its mark names no number, so the new store takes it. It ends after the next report
   // of the agent, which runs.
   run lateFirstMarkInTheNextStoreTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1)))
-    .then(gives("P")).then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(loses("marks")).then(learns("P")).then(asks("P", "mark"))
+    .then(gives("P")).then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(loses("marks")).then(learns("P")).then(settles("P"))
     .then(closes("P"))
     .expect(isAtRest(w.records.get("a")) and not(kept(w, "a")))
     .then(do(through(w, "Q")))

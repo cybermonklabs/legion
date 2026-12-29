@@ -196,6 +196,16 @@ type Left struct{ Mail, Roles Found }
 // Equal reports whether two looks have found the same.
 func (l Left) Equal(other Left) bool { return l.Mail.equal(other.Mail) && l.Roles.equal(other.Roles) }
 
+// IsNone reports whether a look has found no answer to a mark.
+func (l Left) IsNone() bool {
+	return !l.Mail.isAnswer(native.MarkKindMail) && !l.Roles.isAnswer(native.MarkKindRoles)
+}
+
+func (f Found) isAnswer(kind string) bool {
+	_, isLeft := AnsweredMark(kind, f.Data)
+	return isLeft
+}
+
 // Drain is what a look at both answers says (Left.Judge).
 type Drain int
 

@@ -17,7 +17,7 @@ module suspended_marks_operator_test {
   run operatorEndsALostMarkTest = from(alone).then(do(loseTwice(w))).then(do({ ...w, marks: w.marks.set("a", NO_MARK) })).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .expect(w.records.get("a").st == "starting" and not(kept(w, "a")))
   // The servers lose the owner's own end and the mark of the next suspend. The operator's end shows again, and is answered.
-  run operatorsEndCountsOnceTest = from(ready).then(freezes("P")).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(resumes("P")).then(answers("F")).then(asks("P", "mark"))
+  run operatorsEndCountsOnceTest = from(ready).then(freezes("P")).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(resumes("P")).then(clears("P"))
     .expect(isAtRest(w.records.get("a")))
     .then(marks("P")).then(do(copy(w, "F"))).then(answers("F")).then(hearsBoth("P")).then(do(loseTwice(w)))
     .expect(w.marks.get("a").word > 0 and w.records.get("a").st == "suspended")
@@ -25,7 +25,7 @@ module suspended_marks_operator_test {
     .expect(w.marks.get("a").st == "stands")
   run operatorsEndAtRestIsAnsweredTest = from(ready).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .expect(w.marks.get("a").st == "ended" and w.marks.get("a").word == 0)
-    .then(asks("P", "mark"))
+    .then(settles("P"))
     .expect(isAtRest(w.records.get("a")))
   // P stops between its note of the operator's end and its own. Q still owes that end.
   run operatorsEndIsNotedBeforeItIsAnsweredTest = from(ready).then(whole(operatorEnds(w, "a"), "O")).then(do(forward(lookAtMark(w, "P", w.marks.get("a")), "P", 1)))
@@ -38,11 +38,11 @@ module suspended_marks_operator_test {
   run operatorsTimeIsKeptBeforeTheWriteTest = from(ready).then(whole(operatorEnds(w, "a"), "O"))
     .then(do(forward(lookAtMark(w, "P", w.marks.get("a")), "P", 2))).then(do(drop(w, "P")))
     .expect(isOwed(w.records.get("a")) and w.marks.get("a").word == 0)
-    .then(asks("Q", "mark")).then(asks("Q", "mark")).then(freezes("Q"))
+    .then(asks("Q", "mark")).then(settles("Q")).then(freezes("Q"))
     .then(whole(lookAtMark(w, "Q", w.oldMarks.get("a").fold(NO_MARK, (last, m) => if (m.word > 0) m else last)), "Q"))
     .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
   // The key shows the end of an earlier suspend, since the servers have lost the mark. The operator ends this one too.
-  run operatorEndsBesideAnEarlierEndTest = from(ready).then(freezes("P")).then(do(wake(w, "a"))).then(resumes("P")).then(answers("F")).then(asks("P", "mark"))
+  run operatorEndsBesideAnEarlierEndTest = from(ready).then(freezes("P")).then(do(wake(w, "a"))).then(resumes("P")).then(clears("P"))
     .then(marks("P")).then(do(copy(w, "F"))).then(answers("F")).then(hearsBoth("P")).then(do(loseQuietly(w, "a"))).then(goesDown)
     .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "ended")
     .then(whole(operatorEnds(w, "a"), "O")).then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark"))
@@ -67,6 +67,12 @@ module suspended_marks_operator_test {
     .expect(isOwed(w.records.get("a")))
     .then(rests)
     .expect(w.broken == Set())
+
+  // The operator's end lets the role go. The record comes back from before the suspend, and its owner stops between its own end and
+  // the save. Both ends are gone by age when it writes its end again. That one takes nothing back, and a late suspend takes effect.
+  run ownersEndAfterBothAreGoneTakesNoRoleBackTest = from(asleep).then(whole(operatorEnds(w, "a"), "O")).then(do(restoreRecord(w, "a", "running", true)))
+    .then(do(forward(ownerLook(w, "P", "mark"), "P", 2))).expect(w.marks.get("a").word == 0 and isOwed(w.records.get("a")))
+    .then(do(drop(w, "P"))).then(do(expireEnd(w, "a"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(rests).expect(w.broken == Set())
 
   // An operator says that the owner is gone. That takes its answers along, and an owner that comes back starts its agents.
   run ownerThatIsGoneLeavesNoAnswerTest = from(asleep).then(loses("marks")).then(goesDown).then(answers("F"))

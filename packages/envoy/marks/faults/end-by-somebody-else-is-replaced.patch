@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -415,7 +415,7 @@
+ 	}
+ 	goes := Ending{EndGoes, id, reason}
+ 	isSame := mark.State == native.MarkStateEnded && mark.ID == id && mark.Reason != native.MarkEndOperator && !a.owesEndOf(id)
+-	if isKnown && (found.isByAnother(mark) || isSame) {
++	if isKnown && isSame {
+ 		return Ending{EndGoes, mark.ID, mark.Reason}
+ 	}
+ 	if !isKnown || mark.State != native.MarkStateEnded || mark.ID == id || mark.ID == native.UndecodableMarkID {

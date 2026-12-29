@@ -63,11 +63,19 @@
 // an answer to it is left. The record says that one can be left (marks.Agent.MayHaveAnswers) from before the first write of
 // a mark until two looks have found none. An answer about an agent at rest, or about a session that the owner does not
 // know, leads to the same look. The reader brings such an answer once. So the record says that one is left before anybody looks,
-// and each pass of each process goes on from that. A session without a row gets one for it (Records.Load). No end takes an
+// and each pass of each process goes on from that. A session without a row gets one for it (Records.Load). An answer that no
+// record could take is tried again in each pass of the process that has heard of it, until one has. No end takes an
 // answer away that names no mark. Its service does that, and the record waits for it.
+//
+// What a look has shown before another process found an answer proves nothing. So the record itself asks for the two looks
+// (marks.Agent.RestID), each answer that any process finds takes that question away (marks.Agent.Hears), and only looks
+// for the question that is still there bring the agent to rest.
 //
 // The key holds one end. So the owner writes the end of a mark over that of another one only once two looks have shown that no
 // answer waits for that one. Where an answer does, the owner owes that end first.
+//
+// The end of a mark by somebody else stays in the store until the owner writes over it. So the record owes the owner's own
+// write of that end, with its reason, also where the store has refused it or its key is lost (marks.Agent.OwedEnds).
 //
 // The owner looks at both answers before the first mark of a suspend, too: its record can be from before a suspend that
 // they are about. An answer counts as gone only once a second look, begun marks.SecondLookAfter after the first one, has
@@ -208,8 +216,9 @@ type Records interface {
 	// (marks.Agent.Delete), also where the runtime lists that agent no more: what the owner owes is in that row alone.
 	//
 	// row is one that Save makes where isKnown is false: its record is of an agent that the owner deletes, and it holds nothing
-	// but what is owed for that session. The loop asks for that where an answer for such a session is left, since nothing else
-	// would lead a later process to it. The program starts nothing for it, and removes it once it is at rest.
+	// but what is owed for that session. The loop asks for that where a mark or an answer for such a session is left, since
+	// nothing else would lead a later process to it. Its Label is empty. The program starts nothing for it, and removes it once
+	// it is at rest.
 	Load(ctx context.Context, session string) (row Row, isKnown bool, err error)
 }
 

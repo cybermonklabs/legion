@@ -34,11 +34,14 @@ func TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest(t *testing.T) {
 			file(t, s.Root, "model/README.md", "readme\n")
 			file(t, s.Root, "patches/planted.patch", tc.patch)
 			m.Faults = []manifest.Fault{{Name: "planted", Patch: "patches/planted.patch", Violates: "mutex", Tests: []string{"refusedTest"}}}
+			var mu sync.Mutex
 			var matches []string
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if c.Args[0] == "git" {
 					return checker.Capture(ctx, c)
 				}
+				mu.Lock()
+				defer mu.Unlock()
 				if c.Args[1] != "test" {
 					t.Fatalf("unexpected command %v", c.Args)
 				}
@@ -66,7 +69,7 @@ func TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest(t *testing.T) {
 				fault.Verdict.Status != tc.status || fault.Verdict.Detail != tc.detail || !strings.HasPrefix(fault.Bounds, "file=model/model.qnt match=^(refusedTest)$ ") {
 				t.Fatalf("fault row = %+v", fault)
 			}
-			if !slices.Equal(matches, []string{"", "^(refusedTest)$"}) {
+			if slices.Sort(matches); !slices.Equal(matches, []string{"", "^(refusedTest)$"}) {
 				t.Fatalf("quint test calls matched %q", matches)
 			}
 		})
@@ -108,5 +111,26 @@ func TestADividedScriptedPartRunsTheFilesOfItsFaults(t *testing.T) {
 		if slices.Sort(files); !slices.Equal(files, tc.files) {
 			t.Errorf("a part of the faults %q runs %q, want %q", tc.members, files, tc.files)
 		}
+	}
+}
+
+// A fault runs beside the one file that declares its test, and counts for nothing where that file fails without it.
+func TestATestFaultIsNoneWhereItsFileFailsWithoutIt(t *testing.T) {
+	s, m := quintFixture(t)
+	m.Stages = []string{"test"}
+	file(t, s.Root, "model/model.qnt", "module main {\n  run refusedTest = true\n}\n")
+	file(t, s.Root, "model/README.md", "readme\n")
+	file(t, s.Root, "patches/planted.patch", "--- a/model/README.md\n+++ b/model/README.md\n@@ -1 +1 @@\n-readme\n+changed\n")
+	m.Faults = []manifest.Fault{{Name: "planted", Patch: "patches/planted.patch", Violates: "mutex", Tests: []string{"refusedTest"}}}
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		return checker.Output{Text: "\n  main\n    1) refusedTest failed after 1 test(s)\n\n  1 failed\n", Code: 1}
+	}
+	s.model(t.Context(), m, nil)
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[1].Verdict.Status == verdict.Pass || rows[1].Verdict.Detail != "unpatched tests did not pass: model/model.qnt" {
+		t.Fatalf("rows = %+v", rows)
 	}
 }

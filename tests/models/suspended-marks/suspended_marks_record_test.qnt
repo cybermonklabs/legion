@@ -19,7 +19,7 @@ module suspended_marks_record_test {
     .then(do(compareAgent(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(closes("Q")).then(do(stop(w, "P"))).then(claims)
     .expect(markedKeepsRole and w.records.get("a").open > 0)
   run restoredAfterAnOperatorsEndTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(comesBack("running")).then(mails)
-    .then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark")).then(asks("P", "mark"))
+    .then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark")).then(settles("P"))
     .expect(w.records.get("a").st == "starting" and w.records.get("a").isEnded and w.marks.get("a").stays)
     .then(resumes("P"))
     .expect(w.marks.get("a").st == "ended" and not(w.marks.get("a").stays) and isOwedNothing(w.records.get("a")))
@@ -157,7 +157,7 @@ module suspended_marks_record_test {
   // P has opened A and has not written it. Q has given it up, and the agent sleeps under C. The servers lose both
   // entries of Q, other sessions use their numbers, and P writes A.
   action sleepsBesideALateMark = from(ready).then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(gives("Q"))
-    .then(asks("Q", "mark")).then(asks("Q", "mark")).then(freezes("Q"))
+    .then(asks("Q", "mark")).then(settles("Q")).then(freezes("Q"))
   run answerStaysBesideALateMarkTest = sleepsBesideALateMark.then(do(loseTwice(w)))
     .then(do(suspend(w, "S"))).then(asks("S", "mark")).then(gives("S")).then(asks("S", "mark")).then(steps("P", 1)).then(answers("F"))
     .expect(w.marks.get("a").st == "stands" and w.marks.get("a").rev > 3 and w.marks.get("a").id != w.mail.get("a").id)
@@ -179,19 +179,19 @@ module suspended_marks_record_test {
   // first one. Then the end of that one has to follow the end of the second.
   run repairedMarkLeavesNoAnswerTest = from(alone).then(do(loseQuietly(w, "a"))).then(asks("P", "mark")).then(resumes("P")).then(answers("F"))
     .expect(isOwedNothing(w.records.get("a")) and not(isAtRest(w.records.get("a"))) and w.mail.get("a").st == "none")
-    .then(asks("P", "mark")).then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark"))
+    .then(asks("P", "mark")).then(settles("P")).then(clears("P"))
     .expect(isAtRest(w.records.get("a")) and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
   // The end goes by its age before any service reads it.
   run unreadEndIsWrittenAgainTest = from(asleep).then(mails).then(looks("F")).then(asks("P", "mail")).then(resumes("P")).then(do(expireEnd(w, "a"))).then(answers("F"))
     .expect(w.mail.get("a").st == "waits")
-    .then(asks("P", "mark")).then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark"))
+    .then(asks("P", "mark")).then(settles("P")).then(clears("P"))
     .expect(isAtRest(w.records.get("a")) and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
   // The record comes back from before the suspend, and the agent runs again. The answers are newer, and name a mark that the
   // record does not know, so its end waits for a report.
   run noSuspendBesideAnAnswerTest = from(asleep).then(do({ ...forgotten(w), marks: w.marks.set("a", NO_MARK) }))
     .then(do(suspend(w, "P"))).then(asks("P", "mark"))
     .expect(w.records.get("a").st == "running" and w.records.get("a").mustReport and w.marks.get("a").st == "missing")
-    .then(reportsTo("P")).then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark")).then(marks("P"))
+    .then(reportsTo("P")).then(asks("P", "mark")).then(clears("P")).then(marks("P"))
     .expect(w.records.get("a").st == "suspending" and w.marks.get("a").st == "stands")
 
   // The first mark of a suspend lands, both services answer it, and nobody notes that it stands. The store is lost, and a
@@ -201,4 +201,33 @@ module suspended_marks_record_test {
     .expect(w.complete.get("a").store != w.ids.get("marks"))
     .then(hearsBoth("Q")).then(claims)
     .expect(w.records.get("a").st == "suspended" and markedKeepsRole)
+
+  // P has found neither answer two times, and is about to save that none is left. A late answer lands, and Q alone hears of it.
+  run answerThatTheOtherProcessHearsTest = from(asleep).then(resumesFrom("P")).then(answers("F")).then(asks("P", "mark"))
+    .then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).expect(w.ops.get("P").verdict == "rest")
+    .then(do(answerLate(w, 1))).then(asks("Q", "mail")).then(do(through(w, "P"))).expect(not(isAtRest(w.records.get("a"))))
+    .then(rests).expect(w.broken == Set() and settle(w).mail.get("a").st == "missing")
+  // The same, and P saves first.
+  run answerAfterTheRecordIsAtRestTest = from(asleep).then(resumesFrom("P")).then(clears("P")).expect(isAtRest(w.records.get("a")))
+    .then(do(answerLate(w, 1))).then(asks("Q", "mail")).expect(not(isAtRest(w.records.get("a")))).then(rests).expect(w.broken == Set())
+
+  // Nobody can decode the mark of an agent that sleeps. It keeps its role, mail wakes it, and its owner writes its mark again.
+  run damagedMarkKeepsItsAgentTest = from(asleep).then(do(damage(w, "a"))).then(claims).expect(markedKeepsRole and w.lease.get("a").held)
+    .then(answers("F")).expect(w.mail.get("a").st == "waits")
+    .then(asks("P", "mark")).expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "stands").then(rests).expect(w.broken == Set())
+  // P is about to end the mark of an agent that runs. The value becomes one that nobody can decode, so the store refuses that end, and
+  // the next one waits for a report: the agent could sleep under it.
+  run markIsDamagedBeforeItsEndLandsTest = from(asleep).then(do(wake(w, "a"))).then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign"))
+    .then(do(seeAgent(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(do(damage(w, "a"))).then(do(through(w, "P")))
+    .expect(w.marks.get("a").st == "damaged" and isOwed(w.records.get("a")))
+    .then(asks("P", "mark")).expect(w.records.get("a").mustReport).then(asks("Q", "mark")).expect(w.marks.get("a").st == "damaged" and foundEndsAfterAReport)
+    .then(reportsTo("Q")).then(asks("Q", "mark")).expect(w.marks.get("a").st == "ended" and foundEndsAfterAReport).then(rests).expect(w.broken == Set())
+  // The record comes back from before the suspend of an agent that sleeps, and nobody can decode its mark.
+  run damagedMarkOfAForgottenSuspendTest = from(asleep).then(do(damage(w, "a"))).then(do(restoreRecord(w, "a", "running", true))).then(asks("P", "mark"))
+    .expect(w.records.get("a").mustReport and kept(w, "a")).then(do(doze(w, "a"))).then(asks("P", "mark")).expect(w.records.get("a").st == "starting" and kept(w, "a"))
+    .then(rests).expect(w.broken == Set())
+
+  // Fan-out has ended a mark that the record does not know. Its owner writes that end again, and its own one only then.
+  run endBySomebodyElseIsWrittenAgainTest = from(asleep).then(do(forgotten(w))).then(do(putEnded(w, "a", w.marks.get("a"), "session")))
+    .expect(w.marks.get("a").stays).then(asks("P", "mark")).expect(not(w.marks.get("a").stays) and w.marks.get("a").id == 1).then(rests).expect(w.broken == Set())
 }

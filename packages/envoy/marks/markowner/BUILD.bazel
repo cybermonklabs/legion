@@ -21,6 +21,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "loop_test.go",
+        "orders_test.go",
         "standins_test.go",
     ],
     deps = [

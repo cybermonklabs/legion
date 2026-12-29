@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  	// sighted is the newest number that this process has seen of each mark and answer in the last two passes, for as long as a
-@@ -615,8 +616,31 @@
+@@ -604,8 +605,31 @@
  	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  
@@ -39,5 +39,5 @@
 -	look, err := l.finds(ctx, kind, session)
 +	look, err := l.recalls(ctx, kind, session)
  	if err == nil {
- 		err = unlessFirst(l.inTurn(ctx, session, func() error { return l.judges(ctx, look, before) }))
- 	}
+ 		if err = l.inTurn(ctx, session, func() error { return l.judges(ctx, look, before) }); err != nil {
+ 			l.isUnheard(look)

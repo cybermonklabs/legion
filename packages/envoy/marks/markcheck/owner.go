@@ -65,12 +65,13 @@ type book struct {
 	of map[string]*entry
 	// unrecorded holds the agents that the runtime lists and the record does not.
 	unrecorded map[string]*agent
+	versions   int
 }
 
 func newBook(agents ...*agent) *book {
 	b := &book{of: map[string]*entry{}, unrecorded: map[string]*agent{}}
 	for _, a := range agents {
-		b.of[a.session] = &entry{agent: a}
+		b.of[a.session] = &entry{agent: a, version: b.nextVersion()}
 	}
 	return b
 }
@@ -93,7 +94,13 @@ func (b *book) becomes(session string, change func(*entry)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	change(b.of[session])
-	b.of[session].version++
+	b.of[session].version = b.nextVersion()
+}
+
+// nextVersion is one that no row has had, also none that was removed since. A row that is not there reads as version 0.
+func (b *book) nextVersion() int {
+	b.versions++
+	return b.versions
 }
 
 // comesBack has the record come back from a backup, in which session had the row as, or none where as is nil.
@@ -105,7 +112,7 @@ func (b *book) comesBack(session string, as *marks.Agent) {
 	if as == nil {
 		b.unrecorded[session] = now.agent
 	} else {
-		b.of[session] = &entry{Agent: *as, agent: now.agent, version: now.version + 1, since: time.Now()}
+		b.of[session] = &entry{Agent: *as, agent: now.agent, version: b.nextVersion(), since: time.Now()}
 	}
 }
 
@@ -114,7 +121,7 @@ func (b *book) lists() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for session, agent := range b.unrecorded {
-		b.of[session] = &entry{agent: agent}
+		b.of[session] = &entry{agent: agent, version: b.nextVersion()}
 	}
 	clear(b.unrecorded)
 }
@@ -153,7 +160,7 @@ func (b *book) changes(session string, read entry, change func(*entry)) bool {
 		return false
 	}
 	change(now)
-	now.version++
+	now.version = b.nextVersion()
 	return true
 }
 
@@ -289,6 +296,9 @@ func (o *owner) step(ctx context.Context) error {
 // decides is what the program asks of its record, and whether the loop has a mark to look at for it at once.
 func (o *owner) decides(session string) bool {
 	e, isOff := o.book.see(session), o.isOff.Load()
+	if e.agent == nil {
+		return false
+	}
 	if e.isLeftover && e.IsAtRest() {
 		o.book.forgets(session, e)
 		return false
@@ -392,8 +402,14 @@ type ownerRow struct {
 	read    entry
 }
 
-func (r ownerRow) Agent() marks.Agent      { return r.read.Agent }
-func (r ownerRow) Label() (string, string) { return "host", "title of " + r.session }
+func (r ownerRow) Agent() marks.Agent { return r.read.Agent }
+
+func (r ownerRow) Label() (host, title string) {
+	if r.read.agent == nil || r.read.isLeftover {
+		return "", ""
+	}
+	return "host", "title of " + r.session
+}
 
 func (r ownerRow) Save(ctx context.Context, agent marks.Agent, why string) error {
 	r.o.goesOn()

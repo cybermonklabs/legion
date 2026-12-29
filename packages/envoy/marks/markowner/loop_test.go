@@ -794,7 +794,7 @@ func TestASuspendThatFindsAnAnswerBesideItsEndAsksForNoReport(t *testing.T) {
 		r.after(2 * marks.SecondLookAfter)
 		now := r.record.get()
 		require.Equal(r, marks.AgentRunning, now.State)
-		require.Equal(r, []string{older, ""}, []string{now.MarkID, now.ReportID})
+		require.Equal(r, []any{true, ""}, []any{now.MayHaveAnswers, now.ReportID})
 	})
 }
 
@@ -2376,7 +2376,7 @@ func TestTheEndOfASuspendThatWasGivenUpHoldsNoWakeBack(t *testing.T) {
 		begins(t, nil, func(r *rig) {
 			r.asleep(1)
 			r.record.mu.Lock()
-			r.record.agents["c0"] = marks.Agent{State: marks.AgentSuspending, MarkID: older, MarkStore: "one", SuspendedAt: time.Now()}
+			r.record.agents["c0"] = marks.Agent{State: marks.AgentSuspending, MarkID: older, MarkStore: "one", SuspendedAt: time.Now(), MayHaveAnswers: true}
 			r.record.mu.Unlock()
 			mark, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now()})
 			require.NoError(r, err)
@@ -2737,9 +2737,12 @@ func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *tes
 	at := func(number uint64) *markstore.Behind { return &markstore.Behind{Pending: 3, Delivered: number} }
 	const wait = markowner.PassEvery / 6
 	begins(t, func(r *rig) {
-		r.behind = []*markstore.Behind{at(9), at(9), at(9), at(9), at(4), at(9), nil, at(9), at(9), nil}
+		r.isDeaf = true
 	}, func(r *rig) {
 		r.freezesByLooks()
+		r.hub.mu.Lock()
+		r.behind = []*markstore.Behind{at(9), at(9), at(9), at(9), at(4), at(9), nil, at(9), at(9), nil}
+		r.hub.mu.Unlock()
 		r.after(5 * time.Minute)
 		require.Equal(r, []uint64{9, 9, 4, 9, caughtUp}, r.stalled, "what the reader brings again after each pass ends no report")
 		require.Empty(r, r.failures)
@@ -2750,6 +2753,7 @@ func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *tes
 		"another process has set it back each time": {at(0), nil, at(0), nil, at(0), nil, at(0)},
 		"it was made again":                         {at(9), at(9), madeAgain, madeAgain, nil},
 		"it goes on for another process":            {at(9), at(9), at(12), at(12), at(15), at(15), nil},
+		"it was set back, and goes on from there":   {at(1000), at(1), at(2), at(3), at(4), at(5), at(6), nil},
 	} {
 		begins(t, func(r *rig) { r.behind = waits }, func(r *rig) {
 			r.after(5 * time.Minute)
@@ -2788,19 +2792,15 @@ func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *tes
 		r.after(3 * markowner.PassEvery)
 		require.Equal(r, 1, r.restarted, "nobody could set it back, and it has gone on during that attempt")
 	})
-	for last, isTold := range map[uint64]bool{9: true, 12: false} {
-		begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), at(9), at(9)} }, func(r *rig) {
-			for range 2 {
-				r.after(wait)
-				for number := range last {
-					r.news[native.MarkKindMark] <- markstore.Look{Key: keyOf(native.MarkKindMark, "b0"), Found: marks.Found{Revision: number + 1}}
-				}
-				synctest.Wait()
-			}
+	begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), at(9), at(9)} }, func(r *rig) {
+		for range 2 {
 			r.after(wait)
-			require.Equal(r, isTold, len(r.stalled) > 0, "it brings its first %d values again in each pass, and stood still after 9", last)
-		})
-	}
+			r.news[native.MarkKindMark] <- markstore.Look{Key: keyOf(native.MarkKindMark, "b0"), Found: marks.Found{Revision: 1}}
+			synctest.Wait()
+		}
+		r.after(wait)
+		require.Empty(r, r.stalled, "a value that it brings begins a new count")
+	})
 }
 
 // The servers lose A, D takes its place, and the agent runs. D has ended, and then A, which the answers name. One look is

@@ -1,11 +1,12 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -655,7 +655,7 @@
+@@ -647,9 +647,6 @@
  		}
  		return l.judgesOnce(ctx, look, nil)
+ 	case marks.ActHear:
+-		if err := row.Save(ctx, agent.Hears(), ""); err != nil || agent.State != marks.AgentRunning {
+-			return err
+-		}
+ 		return l.looksAtOnce(ctx, look.Key.Session)
  	case marks.ActClear:
--		if agent.IsAtRest() {
-+		if false {
- 			if err := l.admits(ctx, look.Key.Session); err != nil {
- 				return err
- 			}
+ 		return l.looksAtOnce(ctx, look.Key.Session)

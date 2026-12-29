@@ -64,16 +64,19 @@ func (m *Marks) settle(ctx context.Context, of Name, as class, tells func(error)
 
 // owesWake reports whether the owner may still have to hear that mail waits: that was not written, or, for work that a
 // copy has asked for, not judged. Once it is written, whatever else has failed comes after each wake that is owed. Where nobody
-// could read the answer just now, the one that the slice knows says whether it is written.
+// could read the answer just now, the one that the slice knows says whether it is written, unless the servers have lost it.
 func (w *work) owesWake(as class) bool {
 	if w.isDone {
 		return false
 	}
-	stored := w.answer
-	if w.noAnswer != nil {
-		stored = w.known.answer.Answer
+	answer, isLost := w.answer, w.isLost
+	if w.noAnswer != nil && !w.isOver {
+		answer, isLost = w.known.answer.Answer, w.known.answer.isLost
 	}
-	return w.verdict != nil && w.verdict.State == native.AnswerStateWaits || as == wake && stored.State != native.AnswerStateWaits
+	if answer.State == native.AnswerStateWaits {
+		return isLost
+	}
+	return w.verdict != nil && w.verdict.State == native.AnswerStateWaits || as == wake
 }
 
 func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, err error) {
@@ -208,6 +211,7 @@ func (w *work) keepsAnswer() {
 			w.next.answer.endedID = was.endedID
 		}
 	}
+	w.next.answer.isLost = w.isLost
 }
 
 func (w *work) judges(ctx context.Context) error {
@@ -434,7 +438,7 @@ func (w *work) writes(ctx context.Context) error {
 	if err := w.slice.Write(ctx, w.mailKey, data, w.stored.Revision); err != nil {
 		return err
 	}
-	w.answer, w.isSpoiled, w.verdict = *w.verdict, false, nil
+	w.answer, w.isLost, w.isSpoiled, w.verdict = *w.verdict, false, false, nil
 	w.next.answer = kept{Answer: w.answer, revision: w.stored.Revision + 1, stores: w.stores}
 	return nil
 }

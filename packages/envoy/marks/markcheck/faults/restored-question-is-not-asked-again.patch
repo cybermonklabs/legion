@@ -10,7 +10,7 @@
  	if next.IsMarkOver && !e.IsMarkOver {
  		e.over = pass
  	}
-@@ -296,9 +299,6 @@
+@@ -306,9 +309,6 @@
  	change := func(next marks.Agent) bool {
  		return (next.State != e.State || next.ReportID != e.ReportID) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
  	}

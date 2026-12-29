@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -167,7 +167,7 @@
+@@ -184,7 +184,7 @@
  		a = a.withoutMark()
  		a.MarkID, a.OpenID, a.Mail, a.Roles = id, other, frozenOn.Mail, frozenOn.Roles
  	default:
 -		return a.withoutMark().finds(id, 0)
 +		return a
  	}
- 	a.OpenStore, a.IsMarkOver, a.MayHaveAnswers = "", a.IsMarkOver && id == "", true
- 	return a
+ 	a.OpenStore, a.IsMarkOver = "", a.IsMarkOver && id == ""
+ 	return a.Hears()

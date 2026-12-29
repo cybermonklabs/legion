@@ -67,7 +67,7 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 	rounds := []struct {
 		beside int
 		over   time.Duration
-	}{{busiestHour, 10 * time.Second}, {busiest, 10 * time.Second}, {busiest, 0}}
+	}{{busiestHour, 5 * time.Second}, {busiest, 5 * time.Second}, {busiest, 0}}
 	for i, round := range rounds {
 		l, over := w.startLoad(round.beside, messageBytes), round.over
 		sessions := c.sessions[i*wokenAtOnce : (i+1)*wokenAtOnce]

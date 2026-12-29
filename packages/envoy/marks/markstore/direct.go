@@ -41,5 +41,5 @@ func found(revision uint64, header nats.Header, data []byte) marks.Found {
 	if operation := header.Get("KV-Operation"); operation == "DEL" || operation == "PURGE" {
 		return marks.Found{Revision: revision}
 	}
-	return marks.Found{Revision: revision, Data: append([]byte{}, data...)}
+	return marks.Found{Revision: revision, Data: append([]byte{}, data...), Expires: header.Get(jetstream.MsgTTLHeader) != ""}
 }

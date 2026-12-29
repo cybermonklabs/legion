@@ -2035,6 +2035,10 @@
           "kind": "hold"
         },
         {
+          "name": "othersEndStays",
+          "kind": "hold"
+        },
+        {
           "name": "answersGo",
           "kind": "hold"
         },
@@ -2108,6 +2112,10 @@
         },
         {
           "name": "listEndsInOutage",
+          "kind": "witness"
+        },
+        {
+          "name": "markDamaged",
           "kind": "witness"
         },
         {
@@ -2272,6 +2280,7 @@
                 "lostAll",
                 "roleTakenAfterOwnerGone",
                 "listEndsInOutage",
+                "markDamaged",
                 "secondAgentMarked",
                 "asleepAgainstItsRecord"
               ]
@@ -2383,6 +2392,48 @@
         }
       ],
       "faults": [
+        {
+          "name": "answer-is-heard-by-nobody",
+          "patch": "tests/models/suspended-marks/faults/answer-is-heard-by-nobody.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["answerThatTheOtherProcessHearsTest"]
+        },
+        {
+          "name": "save-over-a-changed-record",
+          "patch": "tests/models/suspended-marks/faults/save-over-a-changed-record.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["answerThatTheOtherProcessHearsTest"]
+        },
+        {
+          "name": "found-mark-ends-without-a-report",
+          "patch": "tests/models/suspended-marks/faults/found-mark-ends-without-a-report.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["lateFirstMarkInTheNextStoreTest"]
+        },
+        {
+          "name": "damaged-mark-ends-without-a-report",
+          "patch": "tests/models/suspended-marks/faults/damaged-mark-ends-without-a-report.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["markIsDamagedBeforeItsEndLandsTest"]
+        },
+        {
+          "name": "damaged-mark-keeps-no-role",
+          "patch": "tests/models/suspended-marks/faults/damaged-mark-keeps-no-role.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["damagedMarkKeepsItsAgentTest"]
+        },
+        {
+          "name": "damaged-mark-says-that-nothing-waits",
+          "patch": "tests/models/suspended-marks/faults/damaged-mark-says-that-nothing-waits.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["damagedMarkKeepsItsAgentTest"]
+        },
+        {
+          "name": "end-by-somebody-else-is-left",
+          "patch": "tests/models/suspended-marks/faults/end-by-somebody-else-is-left.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["endBySomebodyElseIsWrittenAgainTest"]
+        },
         {
           "name": "complete-while-the-runtime-is-silent",
           "patch": "tests/models/suspended-marks/faults/complete-while-the-runtime-is-silent.patch",
@@ -2732,14 +2783,25 @@
           "simulate": {
             "seed": "0x9512",
             "samples": 300,
-            "sharded_samples": 200,
+            "sharded_samples": 400,
             "steps": 60
           },
           "legs": [
             {
               "name": "checks",
               "part": "witness",
-              "members": ["givenUpBeforeItsMark", "bothWriteOneRepair", "frozenAfterTheLoss", "asleepAgainstItsRecord"]
+              "members": [
+                "givenUpBeforeItsMark",
+                "bothWriteOneRepair"
+              ]
+            },
+            {
+              "name": "checks-of-losses",
+              "part": "witness",
+              "members": [
+                "frozenAfterTheLoss",
+                "asleepAgainstItsRecord"
+              ]
             },
             {
               "name": "answer-stays-faults",
@@ -2847,7 +2909,25 @@
               "members": [
                 "repair-is-noted-after-its-write",
                 "open-mark-replaces-the-one-in-force",
-                "end-by-somebody-else-goes-by-its-age"
+                "end-by-somebody-else-goes-by-its-age",
+                "found-mark-ends-without-a-report"
+              ]
+            },
+            {
+              "name": "damage-faults",
+              "part": "scripted",
+              "members": [
+                "damaged-mark-ends-without-a-report",
+                "damaged-mark-keeps-no-role",
+                "damaged-mark-says-that-nothing-waits",
+                "end-by-somebody-else-is-left"
+              ]
+            },
+            {
+              "name": "save-faults",
+              "part": "scripted",
+              "members": [
+                "save-over-a-changed-record"
               ]
             },
             {
@@ -2856,7 +2936,8 @@
               "members": [
                 "another-end-replaces-the-owed-one",
                 "end-replaces-one-that-an-answer-waits-for",
-                "unknown-answer-needs-no-report"
+                "unknown-answer-needs-no-report",
+                "answer-is-heard-by-nobody"
               ]
             },
             {

@@ -22,8 +22,8 @@ module suspended_marks {
   pure val SENDS = 2
   pure val LOSSES = 2
 
-  // stays says of an end that somebody else than the owner wrote it: it does not go by its age. word is the time of an
-  // operator's end, 0 for each other value.
+  // st is missing, stands, ended or damaged: a value that nobody can decode. stays says of an end that somebody else than the
+  // owner wrote it: it does not go by its age. word is the time of an operator's end, 0 for each other value.
   type Mark = { st: str, id: int, gen: int, rev: int, stays: bool, word: int }
   type Answer = { st: str, id: int, upTo: int, stores: int, rev: int }
   // gone says that an operator wrote it for an owner that never comes back.
@@ -46,13 +46,15 @@ module suspended_marks {
   // While an agent runs with a mark that is not over, its end is owed. It names one that is over until both answers are
   // gone. unmarked is the store that has refused its mark for good. word is the time of the last operator's end that the
   // owner has answered, which stays over each later suspend. mustReport says that an agent runs whose mark ends only after its
-  // next report: a mark stood that the record did not name.
+  // next report: a mark stood that the record did not name. drains says that an answer can be left, and asks that two looks that
+  // find none may prove from here on that none is. Each answer that anybody finds takes asks away.
   type Record = { st: str, id: int, gen: int, mail: Answer, roles: Answer, isEnded: bool, isOver: bool, store: int, open: int, openStore: int,
-    unmarked: int, word: int, drains: bool, found: int, mustReport: bool }
+    unmarked: int, word: int, drains: bool, asks: bool, found: int, mustReport: bool }
+  // isStale says that the record has changed since the act judged it. The act may still write its end, and no longer the record.
   type Op = {
     kind: str, at: int, s: str, id: int, gen: int, n: int, mark: Mark, answer: Answer, was: int,
     complete: Complete,
-    verdict: str, newest: int, serial: int, isTold: bool
+    verdict: str, newest: int, serial: int, isTold: bool, isStale: bool
   }
   type World = {
     ids: str -> int, seqs: str -> int,
@@ -101,8 +103,9 @@ module suspended_marks {
     broken: Set[str], seen: Set[str], cut: str -> int, since: str -> int, freed: str -> bool,
     ended: Set[(int, str, int)], gap: str -> bool, owed: Set[str], quiet: Set[str], lostWakes: Set[str], told: Set[str], strays: Set[str], closed: Set[str],
     lostEnds: Set[str], restored: Set[str],
-    // The sessions whose owner has found a mark that its record did not name, until the agent has sent a call after that.
-    strange: Set[str],
+    // The mark that an owner has found beside a record that did not name it, until the agent has sent a call after that. The
+    // agent can sleep under it. 0 is none.
+    strange: str -> int,
   }
 
   pure val NO_MARK: Mark = { st: "missing", id: 0, gen: 0, rev: 0, stays: false, word: 0 }
@@ -113,10 +116,12 @@ module suspended_marks {
   pure val NO_COMPLETE: Complete = { store: 0, rev: 0, gone: false }
   // The id of an operator's end where no mark can be named, and that of the owner's own end over it.
   pure val NO_NAME = -1
+  // What the record has for a mark that nobody can decode.
+  pure val DAMAGED = 900
   pure val NO_ENTRY: Entry = { st: "missing", sig: 0, gen: 0, n: 0, log: 0, age: 0, judged: 0 }
   pure val IDLE: Op = {
     kind: "idle", at: 0, s: "a", id: 0, gen: 0, n: 0, mark: NO_MARK, answer: NO_ANSWER, was: 0,
-    complete: NO_COMPLETE, verdict: "", newest: 0, serial: 0, isTold: false
+    complete: NO_COMPLETE, verdict: "", newest: 0, serial: 0, isTold: false, isStale: false
   }
 
   pure def sessionOf(p: str): str = if (p == "S") "b" else "a"
@@ -135,9 +140,11 @@ module suspended_marks {
   // A suspended agent is away until it has signed in again. A heartbeat before that is an old one.
   pure def isAway(x: World, s: str): bool = frozen(x, s) or (x.records.get(s).st == "started" and x.signed.get(s) == 0)
 
+  // A value that nobody can decode counts as a mark that stands.
+  pure def isOn(mark: Mark): bool = mark.st == "stands" or mark.st == "damaged"
   // What a reader concludes from the mark and `complete`, read in the store `store`.
   pure def keeps(mark: Mark, complete: Complete, store: int): bool =
-    mark.st == "stands" or (mark.st == "missing" and complete.store != store)
+    isOn(mark) or (mark.st == "missing" and complete.store != store)
   pure def kept(x: World, s: str): bool = keeps(x.marks.get(s), x.complete.get(s), x.ids.get("marks"))
 
   // A change of a key is news to the owner's reader, from which any process of the owner may take it.
@@ -197,7 +204,9 @@ module suspended_marks {
   }
 
   // ---- The owner. Its record is durable, and each change of it is one conditional write.
-  pure def setRecord(x: World, s: str, record: Record): World = { ...x, records: x.records.set(s, record) }
+  // A process that has judged the record before is refused its own change after it.
+  pure def setRecord(x: World, s: str, record: Record): World = if (x.records.get(s) == record) x else { ...x, records: x.records.set(s, record),
+    ops: OWNERS.fold(x.ops, (ops, p) => if (ops.get(p).s == s and ops.get(p).at > 1) ops.setBy(p, op => { ...op, isStale: true }) else ops) }
   // A look asks any server for one key: it brings the key's value, an older one, or nothing. What the reader
   // brings is one of these too, and says nothing about a key that it does not bring. The owner judges each value
   // by its record alone, and holds no key in memory.
@@ -231,7 +240,7 @@ module suspended_marks {
   // was found beside the record.
   pure def bare(r: Record): Record =
     { ...r, id: 0, store: 0, open: 0, openStore: 0, isEnded: false, isOver: false, unmarked: 0, mail: NO_ANSWER, roles: NO_ANSWER }
-  pure def rest(r: Record): Record = { ...bare(r), drains: false }
+  pure def rest(r: Record): Record = { ...bare(r), drains: false, asks: false }
   // The suspend is over with that, and what somebody ended of it says nothing about the next one.
   pure def restsFor(x: World, s: str): World =
     setRecord({ ...x, told: x.told.exclude(Set(s)), closed: x.closed.exclude(Set(s)) }, s, rest(x.records.get(s)))
@@ -251,7 +260,7 @@ module suspended_marks {
     val z = if (r.isOver and not(r.isEnded)) bare(r) else leaves(r)
     val y = if (z.openStore == 0) { ...z, open: 0 } else z
     if (not(x.isBlind) and frozen(x, s) and Set("running", "suspending", "started").contains(r.st))
-      setRecord(asksAnew(x, s), s, { ...y, st: "starting", drains: true, mustReport: false })
+      setRecord(asksAnew(x, s), s, { ...y, st: "starting", drains: true, asks: false, mustReport: false })
     else x
   }
   // What a reading of the record brings. An error, where the runtime does not say that the agent runs, stops the act.
@@ -276,19 +285,21 @@ module suspended_marks {
   // While it suspends, the owner keeps each "nothing waits" to its mark, and the second one freezes the agent. A
   // frozen agent sleeps on only while both answers are the kept ones, by content and by number. The design looks
   // twice at a missing or an older one before it starts the agent. The model starts it at once, which allows more.
-  // An answer about an agent at rest names a mark whose end its service has not found.
-  // The record then owes that end. It does not name every mark that it knows: it keeps the answers on which it froze the
-  // agent, and the key can show that end. The agent can sleep under any other mark, so that one waits for a report as one that
-  // a look has found does. The other mark of the suspend stays in open, without a store: nobody writes that one again.
+  // Each answer that is found is in the record before anything else is judged by it. A look at the mark and at both answers
+  // follows, which finds out whose end its service has not found.
+  pure def hears(r: Record): Record = { ...r, drains: true, asks: false }
+  // The owner then owes that end. The record does not name every mark that it knows: it keeps the answers on which it froze the
+  // agent, and the look at the key can have shown that end. The agent can sleep under any other mark, so that one waits for a
+  // report as one that a look has found does. The other mark of the suspend stays in open, without a store: nobody writes that
+  // one again.
   pure def knows(r: Record, id: int): bool = names(r, id) or r.mail.id == id or r.roles.id == id
+  pure def isKnown(r: Record, seen: Mark, id: int): bool = knows(r, id) or (seen.st == "ended" and seen.id == id)
   pure def owesKnown(r: Record, id: int): Record =
-    { ...bare(r), st: "running", id: id, open: if (r.id == id) r.open else r.id, mail: r.mail, roles: r.roles, drains: true }
-  pure def owesFor(from: World, s: str, id: int): World = {
-    val r = from.records.get(s)
-    val isKnown = knows(r, id) or (from.marks.get(s).st == "ended" and from.marks.get(s).id == id)
-    val x = if (id > 0 and not(isKnown)) { ...from, strange: from.strange.union(Set(s)) } else from
-    if (id == 0) setRecord(x, s, { ...r, st: "running", drains: true })
-    else if (isKnown) setRecord(x, s, owesKnown(r, id))
+    { ...bare(r), st: "running", id: id, open: if (r.id == id) r.open else r.id, mail: r.mail, roles: r.roles, drains: true, asks: false }
+  pure def owesFor(x: World, s: str, id: int, seen: Mark): World = {
+    val r = x.records.get(s)
+    if (id == 0) setRecord(x, s, { ...hears(r), st: "running" })
+    else if (isKnown(r, seen, id)) setRecord(x, s, owesKnown(r, id))
     else setRecord(asksAnew(x, s), s, { ...adopts(bare(r), id), st: "running" })
   }
   pure def answerStep(from: World, p: str, op: Op): World = if (isUnsure(from, op.s)) drop(from, p) else {
@@ -299,7 +310,7 @@ module suspended_marks {
     val y = setRecord(x, op.s, r)
     val kept = if (op.kind == "mail") { ...r, mail: op.answer } else { ...r, roles: op.answer }
     val isFull = kept.mail.st == "none" and kept.roles.st == "none"
-    if (isAtRest(r) and op.answer.st != "missing") drop(owesFor(x, op.s, op.answer.id), p)
+    if (op.answer.st != "missing" and (not(r.drains) or r.asks)) drop(setRecord(x, op.s, hears(r)), p)
     else if (r.st == "suspended") drop(if (kept == r) y else wake(y, op.s), p)
     else if (r.st != "suspending" or op.answer.st == "missing" or op.answer.id != r.id) drop(y, p)
     else if (op.answer.st == "waits") drop(wake(y, op.s), p)
@@ -316,9 +327,9 @@ module suspended_marks {
   pure def askStore(x: World, p: str): World =
     if (isIdle(x, p)) { ...x, knows: x.knows.set(p, x.ids.get("marks")) } else x
 
-  // An end written over an end keeps what the first one said of the role.
+  // An end written over an end keeps what the first one said of the role, also where only the record still has the first one.
   pure def keepsFreed(x: World, y: World, s: str): World =
-    { ...y, freed: if (x.marks.get(s).st == "ended") x.freed else y.freed, quiet: x.quiet }
+    { ...y, freed: if (x.marks.get(s).st == "ended" or x.records.get(s).isEnded) x.freed else y.freed, quiet: x.quiet }
 
   // An agent without a mark takes the id of the operator's end for the one that its owner owes over it, since an answer to
   // that mark waits for such an end. Where that one names none, the id is new. The record has that end and the debt before
@@ -350,80 +361,107 @@ module suspended_marks {
   // Right before it writes a mark, the process asks for the store's identity again, and finds a loss from before its look.
   // One from after the look can also come behind that question. Then the mark arrives in the next store, which takes it only
   // where the look has found nothing and the key is empty.
-  pure def adopts(r: Record, id: int): Record = { ...r, found: id, mustReport: true, drains: true }
+  pure def adopts(r: Record, id: int): Record = { ...r, found: id, mustReport: true, drains: true, asks: false }
   // The store has taken the owner's own end of the mark with id. No mark of the agent stands from then on. The record goes on
   // naming the other mark of the suspend, since an answer to that one can still wait for its end.
   pure def other(r: Record, id: int): int = if (r.id != id) r.id else r.open
   pure def over(r: Record, id: int): Record =
-    { ...r, id: id, open: other(r, id), openStore: 0, found: 0, mustReport: false, drains: true, isOver: true }
+    { ...r, id: id, open: other(r, id), openStore: 0, found: 0, mustReport: false, drains: true, asks: false, isOver: true }
   // Somebody else has ended one of the record's marks, and the record does not say so yet.
   pure def isNews(r: Record, mark: Mark): bool = mark.st == "ended" and mark.word == 0 and mark.stays and names(r, mark.id) and
     not(r.isEnded and r.id == mark.id) and not(r.open == mark.id and r.openStore == 0)
   pure def isAwaited(x: World, s: str, id: int): bool = id > 0 and
     ((x.mail.get(s).st != "missing" and x.mail.get(s).id == id) or (x.roles.get(s).st != "missing" and x.roles.get(s).id == id))
   // An agent can sleep under a mark that its record did not name. So whatever a look finds, no end of its owner goes out
-  // before the agent has reported.
-  pure def endsAfterAReport(x: World, s: str): World = breaks(x, "foundEndsAfterAReport", x.strange.contains(s))
+  // before the agent has reported. stranger is the mark that a look has shown so, by what it has found alone: the mark itself, or
+  // where none stands the one that an answer names.
+  pure def stranger(x: World, op: Op): int = {
+    val r = x.records.get(op.s)
+    val left = leftOf(x, op.s)
+    val shown = if (op.mark.st == "damaged") DAMAGED else op.mark.id
+    if (r.st == "running" and isOn(op.mark)) (if (names(r, shown) or shown == r.found) 0 else shown)
+    else if (left > 0 and not(isKnown(r, op.mark, left)) and left != r.found and
+      ((r.st == "running" and not(isOwed(r)) and not(r.mustReport) and r.drains) or (r.st == "suspending" and endId(r) == 0 and op.mark.word == 0))) left
+    else 0
+  }
+  pure def leftOf(x: World, s: str): int = if (x.mail.get(s).st != "missing") x.mail.get(s).id else x.roles.get(s).id
   pure def markStep(from: World, p: str, op: Op): World = {
     val x = if (op.at == 1 and Set("running", "suspending").contains(from.records.get(op.s).st)) found(from, op.s) else from
+    val shown = if (op.at == 1 and not(isUnsure(x, op.s))) stranger(x, op) else 0
+    val y = judgeMark(if (shown > 0) { ...x, strange: x.strange.set(op.s, shown) } else x, p, op)
+    breaks(y, "foundEndsAfterAReport", op.at == 1 and y.strange.get(op.s) > 0 and Set("end", "over", "again").contains(y.ops.get(p).verdict))
+  }
+  pure def judgeMark(x: World, p: str, op: Op): World = {
     val r = x.records.get(op.s)
     val store = x.knows.get(p)
     val stands = op.mark.st == "stands"
     val isIts = stands and names(r, op.mark.id)
     val itsStore = if (op.mark.id == r.open) r.openStore else r.store
-    val left = if (x.mail.get(op.s).st != "missing") x.mail.get(op.s).id else x.roles.get(op.s).id
+    val left = leftOf(x, op.s)
+    val shown = if (op.mark.st == "damaged") DAMAGED else op.mark.id
+    // The owner's own end over a mark that has no name takes a new one.
+    val isNameless = endId(r) == DAMAGED
+    val own = if (isNameless) x.nextId + 1 else endId(r)
+    val y = if (isNameless) { ...x, nextId: x.nextId + 1 } else x
     if (op.at == 1) {
       if (isUnsure(x, op.s)) drop(x, p)
-      else if (r.st == "running" and stands and not(isIts) and op.mark.id != r.found)
-        drop(setRecord({ ...asksAnew(x, op.s), strange: x.strange.union(Set(op.s)) }, op.s, adopts(r, op.mark.id)), p)
+      else if (r.st == "running" and isOn(op.mark) and not(isIts) and shown != r.found)
+        drop(setRecord(asksAnew(x, op.s), op.s, adopts(r, shown)), p)
       else if (r.st == "running" and isNews(r, op.mark))
-        drop(setRecord(x, op.s, { ...r, id: op.mark.id, open: other(r, op.mark.id), openStore: 0, isEnded: true, isOver: false, drains: true }), p)
+        drop(setRecord(x, op.s, { ...r, id: op.mark.id, open: other(r, op.mark.id), openStore: 0, isEnded: true, isOver: false, drains: true, asks: false }), p)
       else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
-      else if (r.st == "running" and stands)
-        go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: if (endId(r) == op.mark.id) "end" else "over" })
+      // An end by somebody else of a mark that the record does not name is written again in its place, before any other end.
+      else if (r.st == "running" and op.mark.st == "ended" and op.mark.stays and op.mark.word == 0 and not(names(r, op.mark.id)))
+        go(x, p, { ...op, verdict: "again" })
+      else if (r.st == "running" and isOn(op.mark))
+        go(y, p, { ...op, was: endId(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
       else if (r.st == "running" and isUnanswered(r, op.mark)) {
-        val y = named(x, op.s, op.mark)
-        val answers = { ...y.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true }
-        if (r.mustReport or (op.mark.id != endId(answers) and isAwaited(x, op.s, op.mark.id))) drop(setRecord(y, op.s, answers), p)
-        else go(endsAfterAReport(setRecord(y, op.s, answers), op.s), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
+        val z = named(x, op.s, op.mark)
+        val answers = { ...z.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true, asks: false }
+        if (r.mustReport or (op.mark.id != endId(answers) and isAwaited(x, op.s, op.mark.id))) drop(setRecord(z, op.s, answers), p)
+        else go(setRecord(z, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
       }
       else if (isOwed(r) and op.mark.st == "ended" and op.mark.id != endId(r) and isAwaited(x, op.s, op.mark.id))
         drop(setRecord(x, op.s, owesKnown(r, op.mark.id)), p)
-      else if (isOwed(r)) go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: "over" })
+      else if (isOwed(r)) go(y, p, { ...op, was: endId(r), id: own, verdict: "over" })
       else if (r.st == "running" and not(r.drains)) drop(x, p)
-      else if (r.st == "running" and left == 0) drop(restsFor(x, op.s), p)
-      else if (r.st == "running" and op.mark.st == "ended" and (op.mark.id == left or op.mark.id == x.roles.get(op.s).id)) drop(x, p)
-      else if (r.st == "running") drop(owesFor(x, op.s, left), p)
+      else if (r.st == "running" and left == 0) (if (r.asks) go(x, p, { ...op, verdict: "rest" }) else drop(setRecord(x, op.s, { ...r, asks: true }), p))
+      else if (r.st == "running" and op.mark.st == "ended" and (op.mark.id == left or op.mark.id == x.roles.get(op.s).id)) drop(setRecord(x, op.s, hears(r)), p)
+      else if (r.st == "running") drop(owesFor(x, op.s, left, op.mark), p)
       else if (r.isEnded) drop(x, p)
       else if (isEndedBy(r, op.mark)) {
-        val y = named(wake(x, op.s), op.s, op.mark)
-        val told = y.records.get(op.s)
-        drop(setRecord({ ...y, told: x.told.union(Set(op.s)) }, op.s,
-          { ...told, isEnded: true, drains: true, isOver: false, id: if (r.open > 0 and op.mark.id == r.open) r.open else ownId(told), open: 0, openStore: 0,
+        val z = named(wake(x, op.s), op.s, op.mark)
+        val told = z.records.get(op.s)
+        drop(setRecord({ ...z, told: x.told.union(Set(op.s)) }, op.s,
+          { ...told, isEnded: true, drains: true, asks: false, isOver: false, id: if (r.open > 0 and op.mark.id == r.open) r.open else ownId(told), open: 0, openStore: 0,
             word: if (op.mark.word > 0) op.mark.word else r.word }), p)
       }
       else if (isIts and (store == 0 or itsStore == store))
         drop(if (op.mark.id == r.open and store > 0) setRecord(x, op.s, inForce(r)) else x, p)
       else if (r.st == "suspending" and endId(r) > 0) drop(wake(x, op.s), p)
       else if (store == 0 or store != x.ids.get("marks")) drop(x, p)
-      else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(owesFor(x, op.s, left), p)
+      else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(owesFor(x, op.s, left, op.mark), p)
+      else if (r.st == "suspending" and endId(r) == 0 and r.drains and not(r.asks)) drop(setRecord(x, op.s, { ...r, asks: true }), p)
       else if (r.open > 0 and r.openStore == store)
         go(x, p, { ...op, was: r.id, id: r.open, gen: r.gen, verdict: "mark", isTold: x.told.contains(op.s) })
-      else go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, open: x.nextId + 1, openStore: store, drains: true }), p,
+      else go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, open: x.nextId + 1, openStore: store, drains: true, asks: false }), p,
         { ...op, was: r.id, id: x.nextId + 1, gen: r.gen, verdict: "mark", isTold: x.told.contains(op.s) })
-    } else if (op.at == 2) {
+    } else if (op.verdict == "rest") drop(if (op.isStale) x else restsFor(x, op.s), p)
+    else if (op.at == 2) {
       val isLate = op.n != x.ids.get("marks")
       if (op.n == CLOSED or (op.verdict == "mark" and not(isLate) and store != op.n)) drop(x, p)
       else if (op.mark.rev != x.marks.get(op.s).rev)
         drop(if (op.verdict == "mark" and op.mark.st == "missing") withoutMark(x, op, store) else x, p)
       else if (op.verdict == "end") go(putEnded(x, op.s, op.mark, "resumed"), p, op)
-      else if (op.verdict == "over") go(keepsFreed(x, putEnded(x, op.s, { ...op.mark, id: op.id }, "resumed"), op.s), p, op)
+      else if (op.verdict == "again") drop(keepsFreed(x, putEnded(x, op.s, op.mark, "resumed"), op.s), p)
+      else if (op.verdict == "over") go(keepsFreed(x, putEnded(breaks(x, "othersEndStays", op.mark.st == "ended" and op.mark.stays and
+        op.mark.word == 0 and op.mark.id != op.id), op.s, { ...op.mark, id: op.id }, "resumed"), op.s), p, op)
       else go(breaks(putStands(x, op.s, op.id, op.gen, op.isTold, isLate), "startsForCause",
         r.st == "suspended" and op.mark.id == r.id and r.store == op.n and op.mark.st == "stands" and op.mark == x.marks.get(op.s)), p, op)
     } else if (op.verdict == "mark")
       drop(if (r.st != "running" and r.open == op.id) setRecord(x, op.s, inForce(r)) else x, p)
     else
-      drop(if (isOwed(r) and not(r.mustReport) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, over(r, op.id)), op.s) else x, p)
+      drop(if (op.isStale) x else leavesNoStray(setRecord(x, op.s, over(r, op.id)), op.s), p)
   }
   // The record of an agent that is away, once the store has refused its mark although its key looks empty.
   pure def withoutMark(x: World, op: Op, store: int): World = {
@@ -470,13 +508,13 @@ module suspended_marks {
   pure def awaits(r: Record): bool = r.st == "started" or r.mustReport
   pure def report(x: World, s: str): World =
     if (frozen(x, s) or x.signed.get(s) == 0 or not(awaits(x.records.get(s)))) x
-    else { ...x, reported: x.reported.union(Set(s)), strange: x.strange.exclude(Set(s)) }
+    else { ...x, reported: x.reported.union(Set(s)), strange: x.strange.set(s, 0) }
   // The owner hears of that report, and finds the agent running. Answers to a mark that its record had forgotten can be left.
   pure def seeAgent(x: World, p: str): World = {
     val s = sessionOf(p)
     val r = x.records.get(s)
     if (not(isIdle(x, p)) or not(awaits(r)) or not(x.reported.contains(s)) or x.isBlind or frozen(x, s)) x
-    else setRecord(asksAnew(x, s), s, { ...r, st: "running", unmarked: 0, mustReport: false, drains: true })
+    else setRecord(asksAnew(x, s), s, { ...r, st: "running", unmarked: 0, mustReport: false, drains: true, asks: false })
   }
   // The owner ends the old agent's mark before it starts a new agent for the session. A look can miss that
   // mark, so here the new agent may start under it.
@@ -566,7 +604,7 @@ module suspended_marks {
   // What a service has read ends the mark that its answer is about: an end that names it, or an owner that is gone and no
   // mark that stands.
   pure def isProvenEnd(op: Op, store: int): bool = (op.mark.st == "ended" and op.mark.id == op.answer.id) or
-    (op.mark.st != "stands" and saysGone(op, store))
+    (not(isOn(op.mark)) and saysGone(op, store))
   // The answer is the last note of a suspend whose mark the servers have lost. It goes only with that suspend. isTold says
   // that somebody had let it go when the service read the mark: an owner that was gone can set a mark again before the removal,
   // and that mark gets an answer of its own.
@@ -595,6 +633,7 @@ module suspended_marks {
     val newest = x.newest.get(op.s)
     val isNone = op.answer.st == "none"
     if (about(op) == 0 or (op.serial >= 0 and op.answer.st != "missing" and isProvenEnd(op, x.ids.get("marks")))) "missing"
+    else if (op.serial >= 0 and op.mark.st == "damaged") (if (isNone) "waits" else op.answer.st)
     else if (op.serial >= 0 and entry.st == "end" and entry.log == x.ids.get("log")) "ended"
     else if (not(isNone) and op.answer.st != "missing") op.answer.st
     else if (not(isListed(x, op.s))) "waits"
@@ -706,7 +745,7 @@ module suspended_marks {
     else begin(x, "sign", { ...IDLE, kind: "sign", s: s, n: x.lists.get(s).n })
   // An agent hears that mail may be missing where its list is missing or of a lost log, where its place
   // is missing or names a lost mailbox, or where copies above its place are gone.
-  pure def hears(x: World, s: str): bool = {
+  pure def isTold(x: World, s: str): bool = {
     val place = x.places.get(s)
     not(isListed(x, s)) or not(isOfTheMailbox(x, place)) or x.newest.get(s) > place.n
   }
@@ -714,7 +753,7 @@ module suspended_marks {
     val place = x.places.get(op.s)
     if (op.n != x.lists.get(op.s).n or frozen(x, op.s) or (x.signed.get(op.s) != 0 and isListed(x, op.s))) drop(x, "sign")
     else {
-      val y = breaks(x, "wakesTold", x.gap.get(op.s) and not(hears(x, op.s)))
+      val y = breaks(x, "wakesTold", x.gap.get(op.s) and not(isTold(x, op.s)))
       val entry = { st: "list", sig: x.nextSig + 1, gen: x.records.get(op.s).gen, n: 0, log: x.ids.get("log"), age: 0, judged: 0 }
       drop(report(writeEntry({ ...y, nextSig: x.nextSig + 1, signed: x.signed.set(op.s, x.nextSig + 1), gap: x.gap.set(op.s, false),
         serial: x.serial + 1, silent: x.silent.set(op.s, false), awake: x.awake.set(op.s, x.serial + 1),
@@ -726,7 +765,7 @@ module suspended_marks {
     val mine = x.posts.filter(m => m.s == s and m.c > 0)
     val place = x.places.get(s)
     if (frozen(x, s) or x.signed.get(s) == 0 or x.silent.get(s) or x.newest.get(s) < 0) x
-    else { ...x, posts: x.posts.exclude(mine), gap: x.gap.set(s, x.gap.get(s) and not(hears(x, s))),
+    else { ...x, posts: x.posts.exclude(mine), gap: x.gap.set(s, x.gap.get(s) and not(isTold(x, s))),
       places: if (isOfTheMailbox(x, place) and x.newest.get(s) <= place.n) x.places
         else x.places.set(s, { box: x.ids.get("mailbox"), n: x.newest.get(s) }) }
   }
@@ -760,6 +799,10 @@ module suspended_marks {
     if (x.silent.get(s)) x else { ...x, serial: x.serial + 1, silent: x.silent.set(s, true), beat: x.beat.set(s, x.serial + 1) }
   pure def outlived(x: World, op: Op, s: str): Op =
     if (op.kind == "mark" and op.s == s and op.mark.rev != x.marks.get(s).rev) { ...op, n: CLOSED } else op
+  // The key of a mark comes to hold a value that nobody can decode, in place of any other.
+  pure def damage(x: World, s: str): World =
+    putMark({ ...x, losses: x.losses + 1, strays: x.strays.union(Set(s)), closed: x.closed.exclude(Set(s)),
+      lostEnds: if (x.marks.get(s).st == "ended") x.lostEnds.union(Set(s)) else x.lostEnds }, s, { ...NO_MARK, st: "damaged" })
   // Only the owner's own end goes by its age. It lasts far longer than a connection. So once it goes by its age, no write goes out any more that rests on a
   // value from before it.
   pure def expireEnd(x: World, s: str): World =
@@ -846,7 +889,7 @@ module suspended_marks {
   pure def restoreRecord(x: World, s: str, st: str, isDozing: bool): World = {
     val r = x.records.get(s)
     val before = { ...rest(r), st: st, found: 0, mustReport: false }
-    val as = if (st == "suspending") { ...before, id: r.id, store: r.store, drains: true } else { ...before, word: 0 }
+    val as = if (st == "suspending") { ...before, id: r.id, store: r.store, drains: true, asks: false } else { ...before, word: 0 }
     if (not(frozen(x, s)) or (st == "suspending" and r.id == 0)) x
     else setRecord({ ...x, losses: x.losses + 1, restored: x.restored.union(Set(s)), told: x.told.exclude(Set(s)),
       closed: if (isUnanswered(as, x.marks.get(s))) x.closed else x.closed.exclude(Set(s)),
@@ -996,12 +1039,14 @@ module suspended_marks {
     val full = if (x.isMute) settle({ ...x, isMute: false }) else y
     val isLeft = x.scope.exists(s => full.records.get(s).st == "running" and (not(isAtRest(full.records.get(s))) or
       (not(x.isDeaf) and (full.mail.get(s).st != "missing" or full.roles.get(s).st != "missing"))))
+    val isOthersLeft = x.scope.exists(s => y.records.get(s).st == "running" and y.marks.get(s).st == "ended" and y.marks.get(s).stays and
+      y.marks.get(s).word == 0)
     val without = served(x)
-    val staysMarked = x.scope.exists(s => y.records.get(s).st == "running" and y.marks.get(s).st == "stands" and
+    val staysMarked = x.scope.exists(s => y.records.get(s).st == "running" and isOn(y.marks.get(s)) and
       not(y.isDeaf and y.strays.contains(s) and isAtRest(y.records.get(s))))
-    breaks(breaks(breaks(breaks(breaks(breaks(breaks({ ...x, broken: y.broken.union(z.broken).union(without.broken) }, "wakesBeforeTheMinute", isLate), "frozenHearsMail", sleepsOn),
+    breaks(breaks(breaks(breaks(breaks(breaks(breaks(breaks({ ...x, broken: y.broken.union(z.broken).union(without.broken) }, "wakesBeforeTheMinute", isLate), "frozenHearsMail", sleepsOn),
       "endNotRefusedForGood", staysMarked), "markedKeepsRole", isLeftOpen),
-      "startsAfterLoss", y.owed.intersect(x.scope) != Set()), "answersGo", isLeft),
+      "startsAfterLoss", y.owed.intersect(x.scope) != Set()), "answersGo", isLeft), "othersEndStays", isOthersLeft),
       "wakesWithoutItsOwner", x.scope.exists(s => isUnheard(without, s)))
   }
 
@@ -1016,8 +1061,8 @@ module suspended_marks {
       "b" -> { st: "list", sig: 2, gen: 1, n: 2, log: 1, age: 0, judged: 0 }),
     places: SESSIONS.mapBy(_ => { box: 1, n: 0 }), posts: Set(),
     slice: 1, passed: 2, newest: SESSIONS.mapBy(_ => 0), lease: SESSIONS.mapBy(_ => { held: true, rev: 1 }),
-    records: SESSIONS.mapBy(_ => { st: "running", id: 0, gen: 1, mail: NO_ANSWER, roles: NO_ANSWER, isEnded: false, isOver: false, store: 0, open: 0, openStore: 0, unmarked: 0, word: 0, drains: false, found: 0, mustReport: false }), room: true,
-    sleeping: Set(), dozing: Set(), isBlind: false, reported: Set(), strange: Set(),
+    records: SESSIONS.mapBy(_ => { st: "running", id: 0, gen: 1, mail: NO_ANSWER, roles: NO_ANSWER, isEnded: false, isOver: false, store: 0, open: 0, openStore: 0, unmarked: 0, word: 0, drains: false, asks: false, found: 0, mustReport: false }), room: true,
+    sleeping: Set(), dozing: Set(), isBlind: false, reported: Set(), strange: SESSIONS.mapBy(_ => 0),
     oldMarks: SESSIONS.mapBy(_ => Set()), oldMail: SESSIONS.mapBy(_ => Set()), oldRoles: SESSIONS.mapBy(_ => Set()),
     news: SESSIONS.mapBy(_ => Set()), knows: OWNERS.mapBy(_ => 1),
     terms: Map("F" -> 1, "G" -> -1), asked: SLICES.mapBy(_ => { store: 1, n: 0 }), follows: SLICES.mapBy(_ => KNOWS_NONE), todo: Set("F", "G", "R").mapBy(_ => Set()),
@@ -1226,7 +1271,7 @@ module suspended_marks {
       nondet st = Set("running", "suspending").oneOf()
       nondet isDozing = Set(false, true).oneOf()
       any { act(restoreRecord(w, s, st, isDozing)), act({ ...w, isBlind: not(w.isBlind) }) } })
-    else if (cause == "loseQuietly") any { act(loseQuietly(w, s)), act(loseAnswer(w, s)) }
+    else if (cause == "loseQuietly") any { act(loseQuietly(w, s)), act(loseAnswer(w, s)), act(damage(w, s)) }
     else if (cause == "marksAge") act(if (w.marks.get(s).st == "ended" and not(w.marks.get(s).stays)) expireEnd(w, s) else expireCopies(w, s))
     else act(if (not(w.silent.get(s))) goSilent(w, s)
       else if (w.lists.get(s).age == 0 and w.lists.get(s).st == "list") ageList(w, s) else expireEntry(w, s))
@@ -1271,6 +1316,7 @@ module suspended_marks {
   val answerStays = holds("answerStays")
   val answersGo = holds("answersGo")
   val foundEndsAfterAReport = holds("foundEndsAfterAReport")
+  val othersEndStays = holds("othersEndStays")
   val wakesWithoutItsOwner = holds("wakesWithoutItsOwner")
 
   // ---- The situations that a search must reach.
@@ -1293,5 +1339,6 @@ module suspended_marks {
   observation listEndsInOutage = w.seen.contains("listEndsInOutage")
   observation markEndsBeforeTheLogIsRead = w.seen.contains("markEndsBeforeTheLogIsRead")
   observation asleepAgainstItsRecord = SESSIONS.exists(s => frozen(w, s) and isAtRest(w.records.get(s)))
+  observation markDamaged = SESSIONS.exists(s => w.marks.get(s).st == "damaged" and frozen(w, s))
   observation secondAgentMarked = w.marks.get("a").st == "stands" and w.marks.get("a").gen == 2
 }

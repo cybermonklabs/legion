@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -404,7 +404,7 @@
+@@ -438,7 +438,7 @@
        }
        else if (isIts and (store == 0 or itsStore == store))
          drop(if (op.mark.id == r.open and store > 0) setRecord(x, op.s, inForce(r)) else x, p)
 -      else if (r.st == "suspending" and endId(r) > 0) drop(wake(x, op.s), p)
 +      else if (r.st == "suspending" and r.id > 0) drop(wake(x, op.s), p)
        else if (store == 0 or store != x.ids.get("marks")) drop(x, p)
-       else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(owesFor(x, op.s, left), p)
-       else if (r.open > 0 and r.openStore == store)
+       else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(owesFor(x, op.s, left, op.mark), p)
+       else if (r.st == "suspending" and endId(r) == 0 and r.drains and not(r.asks)) drop(setRecord(x, op.s, { ...r, asks: true }), p)

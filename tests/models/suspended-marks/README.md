@@ -18,6 +18,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Each can be lost alone, all can be lost together, and so can fan-out's store with the mailbox.
   The log can also come back from an older backup.
   The servers can lose a mark or a "waits since" that was the last write of its store, under the same identity, and tell nobody.
+  A mark can also become a value that nobody can decode, whatever it held before.
   The key then has the value from before that write, and a server that is behind can still show the lost one.
   Fan-out can also get no answer from the store of marks for a time, as while it has no leader.
 
@@ -26,6 +27,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   No other mark gets an answer meanwhile.
   Once the agent works and its mark is over, the owner looks at both answers, and owes the end of an answered mark again as long as an answer to it is left.
   Until none is left, it begins no other suspend.
+  The record asks for the two looks that prove it, and an answer that any process finds takes that question away.
 
 - **An operator:** he can end the suspend of a session whatever mark stands, also where none does.
   The owner notes the time of that end before it writes its own over it, so the same end counts once, also where the servers bring it back.
@@ -39,6 +41,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 
 - **Steps:** each read that decides and each write is a step of its own, except those that "What it leaves out" names.
   A write names the revision that its process read, and the store refuses it once the key has changed.
+  The owner's record refuses a write in the same way once another process has changed it.
 
 - **The owner's looks:** the owner asks for one key at a time, and any server can answer.
   So a look brings the key's value, an older one, or nothing.
@@ -61,7 +64,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 
 - **Whole:** [`suspended_marks_small.qnt`](suspended_marks_small.qnt), at the deep depth.
   It has session `a`, any number of suspends, both processes of its owner, one message and one loss.
-  That is a loss of the store of marks, a loss of the last mark in it without a word, or a record of the owner that comes back from before the suspend.
+  That is a loss of the store of marks, a loss of the last mark in it without a word, a mark that nobody can decode any more, or a record of the owner that comes back from before the suspend.
   The owner's processes can pause or stop before each of their writes, and the services act in one step each.
   A soft claim is asked for in every state, and each of its reads sees that state.
   Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
@@ -93,6 +96,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
 | `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody had let that suspend go when the service read the mark. |
 | `answersGo` | Once the store of marks answers, the record of each agent that works comes to rest, also beside a reader of the owner that stands still. Once that reader goes on too, no answer of it is left. |
+| `othersEndStays` | The owner writes its own end over one that somebody else than an operator has written only under that one's id. Once every part runs, no such end is left beside an agent that works. |
 | `foundEndsAfterAReport` | An owner that found a mark which its record did not name ends it only once the agent has reported since, also where an answer to that mark has come first. |
 | `wakesWithoutItsOwner` | While no process of the owner runs, mail that comes for a frozen agent is answered "mail waits", also after a loss of its mark. |
 
@@ -251,9 +255,8 @@ A loss of the role service's leases together with its keys of suspended roles be
 - The mailbox of a session that this one replaced.
   Mail also waits while that mailbox is not finished, which the read service judges.
 
-- Marks and answers that nobody can decode.
+- Answers that nobody can decode.
   The owner begins no suspend beside such an answer, which the tests of `packages/envoy/marks/markowner` show.
-  The two searches of `packages/envoy/marks` have such marks.
 
 - A value that a server cannot read.
   For the owner it is a look that brings nothing and a write that is refused, which the model has.

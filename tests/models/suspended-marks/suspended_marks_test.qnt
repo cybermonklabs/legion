@@ -107,7 +107,7 @@ module suspended_marks_test {
   // before that end arrives.
   run endFromALostStoreTest = from(ready).then(marks("P")).then(whole(leave(w, "a"), "leave")).then(do(copy(w, "F")))
     .then(do(forward(look(lookAt(w, "F", Set("a")), "F", "a"), "F", 3)))
-    .then(loses("marks")).then(learns("P")).then(gives("P")).then(closes("P")).then(asks("P", "mark")).then(asks("P", "mark"))
+    .then(loses("marks")).then(learns("P")).then(gives("P")).then(closes("P")).then(asks("P", "mark")).then(settles("P"))
     .then(do(newAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(marks("P"))
     .expect(w.marks.get("a").st == "stands" and w.marks.get("a").gen == 2 and w.ops.get("F").verdict == "ended")
     .then(steps("F", 1))

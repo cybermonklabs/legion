@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -365,7 +365,7 @@
-   // before the agent has reported.
-   pure def endsAfterAReport(x: World, s: str): World = breaks(x, "foundEndsAfterAReport", x.strange.contains(s))
+@@ -386,7 +386,7 @@
+   }
+   pure def leftOf(x: World, s: str): int = if (x.mail.get(s).st != "missing") x.mail.get(s).id else x.roles.get(s).id
    pure def markStep(from: World, p: str, op: Op): World = {
 -    val x = if (op.at == 1 and Set("running", "suspending").contains(from.records.get(op.s).st)) found(from, op.s) else from
 +    val x = from
-     val r = x.records.get(op.s)
-     val store = x.knows.get(p)
-     val stands = op.mark.st == "stands"
+     val shown = if (op.at == 1 and not(isUnsure(x, op.s))) stranger(x, op) else 0
+     val y = judgeMark(if (shown > 0) { ...x, strange: x.strange.set(op.s, shown) } else x, p, op)
+     breaks(y, "foundEndsAfterAReport", op.at == 1 and y.strange.get(op.s) > 0 and Set("end", "over", "again").contains(y.ops.get(p).verdict))

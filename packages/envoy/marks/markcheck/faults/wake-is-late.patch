@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -185,6 +185,10 @@
+@@ -187,6 +187,10 @@
  // NewestRose says that the slice has copied a message for session. Its marks go before all others that are due, also
  // one that is just getting its first answer: that answer can rest on the copy before this one.
  func (m *Marks) NewestRose(session string) {

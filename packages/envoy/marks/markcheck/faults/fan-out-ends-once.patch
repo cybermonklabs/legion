@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -215,7 +215,7 @@
+@@ -219,7 +219,7 @@
  	w.list = w.slice.List(w.of.Session)
  	hasEnded, notEnded := w.ends(ctx)
  	if hasEnded {
@@ -9,7 +9,7 @@
  	}
  	isReady, notJudged := false, error(nil)
  	if w.noAnswer == nil && w.next.hasPassed {
-@@ -267,12 +267,10 @@
+@@ -271,12 +271,10 @@
  	if last.IsMove {
  		reason = native.MarkEndMoved
  	}

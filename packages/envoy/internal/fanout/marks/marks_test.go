@@ -2272,38 +2272,81 @@ func TestOnlyAWakeIsTriedAgainBeforeTheOthers(t *testing.T) {
 }
 
 // A second copy comes for a session whose wake is written, and nobody can read that answer. The owner has heard already.
-func TestAWakeThatIsWrittenIsNotTriedBeforeTheOthers(t *testing.T) {
+// Each worker but the one that takes wakes alone is busy with changes that hang.
+func TestAWakeIsTriedFirstForAsLongAsTheOwnerHasToHearIt(t *testing.T) {
 	t.Parallel()
-	bubble(t, func(r *rig) {
-		r.frozen()
-		for n := range 5000 {
-			r.has(fmt.Sprintf("ses_%d", n), 7)
-			r.sets(fmt.Sprintf("ses_%d", n), first)
-		}
-		r.arrives()
-		r.works()
-		require.Equal(r, native.AnswerStateWaits, r.answer().State)
-		r.slice.fail("read mail", errNoLeader)
-		r.arrives()
-		synctest.Wait()
-		r.marks.Started()
-		r.passes(100 * time.Millisecond)
-		require.NotEmpty(r, r.takesFailures())
-		r.slice.heals()
-		r.slice.then(func(call string) {
-			if call == "read mail" {
-				time.Sleep(20 * time.Millisecond)
-			}
+	for name, row := range map[string]struct{ isTold, isLost, readFails, isFirst bool }{
+		"it was never written":                                {isFirst: true},
+		"it was never written, and then the read fails":       {readFails: true, isFirst: true},
+		"the servers have lost it":                            {isTold: true, isLost: true, isFirst: true},
+		"the servers have lost it, and then the read fails":   {isTold: true, isLost: true, readFails: true, isFirst: true},
+		"it is there, and what fails is the read of a change": {isTold: true, readFails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				others := make([]string, 60)
+				for i := range others {
+					others[i] = fmt.Sprintf("ses_%d", i)
+					r.has(others[i], 7)
+					r.sets(others[i], first)
+				}
+				r.frozen()
+				before := r.encoded(r.none(first, r.copies()))
+				if row.isTold {
+					r.arrives()
+					r.works()
+					require.Equal(r, native.AnswerStateWaits, r.answer().State)
+				}
+				if row.isLost {
+					r.loses(mailOf(session), before)
+				}
+				r.slice.fail("write mail "+session, errNoLeader)
+				if row.isTold && !row.isLost {
+					r.slice.fail("read mail "+session, errNoLeader)
+				}
+				if row.isLost {
+					r.marks.MarkChanged(owner, session)
+				} else {
+					r.arrives()
+				}
+				r.passes(100 * time.Millisecond)
+				require.NotEmpty(r, r.takesFailures())
+				if row.readFails {
+					r.slice.fail("read mail "+session, errNoLeader)
+					r.passes(1100 * time.Millisecond)
+				}
+				for _, other := range others {
+					r.slice.hang("read mail " + other)
+					r.marks.MarkChanged(owner, other)
+				}
+				r.passes(100 * time.Millisecond)
+				r.slice.fail("write mail "+session, nil)
+				r.slice.fail("read mail "+session, nil)
+				r.slice.mu.Lock()
+				r.slice.looked = nil
+				r.slice.mu.Unlock()
+				isRead := func() bool {
+					r.slice.mu.Lock()
+					defer r.slice.mu.Unlock()
+					return slices.Contains(r.slice.looked, session)
+				}
+				began := time.Now()
+				for time.Since(began) < time.Minute && !isRead() {
+					r.passes(100 * time.Millisecond)
+				}
+				if took := time.Since(began); row.isFirst {
+					require.Less(r, took, 1500*time.Millisecond)
+					require.Equal(r, native.AnswerStateWaits, r.answer().State)
+				} else {
+					require.Greater(r, took, 2*time.Second)
+				}
+				r.slice.heals()
+				r.passes(20 * time.Second)
+				r.takesFailures()
+			})
 		})
-		r.slice.mu.Lock()
-		r.slice.looked = nil
-		r.slice.mu.Unlock()
-		r.passes(1200 * time.Millisecond)
-		r.slice.mu.Lock()
-		defer r.slice.mu.Unlock()
-		require.NotEmpty(r, r.slice.looked)
-		require.NotContains(r, r.slice.looked, session)
-	})
+	}
 }
 
 func TestAWaitIsMeasuredOnceItIsWrittenAndAlsoWhileItCannotBeRead(t *testing.T) {

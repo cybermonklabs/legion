@@ -62,6 +62,7 @@ go_test(
     name = "cases_test",
     size = "small",
     srcs = [
+        "book_test.go",
         "ends_test.go",
         "hour_test.go",
         "loss_test.go",
@@ -108,7 +109,7 @@ _WAKETIME_TAGS = [
 # keep
 go_test(
     name = "waketime_cases_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "crowd_test.go",
         "report_test.go",
@@ -190,7 +191,7 @@ _FAULTS = [
         "answer-is-looked-at-before-it-is-noted",
         "//packages/envoy/marks/markowner",
         "TestLoss20AnAnswerWithoutARowOutlivesItsProcess",
-        "the mark of that answer has ended",
+        "the point: owner-1 ends gone",
     ),
     (
         "answer-without-its-revision",
@@ -684,8 +685,8 @@ _HEAVY_FAULTS = [
 [
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
-        size = "medium",
-        deadline = 240,
+        size = "small",
+        deadline = 60,
         env = _REPORT_ENV | _SHARD_ENV,
         filter = case,
         library = library,
@@ -697,7 +698,7 @@ _HEAVY_FAULTS = [
             "-test.run=^%s$" % case,
             "-test.v",
             "-test.count=1",
-            "-test.timeout=230s",
+            "-test.timeout=57s",
         ],
     )
     for fault, library, case, message in _HEAVY_FAULTS

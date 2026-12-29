@@ -72,6 +72,8 @@ type kept struct {
 	native.Answer
 	// revision is a number that it had in the bucket at least. A lower one there says that the servers have lost it.
 	revision uint64
+	// isLost says that the last reading of the bucket has shown something else. The slice has yet to put this one back.
+	isLost bool
 	// endedID is the mark whose end the slice has read, while the answer to it could not be removed, or while nobody could say
 	// which mark the answer is about. That stays true however long this fails, and the end can go by its age meanwhile. It is
 	// over once that mark stands again.

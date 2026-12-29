@@ -36,14 +36,19 @@ module suspended_marks_acts {
   action goesDown = do(stop(stop(w, "P"), "Q"))
   pure def loseTwice(x: World): World = loseQuietly(loseQuietly(x, "a"), "a")
   // Fan-out and the role service have read the end of the last mark, and p has seen that their answers are gone.
-  action clears(p: str): bool = answers("F").then(asks(p, "mark"))
+  action clears(p: str): bool = answers("F").then(settles(p))
+  // The record of p asks for two looks at the answers, and those find none.
+  action settles(p: str): bool = asks(p, "mark").then(asks(p, "mark"))
   // A server that is behind shows p an answer from before.
   pure def answerBehind(x: World, key: str): Answer =
     (if (key == "mail") x.oldMail else x.oldRoles).get("a").filter(a => a.st == "none").fold(NO_ANSWER, (_, a) => a)
   action hearsBehind(p: str, key: str): bool = whole(lookAtAnswer(w, p, key, answerBehind(w, key)), p)
   // P is about to end A. Q has ended it, and the agent sleeps under C. The servers lose both entries of Q, so A stands
   // again, and P's end of it lands.
-  action sleepsBesideALateEnd = from(late).then(steps("P", 1)).then(asks("Q", "mark")).then(asks("Q", "mark")).then(freezes("Q")).then(do(loseTwice(w)))
+  action sleepsBesideALateEnd = from(late).then(steps("P", 1)).then(asks("Q", "mark")).then(settles("Q")).then(freezes("Q")).then(do(loseTwice(w)))
+  // An answer to the mark with id lands that its service had sent long before.
+  pure def answerLate(x: World, id: int): World =
+    putMail(x, { ...IDLE, s: "a", mark: { ...NO_MARK, st: "stands", id: id }, newest: x.newest.get("a"), id: storesOf(x) }, "waits")
   // The record comes back from before the suspend, and the agent runs again.
   pure def forgotten(x: World): World = { ...x, sleeping: x.sleeping.exclude(Set("a")), records: x.records.set("a", ready.records.get("a")) }
 }

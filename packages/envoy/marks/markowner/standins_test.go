@@ -194,22 +194,23 @@ func (h *hub) Restart(context.Context) error {
 	return nil
 }
 
+// put writes data as anybody but the owner does.
 func (h *hub) put(at markstore.Look, data []byte, words string) (uint64, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.puts(at, data, words)
+	return h.puts(at, marks.Found{Data: data}, words)
 }
 
-func (h *hub) puts(at markstore.Look, data []byte, words string) (uint64, error) {
+func (h *hub) puts(at markstore.Look, found marks.Found, words string) (uint64, error) {
 	if h.values[at.Key].Revision != at.Revision {
 		return 0, &markstore.Refused{Op: words, Err: markstore.ErrChanged}
 	}
 	h.writes = append(h.writes, words)
 	h.revision++
-	found := marks.Found{Data: data, Revision: h.revision}
+	found.Revision = h.revision
 	h.values[at.Key] = found
 	h.brings(at.Key, found)
-	if mark, err := native.DecodeMark(data); err == nil && mark.State == native.MarkStateEnded && !h.keepsAnswers {
+	if mark, err := native.DecodeMark(found.Data); err == nil && mark.State == native.MarkStateEnded && !h.keepsAnswers {
 		h.clears(at.Key, mark.ID)
 	}
 	return found.Revision, nil
@@ -254,8 +255,8 @@ func (h *hub) Set(ctx context.Context, store string, at markstore.Look, mark nat
 	if err != nil {
 		return 0, &markstore.Refused{Op: "set", Err: err}
 	}
-	revision, err := h.put(at, data, "mark of "+at.Key.Session+" in "+store)
 	h.mu.Lock()
+	revision, err := h.puts(at, marks.Found{Data: data, Expires: mark.State == native.MarkStateEnded}, "mark of "+at.Key.Session+" in "+store)
 	defer h.mu.Unlock()
 	if err == nil && h.unheard > 0 {
 		h.unheard--
@@ -289,6 +290,9 @@ type record struct {
 	namesAll bool
 	busy     int
 	hangs    func(call, session string) bool
+	// before runs at the begin of each call, with no lock held, and saveErr is the answer to each save.
+	before  func(call, session string)
+	saveErr error
 	// unanswered is how many of the next saves land without an answer.
 	unanswered int
 	// slow is how long a load takes.
@@ -299,8 +303,11 @@ type record struct {
 
 func (r *record) waits(ctx context.Context, call, session string) error {
 	r.mu.Lock()
-	isHanging, isConflict := r.hangs != nil && r.hangs(call, session), r.lateConflict
+	isHanging, isConflict, before := r.hangs != nil && r.hangs(call, session), r.lateConflict, r.before
 	r.mu.Unlock()
+	if before != nil {
+		before(call, session)
+	}
 	if isHanging {
 		<-ctx.Done()
 	}
@@ -390,6 +397,9 @@ func (w *row) Save(ctx context.Context, agent marks.Agent, why string) error {
 	defer w.r.h.act(w.session)()
 	w.r.mu.Lock()
 	defer w.r.mu.Unlock()
+	if w.r.saveErr != nil {
+		return w.r.saveErr
+	}
 	if w.r.busy > 0 {
 		w.r.busy--
 		w.r.version[w.session]++
@@ -551,7 +561,7 @@ func (r *rig) wakes(sessions ...string) {
 	defer r.hub.mu.Unlock()
 	for _, name := range sessions {
 		key := keyOf(native.MarkKindMail, name)
-		_, err := r.hub.puts(markstore.Look{Key: key, Found: r.values[key]}, r.encoded(native.Answer{ID: mark, State: native.AnswerStateWaits, Since: time.Now()}), key.Kind)
+		_, err := r.hub.puts(markstore.Look{Key: key, Found: r.values[key]}, marks.Found{Data: r.encoded(native.Answer{ID: mark, State: native.AnswerStateWaits, Since: time.Now()})}, key.Kind)
 		require.NoError(r, err)
 	}
 }

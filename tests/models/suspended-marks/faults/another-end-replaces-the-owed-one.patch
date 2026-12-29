@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -380,7 +380,7 @@
-         drop(setRecord(x, op.s, { ...r, id: op.mark.id, open: other(r, op.mark.id), openStore: 0, isEnded: true, isOver: false, drains: true }), p)
-       else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
-       else if (r.st == "running" and stands)
--        go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: if (endId(r) == op.mark.id) "end" else "over" })
-+        go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: op.mark.id, verdict: "end" })
+@@ -414,7 +414,7 @@
+       else if (r.st == "running" and op.mark.st == "ended" and op.mark.stays and op.mark.word == 0 and not(names(r, op.mark.id)))
+         go(x, p, { ...op, verdict: "again" })
+       else if (r.st == "running" and isOn(op.mark))
+-        go(y, p, { ...op, was: endId(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
++        go(y, p, { ...op, was: endId(r), id: op.mark.id, verdict: "end" })
        else if (r.st == "running" and isUnanswered(r, op.mark)) {
-         val y = named(x, op.s, op.mark)
-         val answers = { ...y.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true }
+         val z = named(x, op.s, op.mark)
+         val answers = { ...z.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true, asks: false }

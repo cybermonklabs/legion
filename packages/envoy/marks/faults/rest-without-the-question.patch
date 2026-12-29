@@ -1,0 +1,20 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -192,7 +192,7 @@
+ 
+ // Rest is the record of an agent that is owed no end once two looks since RestID was asked have found neither answer.
+ func (a Agent) Rest() Agent {
+-	if !a.IsOver() || a.RestID == "" {
++	if !a.IsOver() {
+ 		return a
+ 	}
+ 	a = a.withoutMark()
+@@ -353,7 +353,7 @@
+ 		if !isWhole {
+ 			return a, false
+ 		}
+-		if a.RestID != "" && drain == DrainDone {
++		if drain == DrainDone {
+ 			return a.Rest(), true
+ 		}
+ 		return a.AsksRest(), a.RestID == ""

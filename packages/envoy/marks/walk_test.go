@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	names = 5
+	names = 6
 	gone  = "a store that was lost"
 )
 
@@ -50,7 +50,7 @@ type place struct {
 	sleptOn string
 }
 
-// key tells two states apart. TestTheWalkTellsEveryFieldApart holds it to the fields of the record.
+// key tells two states apart.
 func (p place) key() string {
 	is, now := p.record, p.truth
 	key := make([]byte, 0, 64)
@@ -58,11 +58,14 @@ func (p place) key() string {
 		key = append(key, word[:min(len(word), 2)]...)
 		key = append(key, '/')
 	}
+	for _, owed := range is.OwedEnds {
+		key = append(append(key, owed.ID[:2]...), owed.As[0], '/')
+	}
 	for _, at := range []time.Time{is.SuspendedAt, is.OperatorEndedAt, now.answered} {
 		key = append(key, byte('0'+at.Hour()))
 	}
 	key = append(key, byte('0'+int(is.State)))
-	for _, is := range []bool{is.Mail.Data != nil, is.Roles.Data != nil, is.IsMarkOver, is.MayHaveAnswers, is.IsDeleted, now.isAsleep, now.canStand,
+	for _, is := range []bool{is.Mail.Data != nil, is.Roles.Data != nil, is.IsMarkOver, is.MayHaveAnswers, is.RestID != "", is.IsDeleted, now.isAsleep, now.canStand,
 		now.canBeAnswered, now.isMarkSeen, now.isOpenFirst, now.isUnheard, now.isEndTaken, now.isRefused} {
 		if is {
 			key = append(key, '1')
@@ -80,8 +83,9 @@ type move struct {
 	needs func(truth) bool
 	does  func(*truth)
 	wrong func(truth) string
-	// named is to with its names given anew.
-	named place
+	// named is to with its names given anew. Of two moves with one effect, the search needs one: effect names it, where it is set.
+	named  place
+	effect string
 }
 
 type step struct {
@@ -101,7 +105,9 @@ type look struct {
 // its own.
 //
 // The search ends since the names are given anew after each step: a record names four marks at most and one question, and
-// each store but the present one is one that was lost. That holds as long as marks.Agent compares ids and stores for being
+// each store but the present one is one that was lost. The record can owe any number of ends by somebody else, and each change
+// has to keep them, whatever they are. So the search goes on without them, and tries every change of each record that it comes to
+// once more with one that is owed. That holds as long as marks.Agent compares ids and stores for being
 // the same alone. A look can find any mark, so it also finds each one that was forgotten.
 //
 // A record can come back from a backup at any step, beside an agent that sleeps or works by now and whatever a look finds.
@@ -113,6 +119,8 @@ type walk struct {
 	none map[string]marks.Found
 	// known holds the moves of each record, by its key.
 	known sync.Map
+	// tried holds the key of each record whose changes were tried with one more end that is owed.
+	tried sync.Map
 }
 
 func idOf(n int) string { return strings.Repeat(fmt.Sprint(n), 32) }
@@ -120,24 +128,25 @@ func idOf(n int) string { return strings.Repeat(fmt.Sprint(n), 32) }
 func newWalk(t *testing.T) *walk {
 	w := &walk{none: map[string]marks.Found{}, marks: []look{{name: "no mark"}, {name: "a mark that nobody can decode", found: later},
 		{name: "another one", found: marks.Found{Data: later.Data, Revision: later.Revision + 1}}}, answers: []look{{name: "no answer"}}}
-	put := func(name string, mark native.Mark) {
+	put := func(name string, mark native.Mark, isWritten bool) {
 		data, err := native.EncodeMark(mark)
 		require.NoError(t, err)
-		w.marks = append(w.marks, look{name, marks.Found{Data: data, Revision: 7}, mark})
+		w.marks = append(w.marks, look{name, marks.Found{Data: data, Revision: 7, Expires: isWritten}, mark})
 	}
 	for n := range names {
 		id := idOf(n + 1)
-		put(id[:1]+" stands", native.Mark{State: native.MarkStateStands, ID: id, At: noon, Host: "h", Title: "t"})
+		put(id[:1]+" stands", native.Mark{State: native.MarkStateStands, ID: id, At: noon, Host: "h", Title: "t"}, false)
 		for _, reason := range []string{native.MarkEndSession, native.MarkEndResumed} {
-			put(id[:1]+" ended: "+reason, native.Mark{State: native.MarkStateEnded, ID: id, At: noon, Reason: reason})
+			put(id[:1]+" ended: "+reason, native.Mark{State: native.MarkStateEnded, ID: id, At: noon, Reason: reason}, reason == native.MarkEndResumed)
 		}
+		put(id[:1]+" ended by somebody else, and written again", native.Mark{State: native.MarkStateEnded, ID: id, At: noon, Reason: native.MarkEndSession}, true)
 		w.none[id] = answerOf(t, native.AnswerStateNone, id, 7)
 		w.answers = append(w.answers, look{name: "nothing waits for " + id[:1], found: answerOf(t, native.AnswerStateNone, id, 7)},
 			look{name: "mail waits for " + id[:1], found: answerOf(t, native.AnswerStateWaits, id, 7)})
 	}
 	for hours := range 2 {
 		put(fmt.Sprintf("an operator's end %d", hours+1),
-			native.Mark{State: native.MarkStateEnded, ID: native.UndecodableMarkID, At: noon.Add(time.Duration(hours) * time.Hour), Reason: native.MarkEndOperator})
+			native.Mark{State: native.MarkStateEnded, ID: native.UndecodableMarkID, At: noon.Add(time.Duration(hours) * time.Hour), Reason: native.MarkEndOperator}, false)
 	}
 	return w
 }
@@ -152,6 +161,13 @@ func (w *walk) named(is marks.Agent) place {
 		return by[id]
 	}
 	is.MarkID, is.OpenID, is.FoundID = name(is.MarkID), name(is.OpenID), name(is.FoundID)
+	is.OwedEnds = slices.Clone(is.OwedEnds)
+	for i := range is.OwedEnds {
+		is.OwedEnds[i].ID = name(is.OwedEnds[i].ID)
+	}
+	if is.RestID != "" {
+		is.RestID = "a question for rest"
+	}
 	if is.FoundNumber != 0 {
 		is.FoundNumber = later.Revision
 	}
@@ -178,11 +194,17 @@ func (w *walk) named(is marks.Agent) place {
 // knows reports whether the record names the mark with id, or has frozen the agent on answers to it.
 func knows(is marks.Agent, id string) bool {
 	left := marks.Left{Mail: is.Mail, Roles: is.Roles}
-	return is.HasMark(id) || is.FoundID == id || left.MarkID(id) == id
+	return is.HasMark(id) || is.FoundID == id || left.MarkID(id) == id || slices.ContainsFunc(is.OwedEnds, func(owed marks.OwedEnd) bool { return owed.ID == id })
 }
 
-// drops says whether a change that proves nothing about the answers to the record's mark leaves it out.
+// drops says whether a change that proves nothing about the answers to the record's mark leaves it out, or an end by somebody else
+// that the owner has not written again.
 func drops(is, next marks.Agent) string {
+	for _, owed := range is.OwedEnds {
+		if !slices.Contains(next.OwedEnds, owed) {
+			return "the record has lost an end by somebody else that its owner has not written again"
+		}
+	}
 	if id := cmp.Or(is.MarkID, is.OpenID); id != "" && !knows(next, id) && !is.IsMarkOver {
 		return "the record has lost the mark whose end an answer can wait for"
 	}
@@ -199,13 +221,32 @@ func another(is marks.Agent) string {
 	return ""
 }
 
+// owing are the states like p in which the owner also owes an end by somebody else: of the record's own mark, of another one, or of
+// one that nobody can name. It has none where the record of p was tried before.
+func (w *walk) owing(p place) (all []place) {
+	if _, isTried := w.tried.LoadOrStore(place{record: p.record, sleptOn: p.sleptOn}.key(), true); isTried {
+		return nil
+	}
+	for _, id := range []string{cmp.Or(p.record.MarkID, p.record.OpenID), another(p.record), native.UndecodableMarkID} {
+		if owes := p; id != "" && p.record.State != marks.AgentSuspending {
+			owes.record.OwedEnds = []marks.OwedEnd{{ID: id, As: native.MarkEndMoved}}
+			all = append(all, owes)
+		}
+	}
+	return all
+}
+
 func (w *walk) steps(p place) (steps []step) {
 	record := place{record: p.record, sleptOn: p.sleptOn}.key()
 	moves, isKnown := w.known.Load(record)
 	if !isKnown {
 		moves, _ = w.known.LoadOrStore(record, w.moves(p.record))
 	}
-	for _, m := range moves.([]move) {
+	return p.steps(moves.([]move))
+}
+
+func (p place) steps(moves []move) (steps []step) {
+	for _, m := range moves {
 		if m.needs != nil && !m.needs(p.truth) {
 			continue
 		}
@@ -242,9 +283,17 @@ func always(wrong string) func(truth) string { return func(truth) string { retur
 
 func (w *walk) moves(is marks.Agent) (moves []move) {
 	defer func() {
-		for i := range moves {
-			moves[i].named = w.named(moves[i].to)
+		seen := map[string]bool{}
+		all := moves
+		moves = nil
+		for _, m := range all {
+			m.named = w.named(m.to)
+			if effect := m.effect + m.named.key(); m.effect == "" || !seen[effect] {
+				seen[effect] = true
+				moves = append(moves, m)
+			}
 		}
+		moves = slices.Clip(moves)
 	}()
 	add := func(name string, record marks.Agent, does func(*truth)) *move {
 		moves = append(moves, move{name: name, to: record, does: does, wrong: always(drops(is, record))})
@@ -317,9 +366,11 @@ func (w *walk) moves(is marks.Agent) (moves []move) {
 				asks(at.name, is.Start(), nil).needs = isFit(is)
 			case marks.ActMarked:
 				moves = append(moves, w.marked(is, at.name))
-			case marks.ActClear:
-				if is.IsAtRest() {
-					moves = append(moves, w.clears(is, look{name: at.name})...)
+			case marks.ActHear:
+				add(at.name+" (hear)", is.Hears(), func(t *truth) { t.canBeAnswered = true }).needs = isFit(is)
+			case marks.ActNone:
+				if at.found.Data != nil && is.RestID != "" {
+					add(at.name, is, nil).wrong = always("an answer is there, and a process that has looked before it came can save that none is")
 				}
 			}
 		}
@@ -349,11 +400,11 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act) (moves []move) {
 			return ""
 		}
 		isFirst := is.State == marks.AgentSuspending
-		if isFirst {
-			for _, id := range []string{another(is), ""} {
-				add(": an answer is left", is.Start().Owes(id, false), nil, func(t *truth) {
-					t.canBeAnswered, t.canStand, t.isUnheard = true, t.canStand || id != "", t.isUnheard || id != ""
-				})
+		if isFirst && !is.HasOpenMark(here) {
+			moves = append(moves, w.clears(is.Start().Hears(), at)...)
+			if is.MayHaveAnswers && is.RestID == "" {
+				add(": no answer, so it asks for two looks", is.AsksRest(), nil, func(*truth) {})
+				return moves
 			}
 		}
 		if is.HasOpenMark(here) {
@@ -379,8 +430,11 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act) (moves []move) {
 				continue
 			}
 			id := cmp.Or(ending.ID, another(is))
-			add(": taken", is.Over(id), endsTooSoon(is), func(t *truth) { t.canStand, t.isEndTaken = false, true })
-			add(": taken, and not noted", is, endsTooSoon(is), func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || id == is.MarkID })
+			over := is.Over(id, ending.Reason)
+			lost := marks.Agent{OwedEnds: slices.DeleteFunc(slices.Clone(is.OwedEnds), func(owed marks.OwedEnd) bool { return owed == marks.OwedEnd{ID: id, As: ending.Reason} })}
+			wrong := func(t truth) string { return cmp.Or(endsTooSoon(is)(t), drops(lost, over), spoils(at, ending)) }
+			add(": taken", over, wrong, func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || over.IsMarkOver })
+			add(": taken, and not noted", is, wrong, func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || id == is.MarkID })
 		}
 	case marks.ActAdopt:
 		adopts, wrong := is.Adopts(at.found), ""
@@ -409,14 +463,24 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act) (moves []move) {
 			moves = append(moves, w.clears(is, at)...)
 		}
 	case marks.ActAnswer:
-		add("", is.Ended(at.mark, another(is)), nil, func(t *truth) {
-			t.canBeAnswered, t.isEndTaken = true, false
+		ended := is.Ended(at.mark, another(is))
+		add("", ended, always(drops(is, ended)), func(t *truth) {
+			t.canBeAnswered, t.isEndTaken = true, t.isEndTaken && ended.IsMarkOver
 			if t.endedAs = at.mark.Reason; at.mark.Reason == native.MarkEndOperator {
 				t.answered = at.mark.At
 			}
 		})
 	}
 	return moves
+}
+
+// spoils says whether an end takes the place of one by somebody else that the owner has not written again, or gives it another reason.
+func spoils(at look, ending marks.Ending) string {
+	isByAnother := at.mark.State == native.MarkStateEnded && at.mark.Reason == native.MarkEndSession && !at.found.Expires
+	if isByAnother && (ending.ID != at.mark.ID || ending.Reason != at.mark.Reason) {
+		return "an end takes the place of one by somebody else that its owner has not written again"
+	}
+	return ""
 }
 
 // isAlike reports whether the mark with id is one of those that the record does not know, but for the first of them. They are
@@ -435,6 +499,19 @@ func (w *walk) lefts(is marks.Agent) []marks.Left {
 		lefts = append(lefts, marks.Left{Mail: none}, marks.Left{Roles: none})
 	}
 	return lefts
+}
+
+// pairs are looks at both answers that can find one, or one each.
+func (w *walk) pairs(is marks.Agent) []marks.Left {
+	pairs := w.lefts(is)
+	for mail, none := range w.none {
+		for roles, other := range w.none {
+			if !isAlike(is, mail) && !isAlike(is, roles) && mail != roles {
+				pairs = append(pairs, marks.Left{Mail: none, Roles: other})
+			}
+		}
+	}
+	return pairs
 }
 
 // endings are the steps that the owner can take for an end over found, by one look at both answers and by two.
@@ -473,7 +550,15 @@ func (w *walk) clears(is marks.Agent, at look) (moves []move) {
 			hasFound = hasFound || found.Data != nil
 			isStranger = isStranger || isNamedBy(next, marks.AnswerID(found.Data)) && isNew(is, at, marks.AnswerID(found.Data))
 		}
-		moves = append(moves, move{name: at.name + " (clear)", to: next, needs: isFit(is), wrong: always(drops(is, next)), does: func(t *truth) {
+		wrong := drops(is, next)
+		switch isPair := isWhole && before != nil; {
+		case hasFound && (next.IsAtRest() || next.RestID != ""):
+			wrong = cmp.Or(wrong, "an answer is there, and the record says that none is, or is about to")
+		case next.IsAtRest() && !(isPair && is.RestID != ""):
+			wrong = cmp.Or(wrong, "the record is at rest without two looks that it has asked for")
+		}
+		effect := fmt.Sprint(wrong, hasFound, isWhole && before != nil, next.MarkID != is.MarkID, isStranger)
+		moves = append(moves, move{name: at.name + " (clear)", to: next, effect: effect, needs: isFit(is), wrong: always(wrong), does: func(t *truth) {
 			t.isEndTaken = t.isEndTaken && next.IsMarkOver
 			if hasFound {
 				t.canBeAnswered = true
@@ -488,7 +573,7 @@ func (w *walk) clears(is marks.Agent, at look) (moves []move) {
 			}
 		}})
 	}
-	for _, left := range w.lefts(is) {
+	for _, left := range w.pairs(is) {
 		try(left, nil, false, false)
 		try(left, nil, true, false)
 		try(left, &left, true, false)
@@ -576,7 +661,15 @@ func search(t *testing.T) (reached []marks.Agent, summary, wrong string) {
 		all := make([][]found, len(next))
 		sideBySide(len(next), func(i int) {
 			seen := map[string]bool{}
+			for _, owing := range w.owing(next[i]) {
+				for _, s := range owing.steps(w.moves(owing.record)) {
+					if s.wrong != "" {
+						all[i] = append(all[i], found{to: s.to, by: fmt.Sprintf("%s, while it owes %+v", s.name, owing.record.OwedEnds), wrong: s.wrong})
+					}
+				}
+			}
 			for _, s := range w.steps(next[i]) {
+				s.to.record.OwedEnds = nil
 				if key := s.to.key(); s.wrong != "" || !seen[key] {
 					seen[key] = true
 					all[i] = append(all[i], found{to: s.to, by: s.name, wrong: s.wrong})
