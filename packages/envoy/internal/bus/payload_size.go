@@ -91,8 +91,8 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 	if maxPayload <= 0 {
 		return 0, 0, false
 	}
-	size, ok = encodedBytes(item)
-	return size, maxPayload, ok
+	size, err := copyrules.EncodedBytes(item)
+	return size, maxPayload, err == nil
 }
 
 func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload int64) error {
@@ -108,11 +108,6 @@ func relayFrameTooLarge(data int64, subject string, maxPayload int64) error {
 		return nil
 	}
 	return &MessageTooLargeError{Size: frame, Data: data, MaxPayload: maxPayload}
-}
-
-func encodedBytes(item contracts.Envelope) (int64, bool) {
-	size, err := copyrules.EncodedBytes(item)
-	return size, err == nil
 }
 
 func (c *Client) refused(err error, msg *nats.Msg) error {

@@ -382,7 +382,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
 		if copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock) == "" {
-			if _, kind := takenMessage(message, record, true, base); kind != takenNone {
+			if _, kind := takenMessage(message, record, true, base); kind == takenRoleCopy || kind == takenDirectCopy {
 				return true, nil
 			}
 		}

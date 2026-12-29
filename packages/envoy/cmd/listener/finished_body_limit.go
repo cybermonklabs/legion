@@ -62,15 +62,20 @@ func (d *listenerDeps) keptForwardTooLarge(item contracts.Envelope) error {
 	if !d.finishedBodyLimit {
 		return nil
 	}
-	item.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
-	epoch, keptAt := int64(math.MinInt64), int64(math.MinInt64)
-	item.HolderEpoch, item.KeptAt = &epoch, &keptAt
-	size, _, err := copyrules.FinishedBody(item)
-	if err != nil {
+	if err := finishedBodyTooLarge(widestKeptForward(item, "")); err != nil {
 		return err
 	}
-	if size > copyrules.MaxFinishedBody {
-		return finishedBodySizeError(size)
+	for holder := range item.MentionDedupeKeys {
+		if err := finishedBodyTooLarge(widestKeptForward(item, holder)); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func widestKeptForward(item contracts.Envelope, holder string) contracts.Envelope {
+	forward := roleForward{item: item, sessionID: holder}.forwarded()
+	epoch, keptAt := int64(math.MinInt64), int64(math.MinInt64)
+	forward.HolderEpoch, forward.KeptAt = &epoch, &keptAt
+	return forward
 }

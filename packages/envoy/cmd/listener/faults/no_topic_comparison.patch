@@ -1,6 +1,6 @@
 --- a/packages/envoy/cmd/listener/delivery.go
 +++ b/packages/envoy/cmd/listener/delivery.go
-@@ -496,2 +496,2 @@
--	if reason := copyrules.TopicRefusal(origin, item.Topic); reason != "" {
-+	if reason := copyrules.TopicRefusal(origin, item.Topic); reason != "" && false {
- 		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+@@ -520,2 +520,2 @@
+-	case refusal != "":
++	case refusal != "" && false:
+ 		refuseForgedTopic(cfg, item, origin, refusal)

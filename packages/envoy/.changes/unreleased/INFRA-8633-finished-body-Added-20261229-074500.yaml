@@ -7,12 +7,17 @@ body: |-
   `413`, recorded `too_large` and counted in `envoy_listener_finished_body_refused_total`,
   separately from server payload refusals. The server's wire limit still applies. Live role
   forwards include their prefix and holder epoch; a kept forward is measured at admission
-  with the widest epoch and time it can be given. A hand-off to a stopped agent's daemon
-  includes the real sender stamp. Off, the routes keep the server's payload-limit judgement.
+  in the form its drain builds, with the longest dedupe key any holder could get and the
+  widest epoch and time it can be given. A hand-off to a stopped agent's daemon includes the
+  real sender stamp. Off, the routes keep the server's payload-limit judgement.
   The NATS-free `internal/copyrules` also holds the private-project text cut, lane rule,
-  source check and stored-subject topic comparison. Equivalent role claims and agent forms
-  pass; a role under another project's subject does not. Slack frames wait while the
-  private-project list cannot be read or has passed its freshness bound.
+  source check and the stored-subject role rule (`StoredRole`): on role, four-token agent and
+  team subjects the stored subject alone names the role, equivalent role claims and agent forms
+  pass, and any other topic or any role mark is refused as `forged_topic` on the role lane,
+  the durable path, the relay and the takeover and handover passes. A role subject whose claim
+  is invalid still reports `no_holder`. Slack frames wait while the private-project list cannot
+  be read, has passed its freshness bound, or is only the absent reading of a missing or
+  unsynced bucket.
 time: 2026-12-29T07:45:00Z
 custom:
     Issue: INFRA-8633

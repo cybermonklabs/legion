@@ -12,7 +12,11 @@ func TestTopicComparisonVectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rows []struct{ Name, Subject, Topic, Refusal string }
+	var rows []struct {
+		Name, Subject, Topic, Mark, Refusal string
+		StoredRole                          string `json:"stored_role"`
+		Marked                              bool
+	}
 	if err := json.Unmarshal(data, &rows); err != nil {
 		t.Fatal(err)
 	}
@@ -21,8 +25,12 @@ func TestTopicComparisonVectors(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.Name, func(t *testing.T) {
-			if got := TopicRefusal(row.Subject, row.Topic); got != row.Refusal {
-				t.Fatalf("topic comparison: got %q, want %q for stored %s, topic %s", got, row.Refusal, row.Subject, row.Topic)
+			role, marked, refusal := StoredRole(row.Subject, row.Topic, row.Mark)
+			if refusal != row.Refusal {
+				t.Fatalf("topic comparison: got %q, want %q for stored %s, topic %s, role mark %q", refusal, row.Refusal, row.Subject, row.Topic, row.Mark)
+			}
+			if role != row.StoredRole || marked != row.Marked {
+				t.Fatalf("stored role: got %q (marked %t), want %q (marked %t) for stored %s, topic %s, role mark %q", role, marked, row.StoredRole, row.Marked, row.Subject, row.Topic, row.Mark)
 			}
 		})
 	}

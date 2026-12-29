@@ -518,6 +518,28 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 	return true
 }
 
+func refuseRoleSendTooLarge(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, connectedOnly, keyed bool) bool {
+	err := d.client.TooLargeToStore(item, roleSendMsgID(item, connectedOnly, keyed))
+	if err == nil {
+		err = d.stampedTooLarge(item)
+	}
+	if err == nil {
+		return false
+	}
+	record.refuseBusUnavailable(w, err)
+	return true
+}
+
+func roleSendMsgID(item contracts.Envelope, connectedOnly, keyed bool) string {
+	switch {
+	case !connectedOnly:
+		return ""
+	case keyed:
+		return bus.KeyedMsgID(item, item.Topic)
+	}
+	return bus.StoredMsgID(item)
+}
+
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
@@ -636,29 +658,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// Plain sends need relay room; connected-only role sends use the target's
-		// message id; other role sends may wait on a kept lane before a holder exists.
-		// The opt-in finished-body bound must not replace those server checks.
 		if item.Role == "" {
 			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
 				return
 			}
-		} else {
-			msgID := ""
-			if request.ConnectedOnly {
-				msgID = bus.StoredMsgID(item)
-				if body.IdempotencyKey != "" {
-					msgID = bus.KeyedMsgID(item, item.Topic)
-				}
-			}
-			if err := d.client.TooLargeToStore(item, msgID); err != nil {
-				record.refuseBusUnavailable(w, err)
-				return
-			}
-			if err := d.stampedTooLarge(item); err != nil {
-				record.refuseBusUnavailable(w, err)
-				return
-			}
+		} else if refuseRoleSendTooLarge(w, d, record, item, request.ConnectedOnly, body.IdempotencyKey != "") {
+			return
 		}
 		chargeItem := item
 		if aliasSource {

@@ -589,7 +589,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
-  Slack frames wait while that list is unreadable, including a list older than 60 seconds: a Slack subject names no project that can independently permit its channel.
+  Slack frames wait unless the listener holds a fresh synced list, or the static user's empty one: a Slack subject names no project that can independently permit its channel.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
@@ -651,9 +651,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
-  The listener resolves a role forward from its stored subject and checks its topic with `copyrules.TopicRefusal`.
-  On subjects a session or program may publish itself, that comparison accepts one role claim's old and project forms and one session's three- and four-token agent forms; other mismatches are forged.
-  Publisher-owned copies, including the four per-session service forms and listener forwards on the three-token agent subject, deliberately keep their recipient topics and stay outside this comparison.
+  Routing takes the role from the stored subject, never from the envelope, through one rule that the listener and fan-out share (`copyrules.StoredRole`).
+  On subjects a session or program may publish itself (role, four-token agent and team subjects) it accepts one role claim's old and project forms and one session's three- and four-token agent forms; any other topic, or any role mark, is forged there, and the listener refuses it with a count and a log line on the role lane, the durable path, the relay and the takeover and handover passes.
+  A role subject whose claim is invalid still reports `no_holder` about that subject.
+  Publisher-owned copies, including the four per-session service forms and listener forwards on the three-token agent subject, deliberately keep their recipient topics and stay outside this comparison, and there the envelope's role topic, or failing that its role mark, names the role.
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
   Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.

@@ -704,7 +704,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 					Subject: contracts.RoleTopicPrefix + row.subject, Data: marshalListenerEnvelope(t, item),
 				})
 				verdict := privateFrameVerdict(sessionScope{known: true, projects: row.projects},
-					func() ([]string, bool) { return []string{"PRIV"}, true }, scope)
+					func() ([]string, bool) { return []string{"PRIV"}, true }, func() bool { return true }, scope)
 				want := framePass
 				if row.withheld {
 					want = frameDrop
@@ -728,7 +728,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				t.Errorf("the holder received %v, want %v", got, want)
 			}
 			if row.forged {
-				lines := linesIn(rig.harness.logs.String(), "listener role lane refused a forged topic", map[string]any{
+				lines := linesIn(rig.harness.logs.String(), forgedTopicRefusedLine, map[string]any{
 					"event_id": item.EventID, "subject": contracts.RoleTopicPrefix + row.subject, "reason": "forged_topic",
 				})
 				if len(lines) != 1 || skipped()-before != 1 {
@@ -766,13 +766,14 @@ func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobody
 			t.Errorf("the lane counts %d messages skipped after the one on %q, want %d", skipped, subject, i+1)
 		}
 	}
-	want := []string{deliver("PRIV." + role), deliver(role)}
+	forged := deliver("PRIV." + role)
+	want := []string{deliver("_." + role), deliver(role)}
 	var kept []string
 	for _, stored := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
 		kept = append(kept, stored.item.EventID)
 	}
 	if !slices.Equal(kept, want) {
-		t.Errorf("the role's kept lane holds %v, want only the two messages on well-formed subjects with no wildcard, %v", kept, want)
+		t.Errorf("the role's kept lane holds %v, want only the two messages whose subject and topic name one claim, %v, and not %s, whose subject names PRIV's claim and whose topic the bare one", kept, want, forged)
 	}
 }
 

@@ -42,6 +42,7 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 const (
 	exceptionPublishFailedLine = "listener exception publish failed"
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
+	forgedTopicRefusedLine     = "listener refused a forged message: its topic or role mark names what the subject it is stored on does not"
 )
 
 const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
@@ -378,12 +379,14 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			formDelivery(cfg, message, item, form.Session)
 			return
 		}
-		if message.mode == durableDelivery && strings.HasPrefix(message.subject, contracts.AgentTopicPrefix) && item.Topic != message.subject {
-			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
-			return
-		}
+		role, marked, refusal := copyrules.StoredRole(message.subject, item.Topic, item.Role)
 		switch {
-		case strings.HasPrefix(message.subject, contracts.RoleTopicPrefix) || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
+		case refusal != "" && role == "":
+			refuseForgedTopic(cfg, item, message.subject, refusal)
+			message.finalize(false)
+		case message.mode == durableDelivery && strings.HasPrefix(message.subject, contracts.AgentTopicPrefix) && item.Topic != message.subject:
+			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
+		case role != "" && !marked:
 			roleTopicDelivery(cfg, message, item)
 		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
 			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
@@ -402,6 +405,13 @@ func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item 
 			slog.String("source_session", item.SourceSession), slog.String("subject", subject))
 	}})
 	return true
+}
+
+func refuseForgedTopic(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, subject, reason string) {
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+		logger.Warn(forgedTopicRefusedLine, slog.String("subject", subject), slog.String("topic", item.Topic),
+			slog.String("role", item.Role), slog.String("event_id", item.EventID), slog.String("reason", reason))
+	}})
 }
 
 type roleLaneClaims struct {
@@ -493,30 +503,25 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 }
 
 func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
-	if reason := copyrules.TopicRefusal(origin, item.Topic); reason != "" {
-		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
-			logger.Warn("listener role lane refused a forged topic", slog.String("subject", origin),
-				slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("reason", reason))
-		}})
-		return roleForward{}, false
-	}
-	roleSubject := origin
-	if !strings.HasPrefix(roleSubject, contracts.RoleTopicPrefix) {
-		roleSubject = item.Topic
-	}
-	lane := strings.TrimPrefix(roleSubject, contracts.RoleTopicPrefix)
-	if err := roleLaneProjectError(lane); err != nil {
-		applyDeliveryOutcome(cfg, item, deliveryOutcome{
+	lane, _, refusal := copyrules.StoredRole(origin, item.Topic, item.Role)
+	switch err := roleLaneProjectError(lane); {
+	case err != nil && (lane != "" || refusal == ""):
+		judged := item
+		judged.Topic = contracts.RoleTopicPrefix + lane
+		applyDeliveryOutcome(cfg, judged, deliveryOutcome{
 			metricStatus: "skipped",
 			log: func(logger *logging.Logger) {
 				logger.Warn("listener role lane refused a role named under a project it does not work for; no holder is sent it",
-					slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
+					slog.String("subject", origin), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 			},
 			exceptionReason: "no_holder",
 		})
 		return roleForward{}, false
+	case refusal != "":
+		refuseForgedTopic(cfg, item, origin, refusal)
+		return roleForward{}, false
 	}
-	role, _ := roleframe.RoleOfTopic(roleSubject)
+	role, _ := roleframe.RoleOfTopic(contracts.RoleTopicPrefix + lane)
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {

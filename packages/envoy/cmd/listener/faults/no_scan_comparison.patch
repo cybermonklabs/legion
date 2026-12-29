@@ -1,0 +1,7 @@
+--- a/packages/envoy/cmd/listener/role_takeover.go
++++ b/packages/envoy/cmd/listener/role_takeover.go
+@@ -730,3 +730,2 @@
+-	stored, refusal := storedFrameRole(subject, frame)
+-	frame.Role = stored
++	refusal := ""
+ 	switch {

@@ -56,9 +56,12 @@ _DISPATCH_ROLE_ROUTE = [
 
 # keep
 _FANOUT_SIZE = [
+    "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody",
     "TestARoleSendPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn",
+    "TestAStampedHandOffOfASendPastTheBoundIsRefused",
     "TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge",
+    "TestKeptForwardAdmissionMeasuresTheLongestDedupeKeyAHolderCouldGet",
     "TestKeptForwardAdmissionReservesItsWidestFields",
     "TestRoleForwardFinishedBodyIncludesTheStoredFields",
     "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn",
@@ -66,9 +69,12 @@ _FANOUT_SIZE = [
 
 # keep
 _FANOUT_VISIBILITY = [
-    "TestProjectRoleAndBareRoleNameDifferentClaims",
+    "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope",
     "TestRoleForwardUsesTheStoredClaim",
+    "TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynced",
     "TestSlackWaitsForAReadablePrivateList",
+    "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole",
+    "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope",
 ]
 
 # keep
@@ -1659,12 +1665,36 @@ exports_files(
 _FANOUT_CONTROLS = [
     ("no_first_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
     ("no_after_stamp_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
+    ("limit_while_off", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "limit off: status"),
+    ("stored_bytes_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
+    ("no_refusal_count", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "quoted refusal stored"),
+    ("double_refusal_count", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "quoted refusal stored"),
     ("no_role_forward_measure", "TestRoleForwardFinishedBodyIncludesTheStoredFields", "stored role forward past finished-body limit:"),
     ("no_handoff_measure", "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn", "want it refused as too large with nothing stored"),
+    ("no_send_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/send_to_a_stopped_agent", "finished-body refusal: status"),
+    ("no_role_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/role_marked_send_to_a_finished_role", "finished-body refusal: status"),
+    ("no_kept_send_measure", "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody", "kept for its next holder: status 202, want 413"),
     ("no_kept_widths", "TestKeptForwardAdmissionReservesItsWidestFields", "kept-forward admission: status"),
+    ("refuse_at_bound", "TestKeptForwardAdmissionReservesItsWidestFields", "kept-forward admission: status 413, want 202"),
+    ("no_mention_key_measure", "TestKeptForwardAdmissionMeasuresTheLongestDedupeKeyAHolderCouldGet", "is one byte past"),
     ("no_server_measure", "TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge", "keyed wire-limit refusal status"),
+    ("count_server_refusal", "TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge", "server-only 413 counted"),
     ("no_slack_private_hold", "TestSlackWaitsForAReadablePrivateList", "Slack with unreadable private list:"),
-    ("no_topic_comparison", "TestRoleForwardUsesTheStoredClaim/wrong_project", "forged stored claim: logged"),
+    ("no_slack_absent_hold", "TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynced", "Slack over a missing bucket:"),
+    ("no_topic_comparison", "TestRoleForwardUsesTheStoredClaim/other_role", "forged stored claim: logged"),
+    ("no_durable_comparison", "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole", "the durable path logged"),
+    ("no_relay_comparison", "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope", "want it dropped as forged_topic"),
+    ("no_scan_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope", "want neither"),
+]
+
+# keep
+_FANOUT_VISIBILITY_CONTROLS = [
+    "no_slack_private_hold",
+    "no_slack_absent_hold",
+    "no_topic_comparison",
+    "no_durable_comparison",
+    "no_relay_comparison",
+    "no_scan_comparison",
 ]
 
 # keep
@@ -1681,10 +1711,7 @@ _FANOUT_CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         tags = [],
-        test = ":fanout_visibility_test" if fault in [
-            "no_slack_private_hold",
-            "no_topic_comparison",
-        ] else ":fanout_size_test",
+        test = ":fanout_visibility_test" if fault in _FANOUT_VISIBILITY_CONTROLS else ":fanout_size_test",
     )
     for fault, case, message in _FANOUT_CONTROLS
 ]
