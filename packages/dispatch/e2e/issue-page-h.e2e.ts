@@ -2093,7 +2093,10 @@ test("the Legion block names the place, the wait and a failed read in each state
     await openDetails(page);
     await expect(block.getByRole("alert")).toHaveText(ANSWER_LINES.legion_unreadable);
     live.refuse = false;
-    await block.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
+    const retry = block.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    const drawn = await retry.boundingBox();
+    expect(drawn?.height, "Retry is not as high as the page's other small buttons").toBeCloseTo(24);
+    await retry.click();
     await expect(block.getByRole("alert")).toHaveCount(0);
     await expect(legionLine(page, "phase")).toHaveText(
       thenATime(`${PHASE_WORDS.steps.planning} ${LEGION.since}`)
