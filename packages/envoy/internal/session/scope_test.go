@@ -956,3 +956,23 @@ func TestAStopsCopyWritesOnlyWhileItsRevisionStands(t *testing.T) {
 		})
 	}
 }
+
+func TestRowsOfOneScopeShareItAcrossAGarbageCollection(t *testing.T) {
+	t.Parallel()
+	for name, record := range map[string]KnownSession{
+		"a row with no key": {Principal: "collected"},
+		"a row with a key":  {Principal: "collected with a key", KeyThumbprint: "thumbprint"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			record.Scope = NewKnownScope(record.Principal, []string{"INFRA"})
+			first := newKnownRow(record, kvchunk.Layout{})
+			runtime.GC()
+			second := newKnownRow(record, kvchunk.Layout{})
+			if first.session().Scope != second.session().Scope {
+				t.Errorf("a row made after a garbage collection holds a second copy of the scope that a live row holds")
+			}
+			runtime.KeepAlive(first)
+		})
+	}
+}
