@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -590,6 +591,42 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	}
 	if total := publishedTotal(t, registries[0]) + publishedTotal(t, registries[1]); total != 1 {
 		t.Fatalf("the two overlapping records counted %v and %v, want 1 between them", publishedTotal(t, registries[0]), publishedTotal(t, registries[1]))
+	}
+}
+
+// An event that went out in a batch and also alone to a session counts once, by the record that
+// marks it published: a record made after the hold was lost keeps the send that went alone and
+// leaves the event open, so the next holder's record is the one that counts it.
+func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "batched"},
+	})
+	registry, counter := publishedCounter()
+	deps := Deps{Store: database, EventsPublished: counter}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	const topic, session = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1"
+	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, batched: []string{topic}}}
+
+	if held, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
+		t.Fatalf("the former holder's record: held %t, %v; want it to find the hold another's", held, err)
+	}
+	if _, _, reached := eventState(t, database, event.ID); !slices.Equal(reached, []string{session}) || publishedAt(t, database, event.ID) != nil {
+		t.Fatalf("the former holder's record left %v reached and published_at %v, want %s alone and the event open", reached, publishedAt(t, database, event.ID), session)
+	}
+	if got := publishedTotal(t, registry); got != 0 {
+		t.Fatalf("the former holder's record counted %v events published, want 0 while the event is open", got)
+	}
+	if held, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("the current holder's record: held %t, %v", held, err)
+	}
+	if got := publishedTotal(t, registry); got != 1 || publishedAt(t, database, event.ID) == nil {
+		t.Fatalf("the current holder's record brought the count to %v with published_at %v, want 1 and the event marked", got, publishedAt(t, database, event.ID))
 	}
 }
 
