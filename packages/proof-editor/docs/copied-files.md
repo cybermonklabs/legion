@@ -359,6 +359,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The editor interprets the gesture and the host chooses the destination.
     `src/lib.css` omits the fork's hover action card styles.
 
+97. A copy of a record's marked words, beside 9.
+    `src/lib.ts` installs `recordMarkCopiesPlugin` from `./record-mark-copies` and `compositionPastePlugin` from `./composition-paste` right after `recordMarkHistoryPlugin`, with a comment naming both modules.
+    It imports `editorViewOptionsCtx` from `@milkdown/core` and, in its last `config`, sets the view's own `clipboardTextSerializer` to that module's `copiedText`, over the schema, the editor's serializer and the names of `opts.blockSchema`'s typed blocks, with a comment saying why: the copy's plain text writes each typed block's id and no comment, suggestion or ask span.
+
+98. `src/editor/schema/block-ids.ts`'s doc comment on `BLOCK_ID_ATTR` states the one rule for a duplicated id, a cut's move with it, which the block-id plugin and the document service's `EnsureBlockIDs` both follow.
+    The doc comment on `createBlockIdsPlugin` (`./block-ids-plugin.ts`) says how the editor reads an edit for that rule, and `src/block-id-transfers.ts`, legion's own, holds the rules of a paste, a drop and a cut.
+
+99. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

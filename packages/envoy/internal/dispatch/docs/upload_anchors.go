@@ -1,0 +1,190 @@
+package docs
+
+import (
+	"math"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+type uploadAnchors struct {
+	live, target         *pmdoc.Node
+	liveQuotes, uploaded *pmdoc.QuoteFinder
+	stands               map[*pmdoc.Node]*pmdoc.Node
+	aligned              *pmdoc.StandIns
+}
+
+func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (
+	places map[pmdoc.MarkRef]pmdoc.Range, decided map[anchorRowKey]markRecord, orphans int, err error,
+) {
+	stands := u.stands
+	ranges, at := markRanges(rows, marks)
+	blocks := pmdoc.TextblocksForRanges(u.live, ranges)
+	wanted := make(map[*pmdoc.Node]struct{}, len(ranges))
+	for _, lies := range blocks {
+		for _, block := range lies {
+			if stand, standing := stands[block.Node]; standing {
+				wanted[stand] = struct{}{}
+			}
+		}
+	}
+	spans := pmdoc.BlockSpansOf(u.target, wanted)
+	order := textblockOrder(u.target, blocks)
+	places = make(map[pmdoc.MarkRef]pmdoc.Range, len(rows))
+	for _, row := range rows {
+		ref := row.markRef()
+		found, ok := marks[ref]
+		if !ok {
+			continue
+		}
+		if _, placed := places[ref]; placed {
+			continue
+		}
+		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, order, found)
+		if err != nil {
+			return nil, nil, 0, reanchorError(row, err)
+		}
+		if placed {
+			places[ref] = place
+		}
+	}
+	decided = make(map[anchorRowKey]markRecord, len(rows))
+	held := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if _, placed := places[row.markRef()]; placed || row.anchor.BlockID == nil {
+			continue
+		}
+		held[*row.anchor.BlockID] = struct{}{}
+	}
+	holders := blocksHoldingIDs(u.live, held)
+	for _, row := range rows {
+		ref := row.markRef()
+		if _, placed := places[ref]; placed {
+			continue
+		}
+		if index, found := at[ref]; found {
+			if slices.ContainsFunc(blocks[index], func(block pmdoc.BlockSpan) bool { return u.aligned.Unread(block.Node) }) {
+				orphans++
+			}
+		} else if row.anchor.BlockID != nil {
+			if blocks := holders[*row.anchor.BlockID]; len(blocks) == 1 && u.aligned.Unread(blocks[0]) {
+				orphans++
+			}
+		}
+		decided[row.rowKey()] = u.keptBlock(row, at, stands, holders)
+	}
+	return places, decided, orphans, nil
+}
+
+func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*pmdoc.Node,
+	spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int, found pmdoc.MarkFound,
+) (pmdoc.Range, bool, error) {
+	if len(lies) == 0 {
+		return pmdoc.Range{}, false, nil
+	}
+	standing := make([]pmdoc.BlockSpan, 0, len(lies))
+	unchanged := true
+	for index, block := range lies {
+		stand, hasStandIn := stands[block.Node]
+		if !hasStandIn {
+			return pmdoc.Range{}, false, nil
+		}
+		span, placed := spans[stand]
+		if !placed {
+			return pmdoc.Range{}, false, nil
+		}
+		if index > 0 && !followsIn(order, standing[index-1].Node, stand) {
+			return pmdoc.Range{}, false, nil
+		}
+		unchanged = unchanged && pmdoc.UnchangedUploadedBlock(stand, block.Node)
+		standing = append(standing, span)
+	}
+	last := len(lies) - 1
+	if unchanged {
+		return pmdoc.Range{
+			From: found.Range.From - lies[0].Content.From + standing[0].Content.From,
+			To:   found.Range.To - lies[last].Content.From + standing[last].Content.From,
+		}, true, nil
+	}
+	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
+	live, unique, err := u.liveQuotes.FindPlainIn(found.Quote, lay)
+	if err != nil || !unique || live != found.Range {
+		return pmdoc.Range{}, false, err
+	}
+	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
+	uploaded, unique, err := u.uploaded.FindPlainIn(found.Quote, stand)
+	if err != nil || !unique {
+		return pmdoc.Range{}, false, err
+	}
+	if last > 0 && (uploaded.From >= standing[0].Content.To || uploaded.To <= standing[last].Content.From) {
+		return pmdoc.Range{}, false, nil
+	}
+	return uploaded, true, nil
+}
+
+func textblockOrder(tree *pmdoc.Node, blocks [][]pmdoc.BlockSpan) map[*pmdoc.Node]int {
+	if !slices.ContainsFunc(blocks, func(lies []pmdoc.BlockSpan) bool { return len(lies) > 1 }) {
+		return nil
+	}
+	every := pmdoc.TextblocksForRanges(tree, []pmdoc.Range{{From: 0, To: math.MaxInt}})[0]
+	order := make(map[*pmdoc.Node]int, len(every))
+	for index, block := range every {
+		order[block.Node] = index
+	}
+	return order
+}
+
+func followsIn(order map[*pmdoc.Node]int, previous, next *pmdoc.Node) bool {
+	before, textblock := order[previous]
+	at, after := order[next]
+	return textblock && after && at == before+1
+}
+
+func (u uploadAnchors) keptBlock(row anchoredMark, at map[pmdoc.MarkRef]int,
+	stands map[*pmdoc.Node]*pmdoc.Node, holders map[string][]*pmdoc.Node,
+) markRecord {
+	kept, lost := markRecord{kind: markKeptByUpload}, markRecord{kind: markLostByUpload}
+	id := ""
+	if row.anchor.BlockID != nil {
+		id = *row.anchor.BlockID
+	}
+	if id == "" {
+		return kept
+	}
+	_, found := at[row.markRef()]
+	var block *pmdoc.Node
+	switch {
+	case found:
+		return lost
+	case len(holders[id]) == 1:
+		block = holders[id][0]
+	default:
+		return lost
+	}
+	stand, standing := stands[block]
+	if !standing {
+		return lost
+	}
+	if stand.ID() != id {
+		return lost
+	}
+	return kept
+}
+
+func blocksHoldingIDs(tree *pmdoc.Node, ids map[string]struct{}) map[string][]*pmdoc.Node {
+	holders := make(map[string][]*pmdoc.Node, len(ids))
+	if len(ids) == 0 {
+		return holders
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		id, carried := node.Attrs.BlockID.Get()
+		if !carried {
+			return true
+		}
+		if _, wanted := ids[id]; wanted {
+			holders[id] = append(holders[id], node)
+		}
+		return true
+	})
+	return holders
+}

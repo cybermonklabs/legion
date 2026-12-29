@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -251,6 +253,38 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		"the answer a second answer superseded": answer,
 	} {
 		requireStoredTree(t, database, what, text)
+	}
+}
+
+func TestThePublishPathReadsEachTextItsEventsCarryOnce(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	const body = "The comment on a **moved** mark, which both of its events carry."
+	payload := model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-0000000000c1", Body: body}}
+	events := []model.Event{
+		{ID: 7, Type: "issue.edited", Payload: map[string]any{"title": "No text to read"}},
+		{ID: 8, Type: "comment.created", Payload: payload},
+		{ID: 9, Type: "comment.anchor_refreshed", Payload: payload},
+		{ID: 10, Type: "ask.edited", Payload: map[string]any{"question": body}},
+	}
+	texts, first := eventDisplayTexts(events)
+	want := []texttrees.ModeText{{Mode: pmdoc.DisplayBody, Text: body}, {Mode: pmdoc.DisplayLatest, Text: body}}
+	if !slices.Equal(texts, want) || first != 1 {
+		t.Fatalf("the publish path reads %+v, first carried by event %d, want %+v, first carried by event 1", texts, first, want)
+	}
+	served := directServer(deps)
+	served.storeEventDisplayTrees(context.Background(), events)
+	served.detached.Wait()
+	requireStoredBodyTree(t, database, "the body a comment's two events carry", body)
+	requireStoredTree(t, database, "an ask's question equal to that body", body)
+	reader := served.readDisplayTrees(context.Background(), true)
+	attachEventTrees(events, reader)
+	reader.resolve()
+	wantTree := pmdoc.DisplayJSON(body, pmdoc.DisplayBody)
+	for _, event := range events[1:3] {
+		if tree := event.Trees["payload.body"]; !bytes.Equal(tree, wantTree) {
+			t.Errorf("%s carries the body tree\n\t%s\nwant\n\t%s", event.Type, tree, wantTree)
+		}
 	}
 }
 
