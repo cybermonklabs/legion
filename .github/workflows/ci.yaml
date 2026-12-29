@@ -450,7 +450,6 @@ jobs:
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
             bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
-          # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets

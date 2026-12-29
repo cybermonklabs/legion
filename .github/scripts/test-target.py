@@ -139,7 +139,6 @@ def cache(args):
     write_json(args.output / "cache.json", {
         "tested_sha": sha, "shared_cache": False, "repository_commit": repository_commit,
     })
-    # An older workflow consuming this output must choose its local execution job.
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write("use=false\n")
     print(f"repository provenance for {sha}: {'repository' if repository_commit else 'fork'}")
