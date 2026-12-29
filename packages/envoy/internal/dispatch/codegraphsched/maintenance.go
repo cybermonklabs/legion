@@ -175,6 +175,11 @@ func (s *Scheduler) scheduleWithdrawal(ctx context.Context, request withdrawal, 
 	return errors.Join(errs...)
 }
 
+func bothMarked(state [2]BucketState, generation string) bool {
+	return state[0].Readable && state[1].Readable &&
+		slices.Contains(state[0].Withdrawn, generation) && slices.Contains(state[1].Withdrawn, generation)
+}
+
 func generationKnown(state [2]BucketState, generation string) bool {
 	for _, bucket := range state {
 		if bucket.Readable && (slices.Contains(bucket.Withdrawn, generation) || slices.Contains(bucket.Generations, generation) ||

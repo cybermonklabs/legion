@@ -60,6 +60,7 @@ func TestCodegraphStagingBootSettings(t *testing.T) {
 		{"BUILDER_IMAGE", "example.invalid/builder:pinned", "BUILDER_IMAGE cannot be set"},
 		{"BUCKETS", "us-west1=example-west,us-central1=example-central", "BUCKETS cannot be set"},
 		{"TEST_BUCKETS", "us-west1=example-test-west,us-central1=example-test-central", "TEST_BUCKETS cannot be set"},
+		{"DISK_PROFILES", "[]", "DISK_PROFILES cannot be set"},
 		{"SOURCE_BUNDLE_BUCKET", "example-bundles", "SOURCE_BUNDLE_BUCKET cannot be set"},
 		{"TEST_ONLY", "1", "TEST_ONLY cannot be set"},
 	} {
@@ -70,6 +71,31 @@ func TestCodegraphStagingBootSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "DISPATCH_CODEGRAPH_"+row.want) {
 				t.Fatalf("boot error = %v, want DISPATCH_CODEGRAPH_%s", err, row.want)
 			}
+		})
+	}
+}
+
+func TestCodegraphAPIBootRefusesUnsafeRegistrationSettings(t *testing.T) {
+	for _, row := range []struct{ setting, value string }{
+		{"TEST_BUCKETS", "us-west1=fixture-west,us-central1=fixture-test-central"},
+		{"REGISTRATION_SUBJECT", "gate@example.iam.gserviceaccount.com"},
+		{"AUTHORIZATION_ONLY_SOURCES", `{"github.com/example/private-repo":0}`},
+		{"DISK_PROFILES", `[{ "version": 1, "mode": "list", "computeClass": "spot", "requiredBytes": 80, "requestBytes": 40, "limitBytes": 60, "availableBytes": 100 }]`},
+	} {
+		t.Run(row.setting, func(t *testing.T) {
+			env := map[string]string{
+				"DISPATCH_ROLES":                           "api",
+				"DISPATCH_CODEGRAPH_OWNER_PROJECT":         "INFRA",
+				"DISPATCH_CODEGRAPH_BUCKETS":               "us-west1=fixture-west,us-central1=fixture-central",
+				"DISPATCH_CODEGRAPH_TEST_BUCKETS":          "us-west1=fixture-test-west,us-central1=fixture-test-central",
+				"DISPATCH_CODEGRAPH_REGISTRATION_AUDIENCE": "https://dispatch.example/codegraph-registration",
+				"DISPATCH_CODEGRAPH_REGISTRATION_SUBJECT":  "123456789012345678901",
+				"DISPATCH_CODEGRAPH_SPOT_CLASS":            "spot",
+				"DISPATCH_CODEGRAPH_ON_DEMAND_CLASS":       "on-demand",
+			}
+			name := codegraphSetting + row.setting
+			env[name] = row.value
+			refusedWith(t, env, name)
 		})
 	}
 }
