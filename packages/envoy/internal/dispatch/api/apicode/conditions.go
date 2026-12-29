@@ -114,12 +114,14 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+// The conditions of an issue's tree.
 var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
+// The conditions of a project's pod view.
 var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
@@ -242,6 +244,8 @@ var (
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
+	NoticeRefusalMalformed = Condition{"notice artifact refusal metadata is malformed"}
+	NoticeRenderingFailed  = Condition{"notice rendered source still holds a delivering party or decision block"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
 	// that carries an anchor or a suggestion, a reply_to or an ask_id naming nothing of the owner,
 	// a turn that is neither human nor agent, a quote or an occurrence of its reply_to_block's words
@@ -342,6 +346,7 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
+	NoticeCallerNotDaemon            = Condition{"notice caller is not the proven project daemon"}
 	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
 	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item

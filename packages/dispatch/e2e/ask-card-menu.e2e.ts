@@ -244,7 +244,7 @@ async function paneSeed(
 }
 
 // SLOW(>=2s): a page, and nine keys each read on the options.
-test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none", async ({
+test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other", async ({
   browser,
 }) => {
   const labels = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
@@ -261,8 +261,8 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
     }
     await hand.grab();
     await page.keyboard.press("9");
-    await expect(options.nth(labels.length - 1)).toBeChecked();
-    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(1);
+    await expect(hand.card.getByRole("radio", { exact: true, name: "Other" })).toBeChecked();
+    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(0);
   } finally {
     await alice.close();
   }

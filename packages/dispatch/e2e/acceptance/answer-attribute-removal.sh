@@ -261,7 +261,7 @@ printf 'corpus standing_approvals_read_at_the_oldest_review=%s standing_approval
     "read at the oldest review $oldest_first, at the newest $approvals"
 pass corpus "the standing approvals ($approvals) read apart from the count each document's oldest review gives ($oldest_first): the statement's order of reviews decides it"
 
-go -C "$envoy_dir" test ./internal/dispatch/store -run "^$test_name\$" -count=1 -v \
+go -C "$envoy_dir" test -tags testhooks ./internal/dispatch/store -run "^$test_name\$" -count=1 -v \
   >"$work/touched.log" 2>&1 ||
   fail touched "run $test_name" "go test exited non-zero: $(tail -n 20 "$work/touched.log")"
 grep -q "^--- PASS: $test_name " "$work/touched.log" ||

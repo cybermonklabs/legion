@@ -4,6 +4,99 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 
+filegroup(
+    name = "target_go",
+    srcs = [
+        "target-go.go.txt",
+        "target-go.sh",
+        "target-go-main.go.txt",
+    ],
+    visibility = [
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+bun_test(
+    name = "bun_test_module_reader_overlays",
+    size = "small",
+    srcs = ["module-reader-overlays.test.ts"],
+    bun_args = ["scripts/e2e/lib/module-reader-overlays.test.ts"],
+    data = [
+        "approved-version-news-control-contract.go.txt",
+        "approved-version-news-control-verifying.go.txt",
+        "broker-boot-recovery-preflight.go.txt",
+        "live-daemon-proof.sh",
+        "module-reader-fixture.ts",
+        "script-functions.ts",
+        "two-tree-completion.sh",
+        ":target_go",
+        "//packages/test-fixtures:srcs",
+        "//scripts:daemon-contract.sh",
+        "//scripts:daemon-contract-order.sh",
+        "//scripts:e2e/approved-version-news.sh",
+        "//scripts:e2e/broker-boot-recovery.sh",
+        "//scripts:e2e/composed-workflows.sh",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+        "jq",
+        "tar",
+    ],
+)
+
+bun_test(
+    name = "bun_test_broker_client_census",
+    size = "small",
+    srcs = ["broker-client-census.test.ts"],
+    bun_args = ["scripts/e2e/lib/broker-client-census.test.ts"],
+    data = [
+        "broker-boot-recovery-census.go.txt",
+        "module-reader-fixture.ts",
+        "script-functions.ts",
+        ":target_go",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e/broker-boot-recovery.sh",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+    ],
+)
+
+bun_test(
+    name = "bun_test_live_rig_grants_fold",
+    size = "small",
+    srcs = ["live-rig-grants-fold.test.ts"],
+    bun_args = ["scripts/e2e/lib/live-rig-grants-fold.test.ts"],
+    data = [
+        "live-rig-grants.go.txt",
+        "module-reader-fixture.ts",
+        "script-functions.ts",
+        "//packages/test-fixtures:srcs",
+        "//tools/moves/cmd/legion-carry",
+    ],
+    directory = "",
+    env = {"LEGION_TEST_MODULE_READER_CARRY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},
+    script = None,
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+    ],
+)
+
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
@@ -205,6 +298,18 @@ bun_test(
 )
 
 tool_harness_test(
+    name = "nats_server_test",
+    size = "small",
+    src = "nats-server.test.sh",
+    data = ["nats-server.sh"],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+    ],
+)
+
+tool_harness_test(
     name = "daemon_go_job_credentials_test",
     size = "small",
     timeout = "short",
@@ -221,6 +326,20 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+    ],
+)
+
+harness_test(
+    name = "daemon_go_job_bazel_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "daemon_go_job_bazel_test",
+    ],
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon_go_job_bazel_test.py",
     ],
 )
 
@@ -393,6 +512,7 @@ filegroup(
         "held-port.py",
         "host-tools.sh",
         "port-file.sh",
+        ":target_go",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
@@ -517,6 +637,7 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
     ],
 )
 
@@ -537,6 +658,14 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+exports_files(
+    [
+        "target-go-main.go.txt",
+        "target-go.go.txt",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 filegroup(

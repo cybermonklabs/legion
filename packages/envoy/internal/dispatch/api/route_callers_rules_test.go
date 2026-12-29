@@ -200,6 +200,10 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	},
 	callerLegionDaemon:     callerDaemonRule,
 	callerRoleHolderDaemon: callerDaemonRule,
+	callerNoticeDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		project := call.project()
+		return callerExpect(project != "" && call.proves() == legionDaemonSessionPrefix+project, false)
+	},
 	callerResultsToken: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.credential().ResultsOnly && call.credential().CI != nil, true)
 	},

@@ -684,6 +684,47 @@ export const RECEIPT_TIMEOUT_CAUSE =
  */
 export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
 
+interface FailedSendTimes {
+  readonly first_tried_at?: string | null | undefined;
+  readonly stopped_at?: string | null | undefined;
+}
+
+/** Whether Dispatch gave a send up without having tried it once. */
+export function sendNeverTried({ first_tried_at, stopped_at }: FailedSendTimes): boolean {
+  return stopped_at != null && first_tried_at == null;
+}
+
+/** Rounded to a minute first, since a send that ends a day after its write is first tried a moment
+ *  into that day. */
+function timeTried(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  const [count, unit] = minutes < 60 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Why a send failed, and, where Dispatch kept the times of the attempt, when it first tried it
+ * and when it gave up. The dashboard and the `dispatch` command both read a failed attempt by
+ * these words, and each gives the way it writes a time: the page in its reader's zone, the command
+ * in UTC. An attempt that the post's delete ended gives its reason alone: the delete says when it
+ * ended.
+ */
+export function failedSendText(
+  reason: string,
+  { first_tried_at: tried, stopped_at: stopped }: FailedSendTimes,
+  moment: (at: string) => string
+): string {
+  if (stopped == null || reason === DELETED_POST_DELIVERY_ERROR) return reason;
+  const because = `${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
+  if (tried == null) {
+    return `${because} Dispatch never tried to send it, and gave up at ${moment(stopped)}.`;
+  }
+  const ms = Date.parse(stopped) - Date.parse(tried);
+  return ms < 60_000
+    ? `${because} Dispatch tried at ${moment(tried)} and gave up within a minute.`
+    : `${because} First tried at ${moment(tried)}. Dispatch gave up after ${timeTried(ms)}, at ${moment(stopped)}.`;
+}
+
 /**
  * The cause a delivery attempt records when the listener answered its send 503 with the code that
  * says the message may be stored (`maybe_stored`): the listener published it and the message bus
@@ -713,12 +754,39 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
+/**
+ * The cause a send to a role records when Envoy's role service did not say what became of it
+ * (`maybe_stored`): its answer was lost, or the service itself could not tell, so the message may
+ * already have reached the role's holder, as a receipt timeout's recipient may. The dashboard gives
+ * it the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`).
+ * Generated into Go as `rolesend.UnconfirmedCause`.
+ *
+ * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
+ */
+export const ROLE_SEND_UNCONFIRMED_CAUSE =
+  "Envoy did not confirm that it took the message for the role; the message may already have been delivered.";
+
+/**
+ * The cause a send to a role records when Envoy's role service ended it because no session confirmed
+ * the message in time (`ended` with the reason `expired`): an agent can have read the message, and
+ * acted on it, without a receipt. The dashboard gives it the receipt timeout's
+ * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * `rolesend.UnreadCause`.
+ *
+ * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
+ */
+export const ROLE_SEND_UNREAD_CAUSE =
+  "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. */
+ * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
+ * as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  ROLE_SEND_UNCONFIRMED_CAUSE,
+  ROLE_SEND_UNREAD_CAUSE,
 ];
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`

@@ -102,7 +102,10 @@ var (
 )
 
 var (
-	DeliveryNotFound = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	DeliveryNotFound             = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	NoticeDaemonRequired         = v2Only("NOTICE_DAEMON_REQUIRED", http.StatusForbidden)
+	NoticeArtifactRefusalInvalid = v2Only("NOTICE_ARTIFACT_REFUSAL_INVALID", http.StatusBadRequest)
+	NoticeRenderFailed           = v2Only("NOTICE_RENDER_FAILED", http.StatusInternalServerError)
 )
 
 var (

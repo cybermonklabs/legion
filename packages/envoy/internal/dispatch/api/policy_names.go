@@ -42,6 +42,7 @@ const (
 	callerOwnSession              = CallerOwnSession
 	callerLegionDaemon            = CallerLegionDaemon
 	callerRoleHolderDaemon        = CallerRoleHolderDaemon
+	callerNoticeDaemon            = CallerNoticeDaemon
 	callerResultsToken            = CallerResultsToken
 	callerAuthor                  = CallerAuthor
 	callerFollower                = CallerFollower

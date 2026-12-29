@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -808,6 +809,13 @@ func issueKeyPathRows() []issueKeyRow {
 		row("POST /api/v1/issues/{key}/handoffs/{phase}", http.StatusNotFound, "NOT_FOUND", on(agent, keyAnd("phase", "test"),
 			fixed(map[string]any{"body": `{"tested":"H1"}`, "actor": sessionActor()}))),
 		row("POST /api/v1/issues/{key}/messages", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"body": "A note on an issue not yet created."}))),
+		row("POST /api/v2/issues/{key}/notice-comments", http.StatusForbidden, "PROJECT_SCOPE", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
+			request := outageByItsDaemon(t, tour, projectOfKey(t, unborn), map[string]any{
+				"body": "A notice on an issue not yet created.\n\n<!-- legion-outbox:7 -->", "actor": daemon(unborn),
+			})
+			request.Path = key(unborn)
+			return request
+		}),
 		row("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, key, func(unborn string) any {
 			return map[string]any{"holders": []any{}, "actor": daemon(unborn)}
 		})),
@@ -950,4 +958,20 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			}
 		})
 	}
+}
+
+func openKeyWindow(t *testing.T, key string, writes []string, served *server, calls ...*server) *keyWindow {
+	t.Helper()
+	window := &keyWindow{database: served.deps.Store, servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
+	window.hold = holdKeyOwner(t, window.database, key)
+	if queued := window.drain(t); queued != "" {
+		t.Fatalf("before the window opened, %s", queued)
+	}
+	window.before = readWindowState(t, window.database)
+	window.named = window.key.values(t, window.database, writes)
+	return window
+}
+
+func newKeyNaming(key string) keyNaming {
+	return keyNaming{key: key, pattern: regexp.MustCompile(`(^|[^a-z0-9]|\\u[0-9a-f]{4}|\\[bfnrt])` + regexp.QuoteMeta(strings.ToLower(key)) + `($|[^0-9])`)}
 }
