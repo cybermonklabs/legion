@@ -182,9 +182,11 @@ go_test_part(
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
+        "@registry_inputs//:biome",
         "@registry_inputs//:modules",
     ],
     env = {
+        "LEGION_REGISTRY_BIOME": "$(rlocationpath @registry_inputs//:biome)",
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
         "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",
@@ -247,6 +249,7 @@ go_test_part(
         "@registry_head_bazel//:repository-cache.txt",
         "@registry_head_bazel//:repository_cache",
         "@registry_head_bazel//:tree.tar",
+        "@registry_inputs//:biome",
     ],
     deadline = 60,
     env = {
@@ -254,6 +257,7 @@ go_test_part(
         for label, variable in (_COMPARISON_PROGRAMS | _COMPARISON_DATA).items()
     } | {
         "LEGION_REGISTRY_BAZEL_TREE": "$(rlocationpath @registry_head_bazel//:tree.tar)",
+        "LEGION_REGISTRY_BIOME": "$(rlocationpath @registry_inputs//:biome)",
         "LEGION_REGISTRY_FORMAT_REPORT": "$(rlocationpath :format_report)",
         "LEGION_REGISTRY_HEAD_PACKAGES": "$(rlocationpath :head_packages)",
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
