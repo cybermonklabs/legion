@@ -173,7 +173,12 @@ _NATIVE_ROLE_ORDERS = ["src/__tests__/native-role-orders.test.ts"]
 
 _NATIVE_ROLE_CASES = glob(["src/__tests__/native-role-cases*.test.ts"])
 
-_NATIVE_SESSION = glob(["src/__tests__/native-session*.test.ts"]) + [
+_NATIVE_SESSION_ORDERS = ["src/__tests__/native-session-orders.test.ts"]
+
+_NATIVE_SESSION = glob(
+    ["src/__tests__/native-session*.test.ts"],
+    exclude = _NATIVE_SESSION_ORDERS,
+) + [
     "src/__tests__/native-follows.test.ts",
     "src/__tests__/native-mailbox.test.ts",
     "src/__tests__/native-read-session-copy.test.ts",
@@ -181,7 +186,7 @@ _NATIVE_SESSION = glob(["src/__tests__/native-session*.test.ts"]) + [
 
 _NATIVE_ROLES = glob(
     ["src/__tests__/native-*.test.ts"],
-    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_CASES + _NATIVE_SESSION,
+    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_CASES + _NATIVE_SESSION + _NATIVE_SESSION_ORDERS,
 )
 
 _DISPATCH_SUBCOMMANDS = [
@@ -231,7 +236,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_ORDERS + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -285,6 +290,41 @@ envoy_bun_test_parts(
         ("waiting_mail", "(hidden mail in front|the host puts off|start with waiting mail): each fault "),
         ("losses", "(the holder changes|gaps beside a loss|the leases are lost|the program ends|the host gives a role up|the rights change twice): each fault "),
         ("words_several", "(.*: [0-9]+ words |several faults |a kind of call that is never answered)"),
+    ],
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test_parts(
+    name = "bun_test_native_session_orders",
+    size = "small",
+    srcs = _NATIVE_SESSION_ORDERS,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _NATIVE_SESSION_ORDERS],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    env = {"LEGION_TEST_SESSION_DEPTH": "3"},
+    parts = [
+        ("idle", "from idle, share "),
+        ("full_row_1", "from a full row, share 1 "),
+        ("full_row_2", "from a full row, share 2 "),
+        ("full_row_3", "from a full row, share 3 "),
+        ("half_page_1", "from a page half given, share 1 "),
+        ("half_page_2", "from a page half given, share 2 "),
+        ("half_page_3", "from a page half given, share 3 "),
+        ("just_connected_1", "from just connected, share 1 "),
+        ("just_connected_2", "from just connected, share 2 "),
+        ("just_connected_3", "from just connected, share 3 "),
+        ("gap_read_1", "from a read for a gap, share 1 "),
+        ("gap_read_2", "from a read for a gap, share 2 "),
+        ("gap_read_3", "from a read for a gap, share 3 "),
+        ("lost_list_1", "from a read beside a lost list, share 1 "),
+        ("lost_list_2", "from a read beside a lost list, share 2 "),
+        ("lost_list_3", "from a read beside a lost list, share 3 "),
+        ("equal_states", "from .*: two states that the search takes for one go on alike"),
     ],
     reads = _RUNTIME_READS,
     script = None,
