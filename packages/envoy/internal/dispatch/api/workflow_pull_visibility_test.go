@@ -264,6 +264,8 @@ func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *
 	for _, workspace := range []string{"issue", "worktree"} {
 		t.Run(workspace, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true, "workspace": workspace})
+			seedExec(t, f.database, "a private project of another person",
+				`insert into projects (key, name, owner, visibility, default_assignee) values ('HIDE', 'Hidden', 'alice', 'private', 'alice')`)
 			hidden := workflowstore.PullReference{Repository: settlementRepo, Number: settlementPull}
 			f.served.workflowPullVisibility = func(_ context.Context, _ store.Queryer, _ model.Viewer, asked []workflowstore.PullReference) (workflowPullSight, error) {
 				if !slices.Contains(asked, hidden) {
@@ -295,6 +297,19 @@ func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *
 				t.Fatalf("a confirmation of a visible pull is marked hidden: %+v", visible)
 			}
 		})
+	}
+}
+
+func TestWorkflowPullVisibilityAnUnknownPullLaunchesWhileNothingIsPrivate(t *testing.T) {
+	const unknown = 999999
+	f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+	attempt := f.take(t, "work", f.team)
+	worker := f.worker(t, "session-unknown-launch")
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "launch on a number that Dispatch does not know", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
+		"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
+		"repository": settlementRepo, "pull_request": unknown, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}), http.StatusOK))
+	if place := confirmed.Placement; place == nil || place.PullRequest != unknown || confirmed.HiddenFromProject {
+		t.Fatalf("the confirmation = %+v, want the launch on the number that the daemon sent", confirmed)
 	}
 }
 

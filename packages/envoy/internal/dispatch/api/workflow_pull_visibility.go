@@ -231,8 +231,11 @@ func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer
 
 // launchPullKnown decides before the launch is stored. Its caller gives one refusal for a pull request
 // that Dispatch does not know and for one hidden from the daemon: a difference would tell the daemon
-// that the hidden one exists.
+// that the hidden one exists. While no row is withheld from the daemon, any number can launch.
 func (s *server) launchPullKnown(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string, number int) (bool, error) {
+	if reader, held := viewerFrom(ctx); !held || access.SeesEveryRow(reader) {
+		return true, nil
+	}
 	if workflow.Pull(repository, number) == nil {
 		head, err := workflowstore.ReadTaskPullHead(ctx, q, repository, number)
 		if err != nil || head.Repository == "" {
