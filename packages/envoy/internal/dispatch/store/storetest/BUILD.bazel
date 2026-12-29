@@ -24,6 +24,8 @@ go_library(
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
+        "migration_deadline_nohooks.go",
+        "migration_deadline_testhooks.go",
         "plans.go",
         "question_map_revisions.go",
         "restore.go",
