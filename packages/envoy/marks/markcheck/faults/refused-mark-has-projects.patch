@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -318,8 +318,6 @@
+ 	case !(isAnswered && answer.State == native.AnswerStateNone && *answer.UpTo == *w.answer.UpTo):
+ 		var err error
+ 		switch {
+-		case answer.State == native.AnswerStateRefused:
+-			err = w.writesBoth(ctx, &answer, nil)
+ 		case !isAnswered && list.IsStated:
+ 			err = w.writesBoth(ctx, &answer, &native.Projects{ID: standing.ID, Projects: list.Projects})
+ 		default:

@@ -358,6 +358,12 @@ _FAULTS = [
         "the old process ends no newer mark",
     ),
     (
+        "refused-mark-has-projects",
+        "//packages/envoy/internal/fanout/marks",
+        "TestOverview",
+        "nobody sees the mark of a wrong owner",
+    ),
+    (
         "remembered-value-counts",
         "//packages/envoy/marks/markowner",
         "TestSuspend12TwoProcessesOfAnOwnerReadSideBySide",

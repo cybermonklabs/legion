@@ -316,13 +316,16 @@ func (w *work) stands(ctx context.Context, standing native.Mark) error {
 	case !isReady:
 		next.waitsFor, next.hasPassed, next.waitsID, next.asked = end, hasPassed, standing.ID, w.known.asked
 	case !(isAnswered && answer.State == native.AnswerStateNone && *answer.UpTo == *w.answer.UpTo):
-		write := w.writes
-		if !isAnswered && list.IsStated {
-			write = func(ctx context.Context, answer *native.Answer) error {
-				return w.writesBoth(ctx, answer, &native.Projects{ID: standing.ID, Projects: list.Projects})
-			}
+		var err error
+		switch {
+		case answer.State == native.AnswerStateRefused:
+			err = w.writesBoth(ctx, &answer, nil)
+		case !isAnswered && list.IsStated:
+			err = w.writesBoth(ctx, &answer, &native.Projects{ID: standing.ID, Projects: list.Projects})
+		default:
+			err = w.writes(ctx, &answer)
 		}
-		if err := write(ctx, &answer); err != nil {
+		if err != nil {
 			return err
 		}
 		next.answer = answer
@@ -420,16 +423,16 @@ func (w *work) writes(ctx context.Context, answer *native.Answer) error {
 	return w.slice.WriteAnswer(ctx, w.of.Owner, w.of.Session, answer, w.stored.Revision)
 }
 
-// writesBoth writes projects and then answer, or removes both in that order. So no agent is frozen before its projects
-// are shown. The mark is read again after the projects: those of a newer mark, which another owner of the slice has
-// written since, stay.
+// writesBoth writes or removes projects, and then answer. So no agent is frozen before its projects are shown, and a
+// mark under a wrong owner, whose answer is a refusal, has none. The mark is read again after the projects: those of a
+// newer mark, which another owner of the slice has written since, stay.
 func (w *work) writesBoth(ctx context.Context, answer *native.Answer, projects *native.Projects) error {
 	shown, err := w.slice.Projects(ctx, w.of.Owner, w.of.Session)
 	if err != nil {
 		return err
 	}
 	if projects != nil || shown.Data != nil {
-		if err := w.isStillDue(ctx, projects); err != nil {
+		if err := w.isStillDue(ctx, answer); err != nil {
 			return err
 		}
 		if err := w.slice.WriteProjects(ctx, w.of.Owner, w.of.Session, projects, shown.Revision); err != nil {
@@ -442,15 +445,16 @@ func (w *work) writesBoth(ctx context.Context, answer *native.Answer, projects *
 	return w.writes(ctx, answer)
 }
 
-func (w *work) isStillDue(ctx context.Context, projects *native.Projects) error {
+// isStillDue returns ErrChanged unless the mark that answer answers still stands, or without an answer, unless none does.
+func (w *work) isStillDue(ctx context.Context, answer *native.Answer) error {
 	reading, err := w.store.Read(ctx, w.of.Owner, w.of.Session)
 	if err != nil {
 		return err
 	}
 	standing, mark := reading.Judge(nil)
 	isDue := !standing.Counts()
-	if projects != nil {
-		isDue = standing == marks.Stands && mark.ID == projects.ID
+	if answer != nil {
+		isDue = standing == marks.Stands && mark.ID == answer.ID
 	}
 	if !isDue {
 		return fmt.Errorf("the mark is another one: %w", ErrChanged)

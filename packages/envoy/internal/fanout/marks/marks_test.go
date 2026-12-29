@@ -529,6 +529,23 @@ func TestWhatANewMarkIsAnswered(t *testing.T) {
 	}
 }
 
+func TestAMarkUnderAWrongOwnerHasNoProjects(t *testing.T) {
+	for name, marked := range map[string]func(*rig){
+		"from the start":                         func(r *rig) { r.set(first) },
+		"once the session goes to another owner": func(r *rig) { r.frozen() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			marked(r)
+			r.slice.list.Owner = "legion"
+			r.marks.ListChanged(session)
+			r.work()
+			require.Equal(t, &native.Answer{ID: first, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}, r.answer())
+			require.Nil(t, r.projects(), "a refused mark has no projects")
+		})
+	}
+}
+
 func TestARecordThatGetsNoAnswerIsReadAgain(t *testing.T) {
 	for _, which := range []string{"record", "moves"} {
 		t.Run(which, func(t *testing.T) {

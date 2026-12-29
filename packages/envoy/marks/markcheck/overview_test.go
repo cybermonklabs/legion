@@ -51,12 +51,15 @@ func TestOverview(t *testing.T) {
 	require.NoError(t, err)
 	store, err := side.Store(testwait.Context(t))
 	require.NoError(t, err)
-	look, err := side.Look(testwait.Context(t), native.MarkKindMark, "a4")
-	require.NoError(t, err)
-	unlisted := native.Mark{State: native.MarkStateStands, ID: newID(), At: time.Now().UTC().Truncate(time.Millisecond), Host: "host", Title: "a session without a list"}
-	_, err = side.Set(testwait.Context(t), store, look, unlisted)
-	require.NoError(t, err)
-	testwait.Eventually(t, "fan-out answers the mark of the session without a list", func() bool { return c.mail(ownerB, "a4") != nil })
+	unlisted := native.Mark{State: native.MarkStateStands, ID: newID(), At: time.Now().UTC().Truncate(time.Millisecond), Host: "host", Title: "a title of a wrong owner"}
+	for _, session := range []string{"a1", "a4"} {
+		look, err := side.Look(testwait.Context(t), native.MarkKindMark, session)
+		require.NoError(t, err)
+		_, err = side.Set(testwait.Context(t), store, look, unlisted)
+		require.NoError(t, err)
+		testwait.Eventually(t, "fan-out answers the mark of owner-b on "+session, func() bool { return c.mail(ownerB, session) != nil })
+	}
+	require.Equal(t, native.AnswerStateRefused, c.mail(ownerB, "a1").State)
 
 	for name, v := range map[string]viewer{
 		"a viewer of one of two projects":        {projects: []string{"BETA"}},
@@ -75,6 +78,8 @@ func TestOverview(t *testing.T) {
 			}
 			_, _, isKnown := c.shown(ownerB, "a4")
 			require.False(t, isKnown, "nobody sees the session without a list")
+			_, _, isKnown = c.shown(ownerB, "a1")
+			require.False(t, isKnown, "nobody sees the mark of a wrong owner")
 		})
 	}
 
