@@ -21,8 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  s.listProjectLabels,
 		Resource: "labels", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })
 

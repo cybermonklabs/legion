@@ -19,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Read:     readNoHistory,
 		Shape:    routeShape{Status: http.StatusOK, Response: projectControllerRecord{}},
 		Resource: "controller", Kind: kindSingleton,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

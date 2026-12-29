@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -14,6 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     s.deleteLegionSetting,
 		GoingExempt: goingWriteNoToolYet,
+		Refusals:    []apicode.Refusal{pathProjectMalformedRefusal, projectMissingRefusal, legionDaemonUnsetRefusal, bearerNamesNoSessionRefusal},
 		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape:       routeShape{Status: http.StatusNoContent},
 		Scope:       scopeDeployment,

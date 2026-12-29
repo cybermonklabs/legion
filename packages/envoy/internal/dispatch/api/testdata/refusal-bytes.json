@@ -57,7 +57,7 @@
         "\u003c/api/v2/projects/CORE/architecture-sources/legion/missing\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"the GitHub App is not installed on legion/missing\"}\n"
+    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\"}\n"
   },
   "v1/architecture-source-sync-access": {
     "status": 409,
@@ -67,7 +67,7 @@
         "\u003c/api/v2/projects/CORE/architecture-syncs\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"the branch does not exist: main on legion/arch\"}\n"
+    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/arch: the branch does not exist\"}\n"
   },
   "v1/artifact-deleted": {
     "status": 410,
@@ -392,7 +392,7 @@
         "\u003c/api/v2/projects/CORE/architecture-syncs\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"the branch does not exist: main on legion/arch\"}\n"
+    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/arch: the branch does not exist\"}\n"
   },
   "v1/map-too-large": {
     "status": 422,
@@ -462,7 +462,7 @@
         "\u003c/api/v2\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same: the GitHub App cannot read the repository: example-org/example-repo\"}\n"
+    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same\"}\n"
   },
   "v1/result-linked-read-unreadable": {
     "status": 502,
@@ -641,9 +641,9 @@
   },
   "v2/deploys-recorder-ownership": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the deploy token cannot record this repository and program\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
   },
   "v2/edit-lost-suggestion": {
     "status": 409,

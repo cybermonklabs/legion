@@ -34,5 +34,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingAskerNamesNobodyRefusal, goingWordsBlankRefusal,
 			valuePastBoundRefusal, bodyProjectMalformedRefusal,
 			apicode.Refusal{Condition: apicode.GoingProjectOutOfReach, Code: apicode.ProjectNotFound}},
+		RefusalForm: RefusalProblem,
 	}
 })

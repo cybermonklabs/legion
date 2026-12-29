@@ -48,5 +48,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:   routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
 		Refusals: append(slices.Clone(mergeBotDayRefusals), gitHubAppKeyMissingRefusal, gitHubReadFailedRefusal,
 			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound}),
+		RefusalForm: RefusalProblem,
 	}
 })

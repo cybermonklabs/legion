@@ -273,11 +273,3 @@ func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goin
 	}
 	return nil
 }
-
-func goingRowRefusal(code, message string) json.RawMessage {
-	body, _ := json.Marshal(struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}{code, message})
-	return body
-}

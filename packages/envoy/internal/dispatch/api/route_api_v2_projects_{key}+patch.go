@@ -61,5 +61,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, assigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

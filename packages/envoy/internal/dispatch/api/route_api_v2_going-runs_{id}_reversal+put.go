@@ -23,5 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
 			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}},
+		RefusalForm: RefusalProblem,
 	}
 })

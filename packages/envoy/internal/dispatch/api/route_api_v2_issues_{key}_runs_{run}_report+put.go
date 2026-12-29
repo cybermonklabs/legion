@@ -24,7 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",
 		Replay: replayRecovered(s, s.replayRunReport),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
-			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
+			runReportInputRefusal, runReportForbiddenRefusal, runReportNoSessionRefusal, runReportMissingRefusal, runReportConflictRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

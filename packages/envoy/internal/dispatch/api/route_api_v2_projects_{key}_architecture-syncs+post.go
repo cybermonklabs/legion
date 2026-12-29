@@ -32,5 +32,6 @@ var routePostProjectsKeyArchitectureSyncs = declareRow(func(s *server) routeRow 
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal,
 			architectureSourceMissingRefusal, projectHasNoSourceRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

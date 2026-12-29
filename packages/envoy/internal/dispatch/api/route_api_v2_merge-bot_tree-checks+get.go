@@ -12,5 +12,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:       mergeBotDayQuery{},
 		Shape:       routeShape{Status: http.StatusOK, Response: mergeBotTreeChecksV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
 		Refusals:    mergeBotDayRefusals,
+		RefusalForm: RefusalProblem,
 	}
 })

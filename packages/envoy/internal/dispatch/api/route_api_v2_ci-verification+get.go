@@ -36,5 +36,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.CIVerificationQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.CIVerificationNotFound, Code: apicode.NotFound},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

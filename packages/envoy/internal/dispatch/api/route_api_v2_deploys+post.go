@@ -44,5 +44,6 @@ var routePostDeploys = declareRow(func(s *server) routeRow {
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},
 			{Condition: apicode.DeployOlderThanCurrent, Code: apicode.DeployNotNewest},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

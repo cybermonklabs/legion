@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Read:     readNoHistory,
 		Shape:    routeShape{Status: http.StatusOK, Response: projectPrivacyState{}, NoETag: "A store needs a current privacy answer, not a cached response."},
 		Resource: "privacy-state", Kind: kindSingleton,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, privacyStoreRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, privacyStoreRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

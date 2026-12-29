@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  s.listDashboardBuildsV2,
 		Resource: "dashboard-builds", Kind: kindCollection,
-		Query:    dashboardBuildsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[dashboardBuildV2]{}},
-		Refusals: listRefusals(),
+		Query:       dashboardBuildsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[dashboardBuildV2]{}},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

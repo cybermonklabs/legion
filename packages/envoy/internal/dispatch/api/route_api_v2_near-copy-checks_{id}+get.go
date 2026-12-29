@@ -18,8 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"uuid among them.",
 		Handler:  s.getNearCopyCheckV2,
 		Resource: "near-copy-checks", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusOK, Response: model.NearCopyCheck{}},
-		IDs:      &idRoute{Reason: "a near-copy check id: one answer of the near-copy gate"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, nearCopyCheckMissingRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: model.NearCopyCheck{}},
+		IDs:         &idRoute{Reason: "a near-copy check id: one answer of the near-copy gate"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, nearCopyCheckMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

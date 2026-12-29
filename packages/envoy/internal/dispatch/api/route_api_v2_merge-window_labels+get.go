@@ -18,9 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A day with no write returns an empty list. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"This route reads stored writes and makes no GitHub request.",
-		Handler:  s.getMergeWindowLabels,
-		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeWindowLabelsV2{}},
-		Refusals: mergeWindowDecisionsRefusals,
+		Handler:     s.getMergeWindowLabels,
+		Query:       mergeBotDayQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: mergeWindowLabelsV2{}},
+		Refusals:    mergeWindowDecisionsRefusals,
+		RefusalForm: RefusalProblem,
 	}
 })

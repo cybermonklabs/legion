@@ -25,9 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
 		Handler:  s.listGoingActionsV2,
 		Resource: "going-actions", Kind: kindCollection,
-		Query:    goingActionsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[goingActionV2]{}},
-		List:     listBounds{Whole: true},
-		Refusals: listRefusals(),
+		Query:       goingActionsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[goingActionV2]{}},
+		List:        listBounds{Whole: true},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

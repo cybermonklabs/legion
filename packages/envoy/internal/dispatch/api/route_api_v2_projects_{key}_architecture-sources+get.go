@@ -17,8 +17,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  s.listProjectArchitectureSourcesV2,
 		Resource: "architecture-sources", Kind: kindCollection, Key: "{owner}/{repo}",
-		Query:    architectureSourcesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.ArchitectureSource]{}},
-		Refusals: listRefusals(projectMissingRefusal),
+		Query:       architectureSourcesV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[model.ArchitectureSource]{}},
+		Refusals:    listRefusals(projectMissingRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })
