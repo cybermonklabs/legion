@@ -4,7 +4,7 @@ more than its row wants, or less than it, gets a word of its own in place of its
 too few texts hold the others. That word is added to the match vectors of as many texts as the row wants, chosen by chance
 among the texts of the search's kinds and project, at its past time, that hold its other words. What a text says does not
 change: this is an index-only fixture. A query keeps its number of words. The vectors for the meaning are fitted afterwards."""
-import collections, json, os, subprocess, sys, urllib.parse as u
+import collections, csv, json, os, subprocess, sys, urllib.parse as u
 dsn, path, counted, out = sys.argv[1:5]; rows = json.load(open(path)); count = {c['n']: c for c in map(json.loads, open(counted))}
 state = json.load(open(out)) if os.path.exists(out) else {}
 def sql(*texts):
@@ -50,6 +50,18 @@ for (query, project, kinds, want, mode), some in groups.items():
     for r in some: state[r['n']] = dict(query=query, found=(min(have) if held else 0) + sum(got.values()), word=word)
     planted += not held; topped += bool(held)
     print(f"PLANT {'more ' if held else ''}rows {','.join(r['n'] for r in some)}, {mode} {project} {kinds}, {size} words: {word} in {sum(got.values())} of {extra} texts {got}, beside {len(common)} words of theirs; matched {max(have)}, want {want}", flush=True)
-if planted or topped:
+# outside the scope: the keyword index finds a word in every kind, project and version, and the search reads each of those rows before it drops it.
+# word_matches_any_scope is production's count of them, where the table has it. The texts that make it up here get every word of the query.
+anywhere = {r['n']: int(r['word_matches_any_scope']) for r in csv.DictReader(open(os.environ['MIX']), delimiter='\t') if r.get('word_matches_any_scope')} if os.environ.get('MIX') else {}; outside = 0
+for (query, project, kinds, want, mode), some in groups.items():
+    most = max([anywhere.get(r['n'], 0) for r in some]); now = state.get(some[0]['n'], {}).get('query') or query
+    if not most: continue
+    held = int(sql(f"select count(*) from public.search_text_versions where search @@ websearch_to_tsquery('english', {quote(now)})")[0][0]); extra = most - held
+    if extra <= max(5, most / 50): continue
+    scope = ' and '.join(f"not exists (select from ({texts([r], None, None)}) i where i.kind = v.kind and i.id = v.id and i.event_seq = v.event_seq)" for r in {r['as_of']: r for r in some}.values())
+    got = int(sql("begin", "set local session_replication_role = replica", f"create temp table far on commit drop as select v.kind, v.id, v.event_seq from public.search_text_versions v where not v.search @@ websearch_to_tsquery('english', {quote(now)}) and {scope} order by md5(v.id || v.event_seq || {quote(now)}) limit {extra}",
+        f"update public.search_text_versions v set search = v.search || to_tsvector('english', {quote(now)}) from far f where v.kind = f.kind and v.id = f.id and v.event_seq = f.event_seq", "select 'FAR ' || count(*) from far", "commit")[-2][0].split()[-1])
+    outside += 1; print(f"PLANT OUTSIDE rows {','.join(r['n'] for r in some)}, {mode} {project} {kinds}: {got} of {extra} texts outside the scope; the words matched {held} texts of every scope, production {most}", flush=True)
+if planted or topped or outside:
     for table in ('search_text_versions', 'document_search'): sql(f'vacuum analyze public.{table}')
-json.dump(state, open(out, 'w')); print(f'PLANTED {planted} searches anew, {topped} given more, {kept} keep their words'); sys.exit(3 if planted or topped else 0)
+json.dump(state, open(out, 'w')); print(f'PLANTED {planted} searches anew, {topped} given more, {kept} keep their words, {outside} planted outside their scope'); sys.exit(3 if planted or topped or outside else 0)

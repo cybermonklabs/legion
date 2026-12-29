@@ -62,7 +62,7 @@ do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ]
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
     tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
     for try in $(seq ${TRIES:-6}); do
-      python3 $L/plant.py "$(dsn)" $RP $O/$T-tally.jsonl $O/planted-$N-f$F.json $F $try 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
+      MIX=$MIX python3 $L/plant.py "$(dsn)" $RP $O/$T-tally.jsonl $O/planted-$N-f$F.json $F $try 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
       queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
       tally $T-tally$try $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/$T-tally$try.jsonl $O/$T-tally.jsonl; cp $O/$T-tally$try.txt $O/$T-tally.txt; [ $c = 0 ] && break
       [ $try -ge 3 ] && cmp -s $O/$T-tally$try.txt $O/$T-tally$((try - 1)).txt && { echo "NAMED LOAD $T: try $try found what try $((try - 1)) did, so no further try"; break; }; done
