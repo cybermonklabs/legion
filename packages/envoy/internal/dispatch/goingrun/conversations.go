@@ -40,6 +40,29 @@ type PlanCount struct {
 	Waiting int    `json:"waiting"`
 }
 
+// WaitingPlansOf is a statement over $1, a person's canonical login, and $2, the seconds a
+// conversation is kept (KeptSeconds). It answers each kept run of theirs that waits for them on its
+// newest plan, in these columns: the run, its conversation, the person's words, the page they asked
+// on, the plan's number and version, how many changes the plan holds, how many of them wait, how
+// many issues they name, and when the plan was proposed.
+const WaitingPlansOf = `
+	select r.id::text as run_id, coalesce(r.conversation_id, r.id)::text as conversation, r.words, r.context,
+	       p.plan, p.version,
+	       (select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan) as changes,
+	       (select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan and n.state = 'waiting') as waiting,
+	       (select count(distinct n.shown->>'issue')::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan) as issues,
+	       coalesce((select max(e.created_at) from going_run_events e
+	         where e.run_id = r.id and e.name = '` + framePlan + `' and (e.data->>'plan')::int = p.plan), r.created_at) as at
+	from going_runs r
+	cross join lateral (
+		select n.run_id, n.plan, n.version from going_plans n where n.run_id = r.id order by n.plan desc limit 1
+	) p
+	where r.author_login = $1 and r.state = 'waiting'
+	  and ` + keptRun + `$2)`
+
+// KeptSeconds is how long a conversation is kept after its last saved turn, in seconds.
+func KeptSeconds() float64 { return kept.Seconds() }
+
 // Turn is one run of a conversation with what it saved: its context, the notes of its steps and
 // the frames it sent its person.
 type Turn struct {
@@ -139,7 +162,7 @@ func ConversationOf(ctx context.Context, q store.Queryer, id, login string) (Con
 			return Turn{}, err
 		}
 		turn.Run, turn.Steps, turn.Frames = run, []TurnStep{}, []Frame{}
-		turn.Context, err = decodeContext(chip)
+		turn.Context, err = DecodeContext(chip)
 		return turn, err
 	})
 	if err != nil {
@@ -190,7 +213,7 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 		return Conversation{}, err
 	}
 	c.Latest, c.KeptUntil = run, c.At.Add(kept)
-	if c.Context, err = decodeContext(chip); err != nil {
+	if c.Context, err = DecodeContext(chip); err != nil {
 		return Conversation{}, err
 	}
 	if err := json.Unmarshal(offers, &c.Offers); err != nil {
@@ -208,7 +231,8 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 	return c, nil
 }
 
-func decodeContext(chip []byte) (*Context, error) {
+// DecodeContext reads a run's stored context, nil where the run has none.
+func DecodeContext(chip []byte) (*Context, error) {
 	if chip == nil {
 		return nil, nil
 	}
