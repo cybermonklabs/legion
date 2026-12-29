@@ -1,0 +1,326 @@
+{
+ "head": "d5d55dc6cd7553d7527267e7a57ffa0dc0cbb4e9",
+ "tree": "f598059b1f91103a047b77bd9dc1cf311de4ab88",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c02",
+   "mutant": "c02",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c05",
+   "mutant": "c05",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c08",
+   "mutant": "c08",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnOldServerGetsNoFastBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c11",
+   "mutant": "c11",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c14",
+   "mutant": "c14",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c17",
+   "mutant": "c17",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c20",
+   "mutant": "c20",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEveryEventCommittedBeforeATakeGoesAlone",
+    "TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c22",
+   "mutant": "c22",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c25",
+   "mutant": "c25",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchAnsweredAfterATakeOverMarksNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c29",
+   "mutant": "c29",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID",
+    "TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x06",
+   "mutant": "x06",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x11",
+   "mutant": "x11",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestAFastBatchWhoseCloseIsRefusedOnItsLiveConnectionLeavesNoSubscription"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c30",
+   "mutant": "c30",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x15",
+   "mutant": "x15",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestTheReplyPathStateTable"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x02",
+   "mutant": "x02",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchAnsweredAfterATakeOverMarksNothing",
+    "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "w1",
+   "mutant": "w1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ]
+  },
+  {
+   "label": "s3",
+   "mutant": "s3",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k1",
+   "mutant": "k1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k4",
+   "mutant": "k4",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "g1",
+   "mutant": "g1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "m2",
+   "mutant": "m2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes",
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "p2",
+   "mutant": "p2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoredCopyKeepsTheOldFormsIdAndOrder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f32",
+   "mutant": "f32",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALanesCopiesStayBehindATopicPublishThatWasLost"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f34",
+   "mutant": "f34",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedRunOfCopiesReplaysItsRestInOrder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n2",
+   "mutant": "n2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n6c",
+   "mutant": "n6c",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,328 @@
+{
+ "head": "d5d55dc6cd7553d7527267e7a57ffa0dc0cbb4e9",
+ "tree": "f598059b1f91103a047b77bd9dc1cf311de4ab88",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c03",
+   "mutant": "c03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c06",
+   "mutant": "c06",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c09",
+   "mutant": "c09",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnOldServerGetsNoFastBatch",
+    "TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c12",
+   "mutant": "c12",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestALostOutboxConnectionLeavesDispatchReady"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c15",
+   "mutant": "c15",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestTheReplyPathStateTable"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c18",
+   "mutant": "c18",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c20b",
+   "mutant": "c20b",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c23",
+   "mutant": "c23",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c26",
+   "mutant": "c26",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATakeThatCannotReadThePriorSendsSendsNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x05",
+   "mutant": "x05",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass",
+    "TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x07",
+   "mutant": "x07",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x12",
+   "mutant": "x12",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStandbyWhoseConnectionIsConfirmedAsItReadsItTakesTheHold"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c31",
+   "mutant": "c31",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x10",
+   "mutant": "x10",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x03",
+   "mutant": "x03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn",
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "s1",
+   "mutant": "s1",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestAnUpdateOfTheStreamKeepsAllowBatched",
+    "TestTheKeeperKeepsAllowBatched",
+    "TestTheSwitchOfRetentionKeepsAllowBatched",
+    "TestAStreamOfTheGenerationBeforeKeepsAllowBatched"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "j01",
+   "mutant": "j01",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k2",
+   "mutant": "k2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "r1",
+   "mutant": "r1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ]
+  },
+  {
+   "label": "g2",
+   "mutant": "g2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "m3",
+   "mutant": "m3",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes",
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "w1",
+   "mutant": "w1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f32u",
+   "mutant": "f32u",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone",
+    "TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f35u",
+   "mutant": "f35u",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToAnyDestinationCountsItsEventAsSent"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n4",
+   "mutant": "n4",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n9",
+   "mutant": "n9",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,239 @@
+{
+ "head": "d5d55dc6cd7553d7527267e7a57ffa0dc0cbb4e9",
+ "tree": "f598059b1f91103a047b77bd9dc1cf311de4ab88",
+ "positive": [
+  {
+   "label": "cases-new",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond",
+    "TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond",
+    "TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder",
+    "TestALaneRunEndsBeforeASendThatGoesAlone",
+    "TestALanesCopiesStayBehindATopicPublishThatWasLost",
+    "TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn",
+    "TestASendToAnyDestinationCountsItsEventAsSent",
+    "TestAStoppedRunOfCopiesReplaysItsRestInOrder",
+    "TestATaskWakeGoesOutAsItsOwnEnvelope",
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone",
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone",
+    "TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass",
+    "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ]
+  }
+ ],
+ "controls": [
+  {
+   "label": "m1",
+   "mutant": "m1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes",
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "w2",
+   "mutant": "w2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f33",
+   "mutant": "f33",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f36u",
+   "mutant": "f36u",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n6w",
+   "mutant": "n6w",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "w1",
+   "mutant": "w1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ]
+  },
+  {
+   "label": "f32",
+   "mutant": "f32",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALanesCopiesStayBehindATopicPublishThatWasLost"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f34",
+   "mutant": "f34",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedRunOfCopiesReplaysItsRestInOrder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n2",
+   "mutant": "n2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n6c",
+   "mutant": "n6c",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "c23",
+   "mutant": "c23",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x05",
+   "mutant": "x05",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass",
+    "TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "w1",
+   "mutant": "w1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f32u",
+   "mutant": "f32u",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone",
+    "TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "f35u",
+   "mutant": "f35u",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToAnyDestinationCountsItsEventAsSent"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n4",
+   "mutant": "n4",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "n9",
+   "mutant": "n9",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ]
+  }
+ ]
+}
