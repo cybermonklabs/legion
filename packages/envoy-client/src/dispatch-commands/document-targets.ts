@@ -513,6 +513,16 @@ export function documentPlaysPlan(
       artifact.slug === "plan-md")
   );
 }
+export function documentPlaysVerification(
+  artifact: Pick<Artifact, "role" | "slug" | "issue_key">
+): boolean {
+  return (
+    artifact.role === "verification" ||
+    ((artifact.role ?? "") === "" &&
+      typeof artifact.issue_key === "string" &&
+      artifact.slug === "verification-md")
+  );
+}
 export function approvalLine(
   artifact: Pick<Artifact, "approval" | "role" | "slug" | "issue_key">,
   issueClosed: boolean,

@@ -147,9 +147,10 @@ async function executeWrite(
               issue_key: "DSP-42",
               project: "DSP",
               name: String(body.name),
-              slug: "spec",
+              slug: body.name === "verification.md" ? "verification-md" : "spec",
               kind: "doc",
               primary: body.name === "spec.md",
+              ...(body.name === "verification.md" ? { role: "verification" } : {}),
             },
             version: { number: 1 },
           },
@@ -1372,7 +1373,7 @@ describe("dispatch_doc_edit's ask block checks", () => {
 
 describe("a document write that superseded a person's approval", () => {
   const stored =
-    "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no ask block in it decided since.";
+    "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with the document still meeting its approval checks. Such a write carries this document's approval alone: another document of the same approval request does not carry with it.";
   const nextStep =
     "Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan.";
   const supersededLine = `${stored} ${nextStep}`;
@@ -1404,6 +1405,48 @@ describe("a document write that superseded a person's approval", () => {
 
     expect(result.text).toEndWith(supersededLine);
     expect(result.text).not.toContain("design gate");
+  });
+
+  test("an approval a carry moved forward names the version the person approved too", async () => {
+    const result = await executeWrite(
+      "dispatch_doc_edit",
+      editArgs,
+      advice({ superseded_approval: { ...superseded, carries_version: 11 } })
+    );
+
+    expect(result.text).toContain(
+      "a later write stores the text of version 14, or of version 11, which that approval carries forward, again exactly, with the document still meeting its approval checks."
+    );
+  });
+
+  test("a parent architect's approval is never carried, so the line offers no restore", async () => {
+    const result = await executeWrite(
+      "dispatch_doc_edit",
+      editArgs,
+      advice({ superseded_approval: { ...superseded, kind: "parent_owner" } })
+    );
+
+    expect(result.text).toContain(
+      "That approval is the parent's architect naming the exact versions it covers, so Dispatch never carries it to a later one, whatever this version's text: version 15 needs an approval of its own."
+    );
+    expect(result.text).toEndWith(
+      "That architect records it again with `dispatch parent-approve --issue DSP-42 --spec-version 15`, naming every version the approval covers. A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: `dispatch request-approval`."
+    );
+    expect(result.text).not.toContain("stores the text of version 14 again exactly");
+    expect(result.text).not.toContain("Meant to change the approved design?");
+  });
+
+  test("a Verification write names the Verification's own version flag", async () => {
+    const result = await executeWrite(
+      "dispatch_artifact",
+      { issue: "DSP-42", name: "verification.md", content: "# Verification\n" },
+      advice({ superseded_approval: { ...superseded, kind: "parent_owner" } })
+    );
+
+    expect(result.text).toEndWith(
+      "That architect records it again with `dispatch parent-approve --issue DSP-42 --verification-version 15`, naming every version the approval covers. A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: `dispatch request-approval`."
+    );
+    expect(result.text).not.toContain("--spec-version");
   });
 
   test("a record that names no gate prints the line without the clause", async () => {
@@ -1455,7 +1498,7 @@ describe("a document write that superseded a person's approval", () => {
     ],
     ["dispatch_artifact", "a person", planUpload, "alice", "person"],
     ["dispatch_doc_edit", "a person", planEdit, "alice", "person"],
-  ])(
+  ] as const)(
     "%s on a plan %s approved names dispatch plan-approve, not dispatch request-approval",
     async (tool, _approver, args, approvedBy, kind) => {
       const plan = {

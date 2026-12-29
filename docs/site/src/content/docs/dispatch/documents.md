@@ -279,7 +279,13 @@ and the review history shows it carried, so nobody asks anyone to approve again 
 decided or marked. An answer carries an approval that already stands; it never approves a document
 nobody approved. After a carry, the approval stands at the version it was carried to, and the next
 version is compared with that one: a check can gain one mark in an edit and the other in a later
-edit, carrying the approval each time.
+edit, carrying the approval each time. The text test reads both versions: a version whose text is
+that of the version the approval stands at, and a version whose text is that of the version the
+person approved. So taking an ask block added and answered since that approval back out puts the
+document at the approved text again, and it reads `Approved` there, not `changed since`, where the
+document still meets the approval's own checks: a document of a combined approval request that
+fails its form check leaves that approval stale however exactly its text was restored, and a parent
+architect's approval, which names the exact versions it covers, never carries to a later version.
 Any other change leaves the document `changed since`, and the next request shows you the diff:
 other text, a mark a block already held changed or removed, a check's words or other attributes
 changed beside its marks, an ask block added or removed, a decided ask block whose question or

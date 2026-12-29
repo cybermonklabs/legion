@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -358,6 +359,29 @@ func TestRestoringApprovedTextDoesNotCarryAParentReview(t *testing.T) {
 		t.Fatalf("restored text = %s v%d, want a new version v3 of %s", restored.Artifact.ID, restored.Version.Number, first.Artifact.ID)
 	}
 	f.requireReview(t, first.Artifact.ID, 1)
+}
+
+// A parent architect's approval names the versions it covers, so no later version carries it,
+// whatever its text. The write advice says so instead of offering the restore, and it tells the
+// kinds apart by this field.
+func TestTheAdviceOfAWriteOverAParentApprovalNamesTheParentOwnerKind(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := f.child(t, f.parentRequirementRef())
+	f.verification(t, child.Key, f.check("check", parentApprovalReadCheck))
+	requireTaken(t, "the parent's architect approves the child's Verification",
+		f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
+
+	owner := "/api/v1/issues/" + child.Key
+	uploaded := dispatchRequest(t, f.rig.handler, http.MethodPost, owner+"/artifacts", map[string]any{
+		"name": "verification.md", "content": f.check("check", parentApprovalDraftCheck),
+		"precondition": uploadBaseNamed(t, f.rig.handler, owner+"/artifacts", "verification.md"),
+	}, "alice")
+	superseded := adviceFromResponse(t, uploaded.Code, uploaded.Body.String()).SupersededApproval
+	if superseded == nil || superseded.Kind != docs.ReviewKindParentOwner {
+		t.Fatalf("the upload's superseded_approval = %#v, want version 2 superseding the approval of 1 with kind %q",
+			superseded, docs.ReviewKindParentOwner)
+	}
 }
 
 func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {

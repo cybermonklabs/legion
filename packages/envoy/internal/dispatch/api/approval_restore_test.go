@@ -166,6 +166,37 @@ func TestAnUploadOfTheApprovedTextCarriesTheApproval(t *testing.T) {
 	}
 }
 
+func answerCarriedSentence(from int) string {
+	return fmt.Sprintf("Carried forward from the approval of version %d: the approver's answers to its ask blocks, "+
+		"given after the approval, were the whole change since it.", from)
+}
+
+func TestTheApprovedTextUnderACarriedApprovalCarriesTheApproval(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+	issue := createInteractionIssue(t, handler, "TEST", "The approved text under a carried approval", restoreSpec)
+	artifactID := issue.PrimaryArtifactID
+	approveVersion(t, handler, artifactID, "alice", 1)
+
+	asks := insertDecisionBlocks(t, handler, issue.Key, artifactID, "\n"+waveAsk, 2, waveBlock)
+	answerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
+	answered := requireStateVersionsPast(t, handler, database, artifactID, 2, 1)
+	requireReviewCarriedWith(t, handler, artifactID, answered, 1, answerCarriedSentence(1), nil)
+
+	deleted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		"actor": sessionActor(), "ops": []map[string]string{{"op": "delete", "block": "wave"}},
+	}, "alice")
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("alice takes her answered block out again: status=%d body=%s", deleted.Code, deleted.Body.String())
+	}
+	back := answered + 1
+	waitForArtifactVersion(t, handler, artifactID, back)
+	if restored, approved := versionMarkdown(t, handler, artifactID, back), versionMarkdown(t, handler, artifactID, 1); restored != approved {
+		t.Fatalf("version %d = %q, want version 1's text %q", back, restored, approved)
+	}
+	requireReviewCarriedWith(t, handler, artifactID, back, 1, restoreSentence(1), nil)
+}
+
 const respellSpec = "# Plan\n\nThe service ships behind a flag.\n\n- first\n\n- second\n\n- third\n"
 
 func respellList(text string) string {

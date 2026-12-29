@@ -97,12 +97,12 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if err != nil || !agrees {
 		return err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
+	restored, from, err := restoresApprovedText(ctx, tx, artifactID, newest, markdown)
 	if err != nil {
 		return err
 	}
 	if restored {
-		reason, origin := restoredReason(newest)
+		reason, origin := restoredReason(newest, from)
 		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, origins, sink)
 	}
 	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
@@ -143,12 +143,12 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
 }
 
-func restoredReason(newest model.ArtifactReview) (string, int) {
+func restoredReason(newest model.ArtifactReview, from int) (string, int) {
 	origin := approvalOrigin(newest)
-	if origin == newest.Version {
-		return fmt.Sprintf(restoreReason, newest.Version), origin
+	if from == origin {
+		return fmt.Sprintf(restoreReason, origin), origin
 	}
-	return fmt.Sprintf(restoreCarriedReason, origin, newest.Version), origin
+	return fmt.Sprintf(restoreCarriedReason, origin, from), origin
 }
 
 func approvalOrigin(newest model.ArtifactReview) int {
@@ -404,12 +404,38 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	})
 }
 
-func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
+// restoresApprovedText reports whether markdown is the stored text of a version the standing
+// approval covers, and names that version: the version the newest review stands at, and, where a
+// carry moved the approval, the version the person approved, which the carry keeps in
+// CarriesVersion. A version that puts the document at the approved text is approved whichever of
+// the two it holds, so taking an ask block added and answered since that approval back out carries
+// it again (dispatch://INFRA-10258).
+func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, newest model.ArtifactReview, markdown string) (bool, int, error) {
+	for _, earlier := range approvedTextVersions(newest) {
+		restored, err := restoresVersionText(ctx, tx, artifactID, earlier, markdown)
+		if err != nil {
+			return false, 0, err
+		}
+		if restored {
+			return true, earlier, nil
+		}
+	}
+	return false, 0, nil
+}
+
+func restoresVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string) (bool, error) {
+	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, number, &markdown)
 	if err != nil {
 		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
+}
+
+func approvedTextVersions(newest model.ArtifactReview) []int {
+	if origin := approvalOrigin(newest); origin != newest.Version {
+		return []int{newest.Version, origin}
+	}
+	return []int{newest.Version}
 }
 
 func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {

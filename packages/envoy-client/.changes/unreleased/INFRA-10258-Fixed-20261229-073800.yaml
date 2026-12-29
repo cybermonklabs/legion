@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  The refusal that `dispatch doc-edit` writes for an open ask's block says who may remove or retype an answered ask's block: a credential without the person scope gets `409 ANSWERED_ASK_KEPT`, and one with that scope removes it, which Dispatch records under that person.
+time: 2026-12-29T07:38:00Z
+custom:
+  Issue: INFRA-10258

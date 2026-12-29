@@ -387,11 +387,14 @@ type decisionBlockCheck struct {
 }
 
 type supersededApproval struct {
-	ApprovedVersion int                      `json:"approved_version"`
-	CarriesVersion  *int                     `json:"carries_version"`
-	Version         int                      `json:"version"`
-	ApprovedBy      string                   `json:"approved_by"`
-	DesignGates     []supersededApprovalGate `json:"design_gates,omitempty"`
+	ApprovedVersion int    `json:"approved_version"`
+	CarriesVersion  *int   `json:"carries_version"`
+	Version         int    `json:"version"`
+	ApprovedBy      string `json:"approved_by"`
+	// The review's kind, so a reader can tell a person's approval, which a later version can carry,
+	// from a parent architect's, which names its versions and never carries (docs.ReviewKinds).
+	Kind        string                   `json:"kind,omitempty" enum:"person,plan_review,parent_owner"`
+	DesignGates []supersededApprovalGate `json:"design_gates,omitempty"`
 }
 
 type supersededApprovalGate struct {
@@ -479,6 +482,7 @@ func supersededBy(review *model.ArtifactReview, version int) *supersededApproval
 		CarriesVersion:  review.CarriesVersion,
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
+		Kind:            review.Kind,
 	}
 }
 

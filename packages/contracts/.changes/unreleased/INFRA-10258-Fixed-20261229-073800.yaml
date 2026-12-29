@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  The `dispatch doc-edit` tool text says who may remove or retype an answered ask's block: a credential without the person scope gets `ANSWERED_ASK_KEPT`, and one with that scope removes or retypes the block, which Dispatch records under that person. It said before that every session gets the refusal.
+time: 2026-12-29T07:38:00Z
+custom:
+  Issue: INFRA-10258

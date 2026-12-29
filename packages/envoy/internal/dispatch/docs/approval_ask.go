@@ -93,7 +93,7 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text); err != nil {
+		if keepsTurn, err = restoresVersionText(ctx, tx, artifactID, moved.Version, stored.Text); err != nil {
 			return err
 		}
 		if !keepsTurn {

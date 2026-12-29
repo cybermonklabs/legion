@@ -82,7 +82,9 @@ const advice = /* @__PURE__ */ lazySchema("advice", () =>
         .looseObject({
           version: z.number().int(),
           approved_version: z.number().int(),
+          carries_version: z.number().int().nullable().optional(),
           approved_by: z.string(),
+          kind: z.string().optional(),
           design_gates: z.array(z.looseObject({ issue: z.string(), step: z.string() })).optional(),
         })
         .optional(),

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A document version whose text is the text of the version a person approved now reads approved, also where the approval stands at a version it was carried to. Dispatch compared the text only with the version the newest review names, so a spec that took an answered ask's block back out, back to the approved bytes, read "changed since" and asked the person to approve the text they had already approved. The reason of such a carry names the version the person approved. The approval's own checks still hold: a document of a combined approval request that fails its form check stays stale, and a parent architect's approval never carries. The help of `dispatch doc-edit` also said that every session gets `ANSWERED_ASK_KEPT` for an answered ask's block; it now says what the route says, that a credential with the person scope removes or retypes one and Dispatch records the removal under that person.
+time: 2026-12-29T07:38:00Z
+custom:
+  Issue: INFRA-10258
