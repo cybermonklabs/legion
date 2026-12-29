@@ -12,7 +12,7 @@ label = package / 'verdict_time_label.go'
 facts = package / 'verdict_time_facts.go'
 collect = package / 'verdict_time_collect.go'
 record = package / 'verdict_time.go'
-assign_answer = '\t\t\tanswers[key] = decideLabel(timeline, covered, row, closer)'
+assign_answer = '\t\t\tanswers[key] = decideLabel(timeline, covered, row, rows, closer)'
 historical_test = 'TestVerdictTimeHistoricalPlants'
 dispatch_first_test = 'TestVerdictTimeDispatchFirstPlant'
 
@@ -85,7 +85,7 @@ def insert_time(second_only):
 def assume_no_hidden_closer(condition):
     return before_answer('''
             if CONDITION {
-                answer := decideLabel(timeline, covered, row, closer)
+                answer := decideLabel(timeline, covered, row, rows, closer)
                 if answer.hiddenOnly {
                     answer.verdict = labelMet
                     answers[key] = answer
@@ -123,7 +123,7 @@ plants = {
     '03-insert-time': ('met', 'unknown', [insert_time(False)]),
     '05-unnamed-trigger': ('met', 'unknown', [trigger_placement(True)]),
     '06-insert-after-decision': ('met', 'unknown', [before_answer('''
-            answer := decideLabel(timeline, covered, row, closer)
+            answer := decideLabel(timeline, covered, row, rows, closer)
             if !row.inPeerGap() && answer.verdict == labelUnresolved {
                 for _, write := range r.LabelWrites {
                     if write.Number == number && write.Outcome == "written" && (write.Action == "add") == (row.Verdict == "held") &&

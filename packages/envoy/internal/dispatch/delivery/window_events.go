@@ -44,9 +44,11 @@ var windowQueueEvents = map[string][2]string{
 const windowQueueEventQuery = `query($owner:String!,$repo:String!,$number:Int!,$type:PullRequestTimelineItemsItemType!){repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(last:1,itemTypes:[$type]){nodes{__typename ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{createdAt}}}}}}`
 
 type windowEvent struct {
-	number         int
-	head, kind, id string
-	at             *time.Time
+	number                int
+	head, kind, id        string
+	at                    *time.Time
+	labelName, actorLogin string
+	actorAppID            int64
 }
 
 func windowJournal(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
@@ -194,6 +196,17 @@ func windowPullRequestEvents(e windowEnvelope, formerBase string, queueAt *time.
 		event := windowEvent{number: number, head: head, kind: kind, at: at}
 		if kind == "push" {
 			event.id = head
+		}
+		if kind == "labeled" || kind == "unlabeled" {
+			if name := e.p["label_name"]; !strings.ContainsRune(name, 0) {
+				event.labelName = name
+			}
+			if login := e.p["sender"]; !strings.ContainsRune(login, 0) {
+				event.actorLogin = login
+			}
+			if appID, err := strconv.ParseInt(e.p["actor_app_id"], 10, 64); err == nil && appID > 0 {
+				event.actorAppID = appID
+			}
 		}
 		_, queue := windowQueueEvents[kind]
 		if queue {
@@ -349,12 +362,14 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windowEvent) error {
 	_, err := db.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)
-		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
-		select $1::text, $2::integer, $3::text, $4::text, 'github', $5::text, coalesce($6::timestamptz, stamp.at), stamp.at
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at, label_name, actor_login, actor_app_id)
+		select $1::text, $2::integer, $3::text, $4::text, 'github', $5::text, coalesce($6::timestamptz, stamp.at), stamp.at,
+			nullif($8::text, ''), nullif($9::text, ''), nullif($10::bigint, 0)
 		from stamp
 		where not ($7::boolean and exists (select from merge_window_events e
 			where e.repo = $1 and e.source = 'github' and e.kind = $4 and e.number = $2 and e.head = $3 and e.source_id = $5))
 		on conflict do nothing`,
-		repo, event.number, event.head, event.kind, event.id, event.at, event.at == nil || event.kind == "check_run")
+		repo, event.number, event.head, event.kind, event.id, event.at, event.at == nil || event.kind == "check_run",
+		event.labelName, event.actorLogin, event.actorAppID)
 	return err
 }

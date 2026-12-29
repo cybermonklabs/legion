@@ -27,6 +27,7 @@ var dispatchReaderNeverRead = []string{
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
 	"merge_bot_stagings.first_failure",
+	"merge_window_decision_passes.input",
 	"passkey_links.token_sha256",
 	"people.refresh_token",
 	"push_deliveries.endpoint",
@@ -41,7 +42,11 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
+var withheldAfterTheCutover = []string{
+	"merge_window_decision_passes.input",
+	"passkey_links.token_sha256",
+	"workflow_run_launches.binding_id",
+}
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 

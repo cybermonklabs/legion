@@ -906,10 +906,24 @@ default-branch push whose listener forwarded no `pushed_at`, and a check run for
 design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
 its acceptance steps is a change of result. Each pass that judges the repository fills the rows
 recorded before its snapshot with its verdict (`held`, `free` or `unread`, or empty where it did not judge that head), the holders it names
-and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
-older than 30 days.
+and the time it decided. A `labeled` or `unlabeled` row also carries `label_name`, `actor_login`
+and, where GitHub supplies it, `actor_app_id`. In the same transaction the pass records a pass
+header and its complete decision set, unchanged decisions included, and a header for an empty set;
+a pass that reuses a recorded judgement fills new rows from it without a new decision set. Every
+Dispatch process whose roles include `worker` deletes the rows older than 30 days, and the passes
+recorded more than 30 days ago with their decision sets.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
-oldest first. A change of an issue's design gates appends no Dispatch event, so
+oldest first, with `latest_committed_input` (its `pass_id` when the current input has a retained
+record). Add `pull_request=<number>` to read that pull request's `pass_history`, with `events`
+empty: up to 100 retained pass headers of the repository in ascending `pass_id`, each with the
+pull request's `decision` when it was in that set. `complete` says the retained decisions number
+the header's `decision_count`, so an omitted `decision` in a complete pass means the pull request
+was not in it. Page on with `next_after_pass_id` as `after_pass_id`, repeating `through_pass_id`;
+no `through_pass_id` means the page has no proven tip. An interval is certified when the pages
+reach the pinned tip, every pass in it is complete and every pass names its predecessor in
+`previous_pass_id`; before a missing or unretained predecessor the interval is unproved.
+`recorded_at` is the database time inside the decision transaction before commit, and the read
+snapshot shows a returned pass had committed before the database sampled `observed_at`. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
 UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
 acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
@@ -920,7 +934,10 @@ In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each wri
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
 did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
-answer that tells whether it landed). The next pass sends again each label a failed write, or one
+answer that tells whether it landed). `sent_at` is the process clock read just before Dispatch
+calls the label writer; an attempt from a fresh judgement also carries `decided_at` and, when known,
+the `pass_id` of its committed decision set, and retries from recorded decisions and cleanup attempts carry neither. The
+next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.
 `GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,

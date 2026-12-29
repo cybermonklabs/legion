@@ -56,7 +56,7 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 			}
 			defer lease.Release()
 			e := &Evaluator{}
-			if err := e.decide(ctx, lease, repo, "prior", []decision{tc.prior}, nil, tc.priorAt, 1); err != nil {
+			if _, err := e.decide(ctx, lease, repo, "prior", []decision{tc.prior}, nil, tc.priorAt, 1); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := lease.Exec(ctx, `delete from merge_window_events where repo=$1`, repo); err != nil {
@@ -75,7 +75,7 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 			if tc.fillUnchanged {
 				err = e.fillDecided(ctx, lease, repo, ids, tc.now)
 			} else {
-				err = e.decide(ctx, lease, repo, "next", []decision{tc.next}, ids, tc.now, 2)
+				_, err = e.decide(ctx, lease, repo, "next", []decision{tc.next}, ids, tc.now, 2)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -109,5 +109,56 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 				t.Fatalf("decision journal (oldest first) = %+v; want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDecisionPassJournalIncludesUnchangedAndEmptySets(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	lease, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	e := &Evaluator{}
+	const repo = "o/r"
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	initial := []decision{{number: 4, head: "h4", verdict: journalFree, holders: []HeadRef{}}}
+	var previous *int64
+	for _, step := range []struct {
+		input     string
+		decisions []decision
+		wantCount int
+	}{
+		{"first", initial, 1},
+		{"unchanged", initial, 1},
+		{"empty", nil, 0},
+	} {
+		passID, err := e.decide(ctx, lease, repo, step.input, step.decisions, nil, now, 0)
+		if err != nil || passID == nil {
+			t.Fatalf("commit %s decision set returned pass %v, error %v", step.input, passID, err)
+		}
+		var prior *int64
+		var count, recordedCount int
+		if err := db.Pool.QueryRow(ctx, `select previous_pass_id, decision_count,
+			(select count(*) from merge_window_pass_decisions where pass_id=$1)
+			from merge_window_decision_passes where pass_id=$1 and repo=$2 and input=$3`, *passID, repo, step.input).
+			Scan(&prior, &count, &recordedCount); err != nil {
+			t.Fatalf("read the committed %s set: %v", step.input, err)
+		}
+		if !reflect.DeepEqual(prior, previous) || count != step.wantCount || recordedCount != step.wantCount {
+			t.Fatalf("pass %s = previous %v, %d expected and %d stored decisions, want previous %v and %d decisions",
+				step.input, prior, count, recordedCount, previous, step.wantCount)
+		}
+		previous = passID
+		now = now.Add(time.Second)
+	}
+	if err := e.fillDecided(ctx, lease, repo, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from merge_window_decision_passes where repo=$1`, repo).Scan(&count); err != nil || count != 3 {
+		t.Fatalf("commit count after the unchanged input fill = %d, %v; want 3", count, err)
 	}
 }

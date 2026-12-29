@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch records complete committed merge-window decision sets, label-attempt send times, and
+  webhook label attribution. The decision and label journals expose this evidence so
+  `merge-bot-check verdict-time` can identify committed decisions that close a repair window.
+time: 2026-12-28T12:28:01Z
+custom:
+    Issue: INFRA-7964

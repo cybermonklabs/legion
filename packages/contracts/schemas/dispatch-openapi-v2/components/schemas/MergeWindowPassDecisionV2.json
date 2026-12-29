@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head": {
+      "type": "string"
+    },
+    "holders": {
+      "items": {
+        "$ref": "#/components/schemas/MergeWindowHolderV2"
+      },
+      "type": "array"
+    },
+    "mergeable": {
+      "type": "string"
+    },
+    "peer_read_until": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "held",
+        "free",
+        "unread"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "head",
+    "verdict",
+    "mergeable",
+    "holders"
+  ],
+  "type": "object"
+}
