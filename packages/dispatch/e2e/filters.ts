@@ -16,6 +16,12 @@ export function controlRow(within: Locator | Page): Locator {
   return control(within, CONTROL.controlRow);
 }
 
+async function showColumn(panel: Locator, name: string, shown: boolean): Promise<void> {
+  const box = panel.getByRole("checkbox", { exact: true, name });
+  if ((await box.isChecked()) !== shown) await panel.getByText(name, { exact: true }).click();
+  await expect(box).toBeChecked({ checked: shown });
+}
+
 /** Show the actual Key and Status cells without a sticky title covering either one. */
 export async function showStatusColumns(page: Page) {
   const button = control(controlRow(page.getByTestId("main-content")), CONTROL.columnsMenu);
@@ -25,13 +31,13 @@ export async function showStatusColumns(page: Page) {
   for (const box of await panel.getByRole("checkbox").all()) {
     const name = await box.evaluate(input => input.closest("label")?.textContent?.trim());
     if (!name || name === "Key" || name === "Status" || !(await box.isChecked())) continue;
-    await box.uncheck();
+    await showColumn(panel, name, false);
     hidden.push(name);
   }
   await page.keyboard.press("Escape");
   return async () => {
     await button.click();
-    for (const name of hidden) await panel.getByRole("checkbox", { name, exact: true }).check();
+    for (const name of hidden) await showColumn(panel, name, true);
     await page.keyboard.press("Escape");
   };
 }
