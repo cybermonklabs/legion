@@ -12,6 +12,14 @@ ci_bazel_prepare() {
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_started=$SECONDS
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
+  if [[ ${LEGION_PACKAGE_TESTS:-} == required ]]; then
+    local selected="$RUNNER_TEMP/affected-targets.txt"
+    if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+      ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json" 'selection did not complete for the tested commit'
+    elif [[ ! -s "$selected" ]]; then
+      ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
+    fi
+  fi
 }
 
 ci_bazel_said() {
@@ -51,8 +59,83 @@ ci_bazel_run() {
     printf '::error::Bazel build budget expired %s (budget: %s s, elapsed: %s s).\n' \
       "$judged" "$((ci_bazel_deadline - ci_bazel_started))" "$((SECONDS - ci_bazel_started))" >&2 || :
   fi
+  if [[ $command == test && ${LEGION_PACKAGE_TESTS:-} == required ]]; then
+    ci_bazel_report_not_run "$RUNNER_TEMP/affected-targets.txt" "$BEP_DIR/bep.json"
+  fi
   if [[ -n $unwritten ]] && (( status == 0 || status == 4 )); then return 1; fi
   return "$status"
+}
+
+ci_bazel_report_not_run() {
+  python3 -I - "$@" <<'PY' || echo '::warning::The labels not run report could not be written.' || :
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+def read_results(path):
+    results = set()
+    started = finished = last = False
+    with path.open(encoding='utf-8') as events:
+        for line in events:
+            event = json.loads(line)
+            (kind, identity), = event['id'].items()
+            if last or not isinstance(identity, dict):
+                raise ValueError('invalid Bazel test event')
+            last = event.get('lastMessage') is True
+            if kind == 'started':
+                if started or event['started']['command'] != 'test':
+                    raise ValueError('expected one Bazel test start')
+                started = True
+            elif kind == 'buildFinished':
+                if not started or finished or not event['finished']['exitCode']['name']:
+                    raise ValueError('invalid Bazel test finish')
+                finished = True
+            elif kind == 'testSummary' and 'aborted' not in event:
+                label = identity['label']
+                if not started or not isinstance(label, str) or not label:
+                    raise ValueError('invalid Bazel test summary')
+                if event['testSummary'].get('overallStatus') in ('PASSED', 'FAILED', 'FLAKY', 'TIMEOUT'):
+                    results.add(label[2:] if label.startswith('@@//') else label)
+    if not (started and finished and last):
+        raise ValueError('incomplete Bazel test event stream')
+    return results
+
+
+def unknown(path, error):
+    reason = error.strerror if isinstance(error, OSError) else str(error)
+    return f'UNKNOWN labels not run (cannot read {path.name}: {reason})'
+
+
+selection, bep = map(Path, sys.argv[1:3])
+try:
+    labels = set(selection.read_text(encoding='utf-8').splitlines())
+    if len(sys.argv) > 3:
+        raise ValueError(sys.argv[3])
+    if not labels:
+        raise ValueError('empty selection')
+    if any(not re.fullmatch(r'//[^\s:*]*:[^\s:*]+', label) for label in labels):
+        raise ValueError('expected one explicit label per line')
+except (OSError, ValueError) as error:
+    line = unknown(selection, error)
+else:
+    try:
+        not_run = sorted(labels - read_results(bep))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        line = unknown(bep, error)
+    else:
+        if not_run:
+            print('not run')
+            for label in not_run:
+                print(f'  {label}')
+        line = f'{len(not_run)} labels not run'
+
+print(line)
+if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
+    with Path(summary).open('a', encoding='utf-8') as output:
+        print(line, file=output)
+PY
 }
 
 phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }

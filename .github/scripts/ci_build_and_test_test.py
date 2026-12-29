@@ -211,10 +211,49 @@ class RecorderTest(unittest.TestCase):
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
 
-    def test_package_check_accepts_a_cold_bazel_stream(self):
-        _, ran = self.build_and_test("cold-package", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
-                                     BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"))
+    def test_required_reports_selected_labels_without_results_on_bazel_failure(self):
+        skipped = {"id": {"testSummary": {"label": "//:skipped"}}, "testSummary": {}}
+        attempt_id = {"testResult": {"label": "//:skipped", "run": 1, "shard": 1, "attempt": 1}}
+        attempts = [{"id": attempt_id, "testResult": {"status": "FAILED_TO_BUILD"}},
+                    {"id": attempt_id, "aborted": {"reason": "INCOMPLETE"}}]
+        runner, ran = self.build_and_test(
+            "unrun", labels="//:small\n//:missing\n//:skipped\n", LEGION_PACKAGE_TESTS="required",
+            BAZEL_EXIT_test="3", BAZEL_EVENTS_test=events(summary("//:small", "FAILED"), *attempts, skipped),
+            GITHUB_STEP_SUMMARY=str(self.temp / "unrun-summary"))
+        self.assertEqual(ran.returncode, 3, ran.stderr)
+        self.assertIn("not run\n  //:missing\n  //:skipped\n", ran.stdout)
+        self.assertIn("2 labels not run", ran.stdout)
+        self.assertEqual("2 labels not run\n", (runner.parent / "unrun-summary").read_text())
+
+    def test_required_reports_unknown_for_truncated_test_results(self):
+        summary_path = self.temp / "truncated-summary"
+        _, ran = self.build_and_test(
+            "unrun-truncated", LEGION_PACKAGE_TESTS="required", BAZEL_TRUNCATED="1",
+            BAZEL_EVENTS_test=package_events(*package_test()), GITHUB_STEP_SUMMARY=str(summary_path))
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        diagnostic = "UNKNOWN labels not run (cannot read bep.json: incomplete Bazel test event stream)"
+        self.assertIn(diagnostic, ran.stdout)
+        self.assertEqual(diagnostic + "\n", summary_path.read_text())
+
+    def test_required_reports_unknown_for_empty_selection(self):
+        summary_path = self.temp / "empty-selection-summary"
+        runner, ran = self.build_and_test(
+            "unrun-empty-selection", labels="", LEGION_PACKAGE_TESTS="required",
+            GITHUB_STEP_SUMMARY=str(summary_path))
         self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertFalse((runner / "test.args").exists())
+        diagnostic = "UNKNOWN labels not run (cannot read affected-targets.txt: empty selection)"
+        self.assertIn(diagnostic, ran.stdout)
+        self.assertEqual(diagnostic + "\n", summary_path.read_text())
+
+    def test_package_check_accepts_a_cold_bazel_stream(self):
+        summary_path = self.temp / "cold-package-summary"
+        _, ran = self.build_and_test(
+            "cold-package", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+            BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"), GITHUB_STEP_SUMMARY=str(summary_path))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("0 labels not run", ran.stdout)
+        self.assertEqual("0 labels not run\n", summary_path.read_text())
 
     def test_package_check_rejects_missing_start_and_premature_evidence(self):
         progress, fetch, start, *body = COLD_STREAM.read_text().splitlines()
