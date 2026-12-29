@@ -660,4 +660,36 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		}
 		t.Logf("the phase start row %d queued before the stop, against the %s next launch %d, said %q", stale, successor.State, next.Launch, r.rowSaid(stale))
 	})
+
+	t.Run("a phase start of another agent queued between the stop and the retry ends no successor", func(t *testing.T) {
+		t.Parallel()
+		const held, other = "key:implementer", "key:stale"
+		r := newTaskRetryRigOf(t, func(c *supervise.Claim) { c.SessionAgent = held })
+		stopped := r.stop("the operator's stop ends its session and keeps its task")
+		between := r.queueStartOf(record.SuperviseRequest{Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: r.token,
+			Generation: 1, Phase: phase.Implementing, Agent: other})
+		if between <= stopped.StoppedStartRow {
+			t.Fatalf("the premise does not stand: the start row %d of agent %s is at or before the stop mark %d, so the stop refuses it. %s",
+				between, other, stopped.StoppedStartRow, r.say("after the stop"))
+		}
+		r.retry("the retry")
+		next, successor := r.awaitNext("the retry")
+		if successor.SessionAgent != held {
+			t.Fatalf("the premise does not stand: the next launch runs the session of agent %q. %s; want %q, which the queued row's agent %q is not",
+				successor.SessionAgent, r.say("after the retry"), held, other)
+		}
+		r.rows.release(between)
+		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(between) }) {
+			t.Fatalf("the phase start row %d queued after the stop did not run once released. %s", between, r.say("after its release"))
+		}
+		if lost := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return !r.keeps(next, successor) }); lost {
+			t.Fatalf("the phase start row %d of agent %s, queued after the stop mark %d and before the retry, took launch %d away from its %s worker "+
+				"of agent %s: the runtime was asked %v against its process, and the row said %q. %s; want launch %d left with its process, "+
+				"its generation %d, its delivery %s and one runtime launch", between, other, stopped.StoppedStartRow, next.Launch, successor.State,
+				held, taskRetryStopsOf(r, successor.Locator.Incarnation), r.rowSaid(between), r.say("after the queued start ran"),
+				next.Launch, successor.Generation, next.BindingID)
+		}
+		t.Logf("the phase start row %d queued after the stop mark %d, against the %s next launch %d, said %q",
+			between, stopped.StoppedStartRow, successor.State, next.Launch, r.rowSaid(between))
+	})
 }
