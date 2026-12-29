@@ -5,10 +5,6 @@ import { compiledBlockSchema } from "./schema";
 
 const BLOCK_TYPES = new Map(compiledBlockSchema.types.map((type) => [type.name, type]));
 
-/**
- * One entry that the contract refuses empties the whole list, and a role's plan task alone may
- * need a whole issue or its default task, so the value is read with the block it stands on.
- */
 export function blockPointers(
   block: Pick<ArtifactBlock, "attributes" | "type">,
   name: string

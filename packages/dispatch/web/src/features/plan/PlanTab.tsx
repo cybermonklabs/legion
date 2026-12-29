@@ -13,6 +13,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { blockPointers } from "../doc/block-pointers";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+import { addAskedReference } from "../issue-page/row-references";
 import { withBlock } from "../refs/block-reference";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -278,10 +279,13 @@ function Tasks({
       });
   }, [artifact, data]);
   const names = useMemo(() => {
-    const refs: string[] = [];
-    for (const task of tasks) refs.push(task.reference, ...task.serves, ...task.needs);
-    // The server refuses a whole lookup for one address it holds no node for, such as a default task.
-    return referenceTargetsQuery(refs.filter((ref) => parseNodeReference(ref) !== undefined));
+    const asked = new Set<string>();
+    for (const task of tasks) {
+      for (const reference of [task.reference, ...task.serves, ...task.needs]) {
+        addAskedReference(asked, reference);
+      }
+    }
+    return referenceTargetsQuery([...asked]);
   }, [tasks]);
   const named = useQuery({ ...names, ...EVENT_FRESH }).data;
   const targets = useMemo(
