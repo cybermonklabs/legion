@@ -716,7 +716,7 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 			return node, err
 		}
 	}
-	if _, documentBlock := graphDocumentBlock(node, ""); documentBlock {
+	if _, documentBlock := refs.GraphDocumentBlock(node, ""); documentBlock {
 		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
 	}
 	return node, err
