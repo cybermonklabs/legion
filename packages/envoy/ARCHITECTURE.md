@@ -121,7 +121,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
-  A viewer that sees every row omits project and conversation predicates, but every source must still exist.
+  A viewer that sees every row omits project and conversation predicates and needs no session or project source row; each issue, document, ask, comment and message source must still exist.
 
 - The ask, ask-list, Inbox and comment-thread reads of the API send a fixed number of round trips, whatever number of asks, replies, edits, answers or backlinks they answer with.
   Each read sends its independent statements as one batch per stage, so a side read queues into its stage's batch and sends no statement of its own, but for two reads after the stages.
@@ -181,6 +181,24 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+
+- One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
+  The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
+  A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
+  A row that an earlier build wrote has no keys until its next change, and no read depends on them.
+  A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
+  A row that copies words keeps their keys as of the copy (`RowSecurityParent.Copy`).
+  A row that names a parent that nobody stores is saved, and it is closed until a write of it finds the parent (`RowSecurityParent.Required`).
+  The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
+  Several rows of one table are locked in one order on every path.
+  A propagation follows the registry's `KeyOrder` where the rows pass keys on, or where a statement of the server locks several of them (`OrdersRestamp`).
+  So such a statement takes its rows in that order too; a store test lists the orders of today's statements, and no check reads a new one.
+
+- A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
+  An unlocked parent-key read relies on the source's change to stamp the row again, and the generator refuses such a source whose keys can change where nothing does that.
+  The separate claimant check (`unnamedHolderStep`) leaves an issue source unfinished while a session holds its issue and no agent source was stored.
+  A stamp reads a source only for a row that names one, because PostgreSQL would otherwise plan the read of a null again for each row.
+  The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys.
 
 - A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The route declares `HidesRow`, which the gates before the handler and the kept answer of an `Idempotency-Key` read.
@@ -258,6 +276,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
+  No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
+  Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
+  No route lists one.
+
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
 
@@ -275,7 +301,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
-  None of them grants `EXECUTE` to `PUBLIC`, so no other role calls one with its owner's rights.
+  None of them grants `EXECUTE` to `PUBLIC`.
+  `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).

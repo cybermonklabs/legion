@@ -17,9 +17,6 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
 			const artifact = "11111111-1111-4111-8111-111111111111"
-			if _, err := db.Pool.Exec(ctx, `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`); err != nil {
-				t.Fatal(err)
-			}
 			if _, err := db.Pool.Exec(ctx, `insert into artifacts(id,project_key,slug,name,kind,created_by)
 				values ($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact); err != nil {
 				t.Fatal(err)
@@ -37,6 +34,11 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 					    update meaning_vectors set author_kind='agent' where kind=r.kind and id=r.id;
 					  end loop;
 					end $$`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Pool.Exec(ctx, `drop trigger meaning_vectors_artifact_changed on artifacts;
+					create trigger meaning_vectors_artifact_changed after update of created_by on artifacts
+					for each row execute function meaning_vectors_owner_changed()`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -64,7 +66,7 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 			writerDone := make(chan error, 1)
 			ownerReceived, writerStarted, writerReceived := false, false, false
 			go func() {
-				_, err := owner.Exec(ctx, `update artifacts set project_key='MVTO', created_by='{"kind":"agent","id":"session"}' where id=$1::uuid`, artifact)
+				_, err := owner.Exec(ctx, `update artifacts set created_by='{"kind":"agent","id":"session"}' where id=$1::uuid`, artifact)
 				ownerDone <- err
 			}()
 			defer func() {

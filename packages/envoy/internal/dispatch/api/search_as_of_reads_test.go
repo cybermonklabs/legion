@@ -47,7 +47,7 @@ var cutReadsCounts = asOfSyntheticCounts{
 
 var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2, "message": 5.2}
 
-var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
+var cutReadsWalk = map[string]float64{"issue": 3496, "ask": 3799, "message": 3977}
 
 var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}
 

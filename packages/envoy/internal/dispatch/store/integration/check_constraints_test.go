@@ -73,6 +73,7 @@ type checkClass struct {
 }
 
 var checkKinds = map[string]checkClass{
+	"session_history_complete.session_history_complete_singleton_check": singleton,
 	"agent_read_tokens.agent_read_tokens_scopes_check": {
 		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
