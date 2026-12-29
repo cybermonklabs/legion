@@ -649,7 +649,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
   It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
   It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
-  A session's answers bind an exact list: the session's old form, and its agent subject and Dispatch's own form, each under `_` and under each project Dispatch holds, because an index on the recorded names matches no wildcard.
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.
