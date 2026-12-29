@@ -87,7 +87,7 @@ func TestTheDocumentWithoutTestHooksIsWhatTheRoundTripAndTheEncoderGive(t *testi
 			}
 			reflected, err := emitter.reflector.Reflect(value,
 				jsonschema.RootRef,
-				jsonschema.DefinitionsPrefix(openAPISchemaPrefix),
+				jsonschema.DefinitionsPrefix("#/components/schemas/"),
 				jsonschema.CollectDefinitions(func(name string, schema jsonschema.Schema) {
 					definitions++
 					if requireOpenAPISimpleMap(t, name, schema) {
