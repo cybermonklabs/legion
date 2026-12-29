@@ -250,6 +250,7 @@ const queuedOrdinary = "A person asks the implementer to recheck the artifact."
 const fixtureMessage = "33333333-3333-4333-8333-333333333333"
 const firstWait = "managed-fixture-original-wait"
 const replacementWait = "managed-fixture-replacement-wait"
+const COMES_AGAIN_MS = 200
 const ManagedUserItem = UserItem.extend({
   item: UserItem.shape.item.extend({ clientId: z.string().nullish() }),
 })
@@ -305,7 +306,7 @@ const managedCases = {
     "definitely unsent receipt failure retries the same native ID",
   ],
   accept: [
-    "committed Dispatch accept recovers its retained body before handoff journaling",
+    "committed Dispatch accept waits out an outage of Dispatch, then recovers its retained body before handoff journaling",
     "a person's Retry of a taken message shows once, as a card",
     "an accept whose answer a kill lost, and that Dispatch then refuses, shows the message once",
   ],
@@ -362,9 +363,13 @@ async function checkManagedLifecycle(
   let holdPrompt: string | undefined
   let providerFailure: unknown
   const claimToken = "legion-fixture-managed-codex-implementer"
-  const acceptRoute = `/api/v1/messages/${fixtureMessage}/deliveries/1/accept`
+  const messageRoute = `/api/v1/messages/${fixtureMessage}`
+  const acceptRoute = `${messageRoute}/deliveries/1/accept`
   const acceptCrash =
-    variant === "committed Dispatch accept recovers its retained body before handoff journaling"
+    variant ===
+    "committed Dispatch accept waits out an outage of Dispatch, then recovers its retained body before handoff journaling"
+  let outage: { readonly kind: "no answer" | 503 | 401; reads: number } | undefined
+  const noAnswer = Promise.withResolvers<Response>()
   const unsent = variant === "definitely unsent receipt failure retries the same native ID"
   const refused = variant === "pinned native pre-admission refusal retries the same native ID"
   const capacity = variant === "pinned native queue capacity refusal retries the same managed ID"
@@ -720,6 +725,28 @@ async function checkManagedLifecycle(
           }
           return Response.json(answer)
         }
+        case messageRoute:
+          if (outage !== undefined) {
+            outage.reads += 1
+            if (outage.kind === "no answer") return await noAnswer.promise
+            return Response.json(
+              { code: "FIXTURE_OUTAGE", error: "Dispatch does not serve this read now" },
+              { status: outage.kind },
+            )
+          }
+          return Response.json({
+            message: {
+              id: fixtureMessage,
+              body: queuedOrdinary,
+              deliveries: accepted.map(() => ({
+                attempt: 1,
+                session_id: threadId,
+                state: "sent",
+                accepted_at: acceptedAt,
+              })),
+            },
+            replies: [],
+          })
         case retryRoute: {
           retryPosts.push(await request.json())
           return alreadyAccepted()
@@ -991,8 +1018,10 @@ async function checkManagedLifecycle(
       hub.deliverRelay(threadId, { ...frame, delivered })
       const answered = () =>
         repliesOn(reply, from).some((payload) => payload === "nak" || payload === "done")
-      void hub.until(answered).then(() => {
-        if (repliesFrom === since && repliesOn(reply, from).includes(stillReading))
+      void hub.until(answered).then(async () => {
+        const comesAgain = acceptCrash ? "nak" : stillReading
+        if (acceptCrash) await Bun.sleep(COMES_AGAIN_MS)
+        if (repliesFrom === since && repliesOn(reply, from).includes(comesAgain))
           deliver(delivered + 1)
       })
     }
@@ -2111,11 +2140,24 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       await envoy.stop()
       releaseAccept.resolve()
       envoy = await startEnvoy(await queueProbe())
-      sendOrdinary()
+      for (const kind of ["no answer", 503, 401] as const) {
+        outage = { kind, reads: 0 }
+        if (kind === "no answer") sendOrdinary()
+        await until(`a read of the message that gets ${kind}`, () => (outage?.reads ?? 0) > 0)
+        const from = hub.published.length
+        await until(`the message to go back to Envoy after ${kind}`, () =>
+          repliesOn("_INBOX.managed-ordinary", from).includes("nak"),
+        )
+      }
+      expect(acceptPosts).toHaveLength(1)
+      expect(await Bun.file(adds).exists()).toBe(false)
+      expect(repliesOn("_INBOX.managed-ordinary", repliesFrom)).not.toContain("done")
+      outage = undefined
       await until(
         "the resumed owner to request the stored Dispatch acceptance",
         () => acceptPosts.length === 2,
       )
+      repliesFrom = hub.published.length
       expect(acceptPosts[1]).toEqual(acceptPosts[0])
       expect(accepted).toHaveLength(1)
     }
@@ -2695,6 +2737,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
     }
   } finally {
     releaseAccept.resolve()
+    noAnswer.resolve(new Response(null, { status: 503 }))
     heldResponse.resolve()
     releaseCapacityTurn.resolve()
     try {
