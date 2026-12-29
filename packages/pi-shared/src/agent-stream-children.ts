@@ -20,6 +20,7 @@ const NO_RECORD: AgentStreamHistoryRead<unknown> = {
 };
 
 interface Child {
+  readonly record: string;
   readonly token: string;
   readonly secret: Uint8Array;
   source: AgentStreamHistorySource<unknown>;
@@ -28,14 +29,14 @@ interface Child {
 }
 
 export interface AgentStreamChildrenOptions {
-  readonly describeTools?: AgentStreamToolDescriber;
+  readonly describeTools?: (record: string) => AgentStreamToolDescriber;
 }
 
 export class AgentStreamChildren {
   readonly #byRecord = new Map<string, Child>();
   readonly #byToken = new Map<string, Child>();
   readonly #paged = new Set<Child>();
-  readonly #describeTools: AgentStreamToolDescriber | undefined;
+  readonly #describeTools: ((record: string) => AgentStreamToolDescriber) | undefined;
 
   constructor(options: AgentStreamChildrenOptions = {}) {
     this.#describeTools = options.describeTools;
@@ -47,6 +48,7 @@ export class AgentStreamChildren {
       child = {
         idle: undefined,
         pages: undefined,
+        record,
         secret: randomBytes(32),
         source,
         token: randomBytes(TOKEN_BYTES).toString("base64url"),
@@ -104,7 +106,9 @@ export class AgentStreamChildren {
         now: Date.now,
         publish: () => undefined,
         transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-        ...(this.#describeTools !== undefined && { describeTools: this.#describeTools }),
+        ...(this.#describeTools !== undefined && {
+          describeTools: this.#describeTools(child.record),
+        }),
       });
       const { source } = child;
       publisher.attachHistory(
