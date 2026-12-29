@@ -88,7 +88,7 @@ func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 	var read map[string]firstStepRecords
 	err := s.inReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		var err error
-		read, err = issuesFirstStepRecords(r.Context(), tx, keys, maxListLimit)
+		read, err = issuesFirstStepRecords(r.Context(), tx, keys, maxListLimit, referenceSeen(r.Context()))
 		return err
 	})
 	if err != nil {

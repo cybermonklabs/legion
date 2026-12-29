@@ -397,26 +397,32 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 		return model.IssueSteps{}, err
 	}
 	read := issueStepTasks(key, plans[key].Versions, steps)
-	tasks, recorded := make(map[string]int), make(map[string]bool)
-	for index, task := range read.Tasks {
-		tasks[task.Task] = index
-		for _, step := range task.Steps {
+	if len(native) != 0 {
+		recorded := make(map[string]bool, len(steps))
+		for _, step := range steps {
 			recorded[step.ID] = true
 		}
-	}
-	for _, step := range native {
-		if recorded[step.ID] {
-			continue
-		}
-		index, known := tasks[step.Task]
-		if !known {
-			index = len(read.Tasks)
-			tasks[step.Task] = index
-			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
-		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
+		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
+		read.Tasks = appendNativeStepTasks(read.Tasks, native)
 	}
 	return read, nil
+}
+
+func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
+	indexes := make(map[string]int, len(tasks))
+	for index, task := range tasks {
+		indexes[task.Task] = index
+	}
+	for _, step := range native {
+		index, known := indexes[step.Task]
+		if !known {
+			index = len(tasks)
+			indexes[step.Task] = index
+			tasks = append(tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
+		}
+		tasks[index].Steps = append(tasks[index].Steps, step)
+	}
+	return tasks
 }
 
 type firstStepRecords struct {
@@ -424,7 +430,7 @@ type firstStepRecords struct {
 	runs    int
 }
 
-func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int) (map[string]firstStepRecords, error) {
+func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int, visible func(string) bool) (map[string]firstStepRecords, error) {
 	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
 	if err != nil {
 		return nil, err
@@ -440,14 +446,37 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 			planned[key][index] = task.ID
 		}
 	}
-	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit)
+	native, err := workflowstore.IssuesNativeSteps(ctx, q, keys, plans, visible)
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]map[string]int, len(native))
+	for key, records := range native {
+		byTask := map[string]int{}
+		for _, step := range records {
+			byTask[step.Task]++
+		}
+		counts[key] = byTask
+	}
+	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts)
 	if err != nil {
 		return nil, err
 	}
 	read := make(map[string]firstStepRecords, len(keys))
 	for _, key := range keys {
 		tasks := issueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
-		read[key] = firstStepRecords{records: stepRecordsOf(tasks), runs: runs[key].Runs}
+		if len(native[key]) != 0 {
+			tasks = appendNativeStepTasks(tasks, native[key])
+		}
+		total := runs[key].Runs + len(native[key])
+		records := make([]model.StepRecord, 0, min(total, limit))
+		for _, task := range tasks {
+			records = append(records, task.Steps[:min(limit-len(records), len(task.Steps))]...)
+			if len(records) == limit {
+				break
+			}
+		}
+		read[key] = firstStepRecords{records: records, runs: total}
 	}
 	return read, nil
 }

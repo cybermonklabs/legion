@@ -741,7 +741,7 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 	put(t, pool, startOf(later, second.Add(120*time.Millisecond)), minute(0))
 	put(t, pool, startOf(earlier, second.Add(100*time.Millisecond)), minute(1))
 
-	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1)
+	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -789,7 +789,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 	}
 	want := func(count int, firstID string) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -806,7 +806,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		t.Fatal(err)
 	}
 	want(1, late.ID)
-	if _, err := pool.Exec(ctx, `truncate workflow_tuples, workflow_nodes`); err != nil {
+	if _, err := pool.Exec(ctx, `truncate workflow_plan_cancellation_answers, workflow_tuples, workflow_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	want(0, "")
@@ -842,7 +842,7 @@ func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
 	defer func() { _ = reader.Rollback(ctx) }()
 	read := func(q store.Queryer, want int) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -878,7 +878,7 @@ func TestTheFirstRunWaitsForTheOtherWriterBeforeOrderingTasks(t *testing.T) {
 
 	wantFirst := func(wantCount int, wantID string) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, pool, []string{first.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, pool, []string{first.Issue}, nil, 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
