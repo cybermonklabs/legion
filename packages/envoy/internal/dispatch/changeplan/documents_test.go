@@ -384,3 +384,31 @@ func TestAPlanNamesTheSpecByItsIssue(t *testing.T) {
 		t.Fatalf("summary = %q, want %q", outcome.Proposal.Summary, want)
 	}
 }
+
+func TestABlockInAQuestionIsNamedByItsPlaceNotItsText(t *testing.T) {
+	t.Parallel()
+	blocks := append(slices.Clone(exportSpec), DocumentBlock{ID: "b6", Type: "paragraph", Markdown: "Tell support first."},
+		DocumentBlock{ID: "b7", Type: "bullet_list", Markdown: "- one\n- two"})
+	for index, want := range map[int]string{
+		0: "its first heading",
+		1: "its first paragraph under the heading “CSV export”",
+		3: "its first paragraph under the heading “Limits”",
+		6: "its second paragraph under the heading “Rollout”",
+		7: "its first list under the heading “Rollout”",
+	} {
+		if got := blockPlace(blocks, index); got != want {
+			t.Errorf("block %d is %q, want %q", index, got, want)
+		}
+	}
+	source := exportPapers()
+	maps.Copy(source.choices, map[string]string{"do:1": "change"})
+	source.written = `{"parts":[{"id":"1","summary":"Nothing.","blocks":[]}]}`
+	outcome, err := Plan(t.Context(), source, Request{Words: "in the spec, say exports keep 30 days, not 7", Issue: "DEMO-16", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "What should spec say in place of its first paragraph under the heading “CSV export”?"; outcome.Question != want ||
+		strings.Contains(outcome.Question, "7 days") {
+		t.Fatalf("want the question %q, got %+v", want, outcome)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -42,6 +43,9 @@ func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArgume
 	if name == "" || strings.TrimSpace(content) == "" {
 		return goingplan.Words{}, goingplan.Refusal{Reason: "a new document has a name and some text"}
 	}
+	if itemblocks.CheckDecisionBlocks("content", content) != nil {
+		return goingplan.Words{}, goingplan.Refusal{Reason: "the command bar writes no ask block into a new document, because an ask block there opens an ask to people"}
+	}
 	var words goingplan.Words
 	switch {
 	case args.text("issue") != "" && args.text("project") == "":
@@ -66,9 +70,12 @@ func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArgume
 		body["summary"] = summary
 	}
 	words.Fields = []string{"document"}
-	after := map[string]any{"name": name, "body": content}
+	after := map[string]any{"title": "Write " + name, "name": name, "body": content}
+	if summary := strings.TrimSpace(args.text("summary")); summary != "" {
+		after["summary"] = summary
+	}
 	if words.Issue == "" {
-		after["stays_after_undo"] = true
+		after["project"], after["stays_after_undo"] = words.Item, true
 	}
 	words.After = after
 	words.Call.Method, words.Call.Body = http.MethodPost, goingValue(body)

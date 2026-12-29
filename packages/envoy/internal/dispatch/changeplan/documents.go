@@ -355,6 +355,47 @@ func (p *planner) chooseBlocks(document Document, blocks []DocumentBlock) (block
 	return work, nil
 }
 
+func blockPlace(blocks []DocumentBlock, index int) string {
+	kind, heading := blockKind(blocks[index].Type), -1
+	for at := index - 1; at >= 0 && heading < 0; at-- {
+		if blocks[at].Type == "heading" {
+			heading = at
+		}
+	}
+	nth := 0
+	for at := heading + 1; at <= index; at++ {
+		if blockKind(blocks[at].Type) == kind {
+			nth++
+		}
+	}
+	place := "its " + ordinal(nth) + " " + kind
+	if heading >= 0 {
+		place += " under the heading “" + clipped(strings.TrimSpace(strings.TrimLeft(blocks[heading].Markdown, "#")), 60) + "”"
+	}
+	return place
+}
+
+func blockKind(kind string) string {
+	switch {
+	case kind == "paragraph", kind == "heading", kind == "table":
+		return kind
+	case strings.Contains(kind, "list"):
+		return "list"
+	case strings.Contains(kind, "quote"):
+		return "quote"
+	case strings.Contains(kind, "code"):
+		return "code block"
+	}
+	return "block"
+}
+
+func ordinal(n int) string {
+	if words := []string{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"}; n >= 1 && n <= len(words) {
+		return words[n-1]
+	}
+	return "number " + strconv.Itoa(n)
+}
+
 func clipped(markdown string, units int) string {
 	if len(markdown) <= units {
 		return markdown
@@ -493,7 +534,7 @@ func (p *planner) writeParts(document Document, blocks []DocumentBlock, work *bl
 	}
 	for index, do := range work.do {
 		if do == "change" && work.written[index] == "" {
-			return ask("What should %s say instead of %q?", document.Name, clipped(blocks[index].Markdown, 80))
+			return ask("What should %s say in place of %s?", document.Name, blockPlace(blocks, index))
 		}
 	}
 	if work.follows >= -1 && work.insert == "" {

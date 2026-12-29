@@ -24,11 +24,13 @@ type Suggestion struct {
 }
 
 // BlockEditsAfter is what a suggestion row of block edits shows after: a title that names the
-// document, its summary, and each edited block with its Markdown as it stands and after.
+// document, its summary, and each edited block with its Markdown as it stands and after. Project
+// is the key of the project that holds the document, set only when no issue holds it.
 type BlockEditsAfter struct {
 	Title   string      `json:"title"`
 	Summary string      `json:"summary"`
 	Edits   []BlockEdit `json:"edits"`
+	Project string      `json:"project,omitempty"`
 }
 
 func blockEditsProblem(args map[string]any) error {

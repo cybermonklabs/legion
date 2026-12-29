@@ -3,11 +3,14 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,11 +82,12 @@ func TestCommandBarWritesANewDocumentThatOnlyItsPersonUndoes(t *testing.T) {
 	path, plan, client := f.write(t, newDocumentChange(t, "issue", f.issue))
 	row := plan.Rows[0]
 	var after struct {
-		Name, Body string
-		Stays      *bool `json:"stays_after_undo"`
+		Title, Name, Summary, Body, Project string
+		Stays                               *bool `json:"stays_after_undo"`
 	}
 	if err := json.Unmarshal(row.After, &after); err != nil || row.Class != "text" || row.Item != f.issue || row.Issue != f.issue ||
-		after.Name != newDocumentName || after.Body != newDocumentContent || after.Stays != nil {
+		after.Title != "Write "+newDocumentName || after.Name != newDocumentName || after.Summary != "A plan for the CSV fix." ||
+		after.Body != newDocumentContent || after.Project != "" || after.Stays != nil {
 		t.Fatalf("want one new document row on %s showing its name and text, got %+v (%v)", f.issue, row, err)
 	}
 	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; held {
@@ -200,6 +204,33 @@ func TestCommandBarWritesNoNewDocumentOnAClosedIssue(t *testing.T) {
 	}
 }
 
+func TestCommandBarWritesNoAskBlockIntoANewDocument(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	const ask = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nShould a page hold 500 cards?\n:::\n"
+	uploaded := dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts",
+		map[string]string{"name": "bobs-questions.md", "content": newDocumentContent + "\n" + ask}, "")
+	requireCommandStatus(t, "Bob writes a document with an ask block", uploaded, http.StatusCreated)
+	settlePendingDocuments(t, f.db, f.server)
+	var opened int
+	if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from asks where block_artifact_id = $1`,
+		decodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID).Scan(&opened); err != nil || opened != 1 {
+		t.Fatalf("an ask block in a new document opened %d asks, want 1 (%v)", opened, err)
+	}
+
+	created := dispatchRequest(t, f.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: newDocumentWords}, "")
+	requireCommandStatus(t, "start a run", created, http.StatusCreated)
+	client, request := e4Lease(t, f.server, decodeBody[struct{ ID string }](t, created).ID)
+	withAsk := newDocumentChange(t, "issue", f.issue)
+	withAsk.Arguments = commandJSON(t, map[string]string{"issue": f.issue, "name": newDocumentName, "content": newDocumentContent + "\n" + ask})
+	request.Proposal = &agentwire.PlanProposal{Summary: newDocumentWords, Changes: []agentwire.PlanChange{withAsk}}
+	_, err := client.Call(t.Context(), request)
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	if !strings.Contains(err.Error(), "an ask block there opens an ask") {
+		t.Fatalf("the refusal does not say why: %v", err)
+	}
+}
+
 func TestCommandBarWritesNoNewVersionOfADocumentThatHasItsName(t *testing.T) {
 	t.Parallel()
 	f := seedNewDocument(t)
@@ -235,9 +266,11 @@ func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 	f := seedNewDocument(t)
 	path, plan, client := f.write(t, newDocumentChange(t, "project", commandWitnessProject))
 	var after struct {
-		Stays bool `json:"stays_after_undo"`
+		Title, Project string
+		Stays          bool `json:"stays_after_undo"`
 	}
-	if row := plan.Rows[0]; row.Item != commandWitnessProject || row.Issue != "" || json.Unmarshal(row.After, &after) != nil || !after.Stays {
+	if row := plan.Rows[0]; row.Item != commandWitnessProject || row.Issue != "" || json.Unmarshal(row.After, &after) != nil || !after.Stays ||
+		after.Title != "Write "+newDocumentName || after.Project != commandWitnessProject {
 		t.Fatalf("want a row on project %s that says it stays after Undo, got %+v", commandWitnessProject, row)
 	}
 	applyCommandRows(t, client, plan.Run, []int{0})
@@ -259,6 +292,49 @@ func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 	}
 }
 
+func TestKeyedReversalChecksTheProjectOfItsHeldDocument(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	_, plan, client := f.write(t, newDocumentChange(t, "project", commandWitnessProject))
+	applyCommandRows(t, client, plan.Run, []int{0})
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, commandBarRuns+"/"+plan.Run+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-project-document")
+		res := httptest.NewRecorder()
+		f.alice.ServeHTTP(res, req)
+		return res
+	}
+	first := send()
+	requireCommandStatus(t, "Undo with the project visible", first, http.StatusOK)
+	requireUndoLine(t, first.Body.String(), false, goingDocumentOfProject)
+	if again := send(); again.Code != http.StatusOK || !replayed(again) || again.Body.String() != first.Body.String() {
+		t.Fatalf("same-key Undo did not replay the receipt: %d %s", again.Code, again.Body)
+	}
+	tx, err := f.db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	seedMember(t, f.db, f.server.deps, commandWitnessBob, "full", "")
+	by := model.Actor{Kind: "user", ID: commandWitnessBob}
+	if _, _, err := access.SetOwner(t.Context(), tx, f.server.deps.Events, commandWitnessProject, commandWitnessBob, by); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := access.SetVisibility(t.Context(), tx, f.server.deps.Events, commandWitnessProject, model.ProjectPrivate, by); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireCommandStatus(t, "Alice no longer sees the project",
+		dispatchRequest(t, f.alice, http.MethodGet, "/api/v2/projects/"+commandWitnessProject+"/artifacts", nil, ""), http.StatusNotFound)
+	hidden := send()
+	requireCommandStatus(t, "do not replay a receipt for a project the person no longer sees", hidden, http.StatusNotFound)
+	if replayed(hidden) {
+		t.Fatalf("the refusal was marked as a replay: %s", hidden.Body)
+	}
+}
+
 func TestCommandBarSuggestsAChangeToAProjectDocumentThatUndoRejects(t *testing.T) {
 	t.Parallel()
 	w := newHeaderCommandWitness(t)
@@ -276,7 +352,7 @@ func TestCommandBarSuggestsAChangeToAProjectDocumentThatUndoRejects(t *testing.T
 	if len(plan.Rows) != 1 || plan.Rows[0].Class != "document" || plan.Rows[0].Item != id || plan.Rows[0].Issue != "" {
 		t.Fatalf("want one suggestion row on the project's document, got %+v", plan.Rows)
 	}
-	requireBlocksAfter(t, plan.Rows[0], blocksBefore)
+	requireBlocksAfterOn(t, plan.Rows[0], blocksBefore, "Suggest a change to export-runbook.md", commandWitnessProject)
 	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 	applyCommandRows(t, client, plan.Run, []int{0})
 	if posted := f.suggestions(t); len(posted) != 1 || posted[0].Suggestion == nil || posted[0].Suggestion.ReplaceWith != blocksAfter || posted[0].Resolved {
