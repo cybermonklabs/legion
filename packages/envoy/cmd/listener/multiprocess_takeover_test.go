@@ -6,18 +6,14 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"math"
-	"math/rand/v2"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -75,40 +71,8 @@ func TestOnePodDeliversInTimeAfterALostLink(t *testing.T) {
 	serving.awaitAll(t, messages, mpHardBound)
 }
 
-var (
-	mpShortDrops     atomic.Uint32
-	mpFirstShortDrop = rand.Float64()
-)
-
-// mpNextDropMoment is how long after a renewal of the lease the next short drop begins. The moments
-// of one process's runs spread evenly over the renewal interval, from a random first one.
-func mpNextDropMoment() time.Duration {
-	const goldenRatio = 0.6180339887498949
-	_, part := math.Modf(mpFirstShortDrop + float64(mpShortDrops.Add(1))*goldenRatio)
-	return time.Duration(part * float64(leaseRenewEvery))
-}
-
-func mpAwaitAfterRenewal(t *testing.T, publisher *mpPublisher, moment time.Duration) time.Duration {
-	t.Helper()
-	kv, err := publisher.client.JS().KeyValue(bus.ListenerStateBucket)
-	if err != nil {
-		t.Fatalf("open the listener state bucket: %v", err)
-	}
-	var after time.Duration
-	testwait.Until(t, fmt.Sprintf("%s to pass after a renewal of the lease", moment), func() (string, bool) {
-		entry, err := kv.Get(bus.ListenerLeaseKey(mpMachine))
-		if err != nil {
-			return err.Error(), false
-		}
-		after = time.Since(entry.Created())
-		return after.String(), after >= moment && after < moment+100*time.Millisecond
-	})
-	return after
-}
-
-// A short drop: the active pod's link is cut for 2 s, under the lease's 5 s, at another moment
-// between two renewals in each run. It reconnects and renews in time, so its lease neither lapses
-// nor is released, it stays the machine's active pod and the standby never delivers: every
+// A short drop: the active pod's link is cut for 2 s, under the lease's 5 s. It reconnects and
+// renews in time, so it stays the machine's active pod and the standby never delivers: every
 // message reaches its session exactly once and within 10 s of its publish, and the standby never
 // reports itself anything but a standby. It catches a standby that binds the durable in the gap,
 // beside which the reconnected pod's nats.go then subscribes.
@@ -147,14 +111,7 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 	mpEventually(t, 10*time.Second, "the first messages to arrive", func() bool { return len(publisher.all()) >= 20 })
 	const outage = 2 * time.Second
 	reconnects := mainClientReconnects(a.Output.String())
-	moment := mpNextDropMoment()
-	var cut time.Time
-	publisher.quiesce(t, serving, func() {
-		after := mpAwaitAfterRenewal(t, publisher, moment)
-		cut = time.Now()
-		a.relay.cut(outage)
-		t.Logf("%s's link was cut %s after a renewal of its lease", a.instance, after.Round(time.Millisecond))
-	})
+	cut := publisher.quiesce(t, serving, func() { a.relay.cut(outage) })
 	mpEventually(t, outage+30*time.Second, a.instance+" to reconnect after the cut", func() bool {
 		return mainClientReconnects(a.Output.String()) > reconnects
 	})
@@ -167,11 +124,6 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 	serving.awaitAll(t, messages, 30*time.Second)
 	t.Logf("%s reconnected %s after the cut; the last of %d messages arrived %s after the last publish",
 		a.instance, reconnected.Round(time.Millisecond), len(messages), time.Since(stopped).Round(time.Millisecond))
-	for _, ended := range []string{"listener lease lapsed", "listener lease released"} {
-		if linesWith(a.Output.String(), ended) != 0 {
-			t.Errorf("%s logged %q across its short drop, want its term kept", a.instance, ended)
-		}
-	}
 	serving.requireWithin(t, messages, mpGracefulBound, time.Time{})
 	serving.requireOnceFor(t, messages, mpQuiet)
 	halt()

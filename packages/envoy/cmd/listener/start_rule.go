@@ -484,25 +484,20 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 			opened.conn = nil
 		}
 		if opened.conn == nil {
-			dialled, err := dialLease(ctx, urls, instance, os.LookupEnv)
+			dialled, err := dialLease(ctx, urls, instance)
 			if err != nil {
 				return nil, err
 			}
 			opened.conn = dialled
+			start.admitted()
 		}
 		kv, err := openListenerState(ctx, opened.conn, replicas, listenerStateRequestWait)
-		switch last := opened.conn.LastError(); {
-		case err == nil || opened.conn.IsConnected():
-			start.admitted()
-		case bus.AuthorizationRefused(last):
-			err = fmt.Errorf("%w (the connection's last error: %w)", err, last)
-		}
 		if err != nil {
 			return nil, err
 		}
 		reopen := func(ctx context.Context) (bus.KeyValue, error) {
 			if opened.conn.IsClosed() {
-				redialled, err := dialLease(ctx, urls, instance, os.LookupEnv)
+				redialled, err := dialLease(ctx, urls, instance)
 				if err != nil {
 					return bus.KeyValue{}, err
 				}
@@ -567,13 +562,12 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 	}
 }
 
-func dialLease(ctx context.Context, urls []string, instance string, environment func(string) (string, bool), extra ...bus.DialOption) (*nats.Conn, error) {
-	options := append([]bus.DialOption{bus.WithSilentCutDetection()}, listenerRedialOptions()...)
-	options = append(options, extra...)
+func dialLease(ctx context.Context, urls []string, instance string) (*nats.Conn, error) {
+	options := []bus.DialOption{bus.WithSilentCutDetection(), bus.WithPromptReconnect()}
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
-	return bus.DialContext(ctx, "envoy-listener-lease "+instance, urls, environment, options...)
+	return bus.DialContext(ctx, "envoy-listener-lease "+instance, urls, os.LookupEnv, options...)
 }
 
 func openStartConnection[T any](logger *logging.Logger, start *natsStart, failedLine, endedLine, refusedLine string, open func() (T, error)) T {
