@@ -135,8 +135,8 @@ A change that only adds migrations needs none.
 The next cut (`baseline cut`, below) is due by 2027-01-17, the day the count reaches the 12 s figure: at `44d6183d`, on 2026-12-29, it was 760,299 blocks for 74 migrations, and the set adds about 28,130 blocks a day.
 At that rate the count passes the bound, and the test fails, on 2027-02-04.
 That rate is 23.24 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 955 at `34d30140` on 2026-12-29, times 1,210.86 blocks a file, B_t / 300.
-The newest baseline alone takes 682,718 of those blocks, so a cut gains little until many files stand after the baseline.
-Its blocks take less time than those of the files that it replaces: about 200,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
+The newest baseline alone takes about 683,000 of those blocks, so a cut gains little until many files stand after the baseline.
+Its blocks take less time than those of the files that it replaces: about 195,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
 
 **An empty database starts from the newest baseline.**
 A baseline is one schema file in place of the older files that it names: `20261229092756_baseline.up.sql` for 882 files through `20261228183200`; the older `20261223055711_baseline.up.sql` names 722 of them and `20261222175100_baseline.up.sql` 467.
@@ -155,7 +155,7 @@ Add a kind to `carried` where `pg_dump` writes its work, or else declare the sta
 The proof refuses a baseline that does not repeat a declared statement.
 A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where it begins with `ALTER TABLE` or `CREATE FUNCTION`.
 Inside a `DO` block the cut takes one form of `GRANT`, `GRANT SELECT (<columns>) ON <table>` to a role that a covered file makes, and refuses a block that holds any other `GRANT`, a `REVOKE`, or the words of a statement on roles or default privileges.
-So it misses a statement that a block builds from parts, whatever a function does that a file makes and then calls, and a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists.
+So it misses a statement that a block builds from parts, a statement that stands behind a quoted text which begins like such a grant, whatever a function does that a file makes and then calls, and a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists.
 After the replay the cut also refuses, by the object and the role, each right on a table, a column, a sequence, a function, a type or a schema that names a role other than `PUBLIC` and `dispatch_reader`, and each change of an owner's own rights, since a server can lack the one role and give the other another name; it refuses comments, default privileges, rights on the database and other owners too.
 It reads no right on `schema_migrations`, since the runner gives those after each run.
 The proof compares the rights and the roles' settings in the database in both of its halves.
