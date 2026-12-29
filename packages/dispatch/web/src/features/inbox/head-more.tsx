@@ -8,7 +8,7 @@ import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { COPY_FALLBACK_ATTRIBUTE } from "../../lib/clipboard";
-import { pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -126,10 +126,11 @@ export function AskMoreMenu({
       >
         <MoreIcon />
       </button>
-      {/* biome-ignore lint/plugin/native-control: the head's More menu on main's page menu (pageMenu), walked by main's walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the head's own More menu, walked by main's walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
       <span
         aria-label={name}
-        className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`}
+        // biome-ignore lint/plugin/literal-style: main's page menu, which the card drew until #16649 made pageMenu an override of the design Menu: it hangs from the trigger and never stands in the head's flow, so no control moves when it opens; z-30 keeps it over the head's notes (z-20) and under main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp at z-40 and z-50), and its 10 px corner and 6 px padding are main's page menu
+        className={`absolute top-full right-0 z-30 mt-1 flex min-w-[260px] flex-col gap-1 rounded-[10px] border p-1.5 text-sm shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
         data-anchored-panel=""
         data-ask-more-menu=""
         hidden={!open}
@@ -243,7 +244,7 @@ export function AskMoreMenu({
       </span>
       <span
         aria-label="Reference copy status"
-        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's menu layer (z-30, as the More menu above); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
         ref={setStatusHost}
