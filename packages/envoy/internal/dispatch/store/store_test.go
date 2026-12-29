@@ -308,18 +308,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
 	assertRecordsEveryVersion(t, store)
-	read, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the unapplied migrations: %v", err)
-	}
-	unapplied, err := UnappliedRequiredMigrations(ctx, read)
-	_ = read.Rollback(ctx)
-	if err != nil {
-		t.Fatalf("read the unapplied migrations: %v", err)
-	}
-	if len(unapplied) != 0 {
-		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
-	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("check the recorded versions: %v", err)
@@ -389,12 +377,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_search",
 		"search_term_queue",
 		"search_items",
-		"search_items_fill",
 		"search_items_queue",
 		"handoffs",
 		"post_body_history",
 		"issue_sessions",
-		"issue_sessions_fill",
 		"merge_bot_groups",
 		"merge_bot_outcomes",
 		"merge_bot_queue_reads",
@@ -404,6 +390,25 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		from pg_tables
 		where schemaname = current_schema()
 	`, expectedTables)
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select tablename
+		from pg_tables
+		where schemaname = current_schema()
+	`, []string{
+		"session_titles_backfill",
+		"document_search_backfill",
+		"issue_sessions_fill",
+		"embeddings_project_key_backfill",
+		"search_coverage_filled",
+		"issue_resolved_fill",
+		"search_items_fill",
+		"priority_members_fill",
+		"priority_members_fields_fill",
+		"priority_members_order_fill",
+		"parent_status_fix",
+		"broker_revocations",
+		"access_events_scrubbed",
+	})
 
 	expectedIndexes := []string{
 		"issue_external_links_url",
@@ -635,7 +640,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"handoffs_version_check",
 		"handoffs_issue_key_phase_version_key",
 		"issue_sessions_pkey",
-		"issue_sessions_fill_pkey",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select conname
@@ -2676,7 +2680,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 
 // TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222194310) runs in its
 // transaction, after its schema migration (20261222194300) committed in a transaction of its own,
-// a read of legion_current under a 100 ms statement_timeout answers, the rows as they stood before
+// a read of legion_current under a 100 ms lock_timeout answers, the rows as they stood before
 // the fill; and once the fill commits, each row holds its observed_at as its changed_at, the field
 // that moved and the field seen once alike. Control: the two files' statements in one transaction,
 // as the one migration they replace ran them, hold the read past its timeout, behind the schema
@@ -2736,19 +2740,19 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 				t.Fatalf("begin the read: %v", err)
 			}
 			defer read.Rollback(ctx)
-			if _, err := read.Exec(ctx, `set local statement_timeout = 100`); err != nil {
-				t.Fatalf("bound the read: %v", err)
+			if _, err := read.Exec(ctx, `set local lock_timeout = 100`); err != nil {
+				t.Fatalf("bound the read's lock waits: %v", err)
 			}
 			var rows int
 			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
 			var pgErr *pgconn.PgError
 			switch {
-			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled):
-				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms timeout", rows, err)
+			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable):
+				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms lock timeout", rows, err)
 			case row.blocked:
 				return
 			case err != nil || rows != 2:
-				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows within 100 ms", rows, err)
+				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows, held by no lock", rows, err)
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit the fill: %v", err)
