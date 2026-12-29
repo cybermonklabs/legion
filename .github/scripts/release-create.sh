@@ -15,9 +15,16 @@ gh_http_status() {
 }
 
 reserve=false
+notes_family=
+expected_notes_digest=
 if [ "${1:-}" = --reserve ]; then
   reserve=true
   shift
+elif [ "${1:-}" = --notes-digest ]; then
+  [ "$#" -ge 5 ] || refuse 'Supply a release family, notes digest, tag and notes file.'
+  notes_family=$2
+  expected_notes_digest=$3
+  shift 3
 fi
 [[ ${1:-} != -* ]] || refuse "Unknown option: $1"
 tag=${1:?release tag}
@@ -32,7 +39,9 @@ provider_tag="^envoy-infra-aws-v$semver-infra8591\\.[1-9][0-9]*$"
 provider=false
 if [[ $tag =~ $provider_tag ]]; then
   provider=true
-elif ! [[ $tag =~ $automatic_tag ]]; then
+elif [[ $tag =~ $automatic_tag ]]; then
+  tag_family=${BASH_REMATCH[1]//-/_}
+else
   refuse "Tag $tag belongs to no release family."
 fi
 work=$(mktemp -d)
@@ -114,6 +123,16 @@ if $provider; then
     name=${asset##*/}
     [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != SHA256SUMS && -f $asset && ! -L $asset ]]
   done
+else
+  [[ $notes_family == "$tag_family" && $expected_notes_digest =~ ^[0-9a-f]{64}$ ]] ||
+    refuse "Release family $tag_family needs its expected release notes SHA-256."
+  cp -- "$notes" "$work/release-notes.md" ||
+    refuse "Reading release notes for $tag_family failed."
+  notes=$work/release-notes.md
+  actual_notes_digest=$(sha256sum < "$notes")
+  actual_notes_digest=${actual_notes_digest%% *}
+  [ "$actual_notes_digest" = "$expected_notes_digest" ] ||
+    refuse "Release notes SHA-256 mismatch for $tag_family: expected $expected_notes_digest, got $actual_notes_digest."
 fi
 read_tag
 [ -n "$commit" ] || refuse "Tag $tag is missing from origin. Publication needs the tag reserved before the build."

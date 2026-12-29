@@ -347,11 +347,19 @@ esac
         create.chmod(0o755)
         created = root / "create-calls"
         env = os.environ | {"GITHUB_WORKSPACE": str(published), "VERSION": "1.2.3", "CREATE_CALLS": str(created)}
+        [record_notes] = [step["run"] for step in listener if step.get("id") == "notes_digest"]
+        notes_output = root / "notes-output"
+        subprocess.run(["bash", "-e", "-o", "pipefail", "-c", record_notes], cwd=published,
+                       env=env | {"GITHUB_OUTPUT": str(notes_output), "HAS_NOTES": "false"}, check=True)
+        notes = dict(line.split("=", 1) for line in notes_output.read_text().splitlines())
+        self.assertEqual(notes, {"family": "legion_envoy", "sha256": hashlib.sha256(b"").hexdigest()})
+        env |= {"RELEASE_NOTES_FAMILY": notes["family"], "RELEASE_NOTES_SHA256": notes["sha256"]}
         subprocess.run(["bash", "-e", "-o", "pipefail", "-c", publish], cwd=published, env=env, check=True)
         args = created.read_text().splitlines()
-        self.assertEqual(args[:2], ["legion-envoy-v1.2.3", f"{published}/notes/release-notes.md"])
+        self.assertEqual(args[:5], ["--notes-digest", "legion_envoy", notes["sha256"],
+                                    "legion-envoy-v1.2.3", f"{published}/notes/release-notes.md"])
         for asset in ("SHA256SUMS", *(archive.name for archive in archives.values())):
-            self.assertIn(f"assets/{asset}", args[2:])
+            self.assertIn(f"assets/{asset}", args[5:])
         sums = {name: digest for digest, name in (line.split(maxsplit=1) for line in (assets / "SHA256SUMS").read_text().splitlines())}
         for archive in archives.values():
             self.assertEqual(sums[archive.name], hashlib.sha256(archive.read_bytes()).hexdigest())

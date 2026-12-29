@@ -144,13 +144,11 @@ jobs:
         with:
           name: envoy-infra-notes
           path: ${{ runner.temp }}/infra-notes
-      - name: Publish the Pulumi component
+      - id: notes_digest
         if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
           HAS_NOTES: ${{ inputs.infra_notes }}
         run: |
-          (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
           notes="$RUNNER_TEMP/envoy-infra-release-notes.md"
           {
             printf '## Before you apply\n\n'
@@ -167,7 +165,18 @@ jobs:
             printf '## AWS provider\n\nUse the [AWS provider version %s](https://github.com/%s/releases/tag/envoy-infra-aws-v%s).\n' \
               "$AWS_VERSION" "$GITHUB_REPOSITORY" "$AWS_VERSION"
           } > "$notes"
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-v$VERSION" "$notes" infra-assets/*
+          digest=$(sha256sum < "$notes")
+          printf 'family=envoy_infra\nsha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Publish the Pulumi component
+        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.notes_digest.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES_FAMILY: ${{ steps.notes_digest.outputs.family }}
+          RELEASE_NOTES_SHA256: ${{ steps.notes_digest.outputs.sha256 }}
+        run: |
+          (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --notes-digest "$RELEASE_NOTES_FAMILY" "$RELEASE_NOTES_SHA256" \
+            "envoy-infra-v$VERSION" "$RUNNER_TEMP/envoy-infra-release-notes.md" infra-assets/*
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.provider_identity != ''
         with:

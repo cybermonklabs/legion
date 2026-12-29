@@ -297,6 +297,10 @@ case $program in
       if [ -f "$ref" ]; then [ "$(<"$ref")" = "$GITHUB_SHA" ]; else printf '%s\n' "$GITHUB_SHA" > "$ref"; fi
       echo state=reserved; exit 0
     fi
+    if [ "${FIXTURE_REAL_NOTES:-false}" = true ]; then
+      exec "${0%/*}/real-release/release-create.sh" "$@"
+    fi
+    if [ "$1" = --notes-digest ]; then shift 3; fi
     [[ $1 != -* && $# -gt 2 ]]
     [ "$(<"$ORIGIN_GIT/refs/tags/$1")" = "$GITHUB_SHA" ]
     for asset in "${@:3}"; do [ -f "$asset" ]; done
@@ -310,6 +314,7 @@ case $program in
     case $1 in
       push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
       aws-provider-decision) printf 'action=%s\n' "$FIXTURE_ACTION" ;;
+      scan-release) [ -f "$3" ] ;;
       legion-targets) jq -er '.legion[]' "$(dirname "$0")/../go-release-targets.json" ;;
       no-credential) ;;
       *) exit 2 ;;
@@ -426,6 +431,18 @@ case $program in
               printf '{"draft":%s,"prerelease":%s,"assets":[]}\n' "$draft" "$prerelease"
             fi ;;
         esac ;;
+      'release create')
+        tag=$3
+        shift 3
+        [[ $# -ge 7 && $1 == --repo && $2 == "$GITHUB_REPOSITORY" &&
+           $3 == --verify-tag && $4 == --title && $5 == "$tag" &&
+           $6 == --notes-file ]] || exit 2
+        cp -- "$7" "$EVENTS.$tag.md"
+        shift 7
+        for asset in "$@"; do [ -f "$asset" ]; done
+        : > "$RELEASES/$tag"
+        event assets "$tag" "$@"
+        event release "$tag" ;;
       'attestation verify') exit 1 ;;
       *) exit 2 ;;
     esac ;;
@@ -524,6 +541,10 @@ class ReleaseFixtures:
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
+        real_release = scripts / "real-release"
+        real_release.mkdir()
+        shutil.copy(SCRIPTS / "release-create.sh", real_release)
+        shutil.copy(scripts / "release-push.sh", real_release)
         for name in ("changelog-families.jq", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
@@ -1030,15 +1051,19 @@ class WorkflowRun:
                 if guard_key in self.world.fixtures.guards:
                     return self.world.fixtures.guards[guard_key]
             output = temp / "github-output"
+            environment = temp / "github-env"
             output.write_text("")
+            environment.write_text("")
             defaults = (job.get("defaults") or {}).get("run") or {}
             directory = rendered(step.get("working-directory", defaults.get("working-directory", ".")), ctx)
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
                                   cwd=repo / directory, capture_output=True, text=True,
                                   env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
+                                                   "GITHUB_ENV": str(environment),
                                                    "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary")} | values)
             if proc.returncode:
                 self.record("failure", scoped, key, repr(proc.stderr))
+            ctx["env"].update(line.split("=", 1) for line in environment.read_text().splitlines() if "=" in line)
             if proc.returncode == 0 and ".github/scripts/release-pi-envoy-version.sh" in step["run"]:
                 archive = repo / "packages/pi-envoy/sjawhar-pi-envoy.tgz"
                 archive.write_bytes(packed("package/package.json", {"name": "@sjawhar/pi-envoy", "version": values["VERSION"]}))
@@ -1870,6 +1895,59 @@ families=$reversed
         self.assertNotIn(("attest", DIST_IMAGE), retried)
         self.assertNotIn(("image", dist_tag), retried)
 
+    def test_release_refuses_replaced_notes_even_with_an_environment_override(self):
+        original = load_workflow
+        tag = "pi-envoy-v33.4.5"
+        overwrite = r'''
+          notes="$RUNNER_TEMP/notes/pi-envoy-notes/release-notes.md"
+          cp -- "$RUNNER_TEMP/notes/pi-legion-notes/release-notes.md" "$notes"
+        '''
+        override = r'''
+          digest=$(sha256sum < "$notes")
+          printf 'RELEASE_NOTES_SHA256=%s\n' "${digest%% *}" >> "$GITHUB_ENV"
+        '''
+        for name, command in (("clean", ""), ("overwrite", overwrite), ("overwrite-and-env", overwrite + override)):
+            with self.subTest(control=name):
+                workflow = copy.deepcopy(original("worker-image.yaml"))
+                steps = workflow["jobs"]["publish"]["steps"]
+                index = next(i for i, step in enumerate(steps) if step.get("id") == "pi_envoy")
+                if command:
+                    steps.insert(index, {"name": "Replace downloaded notes in the fixture", "run": command})
+                if name == "overwrite-and-env":
+                    steps.insert(index + 1, {"name": "Observe the inherited environment override", "run": r'''
+                      digest=$(sha256sum < "$RUNNER_TEMP/notes/pi-envoy-notes/release-notes.md")
+                      test "$RELEASE_NOTES_SHA256" = "${digest%% *}"
+                      printf 'fixture-env\t%s\n' "$RELEASE_NOTES_SHA256" >> "$EVENTS"
+                    '''})
+                with patch(f"{__name__}.load_workflow", side_effect=lambda source: (
+                    workflow if source == "worker-image.yaml" else original(source)
+                )):
+                    run = WorkflowRun(name, self.world(name), skipped=set(FAMILIES) - {"pi_envoy", "pi_legion"},
+                                      on_before_job={
+                                          "publish/publish": lambda run: run.base.update(FIXTURE_REAL_NOTES="true"),
+                                      })
+                published = run.root / f"events.{tag}.md"
+                planned = run.artifacts["pi-envoy-notes"]["release-notes.md"]
+                substituted = run.artifacts["pi-legion-notes"]["release-notes.md"]
+                self.assertNotEqual(planned, substituted)
+                if not command:
+                    self.assertEqual(published.read_bytes(), planned)
+                    self.assertIn(("release", tag), run.ledger("release"))
+                    continue
+                actual = hashlib.sha256(substituted).hexdigest()
+                expected = hashlib.sha256(planned).hexdigest()
+                if name == "overwrite-and-env":
+                    self.assertEqual(run.ledger("fixture-env"), [("fixture-env", actual)])
+                self.assertNotIn(("release", tag), run.ledger("release"),
+                                 published.read_bytes() if published.exists() else run.ledger("failure"))
+                self.assertFalse(published.exists())
+                self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
+                failures = run.ledger("failure")
+                self.assertEqual(len(failures), 1, failures)
+                self.assertEqual(failures[0][1:3], ("publish/publish", "pi_envoy"))
+                for text in ("pi_envoy", expected, actual):
+                    self.assertIn(text, failures[0][3])
+
     def test_stopped_batches_publish_nothing(self):
         tag = "pi-envoy-v33.4.5"
         for name, options in (
@@ -2139,12 +2217,16 @@ esac
         tarball.parent.mkdir(parents=True)
         tarball.write_text("packed")
         notes = temp / "notes/pi-dispatch-notes/release-notes.md"
+        notes.parent.mkdir(parents=True)
+        notes.touch()
+        digest = hashlib.sha256(b"").hexdigest()
         view = "view --json --prefer-online @sjawhar/pi-dispatch name"
         for state in ("missing", "published", "offline"):
             with self.subTest(state=state):
                 calls.write_text("")
                 env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_WORKSPACE=str(workspace),
-                           RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls))
+                           RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls),
+                           RELEASE_NOTES_FAMILY="pi_dispatch", RELEASE_NOTES_SHA256=digest)
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env,
                                         capture_output=True, text=True)
                 written = calls.read_text().splitlines()
@@ -2156,7 +2238,7 @@ esac
                 elif state == "published":
                     self.assertEqual(result.returncode, 0, result)
                     self.assertEqual(written, [view, f"release-publish-npm.sh @sjawhar/pi-dispatch 1.2.3 {tarball}",
-                                               f"release-create.sh pi-dispatch-v1.2.3 {notes} {tarball}"])
+                                               f"release-create.sh --notes-digest pi_dispatch {digest} pi-dispatch-v1.2.3 {notes} {tarball}"])
                 else:
                     self.assertNotEqual(result.returncode, 0, result)
                     self.assertEqual(written, [view])

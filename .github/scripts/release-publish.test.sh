@@ -205,7 +205,15 @@ attempt() {
     GITHUB_STEP_SUMMARY="$work/summary" bash "$script_dir/$script" "$@" 2> "$work/err") || rc=$?
 }
 reserve() { attempt release-create.sh --reserve "$1"; }
-publish() { attempt release-create.sh "$@"; }
+publish() {
+  if [[ $1 == envoy-infra-aws-* ]]; then
+    attempt release-create.sh "$@"
+  else
+    local family=${1%-v*} digest
+    digest=$(sha256sum < "$2")
+    attempt release-create.sh --notes-digest "${family//-/_}" "${digest%% *}" "$@"
+  fi
+}
 publish_npm() { attempt release-publish-npm.sh example 1.2.3 "$work/example.tgz"; }
 guard() { attempt release-current-source.sh "$@"; }
 main_at() { git -C "$origin" update-ref refs/heads/main "$1"; }
@@ -404,6 +412,11 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   echo 'PASS: a package reads as absent from npm only on E404 for its name'
 
   new_tags "$sha"
+  attempt release-create.sh "$tag" "$work/notes" "$work/example.tgz"
+  refused
+  said 'needs its expected release notes SHA-256'
+  calls 0
+  effects ''
   PLANTED_TARGET=$sha publish "$tag" "$work/notes" "$work/example.tgz"
   refused
   said '(HTTP 403)'
@@ -419,6 +432,13 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   effects "release $tag $sha"
   cmp "$work/notes" "$work/releases/$tag.notes"
   cmp "$work/example.tgz" "$work/releases/$tag/example.tgz"
+  bad_digest=$(sha256sum < /dev/null)
+  family=${tag%-v*}
+  attempt release-create.sh --notes-digest "${family//-/_}" "${bad_digest%% *}" "$tag" "$work/notes" "$work/example.tgz"
+  refused
+  said 'Release notes SHA-256 mismatch'
+  calls 0
+  effects ''
   publish "$tag" "$work/notes" "$work/example.tgz"
   succeeded
   effects ''

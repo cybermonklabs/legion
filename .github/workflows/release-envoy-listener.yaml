@@ -219,19 +219,32 @@ jobs:
         with:
           name: envoy-release-notes
           path: notes
+      - id: notes_digest
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        env:
+          HAS_NOTES: ${{ inputs.notes }}
+        run: |
+          if [ "$HAS_NOTES" = false ]; then
+            mkdir -p notes
+            : > notes/release-notes.md
+          fi
+          digest=$(sha256sum < notes/release-notes.md)
+          printf 'family=legion_envoy\nsha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: assets/agent-secrets-*.tar.gz
       - name: Publish the Listener archives and Dispatch grant
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.notes_digest.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES_FAMILY: ${{ steps.notes_digest.outputs.family }}
+          RELEASE_NOTES_SHA256: ${{ steps.notes_digest.outputs.sha256 }}
         run: |
           (cd assets && sha256sum -- *.tar.gz dispatch-grant.json > SHA256SUMS)
-          mkdir -p notes
-          touch notes/release-notes.md
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --notes-digest "$RELEASE_NOTES_FAMILY" "$RELEASE_NOTES_SHA256" \
+            "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
+
       - name: Advance the latest Listener image
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
