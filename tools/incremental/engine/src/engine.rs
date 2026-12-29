@@ -1018,7 +1018,22 @@ impl<'a> Engine<'a> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
-        Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by))
+        let (store, world, today, held) = (&self.store, &self.world, &self.today, &self.held);
+        // The questions on which the answer to one rests, through other answers and through the layers that the store
+        // kept. Where nothing rests on it, which is every question of a project whose plug-in gives no such answer, the
+        // walk ends at the question itself: one look in what this attempt found, one in the layers, and no path.
+        let rests_on = |unit: &str, question| {
+            let asker = held.get(unit).and_then(|held| held.asker);
+            let rests = std::cell::RefCell::new(Vec::new());
+            today.rests_on_or_layered(&store.facts, asker, question, |one| {
+                if one != question {
+                    rests.borrow_mut().push(one);
+                }
+                false
+            });
+            rests.into_inner()
+        };
+        Ok(self.reads.of(store, world, units, makers, &self.touched_by, rests_on))
     }
 
     /// How many paths were followed to see whose output they lead to ([`World::followed`]).

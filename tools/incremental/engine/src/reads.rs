@@ -95,6 +95,9 @@ impl Reads {
     /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
     /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
     ///
+    /// `rests_on` gives, for a question that falls on no path of its own, the questions on which its answer rests
+    /// ([`Engine::reads`](crate::engine::Engine::reads)).
+    ///
     /// A maker that was named in an earlier call still counts. Whoever orders the units leaves out one that is no more.
     pub fn of<'u>(
         &mut self,
@@ -103,6 +106,7 @@ impl Reads {
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
         touched: &BTreeMap<String, Vec<PathBuf>>,
+        rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         makers.for_each(|maker| self.take(store, world, maker));
         touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
@@ -128,6 +132,17 @@ impl Reads {
                         self.compare(&mut ways, question, store.facts.questions.get(question));
                     }
                     found.extend(&self.of[&question].falls);
+                    // An answer that a plug-in gives falls on no path of its own, and what it rests on can be an output
+                    // of another unit. Then this unit reads from that one, and the run has to order them.
+                    if self.of[&question].at.is_some() {
+                        continue;
+                    }
+                    for rest in rests_on(&unit.unit, question) {
+                        if self.of.get(&rest).is_none_or(|one| one.turn != self.turn) {
+                            self.compare(&mut ways, rest, store.facts.questions.get(rest));
+                        }
+                        found.extend(&self.of[&rest].falls);
+                    }
                 }
             }
             let found = found.into_iter().map(|maker| self.makers.get(maker)).filter(|maker| **maker != unit.unit);
