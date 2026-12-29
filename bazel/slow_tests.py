@@ -25,7 +25,8 @@ of a --test_timeout value as written in .bazelrc or a workflow; a new or changed
 --bazelrc; a new test target above 60 s; a row added to the exceptions file; a row that names a
 _shard_<n> part; and a raise of a row's seconds. The one row a change may add is a move: it names,
 in its note, the row or target it replaces, which the same change removes, and each removed row has
-one destination, with no more seconds than the row it replaces.
+one destination, with no more seconds than the row it replaces. The row of a new target covers its
+_shard_<n> parts too, one for each further target above 60 s that the same change removes or cuts.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 """
@@ -748,8 +749,16 @@ def check(graph, base_graph, head=None, base=None):
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
+    added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
+    freed = sum(above(budget) and not (label in now and above(now[label]))
+                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
     for label in sorted(now.keys() - before.keys()):
-        if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
+        if not above(now[label]) or label in added:
+            continue
+        whole = unshard(label)
+        if whole in added and now.get(whole) == now[label] and freed > 0:
+            freed -= 1
+        else:
             size, timeout, limit = now[label]
             problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')

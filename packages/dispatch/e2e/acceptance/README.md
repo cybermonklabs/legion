@@ -378,6 +378,10 @@ The script sends them itself, one at a time, 200 of each form in turn, each with
 1,000 ms by curl's clock.
 It then reads their lines back from the deployment's container logs with `gcloud logging read`,
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
+It reads each line by its members' names in either form a build writes: the JSON object of
+`logging.NewCloudHandler`, which Logging keeps as the entry's `jsonPayload`, or the text line of
+slog's text handler, which an older build writes, as after a rollback, kept as the entry's
+`textPayload`.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:
@@ -463,7 +467,8 @@ forms, as the p90 of the access log's `elapsed_ms`: for the full read over three
 own reads of `GET /api/v1/priorities`, and for the summary over a probe of 200 reads of
 `GET /api/v1/priorities?summary=true` that the script sends itself.
 It reads the lines of the route in those three hours back from the deployment's container logs
-with `gcloud logging read`, and keeps those of `method=GET` and `status=200` whose `user_agent`
+with `gcloud logging read`, each by its members' names in either form, as the look above reads
+its lines, and keeps those whose `method` is `GET`, whose `status` is 200 and whose `user_agent`
 does not start with `priorities-production/`, a probe's.
 A line carries no query string, so its `bytes`, the bytes sent after compression, tell the two
 forms apart: a line at or above 2,048 bytes is the full read, and one below it a summary
