@@ -890,6 +890,8 @@ fn used_by(orders: &[&str], programs: &[&str]) -> Vec<String> {
         // The pipe opens for the process that it forks only once the shell itself is `cat`, and `cat` ends with that process.
         ("forks", "(read x < tool/x) > pipe & exec /bin/cat tool/y pipe\n"),
         ("tool/last", "ok\n"),
+        ("tool/had/in", "in\n"),
+        ("tool/had-1", "beside\n"),
         ("helper", "while read what; do read kept < $what; echo; done\n"),
     ] {
         scratch.write(name, what);
@@ -923,6 +925,7 @@ const CAT: &str = "/bin/cat";
 const HEAD: &str = "/usr/bin/head";
 const CP: &str = "/bin/cp";
 const ENV: &str = "/usr/bin/env";
+const LS: &str = "/bin/ls";
 const SHELL: &str = "/bin/sh";
 
 /// A name of the case, the orders, the programs, and what of `tool` only these used.
@@ -943,6 +946,8 @@ fn a_file_is_of_its_programs_only_where_no_other_one_read_it_before_or_after() {
         ("another one after", &["runs /bin/cat tool/x tool/y", "runs /usr/bin/head tool/x"], &[CAT], &["tool/y"]),
         ("both are listed", &["runs /bin/cat tool/x tool/y", "runs /usr/bin/head tool/x"], &[CAT, HEAD], &["tool"]),
         ("the unit itself", &["read tool/x", "runs /bin/cat tool/x tool/y"], &[CAT], &["tool/y"]),
+        ("another one below it", &["runs /bin/ls tool/had", "runs /bin/cat tool/had/in tool/had-1"], &[LS], &[]),
+        ("another one beside it", &["runs /bin/ls tool/had", "runs /bin/cat tool/had-1"], &[LS], &["tool/had"]),
         ("another one lists it", &["runs /bin/cat tool/x", "list tool"], &[CAT], &["tool/x"]),
         (
             "used again after the start",

@@ -1888,35 +1888,40 @@ impl World {
         spans.push(target);
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         let is_in = |path: &[u8]| files.iter().any(|at| below(path, at));
-        // Whose bytes the record has, by the device and the inode of the file.
-        let mut held: HashSet<(u64, u64)> = HashSet::new();
+        let known = |program: &PathBuf| {
+            let path = mem::realpath(program.as_os_str().as_encoded_bytes())?;
+            let there = answer::stat(&path, true).ok()?;
+            Some(((there.st_dev, there.st_ino), state.spans.known_program(&path)?))
+        };
+        let programs: Vec<((u64, u64), By)> = programs.iter().filter_map(known).collect();
+        // Those of them whose bytes the record has.
+        let mut these: HashSet<By> = HashSet::new();
         let mut used: Vec<(&[u8], By)> = Vec::new();
         for (place, kind, by) in spans.iter().flat_map(|one| state.spans.users_of(*one)) {
             let had = &state.answers[place];
             if is_in(&had.path) {
                 used.push((&had.path, by));
-            } else if kind == FILE && !self.is_left_out("file", &self.named(&had.path)) {
-                held.extend(had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)));
+            } else if kind == FILE
+                && let Some((stamp, _)) = &had.stamp
+                && programs.iter().any(|(file, _)| *file == (stamp.dev, stamp.ino))
+                && !self.is_left_out("file", &self.named(&had.path))
+            {
+                these.extend(programs.iter().filter(|(file, _)| *file == (stamp.dev, stamp.ino)).map(|(_, by)| *by));
             }
         }
-        if used.is_empty() {
-            return Vec::new();
-        }
-        let known = |program: &PathBuf| {
-            let path = mem::realpath(program.as_os_str().as_encoded_bytes())?;
-            let there = answer::stat(&path, true).ok()?;
-            held.contains(&(there.st_dev, there.st_ino)).then(|| state.spans.known_program(&path))?
-        };
-        let these: HashSet<By> = programs.iter().filter_map(known).collect();
-        let mut others: BTreeSet<&[u8]> = BTreeSet::new();
+        let is_others = |by: By| !state.spans.are_among(by, &these);
+        let mut others: BTreeSet<&[u8]> = used.iter().filter(|(_, by)| is_others(*by)).map(|(path, _)| *path).collect();
         for one in &spans {
             let Some(crossed) = state.spans.crossed(*one) else { return Vec::new() };
-            let is_other = |(path, by): &(&Vec<u8>, &By)| is_in(path) && !state.spans.are_among(**by, &these);
-            others.extend(crossed.iter().filter(is_other).map(|(path, _)| &path[..]));
+            others
+                .extend(crossed.iter().filter(|(path, by)| is_in(path) && is_others(**by)).map(|(path, _)| &path[..]));
         }
-        others.extend(used.iter().filter(|(_, by)| !state.spans.are_among(*by, &these)).map(|(path, _)| *path));
-        // Whoever names a path means all below it too.
-        let is_theirs = |at: &[u8]| !others.iter().any(|path| below(path, at));
+        // Whoever names a path means all below it too. What is below it comes in one piece, from its name with a slash on.
+        let is_theirs = |at: &[u8]| {
+            let from = [at, &b"/"[..]].concat();
+            let next = others.range(&from[..]..).next();
+            !others.contains(at) && next.is_none_or(|path| !below(path, at))
+        };
         let mut found: BTreeSet<&[u8]> = BTreeSet::new();
         for (path, _) in used {
             let whole = files.iter().copied().find(|at| below(path, at) && is_theirs(at));

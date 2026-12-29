@@ -568,7 +568,9 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     assert_eq!(project.ran(), all, "the client did not accept the word of the plug-in");
 
     project.options.extend(["--accept", "plug-in"]);
+    // No older record may hold, since those were made without the word.
     project.scratch.write("store/x", "new\n");
+    project.scratch.write("a.txt", "new\n");
     // The first time each file is new that a unit writes, and `handed` finds its own the second time.
     (0..3).for_each(|_| drop(project.run()));
     assert_eq!(project.ran(), NONE);
