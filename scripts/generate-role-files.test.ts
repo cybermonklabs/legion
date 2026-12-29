@@ -675,9 +675,7 @@ describe("SkillsPacks overlay 985406c4: reviewer with thermonuclear skills", () 
 });
 
 describe("per-role staging isolation", () => {
-  test("staging each role to --target-dir produces isolated directories", {
-    timeout: 30_000,
-  }, async () => {
+  test("staging each role to --target-dir produces isolated directories", async () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
     const stageRoot = join(work, "stage-isolation");
     mkdirSync(stageRoot, { recursive: true });
@@ -757,7 +755,7 @@ describe("per-role staging isolation", () => {
     expect(architectSkills).toContain("brainstorming");
   });
 
-  test("every role and host staged with 985406c4 overlay", { timeout: 30_000 }, async () => {
+  test("every role and host staged with 985406c4 overlay", async () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
 
     const overlayTable: Record<string, RoleSkills> = {
@@ -838,9 +836,7 @@ describe("per-role staging isolation", () => {
     }
   });
 
-  test("reviewer-only: thermonuclear skills staged with explicit-only controls", {
-    timeout: 15_000,
-  }, async () => {
+  test("reviewer-only: thermonuclear skills staged with explicit-only controls", async () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
 
     const overlayTable: Record<string, RoleSkills> = {
@@ -950,9 +946,7 @@ describe("per-role staging isolation", () => {
     expect(stderr).toContain("no community root for superpowers");
   });
 
-  test("Dockerfile staging command simulation: per-role isolation verified", {
-    timeout: 30_000,
-  }, async () => {
+  test("Dockerfile staging command simulation: per-role isolation verified", async () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
     const stageRoot = join(work, "dockerfile-sim");
     mkdirSync(stageRoot, { recursive: true });
@@ -1426,7 +1420,7 @@ describe("launch-time activation", () => {
     return Bun.spawn(["bash", ACTIVATE_SCRIPT, ...args], { stdout: "pipe", stderr: "pipe" });
   }
 
-  test("activating a role creates symlinks to staged skills", { timeout: 30_000 }, async () => {
+  test("activating a role creates symlinks to staged skills", async () => {
     const base = join(work, "act-basic");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
@@ -1459,7 +1453,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("every role x host with 985406c4 overlay", { timeout: 60_000 }, async () => {
+  test("every role x host with 985406c4 overlay", async () => {
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -1496,9 +1490,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("reviewer -> implementer switch removes reviewer links completely", {
-    timeout: 30_000,
-  }, async () => {
+  test("reviewer -> implementer switch removes reviewer links completely", async () => {
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -1553,7 +1545,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("preflight refuses leak BEFORE any mutation", { timeout: 15_000 }, async () => {
+  test("preflight refuses leak BEFORE any mutation", async () => {
     const base = join(work, "act-preflight-leak");
     mkdirSync(base, { recursive: true });
     const fakeStaged = join(base, "staged", "tester", "omp", "skills");
@@ -1591,9 +1583,7 @@ describe("launch-time activation", () => {
     expect(lstatSync(join(target, "some-skill")).isSymbolicLink()).toBe(true);
   });
 
-  test("preflight refuses conflict with unrelated file at needed name", {
-    timeout: 15_000,
-  }, async () => {
+  test("preflight refuses conflict with unrelated file at needed name", async () => {
     const base = join(work, "act-conflict-file");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "tester", "omp");
@@ -1621,9 +1611,7 @@ describe("launch-time activation", () => {
     );
   });
 
-  test("preflight refuses conflict with unrelated symlink at needed name", {
-    timeout: 15_000,
-  }, async () => {
+  test("preflight refuses conflict with unrelated symlink at needed name", async () => {
     const base = join(work, "act-conflict-link");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "tester", "omp");
@@ -1651,9 +1639,7 @@ describe("launch-time activation", () => {
     expect(readlinkSync(join(target, "legion-fast-feedback"))).toBe(extTarget);
   });
 
-  test("unrelated files and links are preserved across activation", {
-    timeout: 15_000,
-  }, async () => {
+  test("unrelated files and links are preserved across activation", async () => {
     const base = join(work, "act-preserve");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "tester", "omp");
@@ -1695,7 +1681,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("dangling managed links are removed on switch", { timeout: 30_000 }, async () => {
+  test("dangling managed links are removed on switch", async () => {
     const base = join(work, "act-dangling");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
@@ -1738,7 +1724,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("idempotent: repeat activation preserves link inode", { timeout: 30_000 }, async () => {
+  test("idempotent: repeat activation preserves link inode", async () => {
     const base = join(work, "act-idempotent");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
@@ -1783,7 +1769,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("interrupted switch heals on repeat", { timeout: 30_000 }, async () => {
+  test("interrupted switch heals on repeat", async () => {
     const base = join(work, "act-heal");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
@@ -1844,7 +1830,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("previous-role links under same staged root are cleaned", { timeout: 30_000 }, async () => {
+  test("previous-role links under same staged root are cleaned", async () => {
     const base = join(work, "act-prev-role");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
@@ -1894,7 +1880,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("concurrent roles: isolated targets with SAME HOME", { timeout: 30_000 }, async () => {
+  test("concurrent roles: isolated targets with SAME HOME", async () => {
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -1948,7 +1934,7 @@ describe("launch-time activation", () => {
     );
   });
 
-  test("concurrent roles: isolated CLAUDE_CONFIG_DIR targets", { timeout: 30_000 }, async () => {
+  test("concurrent roles: isolated CLAUDE_CONFIG_DIR targets", async () => {
     const base = join(work, "act-concurrent-claude");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
@@ -2043,7 +2029,7 @@ describe("launch-time activation", () => {
     expect(stderr).toContain("staged skills not found");
   });
 
-  test("no link-review-skills.sh dependency", { timeout: 15_000 }, async () => {
+  test("no link-review-skills.sh dependency", async () => {
     const base = join(work, "act-no-linker");
     mkdirSync(base, { recursive: true });
     const overlayTable: Record<string, RoleSkills> = {
@@ -2076,9 +2062,7 @@ describe("launch-time activation", () => {
     }
   });
 
-  test("preflight refuses symlink that escapes staged root via .. traversal", {
-    timeout: 15_000,
-  }, async () => {
+  test("preflight refuses symlink that escapes staged root via .. traversal", async () => {
     const base = join(work, "act-traversal-preflight");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "architect", "omp");
@@ -2104,9 +2088,7 @@ describe("launch-time activation", () => {
     expect(lstatSync(join(target, firstName)).isSymbolicLink()).toBe(true);
   });
 
-  test("stale cleanup preserves symlink that escapes staged root via .. traversal", {
-    timeout: 15_000,
-  }, async () => {
+  test("stale cleanup preserves symlink that escapes staged root via .. traversal", async () => {
     const base = join(work, "act-traversal-stale");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "architect", "omp");
@@ -2130,9 +2112,7 @@ describe("launch-time activation", () => {
     expect(readlinkSync(join(target, "foreign-traversal"))).toContain("../unmanaged-dir");
   });
 
-  test("preflight refuses directory symlink inside staged pointing out", {
-    timeout: 15_000,
-  }, async () => {
+  test("preflight refuses directory symlink inside staged pointing out", async () => {
     const base = join(work, "act-staged-escape");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "architect", "omp");
@@ -2160,7 +2140,7 @@ describe("launch-time activation", () => {
     rmSync(escapedLink);
   });
 
-  test("stale cleanup removes dangling managed link", { timeout: 15_000 }, async () => {
+  test("stale cleanup removes dangling managed link", async () => {
     const base = join(work, "act-dangling-managed");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "architect", "omp");
@@ -2185,9 +2165,7 @@ describe("launch-time activation", () => {
     expect(existsSync(join(target, "gone-skill"))).toBe(false);
   });
 
-  test("canonical managed link at required name passes preflight", {
-    timeout: 15_000,
-  }, async () => {
+  test("canonical managed link at required name passes preflight", async () => {
     const base = join(work, "act-canonical-pass");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "architect", "omp");
@@ -2414,7 +2392,7 @@ describe("worker staging acceptance probe", () => {
 
   for (const role of ALL_ROLES) {
     for (const host of ALL_HOSTS) {
-      test(`staged ${role}/${host} matches role-skills.json`, { timeout: 15_000 }, async () => {
+      test(`staged ${role}/${host} matches role-skills.json`, async () => {
         const base = join(work, `probe-${role}-${host}`);
         mkdirSync(base, { recursive: true });
         const stagedRoot = join(base, "staged");
@@ -2449,7 +2427,7 @@ describe("worker staging acceptance probe", () => {
     });
   }
 
-  test("reviewer-only thermonuclear visibility with overlay", { timeout: 30_000 }, async () => {
+  test("reviewer-only thermonuclear visibility with overlay", async () => {
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -2506,7 +2484,7 @@ describe("worker staging acceptance probe", () => {
     }
   });
 
-  test("interrupted switch heals completely", { timeout: 30_000 }, async () => {
+  test("interrupted switch heals completely", async () => {
     const base = join(work, "probe-heal");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -2574,7 +2552,7 @@ describe("worker staging acceptance probe", () => {
     }
   });
 
-  test("shared HOME isolation: two roles, separate targets", { timeout: 30_000 }, async () => {
+  test("shared HOME isolation: two roles, separate targets", async () => {
     const base = join(work, "probe-shared-home");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3495,9 +3473,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
 
   for (const role of ALL_ROLES) {
     for (const host of ALL_HOSTS) {
-      test(`Dockerfile sim: ${role}/${host} staged output matches overlay table`, {
-        timeout: 15_000,
-      }, async () => {
+      test(`Dockerfile sim: ${role}/${host} staged output matches overlay table`, async () => {
         const base = join(work, `wimg-${role}-${host}`);
         mkdirSync(base, { recursive: true });
         const stagedRoot = join(base, "staged");
@@ -3517,9 +3493,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   }
 
   for (const host of ALL_HOSTS) {
-    test(`consumer discovery on ${host}: activated skills match overlay table`, {
-      timeout: 30_000,
-    }, async () => {
+    test(`consumer discovery on ${host}: activated skills match overlay table`, async () => {
       const base = join(work, `wimg-disc-${host}`);
       mkdirSync(base, { recursive: true });
       const stagedRoot = join(base, "staged");
@@ -3570,7 +3544,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   }
 
   for (const role of ALL_ROLES.filter((r) => r !== "reviewer")) {
-    test(`no thermonuclear leakage for ${role}`, { timeout: 15_000 }, async () => {
+    test(`no thermonuclear leakage for ${role}`, async () => {
       const base = join(work, `wimg-leak-${role}`);
       mkdirSync(base, { recursive: true });
       const stagedRoot = join(base, "staged");
@@ -3617,7 +3591,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: omp keeps disable-model-invocation", { timeout: 15_000 }, async () => {
+  test("explicit-only: omp keeps disable-model-invocation", async () => {
     const base = join(work, "wimg-explicit-omp");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3636,7 +3610,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: claude keeps disable-model-invocation", { timeout: 15_000 }, async () => {
+  test("explicit-only: claude keeps disable-model-invocation", async () => {
     const base = join(work, "wimg-explicit-claude");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3655,9 +3629,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: codex staging strips line, adds openai.yaml", {
-    timeout: 15_000,
-  }, async () => {
+  test("explicit-only: codex staging strips line, adds openai.yaml", async () => {
     const base = join(work, "wimg-explicit-codex");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3680,9 +3652,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: non-reviewer codex staging has no openai.yaml, no stripping", {
-    timeout: 15_000,
-  }, async () => {
+  test("explicit-only: non-reviewer codex staging has no openai.yaml, no stripping", async () => {
     const base = join(work, "wimg-explicit-codex-impl");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3698,9 +3668,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: codex reviewer install+activate produces discovery-ready skills", {
-    timeout: 30_000,
-  }, async () => {
+  test("explicit-only: codex reviewer install+activate produces discovery-ready skills", async () => {
     const base = join(work, "wimg-codex-e2e");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3730,9 +3698,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: without codex transform, skill retains disable-model-invocation (defect demo)", {
-    timeout: 15_000,
-  }, async () => {
+  test("explicit-only: without codex transform, skill retains disable-model-invocation (defect demo)", async () => {
     const base = join(work, "wimg-codex-defect");
     mkdirSync(base, { recursive: true });
     const dest = join(base, "staged", "reviewer", "codex", "skills");
@@ -3751,9 +3717,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: generateRoleFiles and install-role-files.sh agree on codex form", {
-    timeout: 15_000,
-  }, async () => {
+  test("explicit-only: generateRoleFiles and install-role-files.sh agree on codex form", async () => {
     const tsRoot = join(work, "wimg-codex-ts");
     const tsTableDir = join(tsRoot, "packages", "pi-shared", "src");
     mkdirSync(tsTableDir, { recursive: true });
@@ -3805,9 +3769,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("SkillsPacks front matter: metadata.plugins preserved on omp", {
-    timeout: 15_000,
-  }, async () => {
+  test("SkillsPacks front matter: metadata.plugins preserved on omp", async () => {
     const base = join(work, "wimg-frontmatter-omp");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");

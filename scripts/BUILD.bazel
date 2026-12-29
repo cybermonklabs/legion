@@ -692,7 +692,7 @@ bun_script_test(
 
 bun_test(
     name = "bun_test_generate_role_files",
-    size = "medium",
+    size = "small",
     srcs = ["generate-role-files.test.ts"],
     bun_args = ["scripts/generate-role-files.test.ts"],
     data = [
@@ -714,6 +714,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    timeout = "short",
 )
 
 filegroup(
