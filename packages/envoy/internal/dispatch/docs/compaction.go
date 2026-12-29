@@ -127,7 +127,21 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 	})
 }
 
+// compactionReadTimeout is the longest that one compaction reads and folds a document's history. It holds no lock that a
+// write waits for.
+const compactionReadTimeout = 5 * time.Minute
+
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+	var folded compactFold
+	var outcome compactOutcome
+	err := store.Within(ctx, p.log(), compactionReadTimeout, "a compaction's read", func(ctx context.Context) (err error) {
+		folded, outcome, err = p.readCompactionWithin(ctx, pool, room, rule)
+		return err
+	})
+	return folded, outcome, err
+}
+
+func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
 	var folded compactFold
 	ended := compactNothing
 	var buffered [][]byte
@@ -146,10 +160,7 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 		}
 		return nil
 	}
-	begin := func(ctx context.Context) (pgx.Tx, error) {
-		return pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	}
-	err := runBackgroundTx(ctx, "compaction read", begin, func(ctx context.Context, tx pgx.Tx) error {
+	read := func(ctx context.Context, tx pgx.Tx) error {
 		query, argument := rule.foldPointSQL()
 		var point *int64
 		if err := tx.QueryRow(ctx, query, room, argument).Scan(&point); err != nil {
@@ -205,7 +216,17 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 			buffered = append(buffered, update)
 			return nil
 		})
-	})
+	}
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	var err error
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= store.ServerTransactionBound {
+		err = runBackgroundTx(ctx, "compaction read", func(ctx context.Context) (pgx.Tx, error) {
+			return pool.BeginTx(ctx, options)
+		}, read)
+	} else {
+		options.BeginQuery = beginStoredRead + store.AllowIdleSetting(compactionReadTimeout)
+		err = pgx.BeginTxFunc(ctx, pool, options, func(tx pgx.Tx) error { return read(ctx, tx) })
+	}
 	if err != nil {
 		return compactFold{}, compactNothing, err
 	}

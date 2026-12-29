@@ -108,6 +108,28 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	}
 }
 
+func TestARoomQueryGoesOnWhenItsSendDoesNotGetOut(t *testing.T) {
+	t.Parallel()
+	pair := newQueryProcesses(t)
+	sender := pair.taskA.roomSyncSender
+	sender.turn <- struct{}{}
+	defer func() { <-sender.turn }()
+	type asked struct {
+		answers []roomAnswer
+		others  bool
+		err     error
+	}
+	returned := make(chan asked, 1)
+	go func() {
+		answers, others, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryFlush)
+		returned <- asked{answers, others, err}
+	}()
+	got := testwait.Receive(t, "the query to go on without the answers it could not ask for", returned)
+	if got.err != nil || !got.others || len(got.answers) != 0 {
+		t.Fatalf("a query whose send never got its turn = %+v, want it to go on with no answer and to know of the other process", got)
+	}
+}
+
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcessesTo(t, nil, clocktest.New(time.Now()))

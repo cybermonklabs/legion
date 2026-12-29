@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
+import type { BlockSchema } from "../web/src/api/types";
 import { baseUrl, createIssue, createIssueArtifact, createProject } from "./api";
 import { installedSchema } from "./block-schema";
 import { measureBrowserLoad } from "./browser-consumption";
@@ -15,10 +16,12 @@ import {
   type DispatchProcess,
   harnessProcessCount,
   pagePinCookie,
+  pinnedTo,
+  responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
 import type { SavedEditDocument } from "./kept-edits";
-import { stopProcess } from "./process-control";
+import { registeredInstance, stopProcess } from "./process-control";
 import { proxyRequests, proxySockets } from "./proxy-client";
 import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
@@ -201,16 +204,21 @@ export async function syncedProbe(
 ): Promise<RoomProbe> {
   const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
   const name = `the raw socket on ${target}${query.web_capabilities === undefined ? "" : " with the capability"}`;
-  await expect
-    .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {
-      message: `${name} authenticated and took the room's state`,
-      timeout: expectTimeout,
-    })
-    .toBe(true);
-  expect(probe.failure(), name).toBeUndefined();
-  expect(probe.closes, name).toEqual([]);
-  expect(probe.scope(), name).toBe(scope);
-  return probe;
+  try {
+    await expect
+      .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {
+        message: `${name} authenticated and took the room's state`,
+        timeout: expectTimeout,
+      })
+      .toBe(true);
+    expect(probe.failure(), name).toBeUndefined();
+    expect(probe.closes, name).toEqual([]);
+    expect(probe.scope(), name).toBe(scope);
+    return probe;
+  } catch (error) {
+    await probe.close();
+    throw error;
+  }
 }
 
 export function paragraphEdit(state: Uint8Array, text: string): Uint8Array {
@@ -270,6 +278,174 @@ export function checkedStoredDocument<T>(
 
 export type PageScope = "read-write" | "readonly";
 
+/** A schema pair: the schema version a page or a build reads, and the version of the newest
+ *  element it creates. */
+export interface SchemaNumbers {
+  readonly version: number;
+  readonly creatable: number;
+}
+
+/** A live server_processes row, as readLiveFleet reads it. */
+export interface RegistryRow {
+  readonly instance: string;
+  readonly commit: string;
+  readonly schema_version: number;
+  readonly schema_creatable: number;
+}
+
+/** The scope the admission rule (admits) gives a page with these schema numbers in this fleet. */
+export function pageScopeIn(
+  page: SchemaNumbers,
+  live: readonly Pick<RegistryRow, "schema_version" | "schema_creatable">[],
+  documentSince = 1
+): PageScope {
+  return admits(page, live, documentSince) ? "read-write" : "readonly";
+}
+
+/** A live build as its own reads give it: the commit its /healthz names, the schema numbers it
+ *  ships and serves, and, where its log is read, the registry instance it registered. */
+export interface InstalledBuild {
+  readonly process: DispatchProcess;
+  readonly commit: string;
+  readonly pair: SchemaNumbers;
+  readonly shipped: BlockSchema;
+  readonly instance?: string | undefined;
+}
+
+function shippedManifest(target: DispatchProcess): Promise<BlockSchema> {
+  return readSchemaManifest(
+    target === "b" && buildB !== undefined
+      ? join(buildB, "pmdoc/schema/blocks.json")
+      : (schemaBuilds.tagManifestPath ??
+          join(envoyDir, "internal/dispatch/pmdoc/schema/blocks.json"))
+  );
+}
+
+/** Each live build's commit, read on its own port, and the schema numbers it ships, which must be
+ *  the numbers it serves to `served`. `instanceOf` names the registry instance each build logged. */
+export function readInstalledBuilds(
+  liveBuilds: readonly DispatchProcess[],
+  served: (target: DispatchProcess) => Promise<BlockSchema> = installedSchema,
+  instanceOf?: (target: DispatchProcess) => string
+): Promise<InstalledBuild[]> {
+  const tagCommit = process.env.RELEASE_SMOKE_TAG_COMMIT;
+  return Promise.all(
+    liveBuilds.map(async (target) => {
+      const [commit, shipped, installed] = await Promise.all([
+        readProcessCommit(target),
+        shippedManifest(target),
+        served(target),
+      ]);
+      const expectedCommit =
+        target === "b" && buildB !== undefined ? releaseCommitAt(buildB) : tagCommit;
+      if (expectedCommit !== undefined && expectedCommit !== commit) {
+        throw new Error(
+          `Dispatch ${target.toUpperCase()} reports ${commit}, expected ${expectedCommit}`
+        );
+      }
+      const pair = manifestNumbers(shipped);
+      const observed = manifestNumbers(installed);
+      if (observed.version !== pair.version || observed.creatable !== pair.creatable) {
+        throw new Error(
+          `Dispatch ${target.toUpperCase()} (${commit}) ships schema ${pair.version}/${pair.creatable} and serves ${observed.version}/${observed.creatable}`
+        );
+      }
+      return { process: target, commit, pair, shipped, instance: instanceOf?.(target) };
+    })
+  );
+}
+
+/** GET /api/v1/schema/blocks pinned to `target`, refused unless the proxy names `target` as the
+ *  process that answered it. */
+export async function attributedSchema(target: DispatchProcess): Promise<BlockSchema> {
+  const response = await fetch(new URL("/api/v1/schema/blocks", baseUrl), {
+    headers: pinnedTo(target),
+  });
+  if (response.status !== 200) {
+    throw new Error(`${builds[target]} answered GET /api/v1/schema/blocks ${response.status}`);
+  }
+  const attribution: unknown = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}");
+  const answeredBy =
+    attribution !== null && typeof attribution === "object" && "process" in attribution
+      ? attribution.process
+      : undefined;
+  if (answeredBy !== target) {
+    throw new Error(
+      `the schema read pinned to ${builds[target]} was answered by ${JSON.stringify(answeredBy ?? null)}`
+    );
+  }
+  return (await response.json()) as BlockSchema;
+}
+
+/** The live registry rows matched one to one with the builds: each row to the build whose reads
+ *  give its commit and schema numbers, and its instance where the build's log names one. It is
+ *  undefined when no such matching exists. */
+export function attributeLiveRows<Row extends RegistryRow>(
+  installed: readonly Pick<InstalledBuild, "process" | "commit" | "pair" | "instance">[],
+  live: readonly Row[]
+): Partial<Record<DispatchProcess, Row>> | undefined {
+  if (live.length !== installed.length) return undefined;
+  const left = [...live];
+  const attributed: Partial<Record<DispatchProcess, Row>> = {};
+  // A build that names its instance has one row it can take, so it takes it first; the rows the
+  // other builds match match them alike, so any order of those finds a matching if one exists.
+  const named = [...installed].sort(
+    (x, y) => Number(x.instance === undefined) - Number(y.instance === undefined)
+  );
+  for (const build of named) {
+    const index = left.findIndex(
+      (row) =>
+        (build.instance === undefined || row.instance === build.instance) &&
+        row.commit === build.commit &&
+        row.schema_version === build.pair.version &&
+        row.schema_creatable === build.pair.creatable
+    );
+    const [row] = index === -1 ? [] : left.splice(index, 1);
+    if (row === undefined || attributed[build.process] !== undefined) return undefined;
+    attributed[build.process] = row;
+  }
+  return attributed;
+}
+
+/** The live registry and the build each of its rows belongs to. */
+export interface AttributedFleet {
+  readonly fleet: RegistryRow[];
+  readonly attributed: Partial<Record<DispatchProcess, RegistryRow>>;
+}
+
+/** The live registry, once each of its rows is one build's own (attributeLiveRows). */
+export async function attributedFleet(
+  installed: readonly InstalledBuild[]
+): Promise<AttributedFleet> {
+  const named = installed.some(({ instance }) => instance !== undefined);
+  const key = (instance: string | null, commit: string, version: number, creatable: number) =>
+    JSON.stringify(named ? [instance, commit, version, creatable] : [commit, version, creatable]);
+  const expectedRegistry = installed
+    .map(({ instance, commit, pair }) =>
+      key(instance ?? null, commit, pair.version, pair.creatable)
+    )
+    .sort();
+  let registry: string[] = [];
+  const reading = await pollReading(async () => {
+    const live = await readLiveFleet(sql).catch((error: unknown) =>
+      unknown(`cannot read the live schema registry: ${String(error)}`)
+    );
+    registry = live
+      .map(({ instance, commit, schema_version, schema_creatable }) =>
+        key(instance, commit, schema_version, schema_creatable)
+      )
+      .sort();
+    const attributed = attributeLiveRows(installed, live);
+    return attributed === undefined ? undefined : { fleet: live, attributed };
+  }, expectTimeout);
+  if (reading === undefined) {
+    unknown(
+      `live schema registry ${registry.join(", ")} differs from manifests ${expectedRegistry.join(", ")}`
+    );
+  }
+  return reading;
+}
+
 export async function predictDocumentScope(
   pageBuild: DispatchProcess,
   server: DispatchProcess,
@@ -277,13 +453,6 @@ export async function predictDocumentScope(
   liveBuilds: readonly DispatchProcess[] = harnessProcessCount === 1 ? ["a"] : ["a", "b"]
 ) {
   if (!liveBuilds.includes(server)) unknown(`Dispatch ${server} is outside the serving fleet`);
-  const tagCommit = process.env.RELEASE_SMOKE_TAG_COMMIT;
-  const manifestA =
-    schemaBuilds.tagManifestPath ?? join(envoyDir, "internal/dispatch/pmdoc/schema/blocks.json");
-  const shippedManifest = (process: DispatchProcess) =>
-    readSchemaManifest(
-      process === "b" && buildB !== undefined ? join(buildB, "pmdoc/schema/blocks.json") : manifestA
-    );
   const commonPage = webDistOf(pageBuild) === webDistOf("a");
   const pageInput = await (commonPage
     ? shippedManifest("a").then((manifest) => ({
@@ -295,50 +464,10 @@ export async function predictDocumentScope(
     unknown(`cannot read ${builds[pageBuild]}'s page schema: ${String(error)}`)
   );
   const page = pageInput.pair;
-  const installed = await Promise.all(
-    liveBuilds.map(async (process) => {
-      const [commit, shipped, installed] = await Promise.all([
-        readProcessCommit(process),
-        shippedManifest(process),
-        installedSchema(process),
-      ]);
-      const expectedCommit =
-        process === "b" && buildB !== undefined ? releaseCommitAt(buildB) : tagCommit;
-      if (expectedCommit !== undefined && expectedCommit !== commit) {
-        throw new Error(
-          `Dispatch ${process.toUpperCase()} reports ${commit}, expected ${expectedCommit}`
-        );
-      }
-      const pair = manifestNumbers(shipped);
-      const observed = manifestNumbers(installed);
-      if (observed.version !== pair.version || observed.creatable !== pair.creatable) {
-        throw new Error(
-          `Dispatch ${process.toUpperCase()} (${commit}) ships schema ${pair.version}/${pair.creatable} and serves ${observed.version}/${observed.creatable}`
-        );
-      }
-      return { process, commit, pair, shipped };
-    })
-  ).catch((error: unknown) => unknown(`cannot read the serving schema inputs: ${String(error)}`));
-  const expectedRegistry = installed
-    .map(({ commit, pair }) => JSON.stringify([commit, pair.version, pair.creatable]))
-    .sort();
-  let registry: string[] = [];
-  const fleet = await pollReading(async () => {
-    const live = await readLiveFleet(sql).catch((error: unknown) =>
-      unknown(`cannot read the live schema registry: ${String(error)}`)
-    );
-    registry = live
-      .map(({ commit, schema_version, schema_creatable }) =>
-        JSON.stringify([commit, schema_version, schema_creatable])
-      )
-      .sort();
-    return JSON.stringify(registry) === JSON.stringify(expectedRegistry) ? live : undefined;
-  }, expectTimeout);
-  if (fleet === undefined) {
-    unknown(
-      `live schema registry ${registry.join(", ")} differs from manifests ${expectedRegistry.join(", ")}`
-    );
-  }
+  const installed = await readInstalledBuilds(liveBuilds).catch((error: unknown) =>
+    unknown(`cannot read the serving schema inputs: ${String(error)}`)
+  );
+  const { fleet } = await attributedFleet(installed);
   const manifest = installed.find(({ process }) => process === server)?.shipped;
   if (manifest === undefined) unknown(`Dispatch ${server} has no serving manifest`);
   const nodes = new Map(manifest.nodes?.map(({ name, since = 1 }) => [name, since]));
@@ -360,8 +489,7 @@ export async function predictDocumentScope(
   const documentSince = await checkedStoredDocument(document, "before socket admission", (doc) =>
     sinceOf(treeOf(doc))
   );
-  const writable = admits(page, fleet, documentSince);
-  const scope: PageScope = writable ? "read-write" : "readonly";
+  const scope = pageScopeIn(page, fleet, documentSince);
   const servingCommit = installed.find(({ process }) => process === server)?.commit;
   const servingRows = fleet.filter(({ commit }) => commit === servingCommit);
   const servingInstance = servingRows.length === 1 ? servingRows[0]?.instance : undefined;
@@ -425,15 +553,110 @@ export async function pollReading<T>(
   return undefined;
 }
 
-export async function letBuildAServeAlone(): Promise<void> {
-  await stopProcess("b");
-  const servingCommit = await readProcessCommit("a");
+export async function sampleUntil<T>(
+  until: number,
+  take: () => Promise<T>,
+  done: (sample: T) => boolean = () => false,
+  everyMs = 150
+): Promise<T[]> {
+  const samples: T[] = [];
+  while (Date.now() < until) {
+    const sample = await take();
+    samples.push(sample);
+    if (done(sample)) break;
+    await sleep(everyMs);
+  }
+  return samples;
+}
+
+/** What a sample after a read-only socket's refused update shows: whether doc_updates holds the
+ *  update, which sockets hold it, and the answers the sender got. */
+export interface RefusalSample {
+  readonly stored: boolean;
+  readonly holds: Readonly<Record<string, boolean>>;
+  readonly receipts: Readonly<Record<string, readonly boolean[]>>;
+}
+
+/** The samples in which the refused update reached doc_updates or a socket, or the sender's
+ *  answers are other than the refusal (0) and then the empty SyncStep2's receipt (1). */
+export function refusalLeaks<T extends RefusalSample>(samples: readonly T[]): T[] {
+  return samples.filter(
+    ({ stored, holds, receipts }) =>
+      stored ||
+      Object.values(holds).some(Boolean) ||
+      receipts.sender?.length !== 2 ||
+      receipts.sender[0] !== false ||
+      receipts.sender[1] !== true
+  );
+}
+
+/** A read-only socket's update, sent while the document's lock is held, and the means to watch
+ *  it: the sender's answers, the lock's release, the empty SyncStep2 and a sample of every socket.
+ */
+export interface ReadOnlyRefusal<T extends RefusalSample> {
+  readonly process: DispatchProcess;
+  readonly observeMs: number;
+  readonly sockets: Readonly<
+    Record<string, { readonly closes: readonly unknown[]; failure(): string | undefined }>
+  >;
+  receipts(): readonly boolean[];
+  release(): Promise<void>;
+  sendEmptyStep2(): Promise<void>;
+  sample(): Promise<T>;
+}
+
+/** The socket is refused its update while the lock is held (answer 0), the empty SyncStep2 after
+ *  the release is answered 1, and for `observeMs` after it neither doc_updates nor any socket
+ *  holds the update and no socket closes or fails. */
+export async function expectReadOnlyUpdateRefused<T extends RefusalSample>(
+  run: ReadOnlyRefusal<T>
+): Promise<void> {
   await expect
-    .poll(async () => (await readLiveFleet(sql)).map(({ commit }) => commit), {
-      message: "only build A remains in the live registry",
-      timeout: 16_000,
+    .poll(() => run.receipts(), {
+      message: "the read-only socket refuses the update while the document lock is held",
     })
-    .toEqual([servingCommit]);
+    .toEqual([false]);
+  await run.release();
+  await run.sendEmptyStep2();
+  await expect
+    .poll(() => run.receipts(), {
+      message: "the negative update receipt is followed by the empty SyncStep2 receipt",
+    })
+    .toEqual([false, true]);
+  const samples = await sampleUntil(Date.now() + run.observeMs, () => run.sample());
+  expect(samples.length, "samples after the refusal and the empty SyncStep2").toBeGreaterThan(5);
+  expect(
+    refusalLeaks(samples),
+    "the rejected update stays out of the store and every socket after the lock is released"
+  ).toEqual([]);
+  for (const [name, socket] of Object.entries(run.sockets)) {
+    expect(socket.closes, `${name} stays connected during the observation`).toEqual([]);
+    expect(socket.failure(), `${name} has no socket error during the observation`).toBeUndefined();
+  }
+  console.log(
+    `safe delete: read-only update: ${JSON.stringify({
+      process: run.process,
+      receipts: run.receipts(),
+      samples: samples.length,
+    })}`
+  );
+}
+
+export async function letBuildAServeAlone(): Promise<void> {
+  // Dispatch A's own registry row, named from its log before the stop, so that a build B which
+  // shares A's commit, or an A that died in its place, cannot read as "A serves alone".
+  const instanceA = registeredInstance("a");
+  await stopProcess("b");
+  const serving = { commit: await readProcessCommit("a"), instance: instanceA };
+  await expect
+    .poll(
+      async () => (await readLiveFleet(sql)).map(({ commit, instance }) => ({ commit, instance })),
+      {
+        message: `only build A's own instance ${instanceA} remains in the live registry`,
+        timeout: 16_000,
+      }
+    )
+    .toEqual([serving]);
 }
 
 export async function resetCrossBuild(): Promise<void> {

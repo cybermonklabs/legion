@@ -143,6 +143,8 @@ type Service struct {
 	settle                      time.Duration
 	resumePeriod                time.Duration
 	markWait                    time.Duration
+	writerWait                  time.Duration
+	writerGrace                 time.Duration
 	unrecordedMarkTTL           time.Duration
 	editNoticeQuiet             time.Duration
 	shutdownDrain               clock.Deadline
@@ -213,6 +215,7 @@ type Service struct {
 	beforeRefusedAppendClose    func(room string)
 	beforeParkedAppend          func(room string)
 	awaitingParkedAppends       func()
+	whileComputing              func()
 	afterWakeFoundNoRecord      func(room string)
 	beforeWakeRecords           func(room string)
 	settlementWoke              func(room string)
@@ -379,14 +382,16 @@ func (s *Service) prepareSuppressedPersistence(room string) *suppressSlot {
 func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mutate func(*crdt.Doc) error) ([][]byte, error) {
 	var updates [][]byte
 	var mutationErr error
-	err := s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		unsubscribe := doc.OnUpdate(func(update []byte, updateOrigin any) {
-			if updateOrigin == origin {
-				updates = append(updates, append([]byte(nil), update...))
-			}
+	err := s.whileRoomLoads(ctx, room, func() error {
+		return s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			unsubscribe := doc.OnUpdate(func(update []byte, updateOrigin any) {
+				if updateOrigin == origin {
+					updates = append(updates, append([]byte(nil), update...))
+				}
+			})
+			defer unsubscribe()
+			mutationErr = mutate(doc)
 		})
-		defer unsubscribe()
-		mutationErr = mutate(doc)
 	})
 	if mutationErr != nil {
 		return updates, mutationErr
@@ -400,6 +405,9 @@ func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mu
 var errRoomReplaced = errors.New("document room was replaced")
 
 func (s *Service) applySuppressed(ctx context.Context, room string, want *crdt.Doc, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	if want != nil && s.srv.GetDoc(room) != want {
+		return nil, nil, errRoomReplaced
+	}
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &identityClosureOrigin{slot: slot}
 	updates, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
@@ -625,6 +633,8 @@ func New(deps Deps) *Service {
 		settle:              settle,
 		resumePeriod:        deps.SettlementResumePeriod,
 		markWait:            markWait,
+		writerWait:          coldReadTimeout + publishedLossTimeout,
+		writerGrace:         store.IdleTransactionTimeout / 3,
 		now:                 time.Now,
 		markTimer:           markTimerOn(deps.Clock),
 		timers:              make(map[uint64]clock.Timer),
@@ -1230,21 +1240,21 @@ func (s *Service) retrySettle(room string, generation uint64, err error) {
 }
 
 func (s *Service) retrySettleLocked(room string, state *roomState, generation uint64, err error) {
-	counted := state.roomGeneration == generation
-	fails := counted && state.settleFailures+1 >= maxSettleFailures
-	switch {
-	case errors.Is(err, errRoomReplaced):
+	replaced := errors.Is(err, errRoomReplaced)
+	if replaced {
 		s.log().Info("dispatch: document settlement wrote nothing into a replaced room", "room", room, "error", err)
-	default:
+	} else {
 		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
-	if !counted {
+	if state.roomGeneration != generation {
 		return
 	}
-	state.settleFailures++
-	if fails {
-		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
-		return
+	if !replaced {
+		state.settleFailures++
+		if state.settleFailures >= maxSettleFailures {
+			s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+			return
+		}
 	}
 	s.scheduleSettleLocked(room, state)
 }
@@ -1867,7 +1877,11 @@ func (s *Service) closeDeletedRoom(ctx context.Context, artifactID string, live 
 			return ctx.Err()
 		case !owner.Removed && !owner.Retired:
 			return nil
-		case owner.Removed:
+		}
+		if err := store.AllowIdle(ctx, tx, store.ServerTransactionBound); err != nil {
+			return err
+		}
+		if owner.Removed {
 			instance := s.instanceOf(live)
 			if !owner.Retired && s.keepOpenFlagSockets(instance) {
 				return nil

@@ -64,6 +64,27 @@ describe.concurrent("release-smoke.sh", () => {
   );
 
   test(
+    "the server has no test hooks and embeds by itself, whatever the caller's shell asks of the harness",
+    async () => {
+      const asked = await smoke([tag, row], {
+        inherited: {
+          DISPATCH_E2E_EMBEDDER: "fake",
+          DISPATCH_E2E_IDENTITY: "iap",
+          DISPATCH_E2E_SIGNIN: "oidc",
+        },
+      });
+      expect(verdict(asked), asked.stderr).toMatchObject({ code: 0, result: "PASS" });
+      expect(asked.harness).toMatchObject({
+        DISPATCH_E2E_EMBEDDER: "1",
+        DISPATCH_E2E_NO_TEST_HOOKS: "1",
+      });
+      expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
+      expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
+    },
+    rowLimit("short")
+  );
+
+  test(
     "a release with no version tag wants the digest of its commit tag",
     async () => {
       const older = await smoke([tag, row], {

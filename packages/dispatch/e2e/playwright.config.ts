@@ -7,9 +7,12 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
+  crossBuildSafeDeleteSpec,
+  crossBuildSpec,
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
+  sameBuildStoreTitle,
   stubProjectNames,
   stubProjects,
   stubSpecs,
@@ -17,7 +20,6 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
-import { supervisedStackVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
 import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -66,8 +68,20 @@ const webkitPhoneRows = [
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
-const crossBuildSafeDeleteSpecs = /\/cross-build-safe-delete\.multiprocess\.e2e\.ts$/;
 const pageCapabilitySpecs = /\/cross-build-page-capabilities\.multiprocess\.e2e\.ts$/;
+// The rows of these cross-build specs other than the store rows whose titles end in
+// sameBuildStoreTitle, which run with both servers from this tree.
+function crossBuildRowsExceptSameBuild(specs: readonly string[]): RegExp {
+  const files = specs.map((spec) => spec.replaceAll(".", "\\.")).join("|");
+  return new RegExp(`(?:^|[ /])(?:${files}) (?!.*${sameBuildStoreTitle.source})`);
+}
+const dashboardCrossBuildExclusion = crossBuildRowsExceptSameBuild([
+  crossBuildSpec,
+  crossBuildSafeDeleteSpec,
+]);
+// With no build B named, the safe-delete spec runs only its two same-build store rows: every
+// other row of it needs a build B.
+const safeDeleteWithoutBuildB = crossBuildRowsExceptSameBuild([crossBuildSafeDeleteSpec]);
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
@@ -127,10 +141,16 @@ const multiprocessProjects = [
         : [
             signInSpecs,
             verifiedGithubSpecs,
-            ...(namesBuildB ? [] : [twoBuildsSpecs, crossBuildSafeDeleteSpecs]),
+            ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(process.env.DISPATCH_E2E_PAGE_COMPATIBILITY === "1" ? [] : [pageCapabilitySpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
+    grepInvert:
+      process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1"
+        ? dashboardCrossBuildExclusion
+        : namesBuildB
+          ? undefined
+          : safeDeleteWithoutBuildB,
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
@@ -402,10 +422,7 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
-  build:
-    process.env[supervisedStackVariable] || process.env.DISPATCH_E2E_LAYOUT_SHARD === "1"
-      ? { external: ["**/packages/contracts/dist/**"] }
-      : undefined,
+  build: { external: ["**/packages/contracts/dist/**"] },
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",

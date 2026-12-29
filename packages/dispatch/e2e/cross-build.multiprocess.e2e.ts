@@ -26,6 +26,20 @@ import {
   rotateLiveSockets,
   userHeaders,
 } from "./api";
+import {
+  builds,
+  expectDocumentScope,
+  failedRegion,
+  letBuildAServeAlone,
+  measuredLoad,
+  predictDocumentScope,
+  proxiedRequests,
+  resetCrossBuild,
+  schemaBuilds,
+  seedAgent,
+  socketsProxied,
+  splitContext,
+} from "./cross-build-test-helpers";
 import { waitingOf } from "./dashboard-support";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
@@ -62,22 +76,8 @@ import { navigateInApp } from "./sends";
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocket } from "./test";
 import { pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
-import { authenticationOutcome, watchDocumentSockets } from "./witness/doc-wire";
+import { authenticationOutcome, decodeFrame, watchDocumentSockets } from "./witness/doc-wire";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
-import {
-  builds,
-  expectDocumentScope,
-  failedRegion,
-  letBuildAServeAlone,
-  measuredLoad,
-  predictDocumentScope,
-  proxiedRequests,
-  resetCrossBuild,
-  schemaBuilds,
-  seedAgent,
-  socketsProxied,
-  splitContext,
-} from "./cross-build-test-helpers";
 
 test.describe.configure({ timeout: 24_000 });
 test.use({ actionTimeout: 15_000, navigationTimeout: 15_000 });
@@ -355,6 +355,35 @@ async function storedClients(artifactId: string): Promise<Set<number>> {
   return clients;
 }
 
+async function documentTokenAnswers(
+  page: Page,
+  artifactId: string
+): Promise<{ scope: string; elapsedMs: number }[]> {
+  const answers: { scope: string; elapsedMs: number }[] = [];
+  const sent = new Map<string, number>();
+  const network = await page.context().newCDPSession(page);
+  network.on("Network.webSocketFrameSent", ({ requestId, timestamp, response }) => {
+    if (response.opcode !== 2) return;
+    const frame = decodeFrame(Buffer.from(response.payloadData, "base64"));
+    if (frame.kind === "auth" && frame.document === artifactId && frame.subtype === "token") {
+      sent.set(requestId, timestamp);
+    }
+  });
+  network.on("Network.webSocketFrameReceived", ({ requestId, timestamp, response }) => {
+    const start = sent.get(requestId);
+    if (start === undefined || response.opcode !== 2) return;
+    const frame = decodeFrame(Buffer.from(response.payloadData, "base64"));
+    if (frame.kind !== "auth" || frame.document !== artifactId || frame.subtype === "token") return;
+    answers.push({
+      elapsedMs: (timestamp - start) * 1000,
+      scope: frame.subtype === "authenticated" ? frame.text : frame.subtype,
+    });
+    sent.delete(requestId);
+  });
+  await network.send("Network.enable");
+  return answers;
+}
+
 // SLOW(>=2s): the lock is held for more than five seconds by design.
 // If this test fails because it is brittle, delete it.
 test("a compatible page syncs writable on Dispatch A while a writer holds the document's lock, and its saved rows are applied", async ({
@@ -372,24 +401,30 @@ test("a compatible page syncs writable on Dispatch A while a writer holds the do
     path: `/issues/${issue.key}/spec`,
     shows: "Written before the lock.",
   };
-  const earlier = await predictDocumentScope("b", "a", document);
-  const pageBuild = earlier.scope === "read-write" ? "b" : "a";
 
   const resident = await splitContext(browser, "a", "a");
   let tab: BrowserContext | undefined;
   let gate: StoreGate | undefined;
   try {
-    if (pageBuild === "a") await letBuildAServeAlone();
-    const prediction =
-      pageBuild === "b" ? earlier : await predictDocumentScope("a", "a", document, ["a"]);
+    // Dispatch A serves this row alone, as it did on main: a page of A is then the compatible
+    // page, and the live registry the socket is admitted against holds A's own instance alone.
+    await letBuildAServeAlone();
+    const prediction = await predictDocumentScope("a", "a", document, ["a"]);
     expect(prediction.scope, `the lock probe needs a writable page for ${prediction.inputs}`).toBe(
       "read-write"
     );
-    tab = await splitContext(browser, pageBuild, "a");
+    tab = await splitContext(browser, "a", "a");
     const residentPage = await resident.newPage();
+    const residentAnswers = await documentTokenAnswers(residentPage, artifactId);
     await residentPage.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(residentPage)).toContainText("Written before the lock.");
     await expect(connectedDot(residentPage)).toHaveText("connected");
+    await expect
+      .poll(
+        () => residentAnswers.map(({ scope }) => scope),
+        `the resident socket authenticates writable: ${prediction.inputs}`
+      )
+      .toEqual(["read-write"]);
 
     const hidden = savedRow(artifactId, 0x5eed01, (tree) => {
       const paragraph = new Y.XmlElement("paragraph");
@@ -406,6 +441,7 @@ test("a compatible page syncs writable on Dispatch A while a writer holds the do
     await page.goto(`/projects/XBL/issues`);
     await seedRows(page, [hidden, visible]);
     const authentication = watchDocumentSockets(page, artifactId);
+    const tokenAnswers = await documentTokenAnswers(page, artifactId);
     const docSockets: { opened: number; closed?: number }[] = [];
     page.on("websocket", (socket) => {
       if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
@@ -420,6 +456,19 @@ test("a compatible page syncs writable on Dispatch A while a writer holds the do
     gate = held;
     try {
       await page.goto(`/issues/${issue.key}/spec`);
+      await expect
+        .poll(
+          () => tokenAnswers.map(({ scope }) => scope),
+          `the held-lock socket authenticates writable: ${prediction.inputs}`
+        )
+        .toEqual(["read-write"]);
+      for (const { elapsedMs, scope } of tokenAnswers) {
+        console.log(`held-lock authentication reply: ${JSON.stringify({ elapsedMs, scope })}`);
+        expect(
+          elapsedMs,
+          "the token answer arrives in under 100 ms with the lock held"
+        ).toBeLessThan(100);
+      }
       await expect
         .soft(
           documentEditor(page),
@@ -479,7 +528,7 @@ test("a compatible page syncs writable on Dispatch A while a writer holds the do
     await gate?.close();
     await tab?.close();
     await resident.close();
-    if (pageBuild === "a") await restoreProcesses();
+    await restoreProcesses();
   }
 });
 
