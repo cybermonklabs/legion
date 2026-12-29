@@ -1,0 +1,613 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	fixtureplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+const composedRecordModel = "records"
+
+type composedAuthoredRecord struct {
+	start   composedWorkerStart
+	receipt report.Receipt
+	role    string
+	kind    string
+	model   string
+	result  string
+	ordinal int
+}
+
+type composedRecordsIssue struct {
+	key, title, planID, artifact string
+	tasks                        []string
+	attempts                     []composedAuthoredRecord
+}
+
+type composedRecordsDelivery struct {
+	pull     composedPull
+	workID   string
+	checkID  string
+	check    claim.Role
+	rating   *int
+	reason   *string
+}
+
+func composedRecords(t *testing.T) {
+	f := newComposedOutside(t, "records")
+	project := f.home.cfg.Projects[f.home.cfg.Project]
+	project.DefaultSteps = []fixtureplan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "reviewer"}}
+	f.home.cfg.Projects[f.home.cfg.Project] = project
+	listener := f.deliveryListener()
+	open := f.issue(f.home, "Opened without a completed attempt", "backlog", "")
+	var dataset []composedRecordsIssue
+	f.home.boot()
+	for _, tc := range []struct {
+		title   string
+		checks  []claim.Role
+		ratings []*int
+		reasons []*string
+		owner   bool
+	}{
+		{title: "Owner plan with an unrated retro", checks: []claim.Role{claim.RoleReviewer}, owner: true},
+		{title: "Owner plan with a rated retro", checks: []claim.Role{claim.RoleTester}, ratings: []*int{new(5)}, reasons: []*string{new("The plan was the work, step for step.")}, owner: true},
+		{title: "Default plan with a failed review", checks: []claim.Role{claim.RoleReviewer}, ratings: []*int{new(3)}, reasons: []*string{new("The review found one missing case.")}},
+		{title: "Owner plan with two separate deliveries", checks: []claim.Role{claim.RoleTester, claim.RoleReviewer}, ratings: []*int{new(4), nil}, reasons: []*string{new("The first part fit the plan."), nil}, owner: true},
+	} {
+		issue := f.issue(f.home, tc.title, "backlog", "")
+		row := composedRecordsIssue{key: issue.Key, title: tc.title}
+		var deliveries []composedRecordsDelivery
+		if tc.owner {
+			var definitions []map[string]any
+			for index, check := range tc.checks {
+				workID, checkID := fmt.Sprintf("work-%d", index+1), fmt.Sprintf("check-%d", index+1)
+				branch := claim.IssueBranch(issue.Key)
+				if index > 0 {
+					branch += "-second"
+				}
+				pull := f.openDeliveryPull(listener, issue.Key, branch, "main")
+				work := composedOutsideTask(workID)
+				work["merges"], work["repository"], work["pull_request"] = true, composedSourceRepo, pull.number
+				checker := composedTaskAs(checkID, string(check), workID)
+				checker["attests"] = []string{workID}
+				if index > 0 {
+					work["needs"] = []string{deliveries[index-1].workID}
+				}
+				definitions = append(definitions, work, checker)
+				row.tasks = append(row.tasks, workID, checkID)
+				delivery := composedRecordsDelivery{pull: pull, workID: workID, checkID: checkID, check: check}
+				if len(tc.ratings) != 0 {
+					delivery.rating, delivery.reason = tc.ratings[index], tc.reasons[index]
+				}
+				deliveries = append(deliveries, delivery)
+			}
+			row.artifact = f.document(issue.Key, row.tasks...)
+			row.planID = f.ownerPlan("select-"+issue.Key, issue.Key, row.artifact, 1, definitions...)
+		} else {
+			row.planID = workflow.PlanID(issue.Key, 1)
+			row.tasks = []string{"planner", "implementer", "reviewer"}
+			deliveries = []composedRecordsDelivery{{workID: "implementer", checkID: "reviewer", check: claim.RoleReviewer, rating: tc.ratings[0], reason: tc.reasons[0]}}
+			if f.workflow("before-default-"+issue.Key, issue.Key).Plan != nil {
+				t.Fatalf("%s already has a plan before its admission", issue.Key)
+			}
+		}
+		f.admitWithApprovedSpec(f.home, issue)
+		if !tc.owner {
+			planner := f.recordWorker(issue.Key, claim.RolePlanner, "planner")
+			row.record(f, planner, "planner", "step", "passed", 1, report.Facts{Summary: "Plan the exact work", Body: `{}`}, false, false)
+		}
+		for _, delivery := range deliveries {
+			f.walkRecordDelivery(&row, listener, delivery, !tc.owner, false)
+		}
+		f.waitRecordedClose(row)
+		dataset = append(dataset, row)
+	}
+	f.checkRecordsDataset(dataset, open.Key, true)
+}
+
+func composedRecordsNonRetro(t *testing.T) {
+	f := newComposedOutside(t, "records-non-retro")
+	const title = "Tester sends a well-formed rating with its result"
+	issue := f.issue(f.home, title, "backlog", "")
+	listener := f.deliveryListener()
+	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
+	row := composedRecordsIssue{key: issue.Key, title: title, tasks: []string{"work", "check"}}
+	row.artifact = f.document(issue.Key, row.tasks...)
+	row.planID = f.ownerPlan("select-owner-plan", issue.Key, row.artifact, 1, composedDeliveryTasks(pull, "work", "check")...)
+	f.home.boot()
+	f.admitWithApprovedSpec(f.home, issue)
+	f.walkRecordDelivery(&row, listener, composedRecordsDelivery{pull: pull, workID: "work", checkID: "check", check: claim.RoleTester,
+		rating: new(5), reason: new("The retro found that the task brief matched the work.")}, false, true)
+	f.waitRecordedClose(row)
+	f.checkRecordsDataset([]composedRecordsIssue{row}, "", false)
+}
+
+func (f *composedOutside) recordWorker(issue string, role claim.Role, task string) composedWorker {
+	f.t.Helper()
+	var slot composedOutsideSlot
+	testwait.Eventually(f.t, "the selected task "+issue+"/"+task, func() bool {
+		view := f.workflow("slot-"+issue, issue)
+		for _, selected := range view.Tasks {
+			if selected.ID == task && selected.Key != "" {
+				slot = selected
+				return true
+			}
+		}
+		return false
+	})
+	worker := f.workerForTask(f.home, issue, role, slot.Key)
+	f.assertStart(worker, issue, f.workflow("start-"+worker.start.Attempt, issue).slot(f.t, task))
+	return worker
+}
+
+func (f *composedOutside) walkRecordDelivery(row *composedRecordsIssue, listener *statesListener, delivery composedRecordsDelivery, retry, testerRating bool) {
+	t := f.t
+	t.Helper()
+	work := f.recordWorker(row.key, claim.RoleImplementer, delivery.workID)
+	pull := delivery.pull
+	if pull.number == 0 {
+		pull = f.openDeliveryPull(listener, row.key, claim.IssueBranch(row.key), "main")
+	}
+	implementation := func(summary string) report.Facts {
+		return report.Facts{Summary: summary, Commit: pull.head, Body: `{}`, PullRequest: pull.result()}
+	}
+	row.record(f, work, "implementer", "step", "passed", 1, implementation("Propose the recorded revision"), retry, false)
+	checker := f.recordWorker(row.key, delivery.check, delivery.checkID)
+	ordinal := 1
+	if retry {
+		row.record(f, checker, "reviewer", "step", "failed", 1, report.Facts{Summary: "The first revision omits a case", Commit: pull.head,
+			Verdict: "fail", Body: `{}`, FailedTasks: []string{delivery.workID}}, true, false)
+		work = f.nextWorkerDelivery(work)
+		f.assertStart(work, row.key, f.workflow("returned-"+row.key, row.key).slot(t, delivery.workID))
+		before := pull.head
+		pull.head = f.gitHome.Commit(t, pull.branch, map[string]string{"case.txt": "corrected case\n"}, "Correct the failed review")
+		if pull.head == before {
+			t.Fatal("the retry must report a different Git revision")
+		}
+		pull.object = maps.Clone(pull.object)
+		head := maps.Clone(pull.object["head"].(map[string]any))
+		head["sha"] = pull.head
+		pull.object["head"], pull.object["updated_at"] = head, time.Now().UTC().Format(time.RFC3339Nano)
+		f.deliveryObservation(listener, "synchronize", pull, pull.object)
+		testwait.Eventually(t, "record the revised pull head", func() bool {
+			return slices.ContainsFunc(f.workflow("retry-head-"+row.key, row.key).PullRequests, func(p composedOutsidePull) bool {
+				return p.Repository == composedSourceRepo && p.Number == pull.number && p.Head == pull.head
+			})
+		})
+		row.record(f, work, "implementer", "step", "passed", 2, implementation("Correct the missing case"), false, false)
+		checker = f.nextWorkerDelivery(checker)
+		f.assertStart(checker, row.key, f.workflow("second-review-"+row.key, row.key).slot(t, delivery.checkID))
+		ordinal = 2
+	}
+	checked := report.Facts{Summary: "Checked the exact head", Commit: pull.head, Verdict: "pass", Body: `{}`}
+	if testerRating {
+		checked.Rating, checked.RatingReason = new(2), new("A tester rating must not enter the records.")
+	}
+	row.record(f, checker, string(delivery.check), "step", "passed", ordinal, checked, false, testerRating)
+
+	workSlot := f.workflow("producer-"+work.start.Attempt, row.key).slot(t, delivery.workID)
+	merger := f.recordWorker(row.key, claim.RoleMerger, "generated/merger/1/"+workSlot.Key)
+	retro := f.recordWorker(row.key, claim.RoleRetro, "generated/retro/1/"+workSlot.Key)
+	if held := f.readClose("before-merge-"+work.start.Attempt, row.key); held.State != "open" {
+		t.Fatalf("%s closed before the protected merge of %s: %+v", row.key, delivery.workID, held)
+	}
+	retroReport := report.Facts{Summary: "Considered the selected plan", Commit: pull.head, Rating: delivery.rating, RatingReason: delivery.reason}
+	if delivery.rating != nil {
+		row.record(f, retro, "retro", "retro", "passed", 1, retroReport, false, false)
+	}
+	landed := f.landDeliveryPull(listener, "protected-"+work.start.Attempt, pull, true)
+	mergePull := pull.result()
+	mergePull.MergeCommit = landed.Merge
+	row.record(f, merger, "merger", "merge", "passed", 1, report.Facts{Summary: "Merged the exact protected head", Commit: pull.head, PullRequest: mergePull}, false, false)
+	if delivery.rating == nil {
+		f.waitRecordedClose(*row)
+		row.record(f, retro, "retro", "retro", "passed", 1, retroReport, false, false)
+	}
+}
+
+func (row *composedRecordsIssue) record(f *composedOutside, worker composedWorker, role, kind, result string, ordinal int, facts report.Facts, awaitNext, discardRating bool) {
+	t := f.t
+	t.Helper()
+	model := fmt.Sprintf("%s-%d", role, len(row.attempts)+1)
+	path := "/api/v2/issues/" + row.key + "/runs/" + worker.start.Attempt + "/reports"
+	mark := f.proxy.count()
+	input := composedWorkerReportInput{Facts: facts, AwaitNextTask: awaitNext, ObservedModel: model, ObserveReportRefusal: true}
+	if role == "reviewer" && result == "failed" {
+		other := f.registerRole(f.home, worker.start.Session+"-wrong", worker.start.Generation)
+		input.OtherSession, input.OtherSubject, input.OtherKeyDir = other.session, other.subject, other.keyDir
+	}
+	if err := worker.input.Encode(input); err != nil {
+		t.Fatal(err)
+	}
+	message := worker.read(t)
+	if message.Receipt == nil && message.Refusal != nil {
+		t.Fatalf("%s/%s signed %s report refused with HTTP %d %s: %s", row.key, worker.start.Attempt,
+			role, message.Refusal.Status, message.Refusal.Code, message.ReportError)
+	}
+	if input.OtherSession != "" && (message.Refusal == nil || message.Refusal.Status != http.StatusForbidden ||
+		message.Refusal.Code != "RUN_REPORT_FORBIDDEN" || message.Refusal.Session != input.OtherSession) {
+		t.Fatalf("wrong worker did not receive an exact refusal for %s/%s: %+v", row.key, worker.start.Attempt, message.Refusal)
+	}
+	if !slices.ContainsFunc(f.proxy.landedSince(mark), func(call proxyRecord) bool {
+		return call.Method == http.MethodPut && call.Route == path && call.Status == http.StatusOK && call.Scheme == "DPoP"
+	}) {
+		t.Fatalf("%s: Dispatch received no signed current report for %s/%d", row.key, worker.start.Attempt, worker.start.Launch)
+	}
+	if discardRating {
+		facts.Rating, facts.RatingReason = nil, nil
+	}
+	receipt := message.Receipt
+	if receipt == nil || receipt.ID == "" || receipt.Status != report.Accepted || !receipt.ForLaunch(row.key, worker.start.Attempt, worker.start.Launch, worker.start.Session) || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("%s/%s did not accept the exact report with the expected rating treatment: %+v", row.key, worker.start.Attempt, message)
+	}
+	f.assertSingleWorkerReport("records-"+receipt.ID, *receipt)
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to record the execution model of "+worker.start.Attempt, func() bool {
+		for _, raw := range f.workflow("model-"+worker.start.Attempt, row.key).Attempts {
+			var attempt report.TaskAttempt
+			if err := json.Unmarshal(raw, &attempt); err != nil {
+				t.Fatal(err)
+			}
+			if attempt.ID == worker.start.Attempt {
+				return slices.ContainsFunc(attempt.Launches, func(launch report.AttemptLaunch) bool {
+					return uint64(launch.Number) == worker.start.Launch && launch.ExecutionModel != nil && *launch.ExecutionModel == composedRecordModel+"/"+model
+				})
+			}
+		}
+		return false
+	})
+	row.attempts = append(row.attempts, composedAuthoredRecord{worker.start, *receipt, role, kind, composedRecordModel + "/" + model, result, ordinal})
+}
+
+func (f *composedOutside) waitRecordedClose(row composedRecordsIssue) {
+	t := f.t
+	t.Helper()
+	var closed composedCloseState
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to request verified close for "+row.key, func() bool {
+		closed = f.readClose("verified-"+row.key, row.key)
+		return closed.State == "closed"
+	})
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
+	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
+		closed.Request.Outcome != "closed" || closed.Request.Actor != actor || !slices.ContainsFunc(f.proxy.landedSince(0), func(call proxyRecord) bool {
+			return call.Method == http.MethodPost && call.Route == "/api/v2/issues/"+row.key+"/close" && call.Status == http.StatusOK && call.Scheme == "DPoP"
+		}) {
+		t.Fatalf("%s has no verified close from the running daemon: %+v", row.key, closed)
+	}
+	f.verifiedCloseEvent(row.key, closed.Request.RequestID, actor)
+}
+
+func composedRecordRead[T any](f *composedOutside, label, path string) T {
+	f.t.Helper()
+	status, body := dispatchAnswerAs(f.t, f.board.base, http.MethodGet, path, nil, asPerson)
+	var answer T
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil {
+		f.t.Fatalf("%s: GET %s returned HTTP %d %s", label, path, status, body)
+	}
+	composedCapture(f.t, f.name+"-"+label+".json", json.RawMessage(body))
+	return answer
+}
+
+type composedIssueRecords struct {
+	Issue string `json:"issue"`
+	Tasks []struct {
+		Task  string              `json:"task"`
+		Steps []report.StepRecord `json:"steps"`
+	} `json:"tasks"`
+}
+
+func (read composedIssueRecords) attempts() []report.StepRecord {
+	var records []report.StepRecord
+	for _, task := range read.Tasks {
+		records = append(records, task.Steps...)
+	}
+	return records
+}
+
+func checkComposedAttemptIDs(issue string, want []composedAuthoredRecord, got []report.StepRecord) error {
+	for _, attempt := range want {
+		if !slices.ContainsFunc(got, func(row report.StepRecord) bool { return row.ID == attempt.start.Attempt }) {
+			return fmt.Errorf("%s: missing authored %s attempt %s", issue, attempt.role, attempt.start.Attempt)
+		}
+	}
+	if len(want) != len(got) {
+		return fmt.Errorf("%s: %d public attempts, want %d distinct authored attempts", issue, len(got), len(want))
+	}
+	return nil
+}
+
+func (f *composedOutside) checkRecordsDataset(dataset []composedRecordsIssue, open string, controls bool) {
+	t := f.t
+	t.Helper()
+	project := f.home.cfg.Project
+	plansPath := "/api/v1/projects/" + project + "/plans"
+	issueRecords := make(map[string][]report.StepRecord, len(dataset))
+	var starts []composedWorkerStart
+	var receipts []report.Receipt
+	var failed composedAuthoredRecord
+	for _, row := range dataset {
+		path := "/api/v1/issues/" + row.key + "/steps"
+		read := composedRecordRead[composedIssueRecords](f, "steps-"+row.key, path)
+		if read.Issue != row.key {
+			t.Fatalf("requested %s but read issue %s", row.key, read.Issue)
+		}
+		for _, want := range row.tasks {
+			found := false
+			for _, task := range read.Tasks {
+				found = found || task.Task == want
+			}
+			if !found {
+				t.Errorf("%s: public issue read omitted planned task %s", row.key, want)
+			}
+		}
+		got := read.attempts()
+		if controls {
+			for _, attempt := range row.attempts {
+				if attempt.receipt.Rating == nil && attempt.result != "failed" {
+					continue
+				}
+				missing := slices.DeleteFunc(slices.Clone(got), func(step report.StepRecord) bool { return step.ID == attempt.start.Attempt })
+				if len(missing) == len(got) {
+					t.Fatalf("before injecting an omission: %v", checkComposedAttemptIDs(row.key, row.attempts, got))
+				}
+				err := checkComposedAttemptIDs(row.key, row.attempts, missing)
+				if len(missing) != len(got)-1 || err == nil || !strings.Contains(err.Error(), "missing authored "+attempt.role+" attempt "+attempt.start.Attempt) {
+					t.Fatalf("omission of %s/%s did not fail the same public issue assertion: %v", row.key, attempt.start.Attempt, err)
+				}
+			}
+		}
+		if err := checkComposedAttemptIDs(row.key, row.attempts, got); err != nil {
+			t.Fatal(err)
+		}
+		issueRecords[row.key] = got
+		snapshot := composedRecordRead[struct {
+			Attempts []report.TaskAttempt `json:"attempts"`
+		}](f, "workflow-"+row.key, "/api/v2/issues/"+row.key+"/workflow")
+		for _, want := range row.attempts {
+			starts, receipts = append(starts, want.start), append(receipts, want.receipt)
+			if want.result == "failed" {
+				failed = want
+			}
+			index := slices.IndexFunc(got, func(step report.StepRecord) bool { return step.ID == want.start.Attempt })
+			actual := got[index]
+			at := slices.IndexFunc(snapshot.Attempts, func(attempt report.TaskAttempt) bool { return attempt.ID == actual.ID })
+			if at < 0 {
+				t.Fatalf("%s: native workflow lacks authored attempt %s", row.key, actual.ID)
+			}
+			f.checkRecordIdentity(row, want, actual, snapshot.Attempts[at])
+		}
+	}
+	plans := composedRecordRead[projectPlansRead](f, "project-before-omission", plansPath)
+	if err := f.checkRecordPlans(plans, dataset, issueRecords); err != nil {
+		t.Error(err)
+	}
+	if controls {
+		f.checkRecordsCLI(dataset, open, failed.start.Issue)
+		f.checkFailedRecordOmission(plansPath, dataset, failed)
+	}
+	if !t.Failed() {
+		f.finish(starts, receipts)
+	}
+}
+
+func (f *composedOutside) checkRecordIdentity(row composedRecordsIssue, want composedAuthoredRecord, got report.StepRecord, attempt report.TaskAttempt) {
+	t := f.t
+	t.Helper()
+	index := slices.IndexFunc(attempt.Launches, func(launch report.AttemptLaunch) bool { return uint64(launch.Number) == want.start.Launch })
+	if index < 0 || attempt.Report == nil || attempt.Report.ID != want.receipt.ID || !attempt.Report.ForLaunch(row.key, want.start.Attempt, want.start.Launch, want.start.Session) {
+		t.Fatalf("%s: the workflow does not link attempt %s to its authored launch and receipt", row.key, want.start.Attempt)
+	}
+	launch := attempt.Launches[index]
+	agent, named := want.start.Claim.Slot()
+	if launch.Session != want.start.Session || !named || launch.Agent != string(agent) || launch.Placement == nil {
+		t.Fatalf("%s: incomplete identity for launch %s/%d: %+v", row.key, attempt.ID, want.start.Launch, launch)
+	}
+	var document *report.StepPlanDocument
+	if row.artifact != "" {
+		document = &report.StepPlanDocument{ArtifactID: row.artifact, Version: 1}
+	}
+	roleType := map[string]string{"planner": "planning", "implementer": "implementation", "tester": "testing", "reviewer": "review", "retro": "review"}[want.role]
+	if got.Issue != row.key || got.Task != attempt.Task || got.Kind != want.kind || got.Attempt != want.ordinal || got.Role != want.role ||
+		got.Type != roleType || got.Agent != launch.Agent || got.Session != want.start.Session || got.Model != want.model || got.Result != want.result ||
+		got.Generation != 1 || attempt.PlanID != row.planID || !reflect.DeepEqual(got.PlanDocument, document) ||
+		document != nil && attempt.PlanVersion != document.Version || document == nil && attempt.PlanVersion != 0 ||
+		got.StartedAt == nil || got.EndedAt == nil || got.StartedAt.IsZero() || got.EndedAt.IsZero() || got.EndedAt.Before(*got.StartedAt) {
+		t.Errorf("%s: incomplete role, execution identity, plan or timing in the public record of %s/%d: %+v; want %+v, type %q, plan %s document %+v",
+			row.key, attempt.ID, want.start.Launch, got, want, roleType, row.planID, document)
+	}
+	facts := want.receipt.Facts
+	if !composedRecordText(got.StartCommit, launch.Placement.Revision) || !composedRecordText(got.EndCommit, facts.Commit) || !composedRecordText(got.Report, facts.Summary) ||
+		!reflect.DeepEqual(got.Rating, facts.Rating) || !reflect.DeepEqual(got.RatingReason, facts.RatingReason) {
+		t.Errorf("%s: public attempt %s lost its revisions, report or rating: %+v; start %q, report %+v", row.key, attempt.ID, got, launch.Placement.Revision, facts)
+	}
+	repo, number := launch.Placement.Repository, launch.Placement.PullRequest
+	if facts.PullRequest != nil {
+		repo, number = facts.PullRequest.Repository, facts.PullRequest.Number
+	}
+	if number == 0 && (got.Repo != nil || got.PullRequest != nil) || number > 0 && (!composedRecordText(got.Repo, repo) || got.PullRequest == nil || *got.PullRequest != number) {
+		t.Errorf("%s: public attempt %s lost its Dispatch pull evidence, want %s#%d: %+v", row.key, attempt.ID, repo, number, got)
+	}
+	if want.role == "tester" || want.role == "reviewer" {
+		attests := slices.ContainsFunc(attempt.Inputs, func(input report.AttemptInput) bool {
+			return input.Attests && slices.ContainsFunc(row.attempts, func(source composedAuthoredRecord) bool {
+				return source.role == "implementer" && source.start.Attempt == input.Attempt && source.receipt.Commit == want.receipt.Commit
+			})
+		})
+		if !attests {
+			t.Errorf("%s: %s did not attest its exact implementation revision %s: %+v", row.key, attempt.ID, want.receipt.Commit, attempt.Inputs)
+		}
+	}
+}
+
+func composedRecordText(got *string, want string) bool {
+	return got == nil && want == "" || got != nil && *got == want
+}
+
+func (f *composedOutside) checkRecordPlans(plans projectPlansRead, dataset []composedRecordsIssue, reads map[string][]report.StepRecord) error {
+	if plans.Project != f.home.cfg.Project || len(plans.Issues) != len(dataset) {
+		return fmt.Errorf("project plans = %s with %d finished issues, want %s with %d", plans.Project, len(plans.Issues), f.home.cfg.Project, len(dataset))
+	}
+	for i, got := range plans.Issues {
+		row := dataset[len(dataset)-1-i]
+		if got.Issue != row.key || got.Title != row.title || got.ClosedAt.IsZero() || i > 0 && got.ClosedAt.After(plans.Issues[i-1].ClosedAt) {
+			return fmt.Errorf("project read entry %d = %+v, want the verified close of %s %q in descending close order", i, got, row.key, row.title)
+		}
+		plan := got.Plan
+		if plan == nil || plan.ID != row.planID || plan.Issue != row.key || plan.Generation != 1 || len(plan.Tasks) != len(row.tasks) {
+			return fmt.Errorf("%s: missing selected plan %s in project read: %+v", row.key, row.planID, plan)
+		}
+		if row.artifact == "" && (plan.Source != "default" || plan.ArtifactID != nil || plan.Version != nil) ||
+			row.artifact != "" && (plan.Source != "owner" || !composedRecordText(plan.ArtifactID, row.artifact) || plan.Version == nil || *plan.Version != 1) {
+			return fmt.Errorf("%s: wrong source or version for project plan %+v", row.key, plan)
+		}
+		for _, task := range row.tasks {
+			if !slices.ContainsFunc(plan.Tasks, func(candidate struct {
+				ID    string   `json:"id"`
+				Steps []string `json:"steps"`
+			}) bool { return candidate.ID == task }) {
+				return fmt.Errorf("%s: project plan omitted %s", row.key, task)
+			}
+		}
+		failed := 0
+		var rated []composedAuthoredRecord
+		for _, attempt := range row.attempts {
+			if attempt.result == "failed" {
+				failed++
+			}
+			if attempt.receipt.Rating != nil {
+				rated = append(rated, attempt)
+			}
+		}
+		if err := checkComposedFailureCount(got, failed); err != nil {
+			return err
+		}
+		if len(got.Ratings) != len(rated) {
+			return fmt.Errorf("%s: project lists %d ratings, want %d", row.key, len(got.Ratings), len(rated))
+		}
+		var start, end time.Time
+		for _, step := range reads[row.key] {
+			if step.StartedAt != nil && (start.IsZero() || step.StartedAt.Before(start)) {
+				start = *step.StartedAt
+			}
+			if step.EndedAt != nil && step.EndedAt.After(end) {
+				end = *step.EndedAt
+			}
+		}
+		for r, rating := range got.Ratings {
+			want := rated[r]
+			step := reads[row.key][slices.IndexFunc(reads[row.key], func(step report.StepRecord) bool { return step.ID == want.start.Attempt })]
+			if rating.Rating != *want.receipt.Rating || rating.Reason != *want.receipt.RatingReason || rating.StepID != step.ID ||
+				rating.EndedAt == nil || step.EndedAt == nil || !rating.EndedAt.Equal(*step.EndedAt) {
+				return fmt.Errorf("%s: project rating or end time differs from authored retro %s (%d %q ended %v): %+v", row.key,
+					step.ID, *want.receipt.Rating, *want.receipt.RatingReason, step.EndedAt, rating)
+			}
+		}
+		seconds := int64(end.Sub(start) / time.Second)
+		if start.IsZero() || end.IsZero() || got.StartedAt == nil || got.EndedAt == nil || got.DurationSeconds == nil ||
+			!got.StartedAt.Equal(start) || !got.EndedAt.Equal(end) || *got.DurationSeconds != seconds {
+			return fmt.Errorf("%s: project time %v .. %v, seconds %v, want %s .. %s (%d seconds) from its issue read",
+				row.key, got.StartedAt, got.EndedAt, got.DurationSeconds, start, end, seconds)
+		}
+	}
+	return nil
+}
+
+func checkComposedFailureCount(issue finishedIssueRead, want int) error {
+	if issue.FailedSteps != want {
+		return fmt.Errorf("%s: project lists %d failed attempts, want %d", issue.Issue, issue.FailedSteps, want)
+	}
+	return nil
+}
+
+func (f *composedOutside) checkFailedRecordOmission(path string, dataset []composedRecordsIssue, failed composedAuthoredRecord) {
+	t := f.t
+	t.Helper()
+	if failed.start.Attempt == "" {
+		t.Fatal("the exact dataset lacks the failed review needed for the omission control")
+	}
+	conn, err := pgx.Connect(t.Context(), f.board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	tag, err := conn.Exec(t.Context(), `delete from workflow_run_launches where issue_key = $1 and run_id = $2::uuid and launch = $3 and session = $4`,
+		failed.start.Issue, failed.start.Attempt, int64(failed.start.Launch), failed.start.Session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("omit the exact failed review launch %s/%d: %d rows (%v)", failed.start.Attempt, failed.start.Launch, tag.RowsAffected(), err)
+	}
+	read := composedRecordRead[composedIssueRecords](f, "issue-after-omission", "/api/v1/issues/"+failed.start.Issue+"/steps")
+	row := dataset[slices.IndexFunc(dataset, func(row composedRecordsIssue) bool { return row.key == failed.start.Issue })]
+	if err := checkComposedAttemptIDs(row.key, row.attempts, read.attempts()); err == nil || !strings.Contains(err.Error(), "missing authored reviewer attempt "+failed.start.Attempt) {
+		t.Errorf("the public read after removing the failed launch must name the omitted review %s: %v", failed.start.Attempt, err)
+	}
+	plans := composedRecordRead[projectPlansRead](f, "project-after-omission", path)
+	index := slices.IndexFunc(plans.Issues, func(row finishedIssueRead) bool { return row.Issue == failed.start.Issue })
+	if index < 0 {
+		t.Fatalf("project fault lost %s along with its failed review", failed.start.Issue)
+	}
+	if err := checkComposedFailureCount(plans.Issues[index], 1); err == nil ||
+		err.Error() != fmt.Sprintf("%s: project lists 0 failed attempts, want 1", failed.start.Issue) {
+		t.Errorf("the project count assertion after removing the old review returned %v", err)
+	}
+}
+
+func (f *composedOutside) checkRecordsCLI(dataset []composedRecordsIssue, open, failed string) {
+	t := f.t
+	t.Helper()
+	root, project := liveCLICheckout(t), f.home.cfg.Project
+	shell := cliShell{t: t, dir: t.TempDir(), session: "records-person", base: f.board.base, token: f.home.mintPersonalToken("records-reader")}
+	out, code := shell.bun(nil, dispatchCLI(root), "plans", "--project", project)
+	listed, err := parsePlans(project, string(out.stdout))
+	if code != 0 || err != nil || len(listed) != len(dataset) {
+		t.Fatalf("dispatch plans listed %d finished issues, want %d (exit %d, %v): %s%s", len(listed), len(dataset), code, err, out.stdout, out.stderr)
+	}
+	for i, line := range listed {
+		want := dataset[len(dataset)-1-i]
+		var ratings []printedRating
+		for _, attempt := range want.attempts {
+			if attempt.receipt.Rating != nil {
+				ratings = append(ratings, printedRating{*attempt.receipt.Rating, *attempt.receipt.RatingReason})
+			}
+		}
+		failures := 0
+		if want.key == failed {
+			failures = 1
+		}
+		if line.issue != want.key || line.time == "-" || line.failed != failures || !slices.Equal(line.ratings, ratings) {
+			t.Errorf("dispatch plans: %s differs from the finished issue %s, ratings %v and %d failures", line.text, want.key, ratings, failures)
+		}
+	}
+	cli := personsDispatchPATH(t, root, shell.dir)
+	script := filepath.Join(root, "scripts", "e2e", "plan-ratings-read.sh")
+	for _, issue := range []string{open, failed} {
+		out, code := shell.run([]string{cli}, "bash", script, project, issue)
+		wantCode, want := 0, "PASS: "+issue+":"
+		if issue == open {
+			wantCode, want = 1, fmt.Sprintf("FAIL: the read lists %d finished issues of %s and no line of %s", len(dataset), project, issue)
+		}
+		if code != wantCode || !strings.Contains(string(out.stdout), want) {
+			t.Errorf("plan-ratings-read for %s = exit %d %s%s, want exit %d and %q", issue, code, out.stdout, out.stderr, wantCode, want)
+		}
+	}
+	steps, status := shell.bun(nil, dispatchCLI(root), "steps", "--issue", failed)
+	if status != 0 || !strings.Contains(string(steps.stdout), "failed") || !strings.Contains(string(steps.stdout), "reviewer") {
+		t.Errorf("dispatch steps for %s did not print its review history: exit %d %s%s", failed, status, steps.stdout, steps.stderr)
+	}
+}

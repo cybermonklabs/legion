@@ -253,7 +253,7 @@ func (d TaskReportOutcome) ProducesWork() bool {
 func (target TaskReport) Decide(facts report.Facts) (TaskReportOutcome, error) {
 	w, a, task := target.workflow, target.attempt, (*PlanTask)(target.Definition())
 	placement := target.launch.Placement
-	if refused := report.ValidateRating(task.Role == "retro", facts); refused != nil {
+	if refused := report.ValidateTaskRating(task.Role, facts); refused != nil {
 		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "%s", refused.Message)
 	}
 	if strings.TrimSpace(facts.Summary) == "" {
