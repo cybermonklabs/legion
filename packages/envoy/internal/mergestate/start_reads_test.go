@@ -928,3 +928,191 @@ func TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository(t *testing.T)
 		t.Errorf("while every write of acme/site.io#1 failed, GitHub read acme/site_io#1, which only discovery could find, %d times, want 1", reads)
 	}
 }
+
+// A session that leaves until a scan removes its topic record, and comes back before the lease of
+// the topic's record lapses, is read again: the removal of the topic record shows the return. Two
+// refused writes of the topic record, while the scans still wrote the record, leave the topic
+// record's lease a minute shorter than the record's, so the topic record is removed while the
+// record's lease is live. On main, discovery owes the record that read when the scan makes the
+// topic record again; here discovery leaves an existing record as it is.
+func TestAReturnIsReadWhenItsTopicRecordWasRemovedBeforeTheRecordLeaseLapsed(t *testing.T) {
+	t.Parallel()
+	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	topic := canonical
+	topic.TopicOnly = true
+	r := newPacedRig(t)
+	lookups := 0
+	listener, hooked, scansUntil := startedListener(t, r, canonical, &lookups)
+	hooked.refuse[Key(topic)] = 2
+	for range 2 {
+		r.runResolving(r.at()+ScanInterval, nil)
+		if err := listener.Scan(); err == nil {
+			t.Fatal("control: the bucket refused no write of the topic record")
+		}
+	}
+	listener.Subscribers = staticSubscribers{}
+	r.runResolving(r.at()+ScanInterval, nil)
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.bucket.Get(Key(topic)); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("control: the scan after the session left kept its topic record: %v", err)
+	}
+	listener.Subscribers = topicSubscribers{subject: topic, sessions: []string{"s1"}}
+	r.runResolving(r.at()+ScanInterval, nil)
+	if lease := r.record(canonical).InterestUntil; ms(r.now) >= lease {
+		t.Fatalf("control: the lease of %s/%s#%s ended at %d, before the session came back at %d",
+			canonical.Owner, canonical.Repo, canonical.Number, lease, ms(r.now))
+	}
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	scansUntil(r.at() + 2*time.Minute)
+	if reads := queriesNaming(r, canonical); reads != 2 {
+		t.Errorf("a session that came back after its topic record was removed, while the lease of %s/%s#%s was live, left it read %d times in all, want 2: the start's and the return's",
+			canonical.Owner, canonical.Repo, canonical.Number, reads)
+	}
+}
+
+// A session that came back once while the bucket refused to make its topic record, then left again
+// for longer than the record's lease, and came back again, is read after its second return. It
+// does not matter whether the listener's scans could list the bucket while the session was away, or
+// ran at all: on main the read is owed when the scan makes the topic record, after the second
+// return.
+func TestASecondReturnIsReadAfterTheTopicRecordCouldNotBeMade(t *testing.T) {
+	t.Parallel()
+	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	topic := canonical
+	topic.TopicOnly = true
+	for _, tc := range []struct {
+		name     string
+		unlisted bool
+	}{
+		{"the scans cannot list the bucket while the session is away", true},
+		{"no scan runs while the session is away", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPacedRig(t)
+			lookups := 0
+			listener, hooked, scansUntil := startedListener(t, r, canonical, &lookups)
+			subscribed := topicSubscribers{subject: topic, sessions: []string{"s1"}}
+			listener.Subscribers = staticSubscribers{}
+			scansUntil(r.at() + 4*ScanInterval)
+			if _, _, err := r.bucket.Get(Key(topic)); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("control: the topic record of the session that left did not expire: %v", err)
+			}
+			listener.Subscribers = subscribed
+			hooked.refuse[Key(topic)] = 1
+			r.runResolving(r.at()+ScanInterval, nil)
+			if err := listener.Scan(); err == nil {
+				t.Fatal("control: the bucket made the topic record at the first return")
+			}
+			if _, _, err := r.bucket.Get(Key(topic)); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("control: the bucket holds a topic record after it refused to make one: %v", err)
+			}
+			r.runResolving(r.at()+time.Minute, nil)
+			listener.Subscribers = staticSubscribers{}
+			if tc.unlisted {
+				hooked.down = true
+				for range 4 {
+					r.runResolving(r.at()+ScanInterval, nil)
+					if err := listener.Scan(); err == nil {
+						t.Fatal("control: a scan listed the bucket while it was down")
+					}
+				}
+				hooked.down = false
+			} else {
+				r.runResolving(r.at()+4*ScanInterval, nil)
+			}
+			before := queriesNaming(r, canonical)
+			listener.Subscribers = subscribed
+			scansUntil(r.at() + 2*time.Minute)
+			if after := queriesNaming(r, canonical) - before; after != 1 {
+				t.Errorf("after the session came back a second time, GitHub read %s/%s#%s %d times, want 1",
+					canonical.Owner, canonical.Repo, canonical.Number, after)
+			}
+		})
+	}
+}
+
+// topicGapSubscribers is topicSubscribers whose lookup of the topic record's sessions finds none the
+// next miss times, as a lookup that reads the interest cache in a gap can, while the listing of the
+// subscriptions and the lookup of each record's sessions still find them.
+type topicGapSubscribers struct {
+	topicSubscribers
+	miss int
+}
+
+func (s *topicGapSubscribers) Sessions(p PullRequest) []string {
+	if p.TopicOnly && s.miss > 0 {
+		s.miss--
+		return nil
+	}
+	return s.topicSubscribers.Sessions(p)
+}
+
+// A start with no topic record, whose scans each run after the lease of the record lapsed while the
+// bucket refuses to make the topic record, with a scan between them whose lookup of the topic's
+// sessions found none in that instant, reads the record no more often than main before the topic
+// record is made: main reads it twice by then, the start's read and the first scan's. Once the
+// topic record is made, its return is read once.
+func TestATopicLookupGapRepeatsNoReturnReadWhileTheTopicRecordCannotBeMade(t *testing.T) {
+	t.Parallel()
+	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	topic := canonical
+	topic.TopicOnly = true
+	r := newPacedRig(t)
+	lookups := 0
+	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+		lookups++
+		return []PullRequest{canonical}, nil
+	})
+	holdRecords(t, r.bucket, Record{PullRequest: canonical, Base: "main", OwedSeq: 1, Observed: []string{"s1"}})
+	hooked := &hookBucket{Bucket: r.bucket, refuse: map[string]int{}}
+	listener, _, _ := newTestListener(nil)
+	listener.Bucket, listener.Now = hooked, func() time.Time { return r.now }
+	live := topicSubscribers{subject: topic, sessions: []string{"s1"}}
+	listener.Subscribers = live
+	if err := listener.RefreshSubscribed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.runResolving(4*ScanInterval, nil)
+	if reads := queriesNaming(r, canonical); reads != 1 || r.record(canonical).Owed {
+		t.Fatalf("control: the start read %s/%s#%s %d times before the first scan and left it owed=%t, want 1 read and the record settled",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
+	}
+	refused := func() {
+		t.Helper()
+		hooked.refuse[Key(topic)] = 1
+		if err := listener.Scan(); err == nil {
+			t.Fatal("control: the bucket made the topic record")
+		}
+		r.runResolving(r.at()+3*ScanInterval+PassInterval, nil)
+	}
+	refused()
+	listener.Subscribers = &topicGapSubscribers{topicSubscribers: live, miss: 1}
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.bucket.Get(Key(topic)); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("control: the scan whose lookup of the topic's sessions found none made the topic record: %v", err)
+	}
+	listener.Subscribers = live
+	r.runResolving(r.at()+3*ScanInterval+PassInterval, nil)
+	refused()
+	if reads := queriesNaming(r, canonical); reads > 2 {
+		t.Errorf("before the topic record was made, GitHub read %s/%s#%s %d times, want at most 2, as main",
+			canonical.Owner, canonical.Repo, canonical.Number, reads)
+	}
+	for range 4 {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		r.runResolving(r.at()+ScanInterval, nil)
+	}
+	if reads := queriesNaming(r, canonical); reads != 2 || lookups != 1 || !r.record(topic).Resolved {
+		t.Errorf("once the topic record was made, GitHub had read %s/%s#%s %d times in all and the topic was resolved %d times (resolved=%t), want 2 reads, the start's and the return's, and 1 discovery",
+			canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, r.record(topic).Resolved)
+	}
+}
