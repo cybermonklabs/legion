@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -46,22 +47,34 @@ func registerGoingAgentReads(s *server) *http.ServeMux {
 	return agentReads
 }
 
-func registerGoingAgentRead(agentReads *http.ServeMux, route apiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
-		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
-}
-
 func registerGoingWrites(s *server) *http.ServeMux {
-	// Only command-write routes are mounted here, never the document socket or
-	// any other HTTP handler that would resolve the caller again.
 	goingWrites := http.NewServeMux()
 	s.goingWrites = goingWrites
 	return goingWrites
 }
 
-func registerGoingWrite(goingWrites *http.ServeMux, route apiRoute, handler http.HandlerFunc) {
-	if goingWriteRoute(route.Method, route.Pattern) {
-		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
+// servedMux is the mux the server registers its routes on, the operations of its modules among
+// them. One registration puts a route that a going run calls on the inner router that takes the
+// run's calls too, since the going catalogue offers the run that route either way.
+//
+// The inner routers hold no other handler: a run's call carries the caller its grant decided, and
+// the document socket, for one, would resolve the caller again.
+type servedMux struct {
+	RouteMux
+	agentReads, goingWrites *http.ServeMux
+}
+
+func (mux servedMux) Handle(pattern string, handler http.Handler) {
+	mux.RouteMux.Handle(pattern, handler)
+	method, path, _ := strings.Cut(pattern, " ")
+	if method == http.MethodGet && goingAgentReadRoute(path) {
+		mux.agentReads.Handle(pattern, handler)
 	}
+	if goingWriteRoute(method, path) {
+		mux.goingWrites.Handle(pattern, handler)
+	}
+}
+
+func (mux servedMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	mux.Handle(pattern, http.HandlerFunc(handler))
 }

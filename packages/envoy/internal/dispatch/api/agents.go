@@ -172,7 +172,7 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	}
 	if !roster.answered {
 		if roster.reason == model.RouteReasonRefilling {
-			writeEnvoyRefilling(w, r, roster.retryAfter)
+			s.writeEnvoyError(w, r, &envoy.RefillingError{RetryAfter: roster.retryAfter})
 			return nil, false
 		}
 		s.writeEnvoyError(w, r, roster.err)

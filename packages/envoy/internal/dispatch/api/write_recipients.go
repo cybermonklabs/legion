@@ -113,7 +113,7 @@ type writeRecipientWriter struct {
 
 func (w *writeRecipientWriter) WriteHeader(status int) {
 	if status == http.StatusNoContent {
-		w.writeJSON(status, nil)
+		w.WriteJSON(status, nil)
 		return
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -135,7 +135,9 @@ func wantsWriteRecipients(r *http.Request) bool {
 	return false
 }
 
-func (w *writeRecipientWriter) writeJSON(status int, body any) {
+var _ routing.JSONWriter = (*writeRecipientWriter)(nil)
+
+func (w *writeRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
 		WriteJSON(w.ResponseWriter, status, body)
 		return

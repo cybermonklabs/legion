@@ -145,7 +145,7 @@ type cliOperationInputs struct {
 }
 
 func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
-	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
+	inputs := cliOperationInputs{path: PatternWildcards(route.Pattern), bodyKind: route.Body.Kind}
 	switch route.Body.Kind {
 	case bodyStateUnion:
 		inputs.discriminator = CLIInput{In: PartBody, Name: "state"}

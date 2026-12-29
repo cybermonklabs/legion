@@ -61,11 +61,7 @@ func (next successor) whenNone(pattern string) successor {
 	return next
 }
 
-func testHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
-}
+func testHookV2Pattern(pattern string) string { return routing.TestHookV2Path(pattern) }
 
 // ResourceKind is routing.ResourceKind: move 20261228030435-dispatch-route-policy put the declaration there.
 //
@@ -415,7 +411,13 @@ type apiRoute struct {
 	storesNothing       bool
 	columns             bool
 	ref                 RouteRef
-	handlerKey          HandlerKey
+	// replaces is the reference of the row of package api whose route a module's operation serves,
+	// and zero where it serves no row's.
+	replaces   RouteRef
+	handlerKey HandlerKey
+	// hooks are the lookups that a module's binding gives the layers of its operation; a row has
+	// none, and the layers read package api's own.
+	hooks routing.Hooks
 }
 
 func (route apiRoute) shape() routeShape {

@@ -380,8 +380,31 @@ func threadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
+// routes is every route of the server: the operations of modules that the composition holds, and
+// each row of package api's table whose route no operation serves. An operation that serves a row's
+// route holds the row's reference (apiRoute.replaces).
 func (s *server) routes() []apiRoute {
-	declared := s.registries().sortedDeclarations()
+	operations := composedOperations(s.deps.Routes)
+	served := make(map[string]int, len(operations))
+	for index, operation := range operations {
+		served[operation.Method+" "+operation.Pattern] = index
+	}
+	table := slices.DeleteFunc(s.tableRoutes(), func(row apiRoute) bool {
+		index, moved := served[row.Method+" "+row.Pattern]
+		if moved {
+			operations[index].replaces = row.ref
+		}
+		return moved
+	})
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes, s.deps.routeRegistries().sortedDeclarations()); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes
+}
+
+func (s *server) tableRoutes() []apiRoute {
+	declared := s.deps.routeRegistries().sortedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
@@ -406,14 +429,25 @@ func (s *server) routes() []apiRoute {
 			}
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.row.Kind == kindComputation {
-			computations[row.row.Method+" "+row.row.Pattern] = true
-		}
 		for _, route := range mountRow(row.row) {
 			route.ref = row.ref
 			routes = append(routes, route)
+		}
+	}
+	return routes
+}
+
+// stampRoutes gives each route of routes what other routes and the declarations of declared decide
+// for it: that it stores nothing, the sentences its class adds to its description, the approve
+// policy and the delegation policy. A /api/v1 declaration decides the two policies for its /api/v2
+// successor, which can be a module's operation, so routes is a server's whole list. It answers why
+// a policy could not be given.
+func stampRoutes(routes []apiRoute, declared []registeredDecl) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.columns && route.Version == apiV2 && route.Kind == kindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = true
 		}
 	}
 	for index, route := range routes {
@@ -430,12 +464,12 @@ func (s *server) routes() []apiRoute {
 		}
 	}
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
-	return routes
+	return nil
 }
 
 type registeredDecl struct {
@@ -460,7 +494,7 @@ func (pair routeRegistries) sortedDeclarations() []registeredDecl {
 }
 
 func (s *server) registeredRows() []registeredRow {
-	registry := s.registries().api
+	registry := s.deps.routeRegistries().api
 	builders := registry.rowBuilders()
 	rows := make([]registeredRow, 0, len(builders))
 	for index, build := range builders {

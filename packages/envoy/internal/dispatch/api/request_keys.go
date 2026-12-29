@@ -313,7 +313,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}()
 		var keepsFailure, dropsAnswer atomic.Bool
-		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
+		// The key keeps this run's answer whether or not its client waited for it, so a failure in it
+		// is never the client's close, as keyedAnswer hides it from the writer form.
+		runs := context.WithValue(accesslog.HideClientClose(detached), requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
@@ -1061,7 +1063,9 @@ type recoveryReplayAnswer struct {
 	version apiVersion
 }
 
-func (a recoveryReplayAnswer) writeJSON(status int, body any) {
+var _ routing.JSONWriter = recoveryReplayAnswer{}
+
+func (a recoveryReplayAnswer) WriteJSON(status int, body any) {
 	if refusal, ok := body.(errorBody); ok {
 		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
 			a.Header().Del(contracts.IdempotencyReplayedHeader)
