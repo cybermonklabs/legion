@@ -469,21 +469,21 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 		where a.is_primary
 	) spec on spec.issue_key = i.key`
 
-func pageBlockerTerms(issueKeyIn string) string {
+func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	return `page_links as materialized (
 		select l.issue_key, l.target_key
 		from issue_links l
 		where l.kind = 'blocked_by' and ` + issueKeyIn + `
 	), page_targets as materialized (
 		select t.key, t.status, t.parent_key,
-		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition
+		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition` + targetColumns + `
 		from issues t` + store.IssueBlockerDecisionJoin("t") + `
 		where t.key = any(array(select target_key from page_links))
 	)`
 }
 
 var issueSummaryBlockersJoin = `left join (
-		with ` + pageBlockerTerms(`l.issue_key in (select key from subjects)`) + `
+		with ` + pageBlockerTerms(`l.issue_key in (select key from subjects)`, "") + `
 		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
 		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, ` +
 	store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)) as unmet
