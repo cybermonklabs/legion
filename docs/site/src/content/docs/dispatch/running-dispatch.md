@@ -1689,6 +1689,18 @@ Otherwise searches, issue lists, priorities, session names, the Legion board and
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
 
+A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
+Before you restore a dump of a Dispatch database, run `select pg_catalog.to_regrole('dispatch_reader')` on the target server.
+Where it answers null, run `create role dispatch_reader nologin` as a login that may make roles.
+The dump holds the database's grants to the role `dispatch_reader`, but the role belongs to the server, so without it each of those grants fails with `role "dispatch_reader" does not exist`.
+Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
+Neither command can make the database inside its transaction, so make the database first, and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
+With their default error handling, `pg_restore` reports each failed grant and exits `1`, `psql` reports them and exits `0`, and both leave the data restored without the grants.
+A restore that leaves the grants out loses the role's grants of every migration the database already records.
+Where the role is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration, if its login may make roles.
+A login that may not, such as the one the AWS bootstrap makes, applies each pending migration that grants to the role only where the role exists without that grant, and stops at the first that grants to the role without checking.
+Making the role afterwards does not bring back the grants those migrations skipped, so where Dispatch's login may not make roles, make the role before Dispatch first migrates the restored database.
+
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
 ```sh

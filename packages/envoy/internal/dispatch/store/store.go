@@ -42,6 +42,7 @@ type Store struct {
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	beforeStep                     func(ctx context.Context, migration pgmigrate.Migration) error
+	readRoleName                   string
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
@@ -396,6 +397,7 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
 		inBaseline:                     s.inBaseline,
+		readRoleName:                   s.readRoleName,
 		retirementHooks:                s.retirementHooks,
 		locking:                        s.locking,
 	}
@@ -644,6 +646,11 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selection(recorded))
+	}
+	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
+		if err := s.ensureReadRole(ctx, run); err != nil {
+			return applied, err
+		}
 	}
 	for _, migration := range plan.Steps {
 		if s.beforeStep != nil {

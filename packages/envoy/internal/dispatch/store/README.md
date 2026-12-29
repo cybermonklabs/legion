@@ -162,6 +162,10 @@ The next cut ends no later than `20261224025203_issues_claimed`, until `cmd/base
 `20261224031500_role_statement_timeout` gives the server's role a `statement_timeout` in its database, which the dump does not hold, and neither the cut nor its proof reports the loss.
 `20261224052013_dispatch_reader_columns` grants columns to the role `dispatch_reader`, and the cut refuses each prefix that holds it.
 The runner grants that role columns of `schema_migrations` after each run, and the cut refuses those grants too, so it needs a server that has no role `dispatch_reader`.
+The runner makes `dispatch_reader`, where the role is absent, on a database that records `20261224052013`, before it applies a later migration, so a database restored into a server without the role migrates when the runner's login may make roles.
+A login that may not make roles leaves the role to the deployment, as the AWS bootstrap does, and while the role is absent it applies each pending migration that grants to the role only where the role exists without that grant, and stops at the first that grants to the role without checking; a role made after that run lacks the skipped grants.
+The runner does not make the role on a database that has not run `20261224052013`, such as a cut's replay, which stops before it: that migration makes the role when it runs.
+A restore that keeps the dump's grants needs the role in the server before it runs, as [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says; the runner's step comes too late for it.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
