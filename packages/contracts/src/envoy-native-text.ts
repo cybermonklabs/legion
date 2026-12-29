@@ -37,15 +37,22 @@ export function textBytes(text: string): Uint8Array {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** The order of two texts by their UTF-8 bytes, which is Go's. `<` orders them by their UTF-16 units. */
+/**
+ * The order of two texts by their UTF-8 bytes, which is Go's, and that of their code points. `<` orders them by their
+ * UTF-16 units. A lone surrogate counts as the character that replaces it in UTF-8.
+ */
 export function compareUtf8(a: string, b: string): number {
-  const left = textBytes(a);
-  const right = textBytes(b);
-  for (let i = 0; i < left.length && i < right.length; i++) {
-    const difference = (left[i] as number) - (right[i] as number);
-    if (difference !== 0) return difference;
+  for (let i = 0; ; ) {
+    const left = codePoint(a, i);
+    const right = codePoint(b, i);
+    if (left !== right || left < 0) return left - right;
+    i += left > 0xffff ? 2 : 1;
   }
-  return left.length - right.length;
+}
+
+function codePoint(text: string, at: number): number {
+  const code = text.codePointAt(at) ?? -1;
+  return code >= 0xd800 && code <= 0xdfff ? 0xfffd : code;
 }
 
 export function wireText(value: string | Uint8Array, what: string): string {
