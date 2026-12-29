@@ -7,8 +7,10 @@ body: |-
   redelivery state, the consumer-name record and the merge-state record. Each is written only where
   the stream's leader finds its key empty or holding a delete marker. Where the leader lists the key
   but cannot read its last message, the write answers the store unavailable and writes nothing,
-  never another writer's win. The reads of the session registry, the known-session record, the
-  redelivery state and the CI pending jobs that find no value confirm that answer through the
+  never another writer's win. A role's kept lane with no cursor yet waits for that answer: while the
+  leader gives none, no copy on it is handed over, and one whose keep time ends meanwhile expires.
+  The reads of the session registry, the known-session record, the redelivery state and the CI
+  pending jobs that find no value confirm that answer through the
   stream's leader (`bus.ReadSubject`), and answer the store unavailable where the leader cannot
   read the key. A registration whose known-session record the leader lists but cannot read is so
   refused `503` before its consumer, its interests or its session entry is written, where it was
