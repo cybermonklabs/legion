@@ -197,13 +197,17 @@ func TestThePlannerTakesNoRunWithoutADecisionModel(t *testing.T) {
 
 // TestTheAgentHasNoToolForFilesOrProcesses: each route that a tool of the agent names, and each
 // fixed read of the planner, is a row of Dispatch's own route table under /api/. So no tool of the
-// agent reads a file or a process.
+// agent reads a file or a process. A tool that names no route would pass that loop unseen, so each
+// one is named below with its reason, and any other fails.
 func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 	t.Parallel()
 	served := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		served[route.Method+" "+route.Pattern] = true
 	}
+	// These writes have no v2 route yet (goingtools.WritesV2 holds nil for them). A call picks its
+	// route from tool.Routes (going_tools_adapter.go, going_plan_caller.go), so a call of one finds none.
+	noRouteYet := map[string]bool{"dispatch_finding": true, "dispatch_risk": true, "dispatch_constraint": true, "dispatch_pointer": true}
 	named := 0
 	tools := append(goingtools.Reads(), goingtools.Writes()...)
 	for name, rows := range goingtools.WritesV2() {
@@ -211,6 +215,12 @@ func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 		tools[len(tools)-1].Spec.Name = name
 	}
 	for _, tool := range tools {
+		switch {
+		case len(tool.Routes) == 0 && !noRouteYet[tool.Spec.Name]:
+			t.Errorf("%s names no route, so this test cannot see what it reads; give it its routes or name it in noRouteYet with the reason", tool.Spec.Name)
+		case len(tool.Routes) != 0 && noRouteYet[tool.Spec.Name]:
+			t.Errorf("%s now names routes; take it out of noRouteYet", tool.Spec.Name)
+		}
 		for _, route := range tool.Routes {
 			named++
 			if !strings.HasPrefix(route.Pattern, "/api/") || !served[route.Method+" "+route.Pattern] {
