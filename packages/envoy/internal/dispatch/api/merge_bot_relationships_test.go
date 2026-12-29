@@ -447,7 +447,7 @@ func TestTheSevenMergeReportsOmitHiddenBatchesAndCounts(t *testing.T) {
 	}
 	public := mergebot.Group{
 		Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), PassAt: day.Add(2 * time.Hour),
-		Judgement: storetest.Judgement(t, database.Pool, day.Add(2 * time.Hour)), BaseSHA: "visible-base", Size: 2, Mode: mergebot.ModePrint,
+		Judgement: storetest.Judgement(t, database.Pool, day.Add(2*time.Hour)), BaseSHA: "visible-base", Size: 2, Mode: mergebot.ModePrint,
 		Members: []mergebot.Member{{Number: 8, Head: "visible-member-head", Rank: mergewindow.DeliveryRank{Known: true, Unread: "waiting on dispatch://PRIV-7007/spec"}}},
 		LeftOut: []mergebot.LeftOut{{Number: 9, Head: "visible-left-head", Check: "visible check citing PRIV-7010", Reason: mergebot.LeftOutCheckNotPassed, Rank: mergewindow.DeliveryRank{Known: true}}},
 	}
@@ -472,13 +472,13 @@ func TestTheSevenMergeReportsOmitHiddenBatchesAndCounts(t *testing.T) {
 		('acme/widgets',$1,1,$3,'first',$5,$5,700701),('acme/widgets',$2,1,$4,'first',$5,$5,801)`,
 		mixedStaging, publicStaging, "automation/merge-bot/"+mixedStaging.String()+"/1", "automation/merge-bot/"+publicStaging.String()+"/1", day.Add(3*time.Hour))
 	available = []shadowRun{
-		{id: 700701, sha: "hidden-run-sha", branch: "automation/merge-bot/" + mixedStaging.String() + "/1", created: day.Add(3*time.Hour), event: "push"},
-		{id: 801, sha: "visible-run-sha", branch: "automation/merge-bot/" + publicStaging.String() + "/1", created: day.Add(3*time.Hour), event: "push"},
+		{id: 700701, sha: "hidden-run-sha", branch: "automation/merge-bot/" + mixedStaging.String() + "/1", created: day.Add(3 * time.Hour), event: "push"},
+		{id: 801, sha: "visible-run-sha", branch: "automation/merge-bot/" + publicStaging.String() + "/1", created: day.Add(3 * time.Hour), event: "push"},
 		{id: 802, sha: "visible-run-sha", branch: "automation/merge-bot/" + publicStaging.String() + "/1", created: day.Add(3*time.Hour + time.Minute), event: "push"},
-		{id: 700702, sha: "unassociated-run-sha", branch: "automation/merge-bot/unassociated/1", created: day.Add(3*time.Hour), event: "push"},
-		{id: 700703, sha: "hidden-queue-sha", branch: "gh-readonly-queue/main/pr-7007-hidden", created: day.Add(9*time.Hour), event: "merge_group", conclusion: "failure"},
-		{id: 700704, sha: "unassociated-group-sha", branch: "gh-readonly-queue/main/pr-7010-unassociated", created: day.Add(9*time.Hour), event: "merge_group", conclusion: "failure"},
-		{id: 803, sha: "visible-queue-sha", branch: "gh-readonly-queue/main/pr-8-visible", created: day.Add(9*time.Hour), event: "merge_group", conclusion: "success"},
+		{id: 700702, sha: "unassociated-run-sha", branch: "automation/merge-bot/unassociated/1", created: day.Add(3 * time.Hour), event: "push"},
+		{id: 700703, sha: "hidden-queue-sha", branch: "gh-readonly-queue/main/pr-7007-hidden", created: day.Add(9 * time.Hour), event: "merge_group", conclusion: "failure"},
+		{id: 700704, sha: "unassociated-group-sha", branch: "gh-readonly-queue/main/pr-7010-unassociated", created: day.Add(9 * time.Hour), event: "merge_group", conclusion: "failure"},
+		{id: 803, sha: "visible-queue-sha", branch: "gh-readonly-queue/main/pr-8-visible", created: day.Add(9 * time.Hour), event: "merge_group", conclusion: "success"},
 	}
 	seedExec(t, database, "staging cancellation count", `insert into merge_bot_staging_cancels (repo,staging,n,run,work) values
 		('acme/widgets',$1,1,700701,'hidden-cancel-work'),('acme/widgets',$2,1,801,'visible-cancel-work')`, mixedStaging, publicStaging)
