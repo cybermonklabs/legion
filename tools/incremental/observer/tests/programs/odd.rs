@@ -298,7 +298,8 @@ unsafe fn looks_beside(signal: c_int, after: bool) {
             handle(SIGALRM, true);
             setitimer_real(300);
             let mut end = pollfd { fd: ends[0], events: POLLIN, revents: 0 };
-            while poll(&raw mut end, 1, 0) == 0 {
+            // A signal ends the poll too.
+            while poll(&raw mut end, 1, 0) <= 0 {
                 (0..20).for_each(|_| _ = access(c"/".as_ptr(), F_OK));
             }
             _exit(0);
@@ -891,11 +892,14 @@ pub fn main() {
             std::thread::sleep(std::time::Duration::from_millis(20));
             unsafe { _exit(0) }
         }
-        // Loses calls that the kernel makes again, until this path is there.
-        "loses-until" => unsafe {
+        // Loses calls that the kernel makes again, for so many milliseconds.
+        "loses-for" => unsafe {
             handle(SIGALRM, true);
             setitimer_real(300);
-            while access(c(s(1)).as_ptr(), F_OK) != 0 {}
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(s(1).parse().unwrap());
+            while std::time::Instant::now() < until {
+                access(c"/".as_ptr(), F_OK);
+            }
         },
         "getlk" | "lease" => unsafe {
             let f = must(open(c(s(1)).as_ptr(), O_RDWR) as _, "open");

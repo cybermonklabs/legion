@@ -212,10 +212,8 @@ pub fn cases() -> Vec<Case> {
         let looks = &["looks-beside", signal, after];
         all.push(odd("looks beside one that loses calls", looks, Want::Same).only_by("notify"));
     }
-    let line = format!(
-        "{} loses-until ended & at=0; while [ $at -lt 1500 ]; do [ -e a ]; at=$((at + 1)); done; : > ended; wait",
-        super::ODD
-    );
+    let line =
+        format!("{} loses-for 400 & at=0; while [ $at -lt 1500 ]; do [ -e a ]; at=$((at + 1)); done; wait", super::ODD);
     all.push(sh("a shell that looks beside one that loses calls", &line, Want::Same).only_by("notify"));
     for call in ["kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"] {
         all.push(odd("a signal of a fault that is sent", &["sends", call], gap("signal: signal 11 was sent")));

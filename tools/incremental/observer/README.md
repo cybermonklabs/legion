@@ -33,7 +33,9 @@ is guessed: it is shared for both.
 If the client accepts `plug-in`, what is shared counts only for the units of its own family: a program that was started, with
 the processes that it forked and all that these started. They share its memory or read from it. What one family hands to
 another as an argument, a variable or over a pipe is then the client's to answer for. What was used while several units were
-open together then counts for these, and for no other.
+open together then counts for these, and for no other. A process that outlives its maker, as a daemon does, stays of its
+family: where the stack of a program begins says of which program a process is, since the kernel picks that place anew for each
+program and a fork keeps it. Where the kernel picks no places (`setarch -R`), what such a process does counts for all.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
 unit. So all that the first unit used counts for the later ones as well.
@@ -137,7 +139,7 @@ How no such call is missed (`src/notify.rs`, `src/span.rs`):
   a number comes after each call of the work.
 - A number does not say whose call it was, and that process can have ended. So the gap goes to each unit for which a process
   was at work that has such a handler and to which such a signal can have come. A process has the handlers of the one that
-  forked it.
+  forked it, and one that outlived that one has those of its program.
 - Which signals can have come is known by what sends one (`src/signal.rs`): a process of the work that sends it, a timer of the
   process itself, a terminal, a descriptor that is ready, the end of the process above. For the end of a child the kernel is
   asked which children there are: where each that was there at the last call of a process is there now, none has ended. And

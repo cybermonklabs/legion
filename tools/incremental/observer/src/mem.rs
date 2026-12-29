@@ -331,7 +331,14 @@ fn tree() -> HashMap<i32, (i32, u64)> {
 
 /// A process that began at this time or later and still runs, below `by`, or as an orphan of the work. `first` is the first
 /// process of the work. `is_adopted` says of a parent and of the time at which its child began, whether it only took it in.
-pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64) -> bool) -> Option<i32> {
+/// `is_others` says of an orphan that something else than `by` made it.
+pub fn started_below(
+    by: i32,
+    first: i32,
+    at: u64,
+    is_adopted: &dyn Fn(i32, u64) -> bool,
+    is_others: &dyn Fn(i32) -> bool,
+) -> Option<i32> {
     let me = std::process::id().cast_signed();
     let all = tree();
     let is_below = |pid: i32| {
@@ -340,8 +347,8 @@ pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64)
             match all.get(&at) {
                 Some((parent, _)) if *parent == by => return true,
                 // Another recorder in this program has a first process of its own.
-                Some((parent, _)) if *parent == me => return at != first && !is_owned(at),
-                Some((parent, began)) if is_adopted(*parent, *began) => return true,
+                Some((parent, _)) if *parent == me => return at != first && !is_owned(at) && !is_others(at),
+                Some((parent, began)) if is_adopted(*parent, *began) => return !is_others(at),
                 Some((parent, _)) => at = *parent,
                 None => return false,
             }
