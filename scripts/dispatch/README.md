@@ -98,6 +98,45 @@ server's `.s.PGSQL.5432` socket. Any Postgres 18 works, as production and CI run
 the built-in `english` configuration, in one statement per pair with every value bound, and
 reads or writes no table.
 
+A throwaway PostgreSQL 18.6, the version production runs, that listens only on a unix socket in
+`$TMPDIR/pg`, from zonky's pinned Linux x86-64 binaries on Maven Central.
+
+```bash
+pg="$TMPDIR/pg" v=18.6.0 && mkdir -p "$pg" && (
+  flock 9 && cd "$pg" || exit 1
+  # Ask the socket, never pg_ctl status: each role of an issue pod has its own PID namespace, so
+  # postmaster.pid names a process only in the role that started the server.
+  if python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])' "$pg/.s.PGSQL.5432" 2>/dev/null; then
+    echo "$pg/.s.PGSQL.5432"
+    exit 0
+  fi
+  if [ -e data/postmaster.pid ]; then
+    echo "no server answers on $pg, but data/postmaster.pid is left: stop the server from the shell that started it, or remove $pg" >&2
+    exit 1
+  fi
+  if [ ! -d server ]; then
+    rm -rf server.new &&
+      curl -fsSL -o pg.jar "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/$v/embedded-postgres-binaries-linux-amd64-$v.jar" &&
+      python3 -c 'import zipfile; zipfile.ZipFile("pg.jar").extract("postgres-linux-x86_64.txz")' &&
+      python3 -c 'import lzma, tarfile; tarfile.open(fileobj=lzma.open("postgres-linux-x86_64.txz")).extractall("server.new", filter="data")' &&
+      mv server.new server ||
+      exit 1
+  fi
+  if [ ! -d data ]; then
+    rm -rf data.new &&
+      server/bin/initdb -D data.new -U postgres --auth=trust -E UTF8 -c listen_addresses= -c "unix_socket_directories=$pg" &&
+      mv data.new data ||
+      exit 1
+  fi
+  # 9>&-: the server must not inherit the lock, or every later run waits on it.
+  server/bin/pg_ctl -D data -l pg.log start 9>&- || exit 1
+  echo "$pg/.s.PGSQL.5432"
+) 9>"$pg/setup.lock"
+```
+
+Pass it as `--lexeme-database "$TMPDIR/pg/.s.PGSQL.5432"`; the check connects as `postgres` to the
+`postgres` database.
+
 ## Cases of an older plugin
 
 - `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can
