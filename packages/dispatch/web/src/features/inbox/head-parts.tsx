@@ -447,7 +447,7 @@ export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
 export function HeadRefusalPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: the head's lasting notes hang from the head band's issue line (useHeadNote places them) and take the lines their words need over the card, never in flow, so nothing moves and no head row appears or hides with them; z-20 keeps them over the head's words and under main's page menus (pageMenu, z-30), so the open More menu paints over them and takes the presses
+      // biome-ignore lint/plugin/literal-style: the head's lasting notes hang from the head band's issue line (useHeadNote places them) and take the lines their words need over the card, never in flow, so nothing moves and no head row appears or hides with them; z-20 keeps them over the head's words and under the head's More menu (z-30), so the open menu paints over them and takes the presses
       className={`absolute z-20 flex flex-col overflow-y-auto rounded-md border px-2 py-1 *:my-auto empty:hidden ${pageHairBorder} ${pagePaperBg}`}
       data-ask-head-refusal=""
       ref={drawn.onRefusalHost}

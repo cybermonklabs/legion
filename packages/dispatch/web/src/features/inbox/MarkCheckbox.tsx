@@ -1,7 +1,7 @@
+import { Checkbox } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 
 import type { MyReplyRow } from "../../api/types";
-import { checkboxAccent } from "../../theme/classes";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 
@@ -20,19 +20,16 @@ export function MarkCheckbox({
 }): ReactNode {
   const inputId = useId();
   const box = (
-    <input
-      aria-label={`Select ${name}`}
+    <Checkbox
       checked={marked}
-      className={`size-4 shrink-0 ${checkboxAccent}`}
       data-inbox-mark=""
       id={inputId}
-      onChange={(event) =>
-        onMark(id, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)
-      }
+      label={`Select ${name}`}
+      labelHidden
+      onCheckedChange={(_, { event }) => onMark(id, event instanceof MouseEvent && event.shiftKey)}
       onPointerDown={(event) => {
         if (event.shiftKey) event.currentTarget.focus({ preventScroll: true });
       }}
-      type="checkbox"
     />
   );
   if (!pressSquare) return box;

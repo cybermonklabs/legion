@@ -103,6 +103,19 @@ test("a priority pick Dispatch refuses says Dispatch's reason with Retry and add
   }
 });
 
+test("the card head's open More menu hangs over the card and takes no room in the head", async () => {
+  const user = userEvent.setup();
+  const { head, view } = openHead();
+  try {
+    await user.click(within(head).getByRole("button", { name: /^More/u }));
+    const menu = within(head).getByRole("menu");
+    expect(menu).toHaveAttribute("data-ask-more-menu");
+    expect(menu).toHaveClass("absolute", "top-full", "right-0", "z-30");
+  } finally {
+    view.unmount();
+  }
+});
+
 for (const { closed, held, name, status } of [
   { closed: false, held: null, name: "an open issue", status: "todo" },
   { closed: true, held: null, name: "a done issue", status: "done" },

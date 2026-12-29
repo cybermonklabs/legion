@@ -1309,6 +1309,7 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   );
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
   await selectWords(frame.locator("[data-proof-block-content] li").first(), "Run it first");
+  await expect(bar(page)).toHaveCount(0);
   await expectNoQuoteReply(page);
 });
 

@@ -341,7 +341,7 @@ export function HeadAssign({
         createPortal(note, refusalHost)
       ) : (
         <span
-          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps the card's menu layer (z-30, as the head's More menu); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
           className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
         >
           {note}
