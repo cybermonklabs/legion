@@ -28,28 +28,22 @@ import type {
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
 import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import type { MessageReceipt, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type { SessionContext } from "@legion/pi-shared/pi-types";
 import {
   createEntryRecords,
-  entryReceipt,
   type HandledOutcome,
   hostRecord,
   type RecordHost,
 } from "./host-records";
-import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
+import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
 const STORE_RETRY_MS = 250;
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
-const CARD_WAIT_MS = 30_000;
 const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
 const RECORDS_PLACE = "Oh My Pi's session journal";
-
-type ConfirmedSend = NonNullable<PiApi["sendMessageConfirmed"]>;
-type CardMessage = Parameters<ConfirmedSend>[0];
-type CardOptions = Omit<Parameters<ConfirmedSend>[1], "binding">;
 
 type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
 
@@ -71,12 +65,9 @@ export const noticeIdentity = (
   eventId,
 });
 
-export const noticeDetails = (sessionId: string, eventId: string, content: string) =>
-  hasLastingId(eventId)
-    ? {
-        ...LOCAL_ENVOY_NOTICE,
-        envoyIdentity: noticeIdentity(sessionId, eventId, content),
-      }
+export const noticeDetails = (sessionId: string, { id, content, once }: HeldReplayNotice) =>
+  once
+    ? { ...LOCAL_ENVOY_NOTICE, envoyIdentity: noticeIdentity(sessionId, id, content) }
     : LOCAL_ENVOY_NOTICE;
 
 class RecordsClosedError extends Error {
@@ -89,7 +80,7 @@ class RecordsClosedError extends Error {
 
 export interface RecordRuntime {
   readonly binding: Binding;
-  readonly confirmed: boolean;
+  readonly tellsSaves: boolean;
   open(): Promise<HostRead<RecordView>>;
   waits(answered: Promise<void>): void;
   begin(): Promise<void>;
@@ -98,25 +89,23 @@ export interface RecordRuntime {
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   answering(): boolean;
+  silentMs(): number;
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
-  showCard(
-    identity: HandledIdentity,
-    message: CardMessage,
-    options: CardOptions
-  ): Promise<HandledOutcome>;
+  takeBack(work: DeliveryWork<unknown>): boolean;
   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
   took(identity: HandledIdentity): void;
   mayOwnLine(identity: HandledIdentity): Promise<boolean>;
   answered(delivery: DispatchDelivery): DispatchAnswer;
-  gap(notice: KeyedGapNotice): Promise<void>;
+  gap(
+    notice: KeyedGapNotice,
+    show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
+  ): Promise<void>;
   saveFollows(state: LedgerState): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
-  cardOut(identity: HandledIdentity): boolean;
-  leave(): void;
   close(): void;
 }
 
@@ -130,27 +119,24 @@ export interface RecordRuntimeOptions {
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
   const { host, log } = options;
   const records = createEntryRecords(host, options.manager);
-  const { binding, journal, store } = records;
+  const { binding, store } = records;
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let outage: { readonly reason: string; readonly at: number } | undefined;
 
-  const cardLifetime = new AbortController();
-  const cardsOut = new Set<HandledIdentity>();
-
-  const untilClosed = <T>(work: Promise<T>, closed: AbortSignal = signal): Promise<T> => {
+  const untilClosed = <T>(work: Promise<T>): Promise<T> => {
     const { promise, resolve, reject } = Promise.withResolvers<T>();
-    const stop = (): void => reject(closed.reason);
-    if (closed.aborted) stop();
-    else closed.addEventListener("abort", stop, { once: true });
-    void work.then(resolve, reject).finally(() => closed.removeEventListener("abort", stop));
+    const stop = (): void => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
     return promise;
   };
-  const pause = async (ms: number, closed?: AbortSignal): Promise<void> => {
+  const pause = async (ms: number): Promise<void> => {
     const { promise, resolve } = Promise.withResolvers<void>();
     const timer = setTimeout(resolve, ms);
     try {
-      await untilClosed(promise, closed);
+      await untilClosed(promise);
     } finally {
       clearTimeout(timer);
     }
@@ -165,23 +151,31 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         sessionID: binding.sessionId,
       });
     }
-    await pause(STORE_RETRY_MS, cardLifetime.signal);
+    await pause(STORE_RETRY_MS);
   };
+  let silentBefore = 0;
+  let silentFrom: number | undefined;
+  const silentMs = (): number =>
+    silentBefore + (silentFrom === undefined ? 0 : Date.now() - silentFrom);
   const hold = createStoreHold({
     awaitRetry: waitOut,
     refused: (answer) => {
-      if (cardsOut.size === 0) options.outage.refused(answer, RECORDS_PLACE);
+      silentFrom ??= Date.now();
+      options.outage.refused(answer, RECORDS_PLACE);
     },
-    answered: options.outage.answered,
+    answered: () => {
+      silentBefore = silentMs();
+      silentFrom = undefined;
+      options.outage.answered();
+    },
   });
   const opening = createStoreHold({
     awaitRetry: (reason) => Promise.reject(new Error(reason)),
     refused: (answer) => options.outage.openRefused(answer, RECORDS_PLACE),
   });
   const settled = <Answer extends { readonly kind: string }>(
-    ask: () => Promise<Answer | Unavailable>,
-    closed?: AbortSignal
-  ): Promise<Answer> => hold.ask(ask, (work) => untilClosed(work, closed));
+    ask: () => Promise<Answer | Unavailable>
+  ): Promise<Answer> => hold.ask(ask, (work) => untilClosed(work));
 
   const view = async (): Promise<RecordView> => {
     const read = await settled(() => store.read(binding));
@@ -196,72 +190,26 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     await settled<{ readonly kind: string }>(() => store.append(binding, [record]));
   };
   const complete = (identity: HandledIdentity, outcome: HandledOutcome): Promise<void> =>
-    save("completion", {
-      identity,
-      confirmation: store.capability,
-      outcome,
-    } as CompletionPayload);
+    save("completion", { identity, confirmation: store.capability, outcome } as CompletionPayload);
 
-  const shown = async (
-    identity: HandledIdentity,
-    closed?: AbortSignal
-  ): Promise<HandledOutcome | undefined> => {
+  const shown = async (identity: HandledIdentity): Promise<HandledOutcome | undefined> => {
     for (;;) {
-      const row = await settled(() => store.findRow(binding, identity), closed);
+      const row = await settled(() => store.findRow(binding, identity));
       if (row.kind !== "found") return undefined;
-      if (store.capability !== "confirmed") {
-        return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
+      const listed = await settled(() => records.effectOf(row.value));
+      if (listed.kind === "found") {
+        return { kind: "conversation", shown: true, effect: listed.value };
       }
-      const confirmed = await settled(() => store.confirmRow(binding, row.value), closed);
-      if (confirmed.kind === "found") {
-        return { kind: "conversation", shown: true, effect: confirmed.value };
-      }
-      await pause(STORE_RETRY_MS, closed);
+      await pause(STORE_RETRY_MS);
     }
   };
 
-  const awaitRow = async (
-    identity: HandledIdentity,
-    closed?: AbortSignal
-  ): Promise<HandledOutcome> => {
+  const awaitRow = async (identity: HandledIdentity): Promise<HandledOutcome> => {
     for (let wait = ROW_WAIT_FIRST_MS; ; wait = Math.min(wait * 2, ROW_WAIT_MS)) {
-      const row = await shown(identity, closed);
+      const row = await shown(identity);
       if (row !== undefined) return row;
-      await pause(wait, closed);
+      await pause(wait);
     }
-  };
-
-  const cardOutcome = async (
-    identity: HandledIdentity,
-    receipt: MessageReceipt
-  ): Promise<HandledOutcome> => {
-    const closed = cardLifetime.signal;
-    await untilClosed(receipt.admitted, closed);
-    let stored: Awaited<typeof receipt.durable> | undefined;
-    let durableError: unknown;
-    try {
-      stored = await untilClosed(receipt.durable, closed);
-    } catch (error) {
-      if (closed.aborted) throw error;
-      durableError = error;
-    }
-    if (durableError !== undefined) {
-      const existing = await shown(identity, closed);
-      if (existing !== undefined) return existing;
-      throw durableError;
-    }
-    const row = stored === undefined ? undefined : await records.rowOf(stored.entryId);
-    if (row?.kind !== "found") return awaitRow(identity, closed);
-    return {
-      kind: "conversation",
-      shown: true,
-      effect: {
-        kind: "conversation",
-        row: row.value,
-        receipt: entryReceipt(row.value),
-        confirmedAt: Date.now(),
-      },
-    };
   };
 
   let begun: Promise<void> | undefined;
@@ -274,21 +222,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       throw error;
     });
     return begun;
-  };
-
-  const showCard: RecordRuntime["showCard"] = async (identity, message, sendOptions) => {
-    const send = host.sendMessageConfirmed;
-    if (journal === undefined || send === undefined) {
-      throw new Error("this host confirms no message");
-    }
-    await begin();
-    await untilAnswering();
-    cardsOut.add(identity);
-    try {
-      return await cardOutcome(identity, send(message, { ...sendOptions, binding: journal }));
-    } finally {
-      cardsOut.delete(identity);
-    }
   };
 
   const readFromFirstEntry = async (address: Binding): Promise<HostRead<RecordView>> => {
@@ -315,7 +248,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
 
   return {
     binding,
-    confirmed: store.capability === "confirmed",
+    tellsSaves: records.tellsSaves,
     async open() {
       try {
         const opened = await opening.ask(
@@ -334,56 +267,29 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     answering: () => !hold.waiting(),
+    silentMs,
     untilAnswering,
     deliver(request) {
       const closing =
         request.signal === undefined ? signal : AbortSignal.any([signal, request.signal]);
-      const delivery = new AbortController();
-      const end = (): void => {
-        const last = cardsOut.has(request.identity) ? cardLifetime.signal : closing;
-        if (last.aborted) delivery.abort(last.reason);
-        else last.addEventListener("abort", () => delivery.abort(last.reason), { once: true });
-      };
-      if (closing.aborted) end();
-      else closing.addEventListener("abort", end, { once: true });
-      const work = coordinator.deliver({ ...request, binding, signal: delivery.signal });
-      const settle = (): void => closing.removeEventListener("abort", end);
-      void work.effect.then(settle, settle);
-      return work;
+      return coordinator.deliver({ ...request, binding, signal: closing });
     },
-    showCard,
+    takeBack: (work) => coordinator.takeBack(work),
     shown,
     async saveEntry(customType, data) {
+      let isWritten = false;
       await settled(async () => {
         if (!records.isOpen()) throw new RecordsClosedError();
         try {
-          if (journal === undefined || host.appendEntryConfirmed === undefined)
-            host.appendEntry(customType, data);
-          else await host.appendEntryConfirmed(journal, customType, data);
-          return { kind: "written" as const };
+          if (!isWritten) host.appendEntry(customType, data);
+          isWritten = true;
         } catch (error) {
           return { kind: "unavailable" as const, reason: messageFor(error) };
         }
+        return await records.savedEntry(customType, data);
       });
     },
-    async written(identity) {
-      if (store.capability === "confirmed") return awaitRow(identity);
-      const listed = Promise.withResolvers<void>();
-      setImmediate(listed.resolve);
-      await listed.promise;
-      const row = await shown(identity);
-      if (row !== undefined) return row;
-      return {
-        kind: "conversation",
-        shown: true,
-        row: {
-          binding,
-          journal: { journalId: binding.journalId, incarnation: binding.journalId },
-          location: { kind: "entry", entryId: `unlisted:${identity.eventId ?? ""}`, ordinal: 0 },
-        },
-        writtenAt: Date.now(),
-      };
-    },
+    written: awaitRow,
     took: records.took,
     async mayOwnLine(identity) {
       const read = await settled(() => records.mayOwnLine(identity));
@@ -398,7 +304,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       mode: delivery.mode,
       confirmedAt: Date.now(),
     }),
-    async gap(notice) {
+    async gap(notice, show) {
       const gapId = gapIdOf(notice.key);
       if ((await view()).gaps.has(gapId)) return;
       const content = gapNoticeText(notice);
@@ -410,16 +316,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         signal,
         effect: () => ({
           admitted: Promise.resolve(),
-          effect: showCard(
-            identity,
-            {
-              customType: ENVOY_MESSAGE,
-              content,
-              display: true,
-              details: noticeDetails(binding.sessionId, eventId, content),
-            },
-            { deliverAs: "nextTurn", triggerTurn: false }
-          ),
+          effect: show(identity, content),
         }),
       }).effect;
       if (outcome.kind !== "conversation" || !("effect" in outcome)) {
@@ -462,14 +359,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       }
     },
     branchMoved: records.branchMoved,
-    cardOut: (identity) => cardsOut.has(identity),
-    leave() {
-      lifetime.abort(new RecordsClosedError());
-      setTimeout(() => cardLifetime.abort(new RecordsClosedError()), CARD_WAIT_MS).unref();
-    },
     close() {
       lifetime.abort(new RecordsClosedError());
-      cardLifetime.abort(new RecordsClosedError());
     },
   };
 }

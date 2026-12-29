@@ -133,16 +133,17 @@ Each time a hold of a named role lands in this process, however it was taken (th
 follows that role's topics and registers them at once, so its consumer is filtered on them from
 the claim on rather than from the next heartbeat. A subject can be wanted twice, by the role and
 by the session itself (a topic it followed with `envoy_subscribe`, or one its transcript
-remembers), and it stays followed while either wants it. When the role ends, the subjects only
-the role wanted are closed, each exactly, and taken out of the listener's registry, as a plugin's
-role notices are; the session's own stay followed, the base of a `>` topic included. So a
+remembers), and it stays followed while either wants it. When the role ends, the session's own
+stay followed, the base of a `>` topic included. The subjects only the role wanted stay in the
+listener's registry with their end saved: a post that was stored before the end still shows,
+however late it comes and also after a restart, and a later one is confirmed without showing. So a
 relaunched session follows them again as soon as it takes the role, a new session that claims it
-follows them too, and a session holding any other role follows none of them, though every pod
-carries the same variable. `envoy_unsubscribe` of a subject the held role wants keeps it, saying
+follows them too, and a session holding any other role is shown no new post on them, though every
+pod carries the same variable. `envoy_unsubscribe` of a subject the held role wants keeps it, saying
 it lasts while the session holds the role, and drops only the session's own want of it;
 `envoy_subscribe` of one makes it the session's own too, so the role's end leaves it.
 `envoy_role_set` says which it now follows. They are not one plugin's: a move to another role
-with `envoy_role_set` closes them and follows the new role's. A topic an edge listener refuses
+with `envoy_role_set` ends them and follows the new role's. A topic an edge listener refuses
 leaves the role's and is not followed again for it until the role ends.
 
 A process that ends closes nothing, so the listener's row still holds the role's topics when that
@@ -157,8 +158,9 @@ them where it lands, so what the stream kept meanwhile is lost to this session r
 two. A claim refused naming this same
 session id (another process's claim, standing until its live window ends) keeps them open, so a
 post sent meanwhile is shown once the claim lands; a claim refused naming another holder closes
-them. Once after a resume, the pass reads the session's row and takes out every role topic nothing
-follows, reading again on a later pass if the read fails. A resumed Legion controller, which
+them. Once after a resume, the pass reads the session's row and takes out every role topic that
+nothing follows and whose end the session has not saved, reading again on a later pass if the read
+fails. A resumed Legion controller, which
 unregisters every GitHub topic and every Slack channel's mention topic an earlier session registered
 and its transcript does not remember as its own, keeps the role's by the same rule.
 
@@ -217,26 +219,24 @@ the session subscribes before it registers: its own agent subject, the stored co
 messages to a role it holds, and every followed topic, in stream order.
 No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
-It answers `done` only after the durable effect and its append-only `envoy-host-record` completion
-are confirmed in the original journal (through `sendMessageConfirmed` and `appendEntryConfirmed` on
-confirming hosts, or after writing on older hosts), or when it deliberately skips the frame.
-Today's Oh My Pi is such an older host: it confirms no save, so a kill in that moment can still show a
-message again.
+It answers `done` only once the session's store holds the message's line and its append-only
+`envoy-host-record`, or when it deliberately skips the frame. Oh My Pi's session manager tells it
+(`flushSyncThenConfirm`). On an Oh My Pi without that function each line counts as saved once it is
+written, so a kill in that moment can lose a message, and the plugin logs that once.
+If the process ends after a message was handed over and before its line was saved, the message comes
+again, and its last line says that it may be a repeat and to check first what was already done about
+it. A message that had only waited, in Oh My Pi's queue or for its picture, gets that line too.
 While the session store does not answer, the frame stays pending with `progress` and is never failed
-or given up; on a confirming host, Oh My Pi holds model requests that would act on an unconfirmed
-message, tells the person which store does not answer, keeps their prompt to send once the store
-answers, and lets an abort end the turn.
+or given up. The agent can already act on a message whose line is not saved yet.
 An outage that begins while a message waits for Dispatch, for its accept, its whole text or a
 picture, holds that message too: until the store answers, Oh My Pi shows no message and starts no
 command or side question.
-Once a message has waited more than a minute for the records without such a card, or a start has
-failed to open them for that long, the agent gets one notice, `Envoy inbound unavailable`, with the
-reason, and one more when the records answer again. Neither starts a turn, and an agent at work gets
-them when its turn has ended.
+Once a message has waited more than a minute for the records, or a start has failed to open them for
+that long, the agent gets one notice, `Envoy inbound unavailable`, with the reason, and one more when
+the records answer again. Neither starts a turn, and an agent at work gets them when its turn has
+ended.
 It answers `nak` when the host leaves the frame unwritten and unsettled outside a store outage.
-When the relay closes, it answers `nak` for each open frame at once, except where a confirming host
-took a card and has not said what became of it: such a frame waits for that, at most 30 seconds or
-until the process ends, so that its message cannot come back and show twice.
+When the relay closes, it answers `nak` for each open frame at once.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
@@ -264,7 +264,7 @@ before the session followed the topic, and anything published before the session
 registered. A message the session
 fails to show three times outside a store outage is replaced by one card naming it and saying how to read it. The
 session transcript keeps append-only `envoy-host-record` entries (handled messages, command states,
-keyed gaps, follows, ended role-topic drain state and the relay resume point) for the conversation's
+keyed gaps, follows, the end of each role's topics and the relay resume point) for the conversation's
 lifetime with no count eviction, and imports legacy ledger and receipt entries at upgrade and after
 rollbacks. A registration the listener
 can give no consumer is refused by name, and the session says once that Envoy inbound is
@@ -327,8 +327,13 @@ on return if the recipient check stopped its first accept POST. When a `!` accep
 the host has left, Pi replies that it did not run and never runs it on return. A host without
 `sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
 
+A `!` or `/` command that has not started 60 seconds after the session's take, because Pi had ended
+or its session store did not answer, does not run, and Dispatch says so. One that waits for the
+running turn, an earlier shell command or another message's picture still runs.
+
 If Pi stops during or after shell launch without delivering a result, it does not run the
-command again on return. The Dispatch reply says the result is unknown. If Dispatch already
+command again on return, and no copy or Retry of it runs either, whatever its words, mode or
+recipient. The Dispatch reply says the result is unknown. If Dispatch already
 stored a reply, that reply stands. A reply still in flight across a session switch can finish
 before Pi settles the returned frame. The agent does not receive the raw line of a command
 Pi handles as a command on return.
@@ -356,12 +361,13 @@ that Stop is unavailable.
 On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
-started, and each message of a person, a shell command too, that Dispatch has not been asked to
-accept yet, as while the session's records cannot be read.
-A shell command whose start is being saved does not run either: once the store answers, its person
-is told that it was not run. A command that already runs goes on.
-A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is withdrawn once
-Dispatch accepts it. The turn is aborted at once, and the stopped answer waits for the accept,
+started, and each message of a person that Dispatch has not been asked to accept yet, as while the
+session's records cannot be read.
+A shell command is withdrawn like any other message until its start is saved, also while it waits
+behind another message's picture or the start is on its way to the store, and a Retry then runs it.
+A command that already runs goes on.
+A message whose accept Dispatch has not yet answered when Stop arrives, a shell command too, is
+withdrawn once Dispatch accepts it. The turn is aborted at once, and the stopped answer waits for the accept,
 within the accept's own time limit, and names the message. If Dispatch refuses the accept, the
 message is not withdrawn and the answer does not name it. If the abort throws, the message is not
 withdrawn either and runs as the next turn. The live view shows the turn's end at once, and a run
@@ -615,6 +621,16 @@ old form). It resolves a bare command name on the caller's PATH, or a relative p
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
 `--timeout 50000` and the row-deadline preload.
+
+`saved-lines-omp.test.ts` needs only `LEGION_TEST_OMP`. It uses a SQLite file in its temporary
+directory, holds a write lock, and checks that the pinned program does not report a missing line
+as saved. Once the lock is released, another call saves the same line once. Its second row checks
+that a plain-file save has no promise to wait for. It starts no PostgreSQL or NATS server:
+
+```sh
+LEGION_TEST_OMP=<pinned-omp> bun test --timeout 50000 ./extensions/saved-lines-omp.test.ts
+```
+
 The short test resumes a 52,606-step transcript, sends through 2 s after the turn, and watches
 the event loop for 2 s after the stopped turn ends. It sends at least 20 messages.
 `bun run test:omp-long` keeps the full acceptance windows: 90 s after the turn and 10 s after Stop.

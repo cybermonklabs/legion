@@ -11,7 +11,6 @@ export type RepeatCase = {
 const RECIPIENT = "recipient-a";
 const MINTED_KEY = "publish.0123456789abcdef0123456789abcdef";
 
-/** What the card of each session's message that a case holds says. */
 export const HELD_SUMMARY = "the build is green";
 const summaryDigest = (summary: string): string => digestOfWords(JSON.stringify([summary]));
 

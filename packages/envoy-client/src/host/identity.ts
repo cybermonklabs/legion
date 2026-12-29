@@ -41,7 +41,6 @@ export const HandledIdentitySchema = z
   .passthrough();
 export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
 
-/** What an identity and its record hold of a session's words: two copies compare by it, and nobody reads the words there. */
 export function digestOfWords(words: string): string {
   return createHash("sha256").update(words).digest("hex");
 }
@@ -217,6 +216,10 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
       readonly forNow?: true;
       readonly command?: CommandPayload;
     };
+
+export const MAY_BE_A_REPEAT =
+  "This may be a repeat: the session ended before it could tell whether you had this message. " +
+  "Check first what was already done about it.";
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,

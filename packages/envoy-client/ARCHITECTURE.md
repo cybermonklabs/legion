@@ -76,7 +76,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
-  A started or answered command never launches again, and no other text of its attempt launches either.
+  A command is decided where it starts (`begin`), by the id of its message alone: the records are read again there, one start at a time, and once any copy has started, no other one runs, whatever words, mode, attempt or recipient it names.
+  Before that, only a copy of the same attempt or key is kept from its start: a Retry with a key of its own is a message of its own, so the host asks Dispatch for it, and shows it as a card where Dispatch refuses.
+  A Stop that took back one copy of an attempt holds for each other copy of it, so the person who reads "not run" is not wrong a moment later.
+  A message stays open until its start is saved, and a Stop takes it back there (`takeBack`), whatever it waits for: a host keeps no list of its own that a message leaves earlier.
 
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
@@ -88,11 +91,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
-- A follow that was ended, as Oh My Pi ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
-  An owed frame whose saved time cannot be read counts as owed to each ended topic that its subject fits, until it comes again: a refusal would stop each start of the session, and leaving it out would end the topic too early.
-  `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
+- A follow that was ended, as Oh My Pi ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
+  The client releases no ended topic by itself, since it cannot know that nothing is owed any more: a later message can arrive while an earlier one was lost on its way and comes again, and the listener names no message below which everything has come.
+  An owed frame whose saved time cannot be read counts as owed to each ended topic that its subject fits, until it comes again: a refusal would stop each start of the session, and leaving it out would let the resume point pass it.
+  `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an ended topic: only an actual follow calls `resumeFollows`, and only `unfollow` drops one.
   An end holds for the main conversation alone: a host with subagents says with `isForSubagent` that later mail is for one of them, or the relay would answer it `done` before the host sees it.
-  Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and requires new-stream time evidence.
+  Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and keeps the end.
   The consumer asks only through `isForMainConversation` (`src/host/follows.ts`) whether mail is for the main conversation: one that asked only for today's follows would answer `done` to what an ended topic is still owed, and never show it.
 
 - A refusal's class (`refused:<class>`) goes just before the `nak` it explains, and a refusal episode's summary goes on a frame's reply subject while the relay still awaits that frame: at the frame's placement, or before the first `nak` of the close, since the listener forgets a reply subject once its frame is answered.

@@ -61,6 +61,7 @@ import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatc
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
+import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -132,7 +133,6 @@ import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
-import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import { IDENTITY_FIELDS, type Reads, readsSince, storedSession } from "../test/cold-session";
 import { peer } from "../test/consumer-delivery-session";
 import { contextTimeout } from "../test/context-timer";
@@ -150,6 +150,7 @@ import {
   NATS_DEFAULT_PORT,
   onPassClock,
   onTestClock,
+  type PassClock,
   type PiFixture,
   rowSessionShutdown,
   rowShutdown,
@@ -524,6 +525,25 @@ function storedMessage(
       target: `session:${sessionID}`,
     },
     replies: [],
+  };
+}
+
+function replyOutage() {
+  let isAway = true;
+  return {
+    refusal: () =>
+      isAway
+        ? Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
+        : undefined,
+    async pass<Reply>(clock: PassClock, replies: readonly Reply[]): Promise<readonly Reply[]> {
+      const minute = 60_000;
+      await clock.steppingUntil("the first try", () => replies.length > 0, minute, 250);
+      await clock.steps(3 * minute, 1_000);
+      isAway = false;
+      const refused = replies.length;
+      await clock.steps(3 * minute, 1_000);
+      return replies.slice(refused);
+    },
   };
 }
 
@@ -3859,6 +3879,55 @@ describe("envoy OMP extension", () => {
     });
   }
 
+  test("refuses a live BTW whose relay closed after a long outage of Dispatch, also where its frame does not return", async () => {
+    const slug = "btw-return-outage";
+    const body = `Can this ship? (${slug})`;
+    const reading = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const outage = replyOutage();
+    let host = "ses_delivery";
+    const { agent, context, fixture, replies } = await bootDirectSession(slug, {
+      dispatch: async (url) => {
+        if (url.pathname === "/api/v1/asks/open") return noOpenAsks(host);
+        if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
+        reading.resolve();
+        await releaseRead.promise;
+        return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
+      },
+      hostSessionID: () => host,
+      idle: () => true,
+      replyRefusal: outage.refusal,
+      sideTurn: () => "This session's answer.",
+    });
+    try {
+      agent.push(
+        directDispatchEnvelope("btw", slug, { body, bodyTruncated: true }),
+        `_INBOX.${slug}`
+      );
+      await settled("the live BTW's full-body read", reading.promise);
+      host = "ses_elsewhere";
+      await onPassClock(async (clock) => {
+        const left = Promise.resolve(
+          fixture.handlers.get("session_switch")?.({ reason: "new" }, context)
+        );
+        await clock.stepping("the host to leave", left, 60_000);
+        expect(await outage.pass(clock, replies)).toEqual([
+          {
+            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            body: {
+              actor: { id: "ses_delivery", kind: "session" },
+              attempt: 1,
+              error: MOVED_BTW_REFUSAL,
+            },
+          },
+        ]);
+      });
+    } finally {
+      releaseRead.resolve();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   test("answers an accepted Send and Aside when the relay closes, then shows them as cards on return", async () => {
     const readingAsks = Promise.withResolvers<void>();
     const releaseAsks = Promise.withResolvers<void>();
@@ -4170,7 +4239,7 @@ describe("envoy OMP extension", () => {
               body: {
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
-                body: age < 60_000 ? `${body}\n\n\`\`\`\nfresh\n\`\`\`` : SHELL_COMMAND_LATE_REPLY,
+                body: age < 60_000 ? `${body}\n\n\`\`\`\nfresh\n\`\`\`` : COMMAND_LATE_REPLY,
                 command_outcome: age < 60_000 ? "ran" : "not_sent",
               },
             },
@@ -4234,7 +4303,7 @@ describe("envoy OMP extension", () => {
             body: {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
-              body: "The command was not run: it did not return to this session before the 60-second deadline.",
+              body: COMMAND_LATE_REPLY,
               command_outcome: "not_sent",
             },
           },
@@ -4312,7 +4381,7 @@ describe("envoy OMP extension", () => {
 
       expect(replies.map((reply) => reply.body)).toEqual(
         [
-          SHELL_COMMAND_LATE_REPLY,
+          COMMAND_LATE_REPLY,
           "Dispatch refused the command report: the command report was refused",
         ].map((report) => ({
           actor: { id: "ses_delivery", kind: "session" },
@@ -4376,7 +4445,7 @@ describe("envoy OMP extension", () => {
         state === "refuse"
           ? "The message was not sent: this session closed before the command ran."
           : state === "shell-too-late"
-            ? SHELL_COMMAND_LATE_REPLY
+            ? COMMAND_LATE_REPLY
             : "The shell command was not run.";
       expect(replies.map((reply) => reply.body)).toEqual([
         {
@@ -8953,14 +9022,17 @@ describe("envoy OMP extension", () => {
     await injected.promise;
     const content = fixture.messages[0];
     if (content === undefined) throw new Error("peer delivery was not injected");
-    expect(decode(content)).toMatchObject({
+    expect(decode(content)).toEqual({
       envoy: {
+        to: "you (ses_omp)",
         from: "ses_peer",
+        at: "1970-01-01T00:00:00Z",
         id: "evt-peer-message",
         reply_with: {
           tool: "envoy_send",
-          args: { session_id: "ses_peer", in_reply_to: "evt-peer-message" },
+          args: { session_id: "ses_peer", in_reply_to: "evt-peer-message", message: "..." },
         },
+        summary: "hello from a peer",
       },
     });
   });
@@ -9366,8 +9438,7 @@ describe("envoy OMP extension", () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const base = "notifications.github.acme.app";
     const unregistered: string[][] = [];
-    let closedBase = false;
-    const baseBack = Promise.withResolvers<readonly string[]>();
+    const registrations: string[][] = [];
     globalThis.fetch = async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
@@ -9389,15 +9460,11 @@ describe("envoy OMP extension", () => {
         });
       }
       if (url.pathname === "/v1/interests/unsubscribe") {
-        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
-        unregistered.push(topics);
-        if (topics.includes(base)) closedBase = true;
+        unregistered.push(Array.isArray(body?.topics) ? body.topics : []);
         return response({});
       }
-      if (url.pathname === "/v1/interests/subscribe" && closedBase) {
-        if (Array.isArray(body?.topics) && body.topics.includes(base)) {
-          baseBack.resolve(body.topics);
-        }
+      if (url.pathname === "/v1/interests/subscribe") {
+        registrations.push(Array.isArray(body?.topics) ? body.topics : []);
       }
       return responseWithRegistration(input, init, {});
     };
@@ -9433,25 +9500,20 @@ describe("envoy OMP extension", () => {
       expect(left).not.toContain(alerts);
       expect(left).not.toContain(`${base}.>`);
       expect(left).toContain(base);
-      expect(unregistered.flat()).not.toContain(alerts);
-      expect(unregistered.flat()).not.toContain(`${base}.>`);
       natsState.controls
         .get("notifications.agent.ses_two_claims")
         ?.push(peer("after-role-move"), "_INBOX.after-role-move", {
           [RelayHeader.storedAt]: new Date(Date.now() + 60_000).toISOString(),
         });
-      await until("the role's ended topics to leave the listener's row", async () => {
+      const registered = registrations.length;
+      await until("a heartbeat's registration after the role's end", async () => {
         for (const beat of heartbeats) beat();
         await settle();
-        return unregistered.flat().includes(alerts);
+        return registrations.length > registered;
       });
-      expect(unregistered.flat()).toEqual(expect.arrayContaining([alerts, `${base}.>`]));
-      const row = await settled(
-        "the registration that puts the base back into the row",
-        baseBack.promise
-      );
-      expect(row).not.toContain(alerts);
-      expect(row).not.toContain(`${base}.>`);
+      expect(registrations.at(-1)).toEqual(expect.arrayContaining([alerts, base, `${base}.>`]));
+      expect(unregistered.flat()).not.toContain(alerts);
+      expect(unregistered.flat()).not.toContain(`${base}.>`);
 
       await tool("envoy_role_set").execute("", { role: "legion-controller" });
       await tool("envoy_subscribe").execute("", { topics: [alerts] });
@@ -17808,7 +17870,9 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", `typed-input-no-reply-${name}-1`));
           await delivered(1);
           agent.push(
-            directDispatchEnvelope("steer", `typed-input-no-reply-${name}-2`, { attempt: 2 })
+            directDispatchEnvelope("steer", `typed-input-no-reply-${name}-2`, {
+              messageID: NEXT_MESSAGE_ID,
+            })
           );
           await delivered(2);
           await replied(1);
@@ -17817,11 +17881,11 @@ describe("envoy OMP extension", () => {
             {
               body: {
                 actor: { id: "ses_delivery", kind: "session" },
-                attempt: 2,
+                attempt: 1,
                 body: "/new runs only in the session's own terminal; nothing was sent.",
                 command_outcome: "refused",
               },
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v1/messages/${NEXT_MESSAGE_ID}/reply`,
             },
           ]);
         });
@@ -19607,6 +19671,31 @@ describe("envoy OMP extension", () => {
         expect(sends.filter((send) => String(send.content).includes(DIRECT_MESSAGE_BODY))).toEqual(
           []
         );
+      });
+
+      test("answers a typed Send whose session the host left inside the accept after a long outage of Dispatch", async () => {
+        const move: { fire?: () => Promise<void> } = {};
+        const outage = replyOutage();
+        const { agent, fixture, replies } = await bootDirectSession("typed-send-left-in-outage", {
+          accept: async () => {
+            await move.fire?.();
+            return { accepted: true };
+          },
+          replyRefusal: outage.refusal,
+          sendUserInput: async () => ({ handled: "terminal-only" }),
+        });
+        move.fire = () => moveHost(fixture, "ses_after_send");
+
+        await onPassClock(async (clock) => {
+          agent.push(
+            directDispatchEnvelope("steer", "typed-send-left-in-outage"),
+            "",
+            DIRECT_SEND_RELAY_HEADERS
+          );
+          expect(await outage.pass(clock, replies)).toEqual([
+            { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },
+          ]);
+        });
       });
 
       test("signs a typed Send's accept and reply as the addressed session when the host leaves inside the accept", async () => {

@@ -345,6 +345,7 @@ describe("a command and the other copies of its attempt", () => {
   const otherMode = under("mode", { mode: "steer" });
   const corrected = under("corrected", { edited_at: "2026-12-27T12:01:00Z" });
   const retry = under("retry", { attempt: 2 });
+  const elsewhere = under("elsewhere", { target: "session:recipient-b" });
   const underOneKey = (id: string, person: Partial<PersonIdentity>): HandledIdentity => ({
     ...under(id, { edited_at: "2026-12-27T12:01:00Z", ...person }),
     dedupeKey: PERSON.dedupeKey,
@@ -384,7 +385,11 @@ describe("a command and the other copies of its attempt", () => {
     ["queued", "with corrected words", corrected, "launch"],
     ["started", "with corrected words", corrected, "result-not-known"],
     ["answered", "with corrected words", corrected, "result-not-known"],
+    ["queued", "as a Retry under a key of its own", retry, "launch"],
     ["started", "as a Retry under a key of its own", retry, "launch"],
+    ["queued", "for another recipient", elsewhere, "launch"],
+    ["started", "for another recipient", elsewhere, "result-not-known"],
+    ["answered", "for another recipient", elsewhere, "result-not-known"],
     ["started", "with corrected words under the same key", correctedCopy, "result-not-known"],
     ["queued", "as a Retry with corrected words", correctedRetry, "launch"],
     ["started", "as a Retry with corrected words", correctedRetry, "result-not-known"],

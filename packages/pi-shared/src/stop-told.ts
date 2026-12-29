@@ -170,10 +170,6 @@ export interface StoppedUserTurn {
 
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
   readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
-  /**
-   * When the session was last stopped, by the server's clock. Dispatch tells the person of the
-   * newest attempt that it made before a Stop, also where its frame has not reached the session.
-   */
   readonly stoppedAt: () => number | undefined;
 }
 

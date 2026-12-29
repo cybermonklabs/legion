@@ -19,7 +19,6 @@ export type Follow = readonly [topic: string, span: FollowSpan];
 
 export interface StoredMail {
   readonly subject: string;
-  /** Undefined where a saved time cannot be read: such mail belongs to each follow of its subject. */
   readonly storedAtMs: number | undefined;
 }
 

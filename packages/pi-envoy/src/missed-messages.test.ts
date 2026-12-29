@@ -40,6 +40,8 @@ test("a card whose sender calls itself envoy does not count as the session's own
     details: { ...mark, envoyIdentity: { source: "envoy", sender: "envoy", eventId: notice.id } },
   });
 
-  expect(replayNotices([saved, row({})]).held).toMatchObject([notice]);
+  expect(replayNotices([saved, row({})]).held).toEqual([{ ...notice, once: false }]);
+  const once = { ...saved, data: { ...notice, once: true } };
+  expect(replayNotices([once, row({})]).held).toEqual([{ ...notice, once: true }]);
   expect(replayNotices([saved, row(LOCAL_ENVOY_NOTICE)]).held).toEqual([]);
 });

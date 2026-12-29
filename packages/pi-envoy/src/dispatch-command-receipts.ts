@@ -54,11 +54,6 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
-/**
- * The mark by which a release without host records sees that this command was started, so that
- * after a return to it the command neither runs nor shows as a card. This build decides nothing by
- * it: `host_records` names it as its own. The write can go once no such release can come back.
- */
 export function startedReceipt(address: CommandAddress, kind: "shell" | "slash"): CommandReceipt {
   return { ...address, state: kind === "shell" ? "shell-launching" : "spent", host_records: true };
 }

@@ -429,13 +429,11 @@ export function requireRealRecordsConformance(
 
 export type RepeatLineHarness = {
   readonly binding: Binding;
-  /** Writes what a host leaves behind when it is killed after the line of `identity` and before its record. */
   leave(identity: HandledIdentity, card: string, at: number): Promise<void>;
   open(): Promise<ConfirmedHostRecords> | ConfirmedHostRecords;
 };
 export type RepeatLineFactory = {
   readonly name: string;
-  /** `typed` is a person's message whose line holds their words and no card. */
   readonly line: "card" | "typed";
   create(): Promise<RepeatLineHarness>;
 };
@@ -449,7 +447,6 @@ function printedCard(identity: HandledIdentity): string {
     : `${head}\n  summary: ${identity.source === "agent" ? HELD_SUMMARY : "an event"}`;
 }
 
-/** What the line of a message alone says of its second copy, after a kill between the line and its record. */
 export function repeatLineConformance(factory: RepeatLineFactory): void {
   const addressed = (identity: HandledIdentity, { sessionId }: Binding): HandledIdentity => {
     const { person } = identity;

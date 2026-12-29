@@ -5,13 +5,11 @@ import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import {
   ConfirmedJournal,
-  confirmCalls,
   earlierRow,
   RECORDED_MESSAGE,
   RECORDED_SESSION,
   untoldOutage,
 } from "../test/confirmed-host";
-import type { RecordHost } from "./host-records";
 import { REPLAY_STATE_ENTRY } from "./missed-messages";
 import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
@@ -29,22 +27,18 @@ afterEach(() => {
   for (const runtime of open.splice(0)) runtime.close();
 });
 
-function runtimeOver(journal: ConfirmedJournal, confirms = true): RecordRuntime {
-  const { appendEntryConfirmed, ...confirming } = confirmCalls(() => journal);
-  const sendMessageConfirmed = () => {
-    throw new Error("these records send no message");
-  };
+function runtimeOver(journal: ConfirmedJournal): RecordRuntime {
   const manager = {
-    ...(confirms && confirming),
+    ensureOnDisk: async () => undefined,
+    flushSyncThenConfirm: () => journal.save(),
     getEntries: () => [...journal.rows],
     getLeafId: () => journal.rows.at(-1)?.id ?? null,
     getSessionId: () => journal.sessionId,
   } as unknown as SessionContext["sessionManager"];
-  const appendEntry = (customType: string, data: unknown) =>
-    void journal.append("custom", { customType, data });
-  const host = confirms ? { appendEntryConfirmed, sendMessageConfirmed } : { appendEntry };
   const runtime = createRecordRuntime({
-    host: host as unknown as RecordHost,
+    host: {
+      appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
+    },
     manager,
     log: () => undefined,
     outage: untoldOutage(),
@@ -183,22 +177,17 @@ function leftByAnOlderPlugin(order: string, at: number): ConfirmedJournal {
   return new ConfirmedJournal(order.split(" ").map((left) => rows[left as Left]()));
 }
 
-const BUILDS = {
-  "a build that confirms": async (journal: ConfirmedJournal) => {
-    const runtime = runtimeOver(journal);
-    expect((await runtime.open()).kind).toBe("found");
-    return runtime;
-  },
-  "a build that confirms nothing": async (journal: ConfirmedJournal) => {
-    const runtime = runtimeOver(journal, false);
-    expect((await runtime.open()).kind).toBe("found");
-    return runtime;
-  },
-  "a build that confirms, after one that did not": async (journal: ConfirmedJournal) => {
-    expect((await runtimeOver(journal, false).open()).kind).toBe("found");
-    const runtime = runtimeOver(journal.reopened("all"));
-    expect((await runtime.open()).kind).toBe("found");
-    return runtime;
+const upgraded = async (journal: ConfirmedJournal): Promise<RecordRuntime> => {
+  const runtime = runtimeOver(journal);
+  expect((await runtime.open()).kind).toBe("found");
+  return runtime;
+};
+
+const STARTS = {
+  "the first start": upgraded,
+  "the next start": async (journal: ConfirmedJournal) => {
+    await upgraded(journal);
+    return await upgraded(journal.reopened("all"));
   },
 };
 
@@ -240,7 +229,7 @@ test.each<readonly [order: string, soon: readonly [Fate, Fate], late: readonly [
   async (order, soon, late) => {
     const expected: Record<string, readonly Fate[]> = {};
     const seen: Record<string, readonly Fate[]> = {};
-    for (const [build, upgrade] of Object.entries(BUILDS)) {
+    for (const [start, upgrade] of Object.entries(STARTS)) {
       for (const [hours, [first, retry]] of [
         [1, soon],
         [73, late],
@@ -254,7 +243,7 @@ test.each<readonly [order: string, soon: readonly [Fate, Fate], late: readonly [
           dedupeKey: dedupeKey.replace("steer", mode),
           person: { ...person, mode },
         } as const;
-        const label = `${build}, ${hours} hours`;
+        const label = `${start}, ${hours} hours`;
         expected[label] = [first, retry, retry];
         seen[label] = await Promise.all(
           [post(1), post(2), otherMode].map((next) => fateOf(runtime, next))
@@ -275,7 +264,7 @@ test.each([
 ] as const)(
   "after an older plugin left %j, a Retry whose words were corrected %s that is %s",
   async (order, when, fate) => {
-    for (const upgrade of Object.values(BUILDS)) {
+    for (const upgrade of Object.values(STARTS)) {
       const at = Date.now() - HOUR;
       const runtime = await upgrade(leftByAnOlderPlugin(order, at));
       const edited_at = new Date(when === "before" ? at - 1_000 : at + 1_000).toISOString();
@@ -285,7 +274,7 @@ test.each([
   }
 );
 
-test("a build that confirms keeps the follows that changed on one that did not", async () => {
+test("a start keeps the follows that changed since the upgrade, and takes those that changed after a rollback", async () => {
   const journal = new ConfirmedJournal([
     acceptedByAnOlderPlugin(Date.now() - HOUR),
     earlierRow("message", { message: typedWords }),
@@ -296,18 +285,18 @@ test("a build that confirms keeps the follows that changed on one that did not",
   ]);
   const topicsOf = async (runtime: RecordRuntime) =>
     savedFollows(await runtime.view()).state?.topics;
-  const older = await BUILDS["a build that confirms nothing"](journal);
-  expect(await topicsOf(older)).toEqual(["notifications.team.alpha"]);
-  await older.saveFollows({ topics: ["notifications.team.beta"] });
-  expect(await topicsOf(older)).toEqual(["notifications.team.beta"]);
+  const first = await upgraded(journal);
+  expect(await topicsOf(first)).toEqual(["notifications.team.alpha"]);
+  await first.saveFollows({ topics: ["notifications.team.beta"] });
+  expect(await topicsOf(first)).toEqual(["notifications.team.beta"]);
 
-  const confirming = await BUILDS["a build that confirms"](journal.reopened("all"));
-  expect(await topicsOf(confirming)).toEqual(["notifications.team.beta"]);
+  const next = await upgraded(journal.reopened("all"));
+  expect(await topicsOf(next)).toEqual(["notifications.team.beta"]);
 
   journal.append("custom", {
     customType: REPLAY_STATE_ENTRY,
     data: { topics: ["notifications.team.gamma"] },
   });
-  const afterRollback = await BUILDS["a build that confirms"](journal.reopened("all"));
+  const afterRollback = await upgraded(journal.reopened("all"));
   expect(await topicsOf(afterRollback)).toEqual(["notifications.team.gamma"]);
 });

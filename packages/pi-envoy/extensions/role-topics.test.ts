@@ -465,20 +465,29 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
       resumed.shown(backlog)
     );
     expect((await roleHolder(live, CONTROLLER_ROLE))?.holder).toBe(taker);
-    let later = 0;
     await waitFor(
-      "the resumed session's row to lose the role's topic after a later message",
-      async () => !(await registeredTopics(live, holder)).includes(ALERTS_TOPIC),
+      "the resumed session to save the end of the role's topic",
+      async () =>
+        (await resumed.branch()).some((entry) =>
+          JSON.stringify(entry).includes(`"ended":{"${ALERTS_TOPIC}"`)
+        ),
       async () => {
-        later += 1;
-        await other.send({
-          op: "tool",
-          name: "envoy_send",
-          args: { session_id: holder, message: `later message ${later} ${RUN}` },
-        });
         await resumed.send({ op: "heartbeat" });
       }
     );
+    await span(
+      FOLLOW_CLOCK_ALLOWANCE_MS + 1_000,
+      "the role's end behind by more than the follow clock's allowance"
+    );
+    const later = `later message ${RUN}`;
+    await other.send({
+      op: "tool",
+      name: "envoy_send",
+      args: { session_id: holder, message: later },
+    });
+    await waitFor("the resumed session to show the later message", () => resumed.shown(later));
+    await resumed.send({ op: "heartbeat" });
+    expect(await registeredTopics(live, holder)).toContain(ALERTS_TOPIC);
 
     const afterResume = await post("after-resume");
     await waitFor("the role's holder to show the alert", () => other.shown(afterResume));

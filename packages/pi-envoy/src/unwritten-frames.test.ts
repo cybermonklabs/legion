@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import type { RowReference } from "@legion/envoy-client/host/records";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import type { HandledOutcome } from "./host-records";
+import { entryReceipt, type HandledOutcome } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 import {
   type CardDelivery,
@@ -18,15 +19,16 @@ const frameOf = (n: number, sessionId = "s1"): HandledIdentity => ({
   dedupeKey: `dispatch-${n}`,
 });
 
+const ROW: RowReference = {
+  binding: { sessionId: "s1", journalId: "s1" },
+  journal: { journalId: "s1", incarnation: "s1" },
+  location: { kind: "entry", entryId: "row-1", ordinal: 0 },
+};
+
 const SHOWN: HandledOutcome = {
   kind: "conversation",
   shown: true,
-  row: {
-    binding: { sessionId: "s1", journalId: "s1" },
-    journal: { journalId: "s1", incarnation: "s1" },
-    location: { kind: "entry", entryId: "row-1", ordinal: 0 },
-  },
-  writtenAt: 1,
+  effect: { kind: "conversation", row: ROW, receipt: entryReceipt(ROW), confirmedAt: 1 },
 };
 
 const NOT_KNOWN: HandledOutcome = {
@@ -107,7 +109,6 @@ function harness() {
     hostSession: undefined as string | undefined,
     settled: true,
     answers: true,
-    confirms: false,
     refuseHand: false,
     refuseRecord: false,
     refuseTell: false,
@@ -116,14 +117,19 @@ function harness() {
   const written: HandledIdentity[] = [];
   const notShown: { session: string; identity: HandledIdentity }[] = [];
   const handed: Handed[] = [];
-  const saving: PromiseWithResolvers<HandledOutcome>[] = [];
   const told: (string | undefined)[] = [];
   const toldAsWithdrawn: boolean[] = [];
   const withdrawn: [string, string][] = [];
   const failures: string[] = [];
   const notices: string[] = [];
   const noticeFailures: string[] = [];
-  const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
+  const noticeRecords: {
+    session: string;
+    id: string;
+    content?: string;
+    once?: true;
+    handed?: true;
+  }[] = [];
   const recordFailures: string[] = [];
   const frames = new UnwrittenFrames({
     sessionID: () => state.session,
@@ -138,13 +144,9 @@ function harness() {
         identity,
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
       });
-      if (!state.confirms) return undefined;
-      const saved = Promise.withResolvers<HandledOutcome>();
-      saving.push(saved);
-      return saved.promise;
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
-    handNotice: (_id, content) => {
+    handNotice: ({ content }) => {
       if (state.refuseHand) throw new Error("the host refused the notice");
       notices.push(content);
     },
@@ -166,9 +168,9 @@ function harness() {
     tellStoppedFailed: (messageID, error) =>
       failures.push(`${messageID}: ${(error as Error).message}`),
     handNoticeFailed: (error) => noticeFailures.push((error as Error).message),
-    recordNotice: (id, content) => {
+    recordNotice: ({ id, content, once }) => {
       if (state.refuseRecord) throw new Error("the session file refused the record");
-      noticeRecords.push({ session: state.session, id, content });
+      noticeRecords.push({ session: state.session, id, content, ...(once ? { once } : {}) });
     },
     noticeHanded: (id) => {
       if (state.refuseRecord) throw new Error("the session file refused the record");
@@ -182,7 +184,6 @@ function harness() {
     written,
     notShown,
     handed,
-    saving,
     told,
     toldAsWithdrawn,
     notices,
@@ -202,9 +203,6 @@ describe("a card handed to the host", () => {
 
     expect(frames.sendCard("s1", "card", "aside", frame, claim)).toBe("queued");
     expect(handed).toEqual([{ content: "card", deliverAs: "aside", identity: frame }]);
-    expect(
-      frames.waitsOnCard({ sessionId: "s1", source: "dispatch", dedupeKey: "dispatch-1" })
-    ).toBe(true);
     expect(became).toEqual([]);
 
     await frames.written({
@@ -213,7 +211,6 @@ describe("a card handed to the host", () => {
 
     expect(written).toEqual([frame]);
     expect(became).toEqual(["conversation"]);
-    expect(frames.waitsOnCard(frame)).toBe(false);
     await frames.written({ card: { sessionId: "s1", source: "dispatch", eventId: "event-1" } });
     expect(became).toEqual(["conversation"]);
   });
@@ -253,7 +250,6 @@ describe("a card handed to the host", () => {
     expect(() => frames.sendCard("s1", "card", "card", frame, claim)).toThrow(
       "the host refused the card"
     );
-    expect(frames.waitsOnCard(frame)).toBe(false);
     expect(became).toEqual(["released"]);
 
     state.refuseHand = false;
@@ -271,49 +267,11 @@ describe("a card handed to the host", () => {
 
     expect(handed).toEqual([]);
     expect(notShown).toEqual([{ session: "s2", identity: frame }]);
-    expect(frames.waitsOnCard(frame)).toBe(false);
     expect(became).toEqual(["released"]);
 
     state.session = "s2";
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
-  });
-});
-
-describe("a card the host's journal took", () => {
-  test("is never handed again, and ends once its row is saved", async () => {
-    const { frames, state, handed, saving, written } = harness();
-    const frame = frameOf(1);
-    const { claim, became } = notingClaim();
-    state.confirms = true;
-    frames.sendCard("s1", "card", "card", frame, claim);
-
-    await frames.written({ card: frame });
-    frames.runAborted();
-    frames.handBackWithdrawn();
-    frames.handBackWithdrawn();
-    expect(handed).toHaveLength(1);
-    expect(became).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
-
-    saving[0]?.resolve(SHOWN);
-    await settled();
-    expect(became).toEqual(["conversation"]);
-    expect(written).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(false);
-  });
-
-  test("is released once the session's records close before its row is saved", async () => {
-    const { frames, state, saving, failures } = harness();
-    const { claim, became } = notingClaim();
-    state.confirms = true;
-    frames.sendCard("s1", "card", "card", frameOf(1), claim);
-
-    saving[0]?.reject(new Error("the records closed"));
-    await settled();
-
-    expect(became).toEqual(["released"]);
-    expect(failures).toEqual(["event-1: the records closed"]);
   });
 });
 
@@ -337,7 +295,6 @@ describe("a card the host withdrew unwritten", () => {
       { content: "card", deliverAs: "aside", identity: frame },
     ]);
     expect(became).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(2);
   });
@@ -373,7 +330,6 @@ describe("a card the host withdrew unwritten", () => {
     state.refuseHand = true;
     frames.handBackWithdrawn();
     expect(failures).toEqual(["event-1: the host refused the card"]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
     expect(became).toEqual([]);
 
     state.refuseHand = false;
@@ -391,7 +347,6 @@ describe("an inert card", () => {
 
     expect(frames.sendCard("s1", "card", "inert", frame, claim)).toBe("queued");
     expect(handed).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
 
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
@@ -417,7 +372,6 @@ describe("an inert card", () => {
     frames.handBackWithdrawn();
     expect(notices).toEqual(["notice"]);
     expect(handed).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
 
     state.answers = true;
     frames.handBackWithdrawn();
@@ -445,7 +399,6 @@ describe("an inert card", () => {
     frames.handBackWithdrawn();
     expect(failures).toEqual(["event-1: the host refused the card"]);
     expect(handed).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
     expect(became).toEqual([]);
 
     state.refuseHand = false;
@@ -462,7 +415,6 @@ describe("an inert card", () => {
 
     state.session = "s2";
     frames.releaseOtherSessions("s2");
-    expect(frames.waitsOnCard(frame)).toBe(false);
     expect(became).toContain("released");
 
     state.settled = true;
@@ -506,7 +458,20 @@ describe("an inert card", () => {
   });
 });
 
+function noticeRow(eventId: string, mark: object = LOCAL_ENVOY_NOTICE) {
+  const envoyIdentity = { sessionId: "s1", source: "envoy", sender: "envoy", eventId };
+  return {
+    role: "custom",
+    customType: ENVOY_MESSAGE,
+    details: { ...mark, envoyIdentity },
+    card: envoyIdentity,
+  };
+}
+
 describe("a replay notice", () => {
+  const LOSS = "loss-of-stream-1-at-7";
+  const NEXT_LOSS = "loss-of-stream-1-at-8";
+
   test("sent while the host is not settled is held, and handed once at the first settled moment", () => {
     const { frames, state, notices, handed } = harness();
     state.settled = false;
@@ -662,7 +627,7 @@ describe("a replay notice", () => {
     state.settled = false;
     frames.sendNotice("stream recreated");
     const recordedHeld = noticeRecords.length;
-    const held = [{ id: "notice-1", content: "retention gap" }];
+    const held = [{ id: "notice-1", content: "retention gap", once: false }];
 
     frames.restoreNotices({ held, handed: new Set() });
     frames.restoreNotices({ held, handed: new Set() });
@@ -681,47 +646,71 @@ describe("a replay notice", () => {
 
   test("of one loss is saved before it is handed, is handed once however often the loss is named, and counts as handed once its row is written", async () => {
     const { frames, state, notices, noticeRecords } = harness();
-    const row = (eventId: string, mark: object = LOCAL_ENVOY_NOTICE) => {
-      const envoyIdentity = { sessionId: "s1", source: "envoy", sender: "envoy", eventId };
-      return {
-        role: "custom",
-        customType: ENVOY_MESSAGE,
-        details: { ...mark, envoyIdentity },
-        card: envoyIdentity,
-      };
-    };
-    const saved = { session: "s1", id: "gap:7", content: "retention gap" };
+    const saved = { session: "s1", id: LOSS, content: "retention gap", once: true } as const;
     state.settled = false;
-    frames.sendNotice("retention gap", "gap:7");
-    frames.sendNotice("retention gap", "gap:7");
+    frames.sendNotice("retention gap", LOSS);
+    frames.sendNotice("retention gap", LOSS);
     state.settled = true;
     frames.handBackWithdrawn();
-    frames.sendNotice("retention gap", "gap:7");
+    frames.sendNotice("retention gap", LOSS);
     expect(notices).toEqual(["retention gap"]);
     expect(noticeRecords).toEqual([saved]);
 
-    await frames.written(row("gap:7", {}));
+    await frames.written(noticeRow(LOSS, {}));
     expect(noticeRecords).toEqual([saved]);
-    await frames.written(row("gap:7"));
-    await frames.written(row("gap:7"));
-    expect(frames.sendNotice("another gap", "gap:8")).toBe(true);
+    await frames.written(noticeRow(LOSS));
+    await frames.written(noticeRow(LOSS));
+    expect(frames.sendNotice("another gap", NEXT_LOSS)).toBe(true);
     expect(notices).toEqual(["retention gap", "another gap"]);
     expect(noticeRecords).toEqual([
       saved,
-      { session: "s1", id: "gap:7", handed: true },
-      { session: "s1", id: "gap:8", content: "another gap" },
+      { session: "s1", id: LOSS, handed: true },
+      { session: "s1", id: NEXT_LOSS, content: "another gap", once: true },
     ]);
+  });
+
+  test("of one loss whose session was left before its line is handed again on the return, until its line is written", async () => {
+    const { frames, state, notices } = harness();
+    const held = [{ id: LOSS, content: "retention gap", once: true }];
+    const leaveAndReturn = () => {
+      for (const session of ["s2", "s1"]) {
+        state.session = session;
+        frames.releaseOtherSessions(session);
+      }
+      frames.restoreNotices({ held, handed: new Set() });
+      frames.handBackWithdrawn();
+    };
+    frames.sendNotice("retention gap", LOSS);
+    expect(notices).toEqual(["retention gap"]);
+
+    leaveAndReturn();
+    expect(notices).toEqual(["retention gap", "retention gap"]);
+
+    await frames.written(noticeRow(LOSS));
+    leaveAndReturn();
+    expect(notices).toEqual(["retention gap", "retention gap"]);
   });
 
   test("of one loss that the session file refused is saved at the next word of the loss", () => {
     const { frames, state, noticeRecords } = harness();
     state.settled = false;
     state.refuseRecord = true;
-    expect(frames.sendNotice("retention gap", "gap:7")).toBe(false);
+    expect(frames.sendNotice("retention gap", LOSS)).toBe(false);
 
     state.refuseRecord = false;
-    expect(frames.sendNotice("retention gap", "gap:7")).toBe(true);
-    expect(noticeRecords).toEqual([{ session: "s1", id: "gap:7", content: "retention gap" }]);
+    expect(frames.sendNotice("retention gap", LOSS)).toBe(true);
+    expect(noticeRecords).toEqual([
+      { session: "s1", id: LOSS, content: "retention gap", once: true },
+    ]);
+  });
+
+  test("of one loss that is restored from its entry waits for its row again, whatever its id looks like", async () => {
+    const { frames, notices, noticeRecords } = harness();
+    const saved = { id: LOSS, content: "retention gap", once: true };
+    frames.restoreNotices({ held: [saved], handed: new Set() });
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords).toEqual([]);
   });
 
   test("held for a session, then restored from a fork's copy of its entry, is handed once in the fork", () => {
@@ -729,7 +718,7 @@ describe("a replay notice", () => {
     state.settled = false;
     frames.sendNotice("retention gap");
     const id = noticeRecords[0]?.id ?? "";
-    const held = [{ id, content: "retention gap" }];
+    const held = [{ id, content: "retention gap", once: false }];
 
     state.session = "s2";
     frames.restoreNotices({ held, handed: new Set() });
@@ -942,7 +931,6 @@ describe("a person's turn withdrawn by Stop", () => {
     ]);
     expect([...frames.typedTurns("s2").keys()]).toEqual(["m-2"]);
     expect(frames.typedTurns("unknown").size).toBe(0);
-    expect(frames.waitsOnCard(card)).toBe(true);
   });
 });
 
@@ -1105,7 +1093,6 @@ describe("a session change", () => {
     expect(leftCard.became).toContain("released");
     expect(leftTurn.became).toEqual(["released"]);
     expect(keptCard.became).toEqual([]);
-    expect(frames.waitsOnCard(frameOf(1))).toBe(false);
     await frames.written({ card: frameOf(1) });
     await frames.written({ card: kept });
     expect(written).toEqual([kept]);

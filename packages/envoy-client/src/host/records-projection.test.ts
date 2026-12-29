@@ -469,11 +469,8 @@ test("a damaged list of owed frames refuses the append instead of forgetting wha
     { owed: [{ ...owed, seq: "5" }] },
     { owed: [{ ...owed, subject: "" }] },
     { owed: [{ seq: 5, subject: owed.subject }] },
-    { passed: -1, owed: [owed] },
-    { passed: T0 },
+    {},
   ])
     expect(createRecordProjection(BINDING).prepare([position(damaged)]).kind).toBe("unavailable");
-  expect(
-    createRecordProjection(BINDING).prepare([position({ passed: T0, owed: [owed] })]).kind
-  ).toBe("found");
+  expect(createRecordProjection(BINDING).prepare([position({ owed: [owed] })]).kind).toBe("found");
 });

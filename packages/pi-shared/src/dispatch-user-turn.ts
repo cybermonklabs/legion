@@ -163,10 +163,6 @@ const handled = grownFold<HandledWalk>(
   }
 );
 
-/**
- * Oh My Pi parses an older message's whole stored record for its tag, so a row is read only for an
- * accepted message that has no end.
- */
 export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
   const walk = handled(entries);
   readAwaitedRows(walk);
