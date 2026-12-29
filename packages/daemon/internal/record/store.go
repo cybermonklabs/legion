@@ -736,9 +736,6 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	if err := lockDecisions(ctx, tx, row, nil); err != nil {
-		return nil, err
-	}
 	trees, err := releasedTrees(ctx, tx, `with decisions as (
 		update parked_decisions set claimed_by = null where claimed_by = $1 returning issue
 	), approvals as (
@@ -786,9 +783,6 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 	}
 	if len(marks) == 0 {
 		return nil, nil
-	}
-	if err := lockDecisions(ctx, tx, 0, marks); err != nil {
-		return nil, err
 	}
 	refs := make([]string, 0, len(marks))
 	for _, mark := range marks {
