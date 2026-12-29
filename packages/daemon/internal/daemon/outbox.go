@@ -872,7 +872,7 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 		return errors.Is(err, notify.ErrRefused)
 	}
 	var refused notify.ErrMessageRefused
-	return kind.WaitsForRole() && errors.As(err, &refused)
+	return (kind == record.OutboxKindTaskPullDequeued || kind.WaitsForRole()) && errors.As(err, &refused)
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {

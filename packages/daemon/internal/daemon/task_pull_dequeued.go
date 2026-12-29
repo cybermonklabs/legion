@@ -300,7 +300,8 @@ func (r *outbox) deliverTaskPullDequeued(ctx context.Context, row record.OutboxR
 		}
 		err = r.reportSender(ctx, notify.Message{Target: kept.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text: first.Message, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
-		if errors.Is(err, notify.ErrRefused) {
+		var refusal notify.ErrMessageRefused
+		if errors.Is(err, notify.ErrRefused) && !errors.As(err, &refusal) {
 			r.log.Info("listener refused the dequeue wake", "row", row.ID, "issue", row.Issue,
 				"event", removal.Event, "head", removal.Head, "launch", kept.Launch, "binding", kept.Binding,
 				"session", kept.Session, "generation", kept.Generation, "incarnation", kept.Incarnation,

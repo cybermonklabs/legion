@@ -538,6 +538,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if answer != fault.EnvoyWithBody {
 		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
+		if m.ConnectedOnly && response.StatusCode == http.StatusNotFound {
+			return err
+		}
 		if failure.Class == fault.Permanent {
 			if refused, ok := messageRefusal(response.StatusCode, refusal, err); ok {
 				return fmt.Errorf("%w: %w: %w", err, ErrRefused, refused)

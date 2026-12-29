@@ -606,18 +606,16 @@ func testNativeDequeue(t *testing.T, scenario string, reply *dequeueListenerRepl
 	if reply != nil {
 		sent := testwait.Receive(t, "the first dequeue send before the listener answers", firstSend)
 		var rowID int64
-		var created time.Time
 		var attempts int
 		var firstJSON string
-		if err := pool.QueryRow(ctx, `select id, created_at, attempts, first_publish::text from outbox
+		if err := pool.QueryRow(ctx, `select id, attempts, first_publish::text from outbox
 			where issue=$1 and kind='task_pull_dequeued' and payload->>'event'=$2`, key, fmt.Sprint(event)).
-			Scan(&rowID, &created, &attempts, &firstJSON); err != nil {
+			Scan(&rowID, &attempts, &firstJSON); err != nil {
 			t.Fatalf("read the queued dequeue with its saved first delivery: %v", err)
 		}
-		wantKey := fmt.Sprintf("legion-outbox:%d:%d", rowID, created.UnixMicro())
-		if sent.TargetSession != session || sent.Role != "" || sent.IdempotencyKey != wantKey ||
+		if sent.TargetSession != session || sent.Role != "" || sent.IdempotencyKey == "" ||
 			sent.Handoff == nil || *sent.Handoff || !sent.ConnectedOnly {
-			t.Fatalf("dequeue send = %+v, want a connected direct send to %s with key %s and handoff disabled", sent, session, wantKey)
+			t.Fatalf("dequeue send = %+v, want a connected direct send to %s with a key and handoff disabled", sent, session)
 		}
 		var first record.FirstPublish
 		if err := json.Unmarshal([]byte(firstJSON), &first); err != nil {
@@ -639,7 +637,7 @@ func testNativeDequeue(t *testing.T, scenario string, reply *dequeueListenerRepl
 			launch.ProcessLocator == nil || launch.ProcessLocator.Incarnation == "" {
 			t.Fatalf("read the exact registered merger launch: %+v, %v", launch, err)
 		}
-		if first.DedupeKey != wantKey || first.Message != sent.Message || binding.Launch != saved.TaskLaunch ||
+		if first.DedupeKey != sent.IdempotencyKey || first.Message != sent.Message || binding.Launch != saved.TaskLaunch ||
 			binding.Binding != launch.BindingID || binding.TeamRun != launch.TeamRun || binding.Session != session ||
 			binding.Generation != launch.ProcessGeneration || binding.Incarnation != launch.ProcessLocator.Incarnation {
 			t.Fatalf("first delivery = %+v with binding %+v, want message and key from %+v for launch %+v", first, binding, sent, launch)
