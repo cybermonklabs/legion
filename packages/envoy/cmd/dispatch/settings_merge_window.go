@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 50,
+	Order: 500,
 	Settings: []setting{
 		{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
 			Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
