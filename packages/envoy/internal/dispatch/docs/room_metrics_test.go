@@ -558,7 +558,6 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 			return service.persistence.PruneAfter(ctx, artifactID, 1, nil)
 		}, []outcome{{none, map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}}, {first, nil}, {second, announced}}},
 		{"rebuild", func(artifactID string) error {
-			// Only a document whose stored history cannot load is rebuilt.
 			stored.invalid = true
 			replacement := "Rebuilt.\n"
 			return joinedWrite(service, func(ctx context.Context) error {
