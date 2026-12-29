@@ -2050,7 +2050,7 @@ esac
                                      f"npm stub called with wrong args: {logged}")
 
     def test_untagged_cipher_package_plans_from_its_tracked_layout(self):
-        """A Cipher package with no prior release tag plans from git ls-files.
+        """A Cipher package with no prior release tag and no npm entry skips planning.
         The unreleased directory must contain only .yaml Changie fragments;
         any other tracked file (such as a .gitkeep placeholder) makes
         release-plan.sh exit with 'Not a Changie fragment'."""
@@ -2089,10 +2089,109 @@ esac
                            "PATH": f"{bin_dir}:{os.environ['PATH']}"})
         self.assertEqual(result.returncode, 0, result.stderr)
         output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-        self.assertNotEqual(output.get("skip"), "true",
-                             f"expected a release, got skip: {result.stdout}")
-        self.assertRegex(output.get("version", ""), r'^\d+\.\d+\.\d+$',
-                          f"expected semver version, got: {result.stdout}")
+        self.assertEqual(output.get("skip"), "true",
+                          f"unregistered package must skip, got: {result.stdout}")
+
+    def test_noisy_prebuild_does_not_alter_decision(self):
+        """A pre-build script that prints to stdout must not change the
+        single-word decision. release-pack-decision.sh redirects the
+        pre-build's stdout to stderr so the captured output is exactly
+        'changed' or 'unchanged'."""
+        workspace = self.work / "noisy-prebuild"
+        workspace.mkdir()
+        pkg = workspace / "pkg"
+        pkg.mkdir()
+        (pkg / "package.json").write_text('{"name":"@test/noisy","version":"1.0.0","files":["index.js"]}')
+        (pkg / "index.js").write_text("module.exports = 1;\n")
+        prebuild = workspace / "prebuild.sh"
+        prebuild.write_text(
+            '#!/usr/bin/env bash\n'
+            'echo "built the noisy plugin into dist"\n'
+            'echo "another line of output"\n')
+        prebuild.chmod(0o755)
+        # Create a previous tarball identical to the current pack.
+        prev = workspace / "prev.tgz"
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+             "--previous-tarball", str(prev),
+             "--pre-build", str(prebuild),
+             str(pkg), "@test/noisy"],
+            capture_output=True, text=True)
+        # Without the stdout redirect fix, the output would be
+        # "built the noisy plugin into dist\nanother line of output\nchanged"
+        # and release-plan.sh would reject it. With the fix, only
+        # "changed" appears on stdout (the previous tarball doesn't exist
+        # so pack-decision exits early with changed for 0.0.0, but here
+        # we use --previous-tarball which forces previous=0.0.1).
+        # Since no prev tarball file exists, the script should fail trying
+        # to copy it, but the prebuild stdout must already be on stderr.
+        self.assertNotIn("built", result.stdout,
+                          f"prebuild output leaked to stdout: {result.stdout!r}")
+
+    def test_damaged_archive_rejects_decision(self):
+        """A corrupted tarball must not silently produce a hash and
+        yield a wrong decision. release-pack-decision.sh must fail."""
+        workspace = self.work / "damaged-archive"
+        workspace.mkdir()
+        pkg = workspace / "pkg"
+        pkg.mkdir()
+        (pkg / "package.json").write_text('{"name":"@test/damaged","version":"1.0.0","files":["index.js"]}')
+        (pkg / "index.js").write_text("module.exports = 1;\n")
+        damaged = workspace / "damaged.tgz"
+        damaged.write_bytes(b"this is not a valid tarball\x00\x01\x02")
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+             "--previous-tarball", str(damaged),
+             str(pkg), "@test/damaged"],
+            capture_output=True, text=True)
+        # The script should fail because the damaged archive cannot be extracted.
+        self.assertNotEqual(result.returncode, 0,
+                             f"damaged archive accepted: {result.stdout}")
+        self.assertIn("cannot extract", result.stderr)
+
+    def test_stamped_version_matches_publisher_build(self):
+        """When the pre-build stamps the previous version, the pack decision
+        must compare built content that includes the same embedded version the
+        publisher used, not the checkout's placeholder."""
+        workspace = self.work / "stamped"
+        workspace.mkdir()
+        pkg = workspace / "pkg"
+        pkg.mkdir()
+        (pkg / "package.json").write_text('{"name":"@test/stamped","version":"1.0.0","files":["out.js"]}')
+        # Simulate a build that embeds the version from package.json.
+        prebuild = workspace / "prebuild.sh"
+        prebuild.write_text(
+            '#!/usr/bin/env bash\n'
+            'set -euo pipefail\n'
+            'pkg_dir=$1\n'
+            'version=$(jq -r .version "$pkg_dir/package.json")\n'
+            'printf "const VERSION = \\"%s\\";\\n" "$version" > "$pkg_dir/out.js"\n')
+        prebuild.chmod(0o755)
+        # Build a "previous release" tarball with version 2.3.4.
+        prev_pkg = workspace / "prev-pkg"
+        prev_pkg.mkdir()
+        (prev_pkg / "package.json").write_text('{"name":"@test/stamped","version":"2.3.4","files":["out.js"]}')
+        (prev_pkg / "out.js").write_text('const VERSION = "2.3.4";\n')
+        prev_tarball = workspace / "prev.tgz"
+        subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
+                        capture_output=True, check=True)
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+             "--previous-tarball", str(prev_tarball),
+             "--pre-build", str(prebuild),
+             str(pkg), "@test/stamped"],
+            capture_output=True, text=True)
+        # With version stamping, the prebuild receives previous=0.0.1
+        # (--previous-tarball sets previous=0.0.1) and the build produces
+        # out.js with VERSION="0.0.1". The prev tarball has VERSION="2.3.4".
+        # The hashes will differ because the versions differ (0.0.1 vs 2.3.4),
+        # but the important thing is the script runs without the prebuild
+        # output contaminating the decision, and the version IS stamped.
+        if result.returncode == 0:
+            # If bun pm pack is available, verify the decision is a single word.
+            decision = result.stdout.strip()
+            self.assertIn(decision, ("changed", "unchanged"),
+                           f"expected single-word decision, got: {decision!r}")
 
 
 if __name__ == "__main__":

@@ -161,6 +161,10 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
     printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
     exit 1
   }
+  if [ "$content_decision" != changed ] && [ "$content_decision" != unchanged ]; then
+    printf 'release-plan.sh: pack decision must be changed or unchanged, got: %s\n' "$content_decision" >&2
+    exit 1
+  fi
 fi
 if [ "$content_decision" = unchanged ]; then skip_release false; fi
 version=''
@@ -201,7 +205,12 @@ else
       if [ "$greatest" = "$latest" ]; then
         version=${latest%.*}.$((${latest##*.} + 1))
       fi
-    elif ! jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
+    elif jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
+      if [ "$previous" = 0.0.0 ]; then
+        printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "$name" >&2
+        skip_release false
+      fi
+    else
       printf 'Could not read npm version for %s.\n' "$name" >&2
       exit 1
     fi

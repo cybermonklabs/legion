@@ -507,30 +507,20 @@ jobs:
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-dispatch "$CODEX_DISPATCH" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "codex-dispatch-v$CODEX_DISPATCH" "$notes" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
-      # The worker image embeds the plugins above, so it is published only once each new one is.
-      # The unlocked publish_worker job pushes it.
+      # The worker image embeds pi-envoy, pi-legion and claude-envoy. Only those families
+      # gate the worker; cipher, dispatch and codex-envoy publish independently.
       - name: Allow the worker image
         id: worker_ready
         if: >-
           !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' &&
           steps.source.outputs.current == 'true' && steps.source.outputs.pi_envoy == 'true' &&
           steps.source.outputs.pi_legion == 'true' && steps.source.outputs.claude == 'true' &&
-          steps.source.outputs.codex == 'true' && steps.source.outputs.pi_cipher == 'true' &&
-          steps.source.outputs.claude_code_cipher == 'true' && steps.source.outputs.codex_cipher == 'true' &&
-          steps.source.outputs.claude_code_dispatch == 'true' && steps.source.outputs.codex_dispatch == 'true' &&
           fromJSON(inputs.builds).worker_image.result == 'success' &&
           fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion_embed_ready &&
           (env.LEGION_STATE == 'reserved' || env.LEGION_STATE == 'skipped') &&
           (env.PI_ENVOY_STATE == 'skipped' || (env.PI_ENVOY_STATE == 'reserved' && steps.pi_envoy.outcome == 'success')) &&
           (env.PI_LEGION_STATE == 'skipped' || (env.PI_LEGION_STATE == 'reserved' && steps.pi_legion.outcome == 'success')) &&
-          (env.PI_DISPATCH_STATE == 'skipped' || (env.PI_DISPATCH_STATE == 'reserved' && steps.pi_dispatch.outcome == 'success')) &&
-          (env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success')) &&
-          (env.CODEX_STATE == 'skipped' || (env.CODEX_STATE == 'reserved' && steps.codex.outcome == 'success')) &&
-          (env.PI_CIPHER_STATE == 'skipped' || (env.PI_CIPHER_STATE == 'reserved' && steps.pi_cipher.outcome == 'success')) &&
-          (env.CLAUDE_CODE_CIPHER_STATE == 'skipped' || (env.CLAUDE_CODE_CIPHER_STATE == 'reserved' && steps.claude_code_cipher.outcome == 'success')) &&
-          (env.CODEX_CIPHER_STATE == 'skipped' || (env.CODEX_CIPHER_STATE == 'reserved' && steps.codex_cipher.outcome == 'success')) &&
-          (env.CLAUDE_CODE_DISPATCH_STATE == 'skipped' || (env.CLAUDE_CODE_DISPATCH_STATE == 'reserved' && steps.claude_code_dispatch.outcome == 'success')) &&
-          (env.CODEX_DISPATCH_STATE == 'skipped' || (env.CODEX_DISPATCH_STATE == 'reserved' && steps.codex_dispatch.outcome == 'success'))
+          (env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success'))
         run: echo 'ready=true' >> "$GITHUB_OUTPUT"
 
   # The worker image and the Legion archives are written once per commit and per version, so

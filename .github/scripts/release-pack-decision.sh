@@ -45,13 +45,20 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 hash_tarball() {
-  local tgz=$1 extract="$work/extract-$$-$RANDOM"
+  local tgz=$1 extract="$work/extract-$$-$RANDOM" manifest stripped
   rm -rf "$extract"
   mkdir -p "$extract"
-  tar -xzf "$tgz" -C "$extract" 2>/dev/null || tar -xf "$tgz" -C "$extract"
+  if ! tar -xzf "$tgz" -C "$extract" 2>/dev/null && ! tar -xf "$tgz" -C "$extract"; then
+    printf 'release-pack-decision.sh: cannot extract %s\n' "$tgz" >&2
+    return 1
+  fi
   while IFS= read -r -d '' manifest; do
-    jq 'del(.version)' "$manifest" > "$manifest.tmp" && mv "$manifest.tmp" "$manifest"
-  done < <(find "$extract" \( -name package.json -o -name plugin.json \) -print0)
+    stripped=$(jq 'del(.version)' "$manifest") || {
+      printf 'release-pack-decision.sh: cannot parse %s\n' "$manifest" >&2
+      return 1
+    }
+    printf '%s\n' "$stripped" > "$work/manifest-stripped.tmp" && mv "$work/manifest-stripped.tmp" "$manifest"
+  done < <(find "$extract" -not -type l \( -name package.json -o -name plugin.json \) -print0)
   (cd "$extract" && \
    find . -type f -print0 | sort -z | xargs -0 sha256sum && \
    find . -type f -print0 | sort -z | xargs -0 stat -c '%a %n' && \
@@ -73,7 +80,7 @@ if [ -n "$pre_build_script" ]; then
     saved_manifest="$work/package.json.saved"
     cp "$manifest" "$saved_manifest"
   fi
-  if ! bash "$pre_build_script" "$package_dir" "$staging"; then
+  if ! bash "$pre_build_script" "$package_dir" "$staging" "$previous" >&2; then
     printf 'release-pack-decision.sh: pre-build script failed\n' >&2
     if [ -n "$saved_manifest" ]; then
       mv "$saved_manifest" "$manifest"
