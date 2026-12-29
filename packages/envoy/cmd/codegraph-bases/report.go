@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,39 +19,79 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 		return consumer.WithdrawFixture(ctx, o.repo, o.engine, o.withdraw)
 	}
 	if o.list == "" {
-		var row *codegraphbases.Engine
-		if o.engineRow != "" {
-			body, err := os.ReadFile(o.engineRow)
-			if err != nil {
-				return err
-			}
-			row = new(codegraphbases.Engine)
-			if err := json.Unmarshal(body, row); err != nil {
-				return fmt.Errorf("read engine row: %w", err)
-			}
+		row, err := readFixtureEngineRow(o.engineRow)
+		if err != nil {
+			return fmt.Errorf("read engine row: %w", err)
 		}
 		result, err := consumer.PublishFixture(ctx, o.repo, o.engineStore, o.generation, row)
 		return errors.Join(err, json.NewEncoder(out).Encode(result))
 	}
-	body, err := os.ReadFile(o.list)
-	if err != nil {
-		return err
+	var list struct {
+		codegraphbases.Sources
+		Test bool `json:"test"`
 	}
-	var sources codegraphbases.Sources
-	if err := json.Unmarshal(body, &sources); err != nil {
-		return err
+	if err := readFixtureJSON(o.list, &list); err != nil {
+		return fmt.Errorf("read source list: %w", err)
+	}
+	if !list.Test {
+		return errors.New(`source list requires "test": true`)
 	}
 	var failures []error
 	for _, region := range consumer.Buckets.Regions() {
 		bucket := consumer.Buckets[region]
-		updated, err := consumer.Objects.PublishSources(ctx, bucket, sources)
+		updated, err := consumer.Objects.PublishSources(ctx, bucket, list.Sources)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
 			continue
 		}
-		_, _ = fmt.Fprintf(out, "%s revision=%d updated=%t\n", region, sources.Revision, updated)
+		_, _ = fmt.Fprintf(out, "%s revision=%d updated=%t\n", region, list.Revision, updated)
 	}
 	return errors.Join(failures...)
+}
+
+func readFixtureEngineRow(path string) (*codegraphbases.Engine, error) {
+	if path == "" {
+		return nil, nil
+	}
+	var input struct {
+		Hash     string             `json:"hash"`
+		Release  string             `json:"release"`
+		Settings map[string]*string `json:"settings"`
+	}
+	if err := readFixtureJSON(path, &input); err != nil {
+		return nil, err
+	}
+	row := &codegraphbases.Engine{Hash: input.Hash, Release: input.Release}
+	if input.Settings != nil {
+		row.Settings = make(map[string]string, len(input.Settings))
+		for key, value := range input.Settings {
+			if value == nil {
+				return nil, fmt.Errorf("setting %q must be a string", key)
+			}
+			row.Settings[key] = *value
+		}
+	}
+	return row, nil
+}
+
+func readFixtureJSON(path string, out any) error {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	body = bytes.Trim(body, " \t\r\n")
+	if len(body) == 0 || body[0] != '{' {
+		return errors.New("expected one JSON object")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	if decoder.InputOffset() != int64(len(body)) {
+		return errors.New("expected one JSON object")
+	}
+	return nil
 }
 
 func reportLag(ctx context.Context, c codegraphbases.Consumer, repo, engine string, interval time.Duration, out io.Writer) error {

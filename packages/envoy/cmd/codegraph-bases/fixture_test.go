@@ -67,9 +67,9 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	rowFile := filepath.Join(engineStore, "engine-row.json")
-	write(rowFile, row)
+	write(rowFile, append(row, '\n'))
 	listFile := filepath.Join(engineStore, "sources.json")
-	write(listFile, []byte(`{"revision":2,"sources":[{"repo":"`+repo+`","defaultBranch":"main"}]}`))
+	write(listFile, []byte(`{"revision":2,"sources":[{"repo":"`+repo+`","defaultBranch":"main"}],"test":true}`))
 
 	fake := &commandStorage{markers: make(map[string]bool), objects: make(map[string]commandObject)}
 	server := httptest.NewServer(http.HandlerFunc(fake.serve))
@@ -77,7 +77,7 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
 	const pair = "us-west1=" + fixtureWest + ",us-central1=" + fixtureCentral
 	flags := []string{"--test", "--buckets", pair, "--test-buckets", pair, "--production-buckets", "w=example-bases-prod,c=example-bases-prod-central"}
-	command := func(name string, args ...string) (string, error) {
+	command := func(t *testing.T, name string, args ...string) (string, error) {
 		t.Helper()
 		fake.mu.Lock()
 		clear(fake.markers)
@@ -95,7 +95,7 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if output, err := command("publish", "--list", listFile); err != nil {
+	if output, err := command(t, "publish", "--list", listFile); err != nil {
 		t.Fatalf("publish source list: %v\n%s", err, output)
 	}
 	for _, bucket := range []string{fixtureWest, fixtureCentral} {
@@ -106,22 +106,54 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 		}
 	}
 	seed := []string{"--engine-store", engineStore, "--generation", generation}
-	if _, err := command("publish", seed...); err == nil || !strings.Contains(err.Error(), "requires --engine-row") {
-		t.Fatalf("first publication without an engine row returned %v", err)
-	}
 	wrongRowFile := filepath.Join(engineStore, "wrong-engine-row.json")
 	write(wrongRowFile, bytes.Replace(row, []byte(hash), []byte(strings.Repeat("f", 64)), 1))
-	if _, err := command("publish", append(seed, "--engine-row", wrongRowFile)...); err == nil ||
-		!strings.Contains(err.Error(), "does not match sealed generation engine") {
-		t.Fatalf("publication with a mismatched engine hash returned %v", err)
+	productionRow, err := json.Marshal(struct {
+		codegraphbases.Engine
+		Test bool `json:"test"`
+	}{Engine: engineRow, Test: false})
+	if err != nil {
+		t.Fatal(err)
 	}
-	fake.mu.Lock()
-	afterRefusal := len(fake.objects)
-	fake.mu.Unlock()
-	if afterRefusal != 2 {
-		t.Fatalf("refused seed wrote objects; expected only the two source lists, got %d objects", afterRefusal)
+	productionRowFile := filepath.Join(engineStore, "production-engine-row.json")
+	write(productionRowFile, productionRow)
+	productionListFile := filepath.Join(engineStore, "production-sources.json")
+	write(productionListFile, []byte(`{"revision":3,"sources":[{"repo":"`+repo+`","defaultBranch":"main","test":false,"enabled":true}]}`))
+	projectedListFile := filepath.Join(engineStore, "projected-production-sources.json")
+	write(projectedListFile, []byte(`{"revision":4,"sources":[{"repo":"`+repo+`","defaultBranch":"main"}]}`))
+	nullSettingFile := filepath.Join(engineStore, "null-setting-engine-row.json")
+	write(nullSettingFile, bytes.Replace(row, []byte(`"CODEGRAPH_VALUE_REFS":"1"`), []byte(`"CODEGRAPH_VALUE_REFS":null`), 1))
+	trailingRowFile := filepath.Join(engineStore, "trailing-engine-row.json")
+	write(trailingRowFile, append(row, []byte("\n{}")...))
+	for _, refusal := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing_engine_row", seed, "requires --engine-row"},
+		{"mismatched_hash", append(seed, "--engine-row", wrongRowFile), "does not match sealed generation engine"},
+		{"production_row", append(seed, "--engine-row", productionRowFile), `unknown field "test"`},
+		{"production_list", []string{"--list", productionListFile}, `unknown field "test"`},
+		{"production_list_export", []string{"--list", projectedListFile}, `requires "test": true`},
+		{"null_setting", append(seed, "--engine-row", nullSettingFile), `setting "CODEGRAPH_VALUE_REFS" must be a string`},
+		{"source_list_as_engine_row", append(seed, "--engine-row", listFile), `unknown field "revision"`},
+		{"trailing_value", append(seed, "--engine-row", trailingRowFile), "expected one JSON object"},
+	} {
+		t.Run(refusal.name, func(t *testing.T) {
+			fake.mu.Lock()
+			before := fake.writes
+			fake.mu.Unlock()
+			output, err := command(t, "publish", refusal.args...)
+			fake.mu.Lock()
+			writes := fake.writes - before
+			fake.mu.Unlock()
+			if err == nil || !strings.Contains(err.Error(), refusal.want) || writes != 0 {
+				t.Fatalf("publication returned %v and attempted %d writes, want %q and zero writes\n%s",
+					err, writes, refusal.want, output)
+			}
+		})
 	}
-	published, err := command("publish", append(seed, "--engine-row", rowFile)...)
+	published, err := command(t, "publish", append(seed, "--engine-row", rowFile)...)
 	if err != nil {
 		t.Fatalf("publish sealed generation: %v\n%s", err, published)
 	}
@@ -139,7 +171,7 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 		}
 	}
 	fetch := func(root string) (string, error) {
-		return command("fetch", "--repo", repo, "--engine", hash, "--generation", generation, "--store", root)
+		return command(t, "fetch", "--repo", repo, "--engine", hash, "--generation", generation, "--store", root)
 	}
 	root := t.TempDir()
 	fetched, err := fetch(root)
@@ -156,7 +188,7 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 			t.Fatalf("installed %s: got %q, %v, want %q", file, got, err, want)
 		}
 	}
-	if out, err := command("publish", "--repo", repo, "--engine", hash, "--withdraw", generation); err != nil {
+	if out, err := command(t, "publish", "--repo", repo, "--engine", hash, "--withdraw", generation); err != nil {
 		t.Fatalf("withdraw generation: %v\n%s", err, out)
 	}
 	for _, bucket := range []string{fixtureWest, fixtureCentral} {
@@ -187,6 +219,7 @@ type commandStorage struct {
 	markers map[string]bool
 	objects map[string]commandObject
 	next    int
+	writes  int
 }
 
 func (f *commandStorage) read(t *testing.T, bucket, name string, value any) {
@@ -201,6 +234,9 @@ func (f *commandStorage) read(t *testing.T, bucket, name string, value any) {
 func (f *commandStorage) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.Method != http.MethodGet {
+		f.writes++
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/upload")
 	const prefix = "/storage/v1/b/"
 	bucket, objectPath, ok := strings.Cut(strings.TrimPrefix(path, prefix), "/o")

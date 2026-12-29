@@ -68,7 +68,7 @@ func parse(command string, args []string, diag io.Writer) (commandOptions, error
 		flags.StringVar(&o.engineStore, "engine-store", "", "sealed generation's engine directory")
 		flags.StringVar(&o.engineRow, "engine-row", "", "JSON engine hash, archive release and settings for the sealed generation")
 		flags.StringVar(&o.withdraw, "withdraw", "", "generation UUID to withdraw")
-		flags.StringVar(&o.list, "list", "", "source list JSON file")
+		flags.StringVar(&o.list, "list", "", `source list JSON file with "test": true`)
 	default:
 		return o, fmt.Errorf("unknown command %q", command)
 	}
