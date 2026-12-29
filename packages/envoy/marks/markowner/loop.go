@@ -534,13 +534,15 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	host, title := row.Label()
 	revision, err := l.keys.Set(ctx, store, look.Look, native.Mark{State: native.MarkStateStands, ID: agent.MarkID, At: agent.SuspendedAt,
 		Host: native.FitText(host, native.MarkHostMaxBytes), Title: native.FitText(title, native.MarkTitleMaxBytes)})
-	if isStoreRefusal(err) {
-		l.notesRefusal(session, note{found: look.Found, at: time.Now(), markID: recorded, store: store})
+	switch {
+	case isStoreRefusal(err) && look.Data == nil:
+		l.notesRefusal(session, recorded, store)
+	case err == nil || isStoreRefusal(err):
+		l.forgetsRefusal(session)
 	}
 	if err != nil {
 		return err
 	}
-	l.forgetsRefusal(session)
 	l.wrote(session, store, revision)
 	if isSuspending {
 		return nil
@@ -564,14 +566,12 @@ func (l *Loop) refusal(session string, now time.Time) *note {
 	return &refused
 }
 
-func (l *Loop) notesRefusal(session string, refused note) {
+func (l *Loop) notesRefusal(session, markID, store string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	last := l.refused[session]
-	if earlier := last.about(refused.markID, refused.store); earlier != nil && earlier.Data == nil && refused.found.Data == nil {
-		refused.at = last.at
+	if last := l.refused[session]; last.about(markID, store) == nil {
+		l.refused[session] = note{at: time.Now(), markID: markID, store: store}
 	}
-	l.refused[session] = refused
 }
 
 func (l *Loop) forgetsRefusal(session string) {
