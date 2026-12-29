@@ -236,12 +236,11 @@ func (c *Control) ReleaseEventLog(t testing.TB) {
 }
 
 // HeldEventLog counts the lines and records that wait behind the hold of the listener's event Log's
-// writer, by their message.
-func (c *Control) HeldEventLog(t testing.TB) map[string]int {
+// writer, by their message. It answers false where ctx ended before the listener answered.
+func (c *Control) HeldEventLog(t testing.TB, ctx context.Context) (held map[string]int, ok bool) {
 	t.Helper()
-	var held map[string]int
-	c.call(t, http.MethodGet, "/test/event-log/held", nil, http.StatusOK, &held)
-	return held
+	ok = c.callWithin(t, ctx, http.MethodGet, "/test/event-log/held", nil, http.StatusOK, &held)
+	return held, ok
 }
 
 // CloseV1Socket closes the socket the listener serves /v1 on, so its HTTP server's Serve returns

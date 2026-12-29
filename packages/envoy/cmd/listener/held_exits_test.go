@@ -145,8 +145,9 @@ func startHeldExitsListener(t *testing.T, binary, uri, machine string, serves bo
 
 func awaitLineAndRecordHeld(t *testing.T, l *listenertest.Listener) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	held := testwait.Until(t, "an event line and a census record to wait in the event Log's held queue", func() (map[string]int, bool) {
-		held := l.Control.HeldEventLog(t)
+		held, _ := l.Control.HeldEventLog(t, reading)
 		line := slices.ContainsFunc(slices.Collect(maps.Keys(held)), func(message string) bool {
 			return strings.HasPrefix(message, "envoy.") && message != "envoy.mark"
 		})
