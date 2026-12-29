@@ -895,6 +895,7 @@ export function AskBody({
           />
         )}
         {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
+        {thread}
         {documents === undefined ? null : (
           <div className="mt-4 min-w-0" data-ask-documents="">
             {documents}

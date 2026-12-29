@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { api } from "../../api/client";
 import type {
@@ -712,6 +713,58 @@ for (const [closing, closed] of CLOSED_APPROVALS) {
       await waitFor(() =>
         expect(markingLine().textContent).toContain("verification.md v2: 1 change since v1")
       );
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+const REPLY = "Does the ledger check also read the old log?";
+
+function withReply(row: InboxRow): InboxRow {
+  return {
+    ...row,
+    thread: {
+      ...row.thread,
+      replies: [
+        {
+          ...commentDeliveryFields(),
+          anchor: null,
+          ask_id: row.id,
+          author: { id: "bob", kind: "user" },
+          body: REPLY,
+          created_at: "2026-10-07T01:00:00Z",
+          edited_at: null,
+          id: "reply-bob",
+          issue_key: "CORE-1",
+          reply_to: null,
+          resolved: false,
+          resolved_at: null,
+          resolved_by: null,
+          suggestion: null,
+          turn: null,
+        },
+      ],
+    },
+  };
+}
+
+for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
+  test(`an approval whose ask is ${state} draws its conversation above the documents it names`, async () => {
+    const { view } = renderApproval(withReply({ ...twoDocumentApproval(), ...settled }));
+
+    try {
+      const thread = await screen.findByTestId("thread-ask-both");
+      expect(await within(thread).findByText(REPLY)).toBeDefined();
+      const documents = (await screen.findByLabelText("Document version 4")).closest(
+        "[data-ask-documents]"
+      );
+      if (documents === null) throw new Error("the card draws the document outside its documents");
+      expect({
+        nested: thread.contains(documents) || documents.contains(thread),
+        threadFirst:
+          (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      }).toEqual({ nested: false, threadFirst: true });
     } finally {
       view.unmount();
     }

@@ -255,6 +255,7 @@ export const AskCard = memo(function AskCard({
       />
     );
   // jscpd:ignore-end
+  const threadInBody = completed === null || documents !== undefined;
   const body = (
     <AskBody
       agentNames="live"
@@ -285,7 +286,7 @@ export const AskCard = memo(function AskCard({
       rewrite={rewriteAsk}
       snoozedUntil={isSnoozed({ snoozed_until: snoozedUntil }) ? snoozedUntil : null}
       showHighUrgency={showHighUrgency}
-      thread={completed === null ? threadNode : undefined}
+      thread={threadInBody ? threadNode : undefined}
     />
   );
   const readNotice =
@@ -301,7 +302,7 @@ export const AskCard = memo(function AskCard({
           {body}
           {readNotice}
           {referencedByNode}
-          {threadNode}
+          {threadInBody ? null : threadNode}
         </>
       );
     }
@@ -347,7 +348,7 @@ export const AskCard = memo(function AskCard({
       {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
         <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
       ) : null}
-      {completed !== null ? threadNode : null}
+      {threadInBody ? null : threadNode}
       {referencedByNode}
     </>
   );
