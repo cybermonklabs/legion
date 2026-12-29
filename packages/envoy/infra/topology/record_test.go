@@ -28,47 +28,42 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The grant a run expects is the first rule of the table that matches its pod input: the stand-up
-// value with the cut state it passes, then a cut state unset with no switch value (a stack with no
-// callout), a cut state set with no switch value, all three absent, and the switch value on, off
-// or mixed. A run that expects no grant exits without acting. A malformed value of any variable
-// apply reads, and of the generations where the record's variable is set, is refused.
+// The cut state, the stand-up value and the hold name the grant a run expects: the pre-cut grant
+// before the cut; after it the post-cut grant, or either one while the hold is reserved outside a
+// stand-up; none with no cut state, where the run exits without acting. A malformed value of any
+// variable apply reads is refused.
 func TestTheRunExpectsTheGrantItsPodInputNames(t *testing.T) {
 	t.Parallel()
-	const switchEnv, standUp, cut = "ENVOY_TOPOLOGY_AUTH_SWITCH", "ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_CUT_STATE"
+	const hold, standUp, cut = "ENVOY_TOPOLOGY_HOLD", "ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_CUT_STATE"
 	for _, row := range []struct {
 		name string
 		env  map[string]string
 		want string
 	}{
-		{"1: stand-up with the cut state set", map[string]string{standUp: "1", cut: "set", switchEnv: "mixed"}, "post-cut"},
-		{"1: stand-up with the cut state unset", map[string]string{standUp: "1", cut: "unset", switchEnv: "on"}, "pre-cut"},
-		{"1: stand-up with no cut state", map[string]string{standUp: "1"}, ""},
-		{"2: a stack with no callout", map[string]string{cut: "unset"}, "pre-cut"},
-		{"2: a stack with no callout and an empty switch", map[string]string{cut: "unset", switchEnv: ""}, "pre-cut"},
-		{"3: the cut state set with no switch value", map[string]string{cut: "set"}, ""},
-		{"4: a render that predates the pod input", map[string]string{}, ""},
-		{"5: the switch on", map[string]string{cut: "set", switchEnv: "on"}, "post-cut"},
-		{"5: the switch on before the cut state is committed", map[string]string{cut: "unset", switchEnv: "on"}, "post-cut"},
-		{"6: the switch off", map[string]string{cut: "set", switchEnv: "off"}, "pre-cut"},
-		{"7: the switch mixed", map[string]string{cut: "set", switchEnv: "mixed"}, ""},
-		{"generations read only with the record", map[string]string{cut: "unset", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "not a list"}, "pre-cut"},
-		{"a record with its generations", map[string]string{cut: "unset", "ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report",
-			"ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker=7,legion/cipherd=3"}, "pre-cut"},
+		{"before the cut", map[string]string{cut: "unset"}, "pre-cut"},
+		{"before the cut, held", map[string]string{cut: "unset", hold: "reserved"}, "pre-cut"},
+		{"before the cut, not held", map[string]string{cut: "unset", hold: "off"}, "pre-cut"},
+		{"a stand-up before the cut", map[string]string{cut: "unset", standUp: "1"}, "pre-cut"},
+		{"after the cut", map[string]string{cut: "set"}, "either"},
+		{"after the cut, held", map[string]string{cut: "set", hold: "reserved"}, "either"},
+		{"after the cut, not held", map[string]string{cut: "set", hold: "off"}, "post-cut"},
+		{"a stand-up after the cut", map[string]string{cut: "set", standUp: "1"}, "post-cut"},
+		{"a stand-up after the cut, not held", map[string]string{cut: "set", standUp: "1", hold: "off"}, "post-cut"},
+		{"no cut state", map[string]string{}, ""},
+		{"no cut state, not held", map[string]string{hold: "off"}, ""},
+		{"a stand-up with no cut state", map[string]string{standUp: "1"}, ""},
 	} {
 		got, err := command.ExpectedGrantOf(row.env)
 		require.NoError(t, err, row.name)
 		require.Equal(t, row.want, got, row.name)
 	}
 	for _, malformed := range []map[string]string{
-		{switchEnv: "yes"},
 		{standUp: "true"},
 		{cut: ""},
 		{cut: "cut"},
-		{"ENVOY_TOPOLOGY_HOLD": "on"},
+		{hold: "on"},
 		{"ENVOY_COPIED_BUCKET_REPAIR": "recreate"},
 		{"ENVOY_TOPOLOGY_REPORT": "envoy-topology-report"},
-		{"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker=1,envoy/envoy-broker=2"},
 		{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
 		{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "aaaa"},
 		{"ENVOY_TOPOLOGY_AUTH_CONF": "envoy-nats-config"},
@@ -93,9 +88,8 @@ type readRecord struct {
 }
 
 type heldJob struct {
-	Hold        string           `json:"hold"`
-	RunID       string           `json:"runId"`
-	Generations map[string]int64 `json:"generations"`
+	Hold  string `json:"hold"`
+	RunID string `json:"runId"`
 }
 
 func stringFields(raw json.RawMessage) (map[string]string, error) {
@@ -161,8 +155,8 @@ func readAgreedRecord(data map[string]string) (readRecord, error) {
 		decoder.DisallowUnknownFields()
 		r.jobHold = &heldJob{}
 		if err := decoder.Decode(r.jobHold); err != nil || !slices.Contains([]string{"reserved", "off"}, r.jobHold.Hold) ||
-			!runIDForm.MatchString(r.jobHold.RunID) || len(r.jobHold.Generations) == 0 {
-			return r, fmt.Errorf("job-hold %s is no hold, run id and generations (%v)", text, err)
+			!runIDForm.MatchString(r.jobHold.RunID) {
+			return r, fmt.Errorf("job-hold %s is no hold and run id (%v)", text, err)
 		}
 	}
 	return r, nil
@@ -177,7 +171,7 @@ func liftable(r readRecord, pin string) bool {
 // a run id of 32 lowercase hex characters, the bare hex SHA-256 digest, a result of passed, refused
 // or failed, the refused differences (a want of room as the field room, a missing copied bucket as
 // missingBucket), the owed entries with their reasons, a failure only with failed, and job-hold
-// with the hold, the run id and the generations. A record that owes and refuses nothing reads as
+// with the hold and the run id. A record that owes and refuses nothing reads as
 // liftable. The controls: a digest with a sha256: prefix reads as no record of the agreed form,
 // and a refused key, even an empty one, holds the lift.
 func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
@@ -200,9 +194,8 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 			Err: &reconcile.APIError{Code: 400, ErrCode: 10005, Description: "no suitable peers for placement, insufficient storage"}},
 		&reconcile.MissingBucket{Stream: "KV_" + topology.InterestBucket, Bucket: topology.InterestBucket},
 	)
-	generations := map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}
 
-	refused, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", generations, owed, refusals))
+	refused, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", owed, refusals))
 	require.NoError(t, err)
 	require.Equal(t, runID, refused.runID)
 	require.Equal(t, "refused", refused.result)
@@ -218,24 +211,24 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 		{"store": "ENVOY_NOTIFICATIONS", "field": "allow_batched", "reason": "held update"},
 		{"store": "ENVOY_NOTIFICATIONS", "field": "subjects", "reason": "lane key"},
 	}, refused.owed)
-	require.Equal(t, &heldJob{Hold: "reserved", RunID: runID, Generations: generations}, refused.jobHold)
+	require.Equal(t, &heldJob{Hold: "reserved", RunID: runID}, refused.jobHold)
 	require.False(t, liftable(refused, digest))
 
-	missing, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", generations, nil,
+	missing, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil,
 		&reconcile.MissingBucket{Stream: "KV_" + topology.InterestBucket, Bucket: topology.InterestBucket}))
 	require.NoError(t, err)
 	require.Equal(t, "refused", missing.result)
 	require.Equal(t, []map[string]string{{"missingBucket": "envoy_interests"}}, missing.refused)
 	require.False(t, liftable(missing, digest))
 
-	written := command.WrittenRecord(runID, digest, "off", nil, nil, errors.Join(errors.New("update stream ENVOY_MEASURE: the hub went away")))
+	written := command.WrittenRecord(runID, digest, "off", nil, errors.Join(errors.New("update stream ENVOY_MEASURE: the hub went away")))
 	failed, err := readAgreedRecord(written)
 	require.NoError(t, err)
 	require.Equal(t, "failed", failed.result)
 	require.Equal(t, "update stream ENVOY_MEASURE: the hub went away", written["failure"])
-	require.Nil(t, failed.jobHold)
+	require.Equal(t, &heldJob{Hold: "off", RunID: runID}, failed.jobHold)
 
-	passedData := command.WrittenRecord(runID, digest, "off", generations, owed[:1], nil)
+	passedData := command.WrittenRecord(runID, digest, "off", owed[:1], nil)
 	passed, err := readAgreedRecord(passedData)
 	require.NoError(t, err)
 	require.Equal(t, "passed", passed.result)
@@ -243,7 +236,7 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	require.True(t, liftable(passed, digest), "a record that owes an entry and refuses nothing holds the lift")
 	require.False(t, liftable(passed, hex.EncodeToString(make([]byte, 32))), "a record of another table lifts")
 
-	withheld, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil, []reconcile.Change{
+	withheld, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", []reconcile.Change{
 		{Stream: topology.Stream, Owed: "it waits", Owing: reconcile.OwedWithheld},
 		{Stream: topology.Stream, Consumer: topology.ClickHouseNotificationsDurable, Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
 	}, nil))

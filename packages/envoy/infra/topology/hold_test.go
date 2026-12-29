@@ -248,23 +248,19 @@ func listingDigest(t *testing.T) string {
 func recordInput(t *testing.T, hold string) {
 	t.Helper()
 	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
-	t.Setenv("ENVOY_TOPOLOGY_AUTH_SWITCH", "off")
-	t.Setenv("ENVOY_TOPOLOGY_CUT_STATE", "set")
-	t.Setenv("ENVOY_TOPOLOGY_AUTH_GENERATIONS", "envoy/envoy-broker=7,legion/cipherd=3")
+	t.Setenv("ENVOY_TOPOLOGY_CUT_STATE", "unset")
 	t.Setenv("ENVOY_TOPOLOGY_HOLD", hold)
 }
 
 // apply records its run in the ConfigMap ENVOY_TOPOLOGY_REPORT names. Its first write replaces the
 // shared fields, a fresh run id, the digest of the listing that list --json prints, no result,
-// refused, owed or failure, with job-hold, and keeps every other key; its end write sets the
-// result: passed, ENVOY_CONTROL left owed as unresolved; refused, naming the difference; failed,
-// naming the error. Outside the stand-up input, on a stack with a callout, generations that are
-// empty or missing write no job-hold and fail the run, naming the input; under the stand-up input
-// and on a stack with no callout the run writes no job-hold, no failure for it, and passes. A run
-// whose id another run's replaced writes no result, and so does an end write that meets another
-// write: under another run's id it exits by its other rules, under its own it exits 1. A first
-// write that another run's write meets ends the run, which leaves that run's record and the hub as
-// they are. A run with the variable unset reads and writes no record.
+// refused, owed or failure, with job-hold, its hold value and its run id, and keeps every other key;
+// its end write sets the result: passed, ENVOY_CONTROL left owed as unresolved; refused, naming the
+// difference; failed, naming the error. A run whose id another run's replaced writes no result, and
+// so does an end write that meets another write: under another run's id it exits by its other
+// rules, under its own it exits 1. A first write that another run's write meets ends the run, which
+// leaves that run's record and the hub as they are. A run with the variable unset reads and writes
+// no record.
 func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	digest := listingDigest(t)
 	other := strings.Repeat("e", 32)
@@ -289,7 +285,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.Equal(t, "passed", read.result)
 		require.False(t, read.hasRefused)
 		require.Contains(t, read.owed, map[string]string{"store": "ENVOY_CONTROL", "reason": "unresolved"})
-		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID, Generations: map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}}, read.jobHold)
+		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID}, read.jobHold)
 		require.Equal(t, "a key of another writer", record.Data["kept"])
 		require.True(t, liftable(read, digest))
 	})
@@ -299,7 +295,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		var started map[string]string
 		record := &command.FakeRecord{
 			Data: map[string]string{"run-id": other, "digest": digest, "result": "passed",
-				"job-hold": `{"hold":"reserved","runId":"` + other + `","generations":{"envoy/envoy-broker":6}}`},
+				"job-hold": `{"hold":"reserved","runId":"` + other + `"}`},
 			BeforeWrite: func(f *command.FakeRecord, write int) {
 				if write == 2 {
 					started = maps.Clone(f.Data)
@@ -312,7 +308,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.NoError(t, err)
 		require.NotEqual(t, other, read.runID)
 		require.Empty(t, read.result, "a run stopped here leaves the earlier run's result")
-		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID, Generations: map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}}, read.jobHold)
+		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID}, read.jobHold)
 	})
 
 	t.Run("another run's write at the start", func(t *testing.T) {
@@ -331,36 +327,6 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.Equal(t, first, record.Data)
 		require.Empty(t, watch.take(t), "the run wrote to the hub though it holds no record")
 	})
-
-	for _, row := range []struct {
-		name string
-		env  map[string]string
-		code int
-	}{
-		{"empty generations with the switch read", map[string]string{"ENVOY_TOPOLOGY_AUTH_GENERATIONS": ""}, 1},
-		{"missing generations with the switch read", nil, 1},
-		{"no generations under the stand-up input", map[string]string{"ENVOY_TOPOLOGY_STAND_UP": "1", "ENVOY_TOPOLOGY_CUT_STATE": "unset", "ENVOY_TOPOLOGY_AUTH_SWITCH": ""}, 0},
-		{"no generations on a stack with no callout", map[string]string{"ENVOY_TOPOLOGY_CUT_STATE": "unset", "ENVOY_TOPOLOGY_AUTH_SWITCH": ""}, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			recordInput(t, "off")
-			unsetenv(t, "ENVOY_TOPOLOGY_AUTH_GENERATIONS")
-			for key, value := range row.env {
-				t.Setenv(key, value)
-			}
-			record := &command.FakeRecord{Data: map[string]string{"job-hold": `{"hold":"off"}`}}
-			code, stderr := apply(t, record)
-			require.Equal(t, row.code, code, stderr)
-			require.Equal(t, `{"hold":"off"}`, record.Data["job-hold"], "a run with no generations wrote job-hold")
-			if row.code == 0 {
-				require.Equal(t, "passed", record.Data["result"])
-				require.NotContains(t, record.Data, "failure")
-				return
-			}
-			require.Equal(t, "failed", record.Data["result"])
-			require.Contains(t, record.Data["failure"], "ENVOY_TOPOLOGY_AUTH_GENERATIONS names no auth-service Deployment")
-		})
-	}
 
 	t.Run("another run's id at the end", func(t *testing.T) {
 		recordInput(t, "off")
@@ -439,25 +405,29 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 
 // apply's first request probes the grant: the pre-cut grant answers the probe's create with a
 // JetStream error, and a grant without that create refuses it. A run goes on only where the probe
-// shows the grant its pod input expects, and otherwise exits 1 without acting: it writes no
+// shows a grant its pod input expects, and otherwise exits 1 without acting: it writes no
 // record and sends no write. The break it catches is a run that acts under a grant it did not
 // expect.
 func applyGoesOnOnlyUnderTheGrantItsPodInputExpects(t *testing.T, h *commandHub) {
 	preCut := h.args("apply")
-	postCut := []string{"apply", "--servers", h.url, "--seed-file", h.postCutSeedFile}
+	postCut := h.postCutArgs()
 	for _, row := range []struct {
-		name, switchValue string
-		args              []string
-		shows             string
+		name, cut, hold, standUp string
+		args                     []string
+		shows                    string
 	}{
-		{"the topology grant, expecting it", "off", preCut, ""},
-		{"the topology grant, expecting the post-cut grant", "on", preCut, "the pre-cut grant"},
-		{"the post-cut grant, expecting it", "on", postCut, ""},
-		{"the post-cut grant, expecting the pre-cut grant", "off", postCut, "the post-cut grant"},
+		{"before the cut, the pre-cut grant", "unset", "reserved", "", preCut, ""},
+		{"before the cut, the post-cut grant", "unset", "reserved", "", postCut, "the post-cut grant"},
+		{"after the cut and held, the pre-cut grant", "set", "reserved", "", preCut, ""},
+		{"after the cut and held, the post-cut grant", "set", "reserved", "", postCut, ""},
+		{"after the cut and not held, the pre-cut grant", "set", "off", "", preCut, "the pre-cut grant"},
+		{"after the cut and not held, the post-cut grant", "set", "off", "", postCut, ""},
+		{"a stand-up after the cut, the pre-cut grant", "set", "reserved", "1", preCut, "the pre-cut grant"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			recordInput(t, "reserved")
-			t.Setenv("ENVOY_TOPOLOGY_AUTH_SWITCH", row.switchValue)
+			recordInput(t, row.hold)
+			t.Setenv("ENVOY_TOPOLOGY_CUT_STATE", row.cut)
+			t.Setenv("ENVOY_TOPOLOGY_STAND_UP", row.standUp)
 			watch := h.watchWrites(t)
 			record := &command.FakeRecord{}
 			var stdout, stderr bytes.Buffer
@@ -474,6 +444,60 @@ func applyGoesOnOnlyUnderTheGrantItsPodInputExpects(t *testing.T, h *commandHub)
 			require.Empty(t, watch.take(t))
 		})
 	}
+}
+
+// deployedAfterTheCut sets the whole environment that a deployment gives the topology Job once its
+// stack has cut, and unsets each other variable the program reads or once read.
+func deployedAfterTheCut(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_AUTH_CONF", "ENVOY_TOPOLOGY_AUTH_SWITCH", "ENVOY_TOPOLOGY_AUTH_GENERATIONS"} {
+		unsetenv(t, key)
+	}
+	for key, value := range map[string]string{
+		"ENVOY_COPIED_BUCKET_REPAIR": "create", "ENVOY_SESSION_MAX_AGE": "2h", "ENVOY_SESSION_MAX_AGE_COMMITTED": "2h",
+		"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "none", "ENVOY_TOPOLOGY_CUT_STATE": "set", "ENVOY_TOPOLOGY_HOLD": "reserved",
+		"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report",
+	} {
+		t.Setenv(key, value)
+	}
+}
+
+func (h *commandHub) streamNames(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for name := range h.admin.StreamNames(nats.Context(testwait.Context(t))) {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// After the cut, a run in a deployment's own environment passes under a grant with no stream create
+// or update: it sends no such request, makes no store, and records its hold with no failure. A
+// store the hub then lacks stays missing, and the run exits 1 with the refused create. The breaks
+// it catches are a run that needs an input no deployment passes, and one that makes a store after
+// the cut.
+func applyPassesAfterTheCutInADeploymentsEnvironment(t *testing.T, h *commandHub) {
+	deployedAfterTheCut(t)
+	stores := h.streamNames(t)
+	watch := h.watchWrites(t)
+	record := &command.FakeRecord{}
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.postCutArgs(), &stdout, &stderr, record), stderr.String())
+	require.Empty(t, stderr.String())
+	require.Empty(t, watch.take(t))
+	require.Equal(t, stores, h.streamNames(t))
+	read := readRecordOf(t, record)
+	require.Equal(t, "passed", read.result)
+	require.Equal(t, &heldJob{Hold: "reserved", RunID: read.runID}, read.jobHold)
+
+	h.delete(t, topology.MeasureStream)
+	stores = h.streamNames(t)
+	stderr.Reset()
+	require.Equal(t, 1, command.CommandWithRecord(testwait.Context(t), h.postCutArgs(), &stdout, &stderr, record))
+	require.Contains(t, stderr.String(), "refused: $JS.API.STREAM.CREATE."+topology.MeasureStream)
+	require.Equal(t, stores, h.streamNames(t))
+	require.Equal(t, "failed", readRecordOf(t, record).result)
 }
 
 // The run has a second URL, and the hub still takes connections when the run's own ends, so nothing
@@ -564,6 +588,7 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 		{"apply names the repair of a missing copied bucket", applyNamesTheRepairOfAMissingCopiedBucket},
 		{"apply writes its record", applyWritesItsRecord},
 		{"apply goes on only under the grant its pod input expects", applyGoesOnOnlyUnderTheGrantItsPodInputExpects},
+		{"apply passes after the cut in a deployment's environment", applyPassesAfterTheCutInADeploymentsEnvironment},
 		{"apply connects once", applyConnectsOnce},
 		{"apply leaves the control stream unmade and exits zero", applyLeavesTheControlStreamUnmadeAndExitsZero},
 		{"apply takes the session age from the environment", takesTheSessionAgeFromTheEnvironment},
@@ -594,11 +619,7 @@ func (h *commandHub) prepare(t *testing.T) {
 			stale[difference.Stream] = true
 		}
 	}
-	var names []string
-	for name := range h.admin.StreamNames(nats.Context(testwait.Context(t))) {
-		names = append(names, name)
-	}
-	for _, name := range names {
+	for _, name := range h.streamNames(t) {
 		if !declared[name] || stale[name] {
 			h.delete(t, name)
 		}
@@ -636,16 +657,13 @@ func TestTopologyApplyReadsItsPodInputBeforeItConnects(t *testing.T) {
 	}{
 		{"a hold of another value", map[string]string{"ENVOY_TOPOLOGY_HOLD": "on", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
 		{"a repair of another value", map[string]string{"ENVOY_COPIED_BUCKET_REPAIR": "recreate", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
-		{"a malformed switch", map[string]string{"ENVOY_TOPOLOGY_AUTH_SWITCH": "yes"}, 2},
 		{"a malformed record name", map[string]string{"ENVOY_TOPOLOGY_REPORT": "envoy-topology-report", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
-		{"malformed generations", map[string]string{"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
-		{"the cut state set with no switch value", map[string]string{"ENVOY_TOPOLOGY_CUT_STATE": "set"}, 1},
 		{"a render that predates the pod input", map[string]string{}, 1},
-		{"the switch mixed", map[string]string{"ENVOY_TOPOLOGY_AUTH_SWITCH": "mixed", "ENVOY_TOPOLOGY_CUT_STATE": "set"}, 1},
+		{"a stand-up with no cut state", map[string]string{"ENVOY_TOPOLOGY_STAND_UP": "1"}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, key := range []string{"ENVOY_TOPOLOGY_HOLD", "ENVOY_COPIED_BUCKET_REPAIR", "ENVOY_TOPOLOGY_REPORT", "ENVOY_TOPOLOGY_AUTH_GENERATIONS",
-				"ENVOY_TOPOLOGY_AUTH_SWITCH", "ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_CUT_STATE"} {
+			for _, key := range []string{"ENVOY_TOPOLOGY_HOLD", "ENVOY_COPIED_BUCKET_REPAIR", "ENVOY_TOPOLOGY_REPORT",
+				"ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_CUT_STATE"} {
 				unsetenv(t, key)
 			}
 			for key, value := range row.env {
