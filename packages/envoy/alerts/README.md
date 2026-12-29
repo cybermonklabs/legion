@@ -73,6 +73,62 @@ Fan-out serves each `envoy_marks_` series at 0 where no mark stands or no mail w
 No stack runs fan-out yet, so these series are absent everywhere, and no rule fires for that.
 No rule fires on a mark's age alone, since a long suspend is normal.
 
+## What to do when a marks rule fires
+
+An owner is a runtime that suspends agents, such as a Legion daemon.
+Its mark on a session says that the session's agent is suspended.
+The page of [`envoy-infra fanout marks`](../infra/docs/fanout-marks.md) has both commands below in full.
+
+### envoy_marks_copy_unhandled_hour
+
+Mail has waited for a suspended agent for an hour.
+Its owner is down, or it runs and does not start the agent.
+Mail is kept for 72 hours after it was sent, and is lost then.
+
+1. Find the agent, with a user of the hub that may read the bucket.
+   Each line is a suspended agent with waiting mail, and names the owner and the session as `mail.<owner>.<session>`.
+   The one with the oldest `since` made the alert fire.
+   The command goes on until you stop it.
+
+   ```sh
+   nats kv watch envoy_fanout 'mail.>' | grep '"state":"waits"'
+   ```
+
+2. If the owner is down, bring it back.
+   It finds the waiting mail when it starts, and starts the agent.
+
+3. If the owner runs, look in its log for the session: it tries to start the agent and fails, or no machine has room.
+
+4. If the owner is gone for good, end the mark.
+   That starts no agent: the mail then waits until somebody opens the session, and another session can take its roles.
+
+   ```sh
+   envoy-infra fanout marks end --servers <urls> --token-file <path> <owner> <session>
+   ```
+
+### envoy_marks_owner_incomplete
+
+The owner in the `owner` label has not put its marks right in the present store of marks for 10 minutes.
+That happens after a loss of the store.
+Until the owner has done it, nobody knows which of its sessions are suspended, so each of them keeps its roles, a crashed one too.
+The alert does not say how many roles that is.
+
+1. Bring the owner back, and do nothing else.
+   It needs one pass, and the alert ends with it.
+
+2. If the owner runs, look in its log: a write to the store fails, or one of its own records cannot be read.
+
+3. Only if the owner never comes back, close the wait for it:
+
+   ```sh
+   envoy-infra fanout marks complete --owner-is-gone --servers <urls> --token-file <path> <owner>
+   ```
+
+   From then on, a session of this owner without a mark counts as not suspended.
+   So a suspended agent whose mark was lost can lose its role to another session.
+   The command prints each mark that still stands.
+   `envoy-infra fanout marks end` ends those.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
