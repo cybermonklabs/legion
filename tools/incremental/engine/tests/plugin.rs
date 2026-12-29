@@ -637,12 +637,18 @@ fn a_file_that_changes_within_one_tick_or_keeps_its_time_is_read_again() {
     let scratch = Scratch::new();
     let world = World::new(scratch.path(""));
     let answer = || world.answer(&file("in")).unwrap();
+    let mut told = 0;
     for _ in 0..50 {
         scratch.write("in", "a");
         let first = answer();
         scratch.write("in", "b");
-        assert_ne!(first, answer(), "the second text came within the same tick");
+        let second = answer();
+        // A process that another test starts just now can have the file open for writing, and then there is no answer.
+        assert!(first != second || second == Answer::Unknown, "the second text came within the same tick: {first:?}");
+        told += u32::from(first != Answer::Unknown && second != Answer::Unknown);
     }
+    assert!(told > 25, "only {told} of 50 were told apart");
+    let answer = || std::iter::repeat_with(answer).find(|answer| *answer != Answer::Unknown).unwrap();
     std::thread::sleep(Duration::from_millis(60));
     let first = answer();
     let time = fs::metadata(scratch.path("in")).unwrap().modified().unwrap();
