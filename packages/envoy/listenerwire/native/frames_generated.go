@@ -138,6 +138,7 @@ const (
 	NatsSizeFieldMaxDigits             = 9
 	NatsSubscriptionIDMaxDigits        = 19
 	StreamIDMaxBytes                   = 64
+	StoreIdentityMaxBytes              = 97
 	ProjectKeyMaxBytes                 = 10
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
@@ -234,3 +235,7 @@ const (
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// storeIdentityPattern is STORE_IDENTITY_PATTERN of src/envoy-native-frames.ts, the form of a
+// mailbox or log identity of fan-out's copies and forms (ValidStoreIdentity).
+var storeIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,97}$`)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -146,7 +147,7 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	require.NoError(t, err)
 	for _, u := range users {
 		require.Empty(t, core.AdmittedSubjects(u.Publish, barriers), "%s may publish a barrier", u.Name)
-		require.Empty(t, core.AdmittedSubjects(u.Publish, []string{bus.ListTopicPrefix + "ses_a"}), "%s may publish a list", u.Name)
+		require.Empty(t, core.AdmittedSubjects(u.Publish, []string{native.SessionListPrefix + "ses_a"}), "%s may publish a list", u.Name)
 		for _, read := range controlReads {
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)

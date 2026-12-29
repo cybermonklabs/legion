@@ -59,7 +59,7 @@ func protectedFamilies() []protectedFamily {
 		return protectedFamily{hostOnly: true, deny: pattern, ProtectedFamily: ProtectedFamily{Capture: pattern, Writers: slices.Concat(before,
 			listenerFamilyBuilders(), after, []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"})}}
 	}
-	list := family(bus.ListTopicPrefix+">", writerCatchupStore)
+	list := family(native.SessionListPrefix+">", writerCatchupStore)
 	list.unheard = true
 	return []protectedFamily{
 		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator),

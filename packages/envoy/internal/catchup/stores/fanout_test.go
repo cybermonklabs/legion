@@ -64,20 +64,20 @@ func TestFanoutReadsUseTheirCanonicalKeysAndKeepBothPositions(t *testing.T) {
 		want any
 	}{
 		{
-			key: "newest.4.a", body: `{"copy":"0","mailbox_id":"mail-a","list":{"log_seq":"9","first_seq":"8","write_id":"11111111111111111111111111111111"},"steps":[]}`,
+			key: "newest.4.a", body: `{"copy":"0","mailbox_id":"mail-a","log_id":"log-a","list":{"log_seq":"9","first_seq":"8","write_id":"11111111111111111111111111111111","stored_at":"11","log_id":"log-a","records_id":"records-a"}}`,
 			read: func(s *Store) (BucketReading, any, error) {
 				r, v, err := s.ReadFanoutRow(t.Context(), "a")
 				return r, v, err
 			},
-			want: native.FanoutRow{MailboxID: "mail-a", List: &native.FanoutListEntry{LogSeq: 9, FirstSeq: 8, WriteID: strings.Repeat("1", 32)}, Steps: []uint64{}},
+			want: native.FanoutRow{MailboxID: "mail-a", LogID: "log-a", List: &native.FanoutListEntry{LogSeq: 9, FirstSeq: 8, WriteID: strings.Repeat("1", 32), StoredAt: 11, LogID: "log-a", RecordsID: "records-a"}},
 		},
 		{
-			key: "place.4", body: `{"log_id":"log-a","log_seq":"10","log_at":"12","mailbox_id":"mail-a","mailbox_seq":"91","named_seq":"81","named_at":"13","empty_at":"14"}`,
+			key: "place.4", body: `{"log_id":"log-a","log_seq":"10","log_at":"12","mailbox_id":"mail-a","mailbox_seq":"91","named_seq":"81","named_log_id":"log-a","named_at":"13","empty_at":"14"}`,
 			read: func(s *Store) (BucketReading, any, error) {
 				r, v, err := s.ReadFanoutPlace(t.Context(), 4)
 				return r, v, err
 			},
-			want: native.FanoutPlace{LogID: "log-a", LogSeq: 10, LogAt: new(int64(12)), MailboxID: "mail-a", MailboxSeq: 91, NamedSeq: 81, NamedAt: 13, EmptyAt: 14},
+			want: native.FanoutPlace{LogID: "log-a", LogSeq: 10, LogAt: 12, MailboxID: "mail-a", MailboxSeq: 91, NamedSeq: 81, NamedLogID: "log-a", NamedAt: 13, EmptyAt: 14},
 		},
 		{
 			key: "owner.4", body: `{"process":"process-a"}`,
@@ -88,12 +88,12 @@ func TestFanoutReadsUseTheirCanonicalKeysAndKeepBothPositions(t *testing.T) {
 			want: native.FanoutOwner{Process: "process-a"},
 		},
 		{
-			key: "behind.4.a", body: `{"log_id":"log-a","log_seq":"10","list":{ "topics" : [] },"change":"2","reason":"copies_in_line"}`,
+			key: "behind.4.a", body: `{"log_id":"log-a","log_seq":"10","list":{ "topics" : [] },"list_log_seq":"9","list_log_id":"log-a","list_write_id":"11111111111111111111111111111111","list_count_from":"8","change":"2","reason":"copies_in_line"}`,
 			read: func(s *Store) (BucketReading, any, error) {
 				r, v, err := s.ReadFanoutBehind(t.Context(), "a")
 				return r, v, err
 			},
-			want: native.FanoutBehind{LogID: "log-a", LogSeq: 10, List: json.RawMessage(`{ "topics" : [] }`), Change: 2, Reason: native.FanoutBehindCopiesInLine},
+			want: native.FanoutBehind{LogID: "log-a", LogSeq: 10, List: json.RawMessage(`{ "topics" : [] }`), ListLogSeq: 9, ListLogID: "log-a", ListWriteID: strings.Repeat("1", 32), ListCountFrom: 8, Change: 2, Reason: native.FanoutBehindCopiesInLine},
 		},
 		{
 			key: "sign.4", body: `{"store":"log-a","bucket":"fanout-a","seq":"10","publication_digest":"` + strings.Repeat("a", 64) + `","stored_at":"12"}`,
@@ -104,12 +104,12 @@ func TestFanoutReadsUseTheirCanonicalKeysAndKeepBothPositions(t *testing.T) {
 			want: native.FanoutSign{Store: "log-a", Bucket: "fanout-a", Seq: 10, PublicationDigest: strings.Repeat("a", 64), StoredAt: 12},
 		},
 		{
-			key: "loss.mailboxes", body: `{"value":"11111111111111111111111111111111","before":"22222222222222222222222222222222","through":"91","stream_id":"mail-a"}`,
+			key: "loss.mailboxes", body: `{"value":"11111111111111111111111111111111","before":"22222222222222222222222222222222","through":"91","at":"1798500000000","stream_id":"mail-a"}`,
 			read: func(s *Store) (BucketReading, any, error) {
 				r, v, err := s.ReadFanoutLoss(t.Context(), "mailboxes")
 				return r, v, err
 			},
-			want: native.FanoutLoss{Value: strings.Repeat("1", 32), Before: strings.Repeat("2", 32), Through: 91, StreamID: "mail-a"},
+			want: native.FanoutLoss{Value: strings.Repeat("1", 32), Before: strings.Repeat("2", 32), Through: 91, At: 1798500000000, StreamID: "mail-a"},
 		},
 	} {
 		t.Run(strings.ReplaceAll(row.key, ".", "_"), func(t *testing.T) {
