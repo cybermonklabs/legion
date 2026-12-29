@@ -111,12 +111,14 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 const activationMargin = 5 * time.Minute
 
 type laneState struct {
-	op          string
-	activation  int64
-	activatedAt *time.Time
-	covered     bool
-	heldRow     bool
-	heldByCheck bool
+	op                string
+	activation        int64
+	activatedAt       *time.Time
+	covered           bool
+	heldRow           bool
+	heldByCheck       bool
+	receiptContexts   []string
+	receiptFromStatus []bool
 }
 
 const readLaneStates = `with latest as (
@@ -128,11 +130,22 @@ const readLaneStates = `with latest as (
 		exists (select 1 from ci_lane_head_holds h, latest l
 			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha),
 		exists (select 1 from ci_lane_head_holds h, latest l
-			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha and h.cause_kind <> $3)
-	from ` + eachAsked + ` order by asked.place`
+			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha and h.cause_kind <> $3),
+		receipts.contexts, receipts.from_status
+	from ` + eachAsked + `
+	left join lateral (
+		select coalesce(array_agg(gap.context order by gap.context), '{}'::text[]) as contexts,
+			coalesce(array_agg(gap.from_status order by gap.context), '{}'::boolean[]) as from_status
+		from (
+			select context, bool_and(kind = 'status') as from_status from ci_receipt_uncovered
+			where repo = lower(asked.repo) and head_sha = asked.sha group by context
+		) gap
+	) receipts on true
+	order by asked.place`
 
 func (l *laneState) scanTargets() []any {
-	return []any{&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck}
+	return []any{&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck,
+		&l.receiptContexts, &l.receiptFromStatus}
 }
 
 func lanesOf(ctx context.Context, q store.Queryer, asked askedHeads) ([]laneState, error) {
