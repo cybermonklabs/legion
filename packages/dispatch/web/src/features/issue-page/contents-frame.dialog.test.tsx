@@ -124,3 +124,21 @@ test("while the Contents sheet is open it stands in the register and the page ke
     drawn.done();
   }
 });
+
+test("a press on the page beside the Contents sheet leaves it open", async () => {
+  const user = userEvent.setup();
+  const drawn = drawSheet();
+  try {
+    await user.click(outlineButton());
+    const open = await screen.findByTestId("issue-outline-sheet");
+
+    await user.click(document.body);
+    await waitFor(() => expect(dialogOpen()).toBe(true));
+    expect(sheet(), "a press on the page closed the sheet").toBe(open);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sheet()).toBeNull());
+  } finally {
+    drawn.done();
+  }
+});
