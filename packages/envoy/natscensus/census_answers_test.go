@@ -72,7 +72,7 @@ func readCaptured(t *testing.T, given capturedAnswers) (Census, error) {
 	})
 	require.True(t, srv.ReadyForConnections(testwait.UntilGiveUp(t)), "the server did not start")
 	dial := func(name string) *nats.Conn {
-		nc, err := nats.Connect(srv.ClientURL(), nats.Name(name), nats.NoReconnect())
+		nc, err := nats.Connect(srv.ClientURL(), nats.Name(name), nats.NoReconnect(), nats.Timeout(10*time.Second))
 		require.NoError(t, err)
 		t.Cleanup(nc.Close)
 		return nc
