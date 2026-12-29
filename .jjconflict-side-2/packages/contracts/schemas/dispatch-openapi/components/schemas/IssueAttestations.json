@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "attestations": {
+      "items": {
+        "$ref": "#/components/schemas/AttestationRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "attestations"
+  ],
+  "type": "object"
+}

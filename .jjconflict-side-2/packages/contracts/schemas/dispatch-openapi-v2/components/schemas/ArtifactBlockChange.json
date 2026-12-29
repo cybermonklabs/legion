@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "change": {
+      "enum": [
+        "changed",
+        "added",
+        "removed"
+      ],
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "change"
+  ],
+  "type": "object"
+}

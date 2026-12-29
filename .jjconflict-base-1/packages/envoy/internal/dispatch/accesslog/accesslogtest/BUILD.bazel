@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "accesslogtest",
+    srcs = ["accesslogtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

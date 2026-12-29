@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Dispatch stores command-bar runs, allows their owners to read, resume their event streams or
+  stop them through `/api/v2/going-runs`, and recovers work after a worker's lease expires.
+time: 2026-12-21T06:59:51Z
