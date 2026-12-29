@@ -50,16 +50,11 @@ class ReleaseWorkflowDeferredStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
                 self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
 
 
-class ReleaseWorkflowFinalStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
-    def test_skipped_and_superseded_states_preserve_independent_publications(self):
+class ReleaseWorkflowSkippedStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
+    def test_skipped_states_preserve_independent_publications(self):
         cases = (
             ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("all-skipped", dict(skipped=list(FAMILIES)), ("worker", "listener", "nats")),
-            ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("pi-legion-superseded", dict(superseded=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("claude-superseded", dict(superseded=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("codex-superseded", dict(superseded=["codex_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("all-superseded", dict(superseded=list(FAMILIES)), ("nats",)),
         )
         for name, options, groups in cases:
             with self.subTest(name=name):
@@ -69,10 +64,23 @@ class ReleaseWorkflowFinalStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
                     [worker] = run.ledger("worker-input")
                     self.assertIn("PI_ENVOY_VERSION=32.3.4", worker)
                     self.assert_infra_notes(run, "")
-                if options.get("superseded") and name != "all-superseded" and name != "codex-superseded":
+
+
+class ReleaseWorkflowSupersededStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
+    def test_superseded_states_preserve_independent_publications(self):
+        cases = (
+            ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-legion-superseded", dict(superseded=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("claude-superseded", dict(superseded=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("codex-superseded", dict(superseded=["codex_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("all-superseded", dict(superseded=list(FAMILIES)), ("nats",)),
+        )
+        for name, options, groups in cases:
+            with self.subTest(name=name):
+                run = self._assert_states(name, options, groups)
+                if name != "all-superseded" and name != "codex-superseded":
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
                     self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
-
 
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
     def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
