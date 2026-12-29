@@ -153,6 +153,7 @@ export const AskCard = memo(function AskCard({
   const [referencesOpen, setReferencesOpen] = useState(false);
   const referencesPanelId = useId();
   const inBlock = frame === "block";
+  const inset = frame === "inset";
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -170,7 +171,7 @@ export const AskCard = memo(function AskCard({
   const [roomAbove, setRoomAbove] = useState<HTMLDivElement | null>(null);
   const [roomBelow, setRoomBelow] = useState<HTMLDivElement | null>(null);
   const pane = usePaneScroll();
-  const scrolls = pane !== null && head !== undefined && !inBlock;
+  const scrolls = pane !== null && head !== undefined && !inBlock && !inset;
   const paneHoldsFoot = usePaneHoldsFoot() || scrolls;
   const keepsAnswer =
     !inBlock && !paneHoldsFoot && article?.closest(PANE_SCROLLER_SELECTOR) != null;
@@ -424,9 +425,11 @@ export const AskCard = memo(function AskCard({
         className={
           inBlock
             ? "relative mt-3"
-            : scrolls
-              ? `${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`
-              : ASK_CARD_FRAME
+            : inset
+              ? "relative"
+              : scrolls
+                ? `${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`
+                : ASK_CARD_FRAME
         }
         data-ask-card={displayedAsk.id}
         data-ask-options-pending={documentLoading ? "" : undefined}
@@ -450,6 +453,8 @@ export const AskCard = memo(function AskCard({
                 )}
             {content}
           </>
+        ) : inset ? (
+          content
         ) : scrolls && pane !== null ? (
           <PaneCardColumn pane={pane}>{framedContent}</PaneCardColumn>
         ) : (

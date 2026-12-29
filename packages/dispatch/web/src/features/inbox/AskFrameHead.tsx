@@ -166,6 +166,21 @@ export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | u
   return ask.resolution === undefined ? "Answered" : askResolutionBadge(ask.resolution);
 }
 
+export function askSettledState(
+  ask: Pick<Ask, "answer" | "approval" | "kind" | "resolution" | "state">
+): { version: number | undefined; word: string | undefined } {
+  const answer = approvalAnswer(ask);
+  return {
+    version: answer === "approved" ? ask.approval?.version : undefined,
+    word:
+      answer === "approved"
+        ? "Approved"
+        : answer === "changes_requested"
+          ? "Changes requested"
+          : askStateWord(ask),
+  };
+}
+
 function IssueTitle({ title }: { title: string }): ReactNode {
   const ref = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(title);
@@ -617,18 +632,9 @@ export function AskFrameHead({
       <MarkCheckbox id={ask.id} marked={head.mark.marked} name={label} onMark={head.mark.onMark} />
     );
   const state = head.status?.state ?? ask.state;
-  const answer = approvalAnswer(ask);
-  const word =
-    head.status?.word ??
-    (state === "open"
-      ? undefined
-      : answer === "approved"
-        ? "Approved"
-        : answer === "changes_requested"
-          ? "Changes requested"
-          : askStateWord(ask));
-  const version =
-    head.status?.version ?? (answer === "approved" ? ask.approval?.version : undefined);
+  const settled = askSettledState(ask);
+  const word = head.status?.word ?? (state === "open" ? undefined : settled.word);
+  const version = head.status?.version ?? settled.version;
   const actions = head.actions;
   const assign: AssignFacts | undefined =
     issueKey !== null && actions?.assigns === true && actions.viewer !== undefined

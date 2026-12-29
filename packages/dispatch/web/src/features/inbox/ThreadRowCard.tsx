@@ -112,7 +112,7 @@ export function ThreadRowCard({
           </span>
         </div>
         <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-        <ThreadBody quote thread={thread} />
+        <ThreadBody askFrame="inset" quote thread={thread} />
         <ThreadCardControls headed thread={thread} />
       </div>
     </article>

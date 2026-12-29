@@ -39,8 +39,10 @@ import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
-import { AskCard } from "./AskCard";
-import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { ASK_CARD_FRAME, AskCard } from "./AskCard";
+import { answeredAsk, thread as askRead, openAsk } from "./ask-card-fixture";
+import { AnsweredCard } from "./DonePane";
+import { answerEntry, dismissedAskThread, answeredAsk as doneAnswered } from "./done-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -1085,6 +1087,91 @@ test("the same ask card drawn without what its thread is on names no issue in it
   const head = await replyHead(view.container, "[data-reply] > p:last-child");
   expect(head.textContent).toMatch(/^bob · \S/);
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
+});
+
+for (const state of ["open", "answered"] as const) {
+  test(`an ${state} ask's thread card draws one head band and one card frame`, async () => {
+    const ask =
+      state === "open" ? openAsk({ issue_key: "CORE-1" }) : answeredAsk({ issue_key: "CORE-1" });
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+    const card = await waitFor(() => {
+      const drawn = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+      if (drawn?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+        throw new Error("the card drew no ask");
+      }
+      return drawn;
+    });
+    const frameClasses = ASK_CARD_FRAME.split(" ");
+    const frames = [card, ...card.querySelectorAll<HTMLElement>("*")].filter((element) =>
+      frameClasses.every((name) => element.classList.contains(name))
+    );
+    expect(card.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+    expect(frames).toEqual([card]);
+  });
+}
+
+for (const state of ["open", "answered"] as const) {
+  test(`an ${state} ask's thread card keeps the ask's ${state === "open" ? "urgency" : "state"} and its session in its one head`, async () => {
+    const author = { id: "planner", kind: "session" } as const;
+    const ask =
+      state === "open"
+        ? openAsk({ author, issue_key: "CORE-1", urgency: "high" })
+        : answeredAsk({ author, issue_key: "CORE-1" });
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+    const head = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+      if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+        throw new Error("the card drew no ask");
+      }
+      const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+      if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
+      return heads[0] as HTMLElement;
+    });
+    expect(
+      state === "open"
+        ? head.querySelector("[data-ask-head-urgency]")?.textContent
+        : head.querySelector("[data-ask-state]")?.textContent
+    ).toBe(state === "open" ? "High" : "Answered");
+    expect(head.querySelector('[aria-label="Copy session ID planner"]')).not.toBeNull();
+  });
+}
+
+test("an answered ask's Done card, which draws its thread as the ask card, draws one head band", async () => {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  spy("getAsk", { ...askRead(ask), replies: [] });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AnsweredCard
+          answered={doneAnswered(
+            [answerEntry({ ask_id: ask.id })],
+            dismissedAskThread(ask.id, "2026-10-09T00:00:00Z")
+          )}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const card = await waitFor(() => {
+    const drawn = document.querySelector<HTMLElement>("[data-done-card]");
+    if (drawn?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+      throw new Error("the Done card drew no ask");
+    }
+    return drawn;
+  });
+  expect(card.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
 });
 
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {

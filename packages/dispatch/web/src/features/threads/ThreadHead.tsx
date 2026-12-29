@@ -3,13 +3,21 @@ import { type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
+import type { Ask, InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
+import { UrgencyHeadWord } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { RefusalHost } from "../../components/refusal-host";
 import { dsCardHead, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
-import { AskMoreMenu, IssueUnit, KindLabel } from "../inbox/AskFrameHead";
+import {
+  AskMoreMenu,
+  askSettledState,
+  IssueUnit,
+  KindLabel,
+  sessionHandles,
+} from "../inbox/AskFrameHead";
 import { DismissControl } from "../inbox/DismissControl";
 import type { InboxListRow } from "../inbox/list-row";
 import { ThreadMarkCheckbox } from "../inbox/MarkCheckbox";
@@ -22,7 +30,13 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 
 type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;
 
+export type ThreadHeadAsk = Pick<
+  Ask,
+  "answer" | "approval" | "author" | "kind" | "resolution" | "state" | "urgency"
+>;
+
 export interface ThreadHeadProps {
+  ask?: ThreadHeadAsk;
   dismissThread?: MyReplyRow;
   issueStatus?: string;
   kind: InboxThreadType;
@@ -39,6 +53,7 @@ export interface ThreadHeadProps {
 }
 
 export function ThreadHead({
+  ask,
   dismissThread,
   issueStatus,
   kind,
@@ -59,6 +74,13 @@ export function ThreadHead({
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
   const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);
+  const settled = ask === undefined || ask.state === "open" ? undefined : askSettledState(ask);
+  const sessionAuthor =
+    session === undefined
+      ? ask === undefined
+        ? undefined
+        : sessionHandles(ask.author)
+      : { id: session.id, title: session.name || undefined };
   return (
     <div className="relative @container/askhead">
       <div
@@ -133,9 +155,23 @@ export function ThreadHead({
               </RefusalHost.Provider>
             </span>
           )}
-          {status === undefined ? null : (
-            <span className="inline-flex shrink-0" data-ask-head-status="">
-              <StatusGlyph status={status} />
+          {ask?.state === "open" ? <UrgencyHeadWord urgency={askUrgency(ask.urgency)} /> : null}
+          {status === undefined && settled?.word === undefined ? null : (
+            <span
+              className={
+                settled?.word === undefined
+                  ? "inline-flex shrink-0"
+                  : "inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
+              }
+              data-ask-head-status=""
+            >
+              {status === undefined ? null : <StatusGlyph status={status} />}
+              {settled?.word === undefined || ask === undefined ? null : (
+                <span data-ask-state={ask.state}>
+                  {settled.word}
+                  {settled.version === undefined ? null : ` v${settled.version}`}
+                </span>
+              )}
             </span>
           )}
           <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -146,11 +182,7 @@ export function ThreadHead({
               openPage={openPage}
               reference={reference}
               refusalIn={refusalHost}
-              sessionAuthor={
-                session === undefined
-                  ? undefined
-                  : { id: session.id, title: session.name || undefined }
-              }
+              sessionAuthor={sessionAuthor}
             />
           </span>
         </span>

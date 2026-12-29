@@ -52,6 +52,7 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
+import type { AskFrame } from "../ask-body/AskCompletionCard";
 import { AskAvatar, BYLINE_NAME } from "../ask-body/ask-agent";
 import { HeldFoot, usePaneHoldsFoot } from "../ask-body/held-foot";
 import type { ComposerOwner } from "../conversation/composer-model";
@@ -675,10 +676,12 @@ export function replyAskIssueHead(
 
 function AskThreadBody({
   artifactId,
+  frame,
   head,
   thread,
 }: {
   artifactId: string | undefined;
+  frame: AskFrame | undefined;
   head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
@@ -716,6 +719,7 @@ function AskThreadBody({
           )
         }
         ask={read.data.ask}
+        frame={frame}
         head={head ?? replyAskIssueHead(thread)}
         initialThread={read.data}
         key={read.data.ask.id}
@@ -871,6 +875,7 @@ function AgentThreadBody({
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
+  askFrame?: AskFrame;
   askHead?: AskCardHead;
   lead?: ReactNode;
   openAtFirstUnread?: boolean;
@@ -880,6 +885,7 @@ export interface ThreadBodyProps {
 }
 
 export function ThreadBody({
+  askFrame,
   askHead,
   lead,
   openAtFirstUnread = false,
@@ -910,7 +916,7 @@ export function ThreadBody({
       );
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} head={askHead} thread={row} />;
+      return <AskThreadBody artifactId={artifactId} frame={askFrame} head={askHead} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {
