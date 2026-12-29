@@ -538,6 +538,7 @@ tool_harness_test(
         "//packages/envoy:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
+        "//plugins/pi-dispatch:changelog",
     ],
     tools = ["changie"],
 )
