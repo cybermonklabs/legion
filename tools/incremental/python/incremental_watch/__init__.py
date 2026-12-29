@@ -8,6 +8,15 @@ calls `load_begins` and `load_is_over`, and asks `questions`.
 
 This package decides nothing and keeps nothing: what a record means for the next run is up to the
 engine. It knows nothing of the host.
+
+`missed` in a record says what nobody could watch. These uses are in no record, and nothing says so:
+
+- a variable that a started program takes from its environment without the C library's `getenv`, as
+  a shell and Python do;
+- a look by `posix.stat` and the like, where the project does not go through `os`;
+- a call of the kernel whose number a library computes, or that is another one than `openat`;
+- what a thread or a forked process does after its stage is over;
+- the time of a file: its content counts, whoever asked for either.
 """
 
 from __future__ import annotations
