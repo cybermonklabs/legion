@@ -14,6 +14,7 @@ import {
   sameKeyRetryWords,
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -299,7 +300,7 @@ function ShellPage({ elsewhere }: { readonly elsewhere: boolean }): ReactNode {
       <PendingWritesIndicator />
       <button type="button">Other</button>
       <p>Page text</p>
-      <main id="main-content" tabIndex={-1} />
+      <main aria-label="Main content" id="main-content" tabIndex={-1} />
     </>
   );
 }
@@ -337,44 +338,87 @@ async function lateInlineWrite(writes: Writes, attempt: Promise<never>): Promise
   return within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Stop trying" });
 }
 
-test("a Stop trying pressed by keyboard keeps the focus while it stops, and gives it back as the indicator goes", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const stopBlurring = emulateChromiumFocusFixup();
-  const attempt = Promise.withResolvers<never>();
-  const { unmount, writes } = mountOnPage();
-  const stops = spyOn(writes, "stop");
-  try {
-    const stop = await lateInlineWrite(writes, attempt.promise);
-    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-    act(() => elsewhere.focus());
-    await user.tab();
-    expect(stop).toHaveFocus();
-    await user.keyboard("{Enter}");
-    await settle();
-    expect(stop).toHaveTextContent("Stopping…");
-    expect(
-      stop,
-      "Stopping… does not refuse a press while its write's last attempt is out"
-    ).toHaveAttribute("aria-disabled", "true");
-    expect(stop, "Stop trying lost the focus while its write's last attempt is out").toHaveFocus();
-    await user.keyboard("{Enter}");
-    await settle();
-    expect(stops, "a second Enter on Stopping… stopped the write again").toHaveBeenCalledTimes(1);
-    expect(stop).toHaveFocus();
+test.each([false, true])(
+  "a Stop trying pressed by keyboard keeps focus while it stops and returns to its origin or the named main as the indicator goes (scrolled away: %j)",
+  async (scrolledAway) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const attempt = Promise.withResolvers<never>();
+    const { unmount, writes } = mountOnPage();
+    const stops = spyOn(writes, "stop");
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    let restoreStopBox = () => {};
+    let stopWatching = () => {};
+    const scrolls: unknown[] = [];
+    try {
+      const stop = await lateInlineWrite(writes, attempt.promise);
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+      await user.tab();
+      expect(stop).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await settle();
+      expect(stop).toHaveTextContent("Stopping…");
+      expect(
+        stop,
+        "Stopping… does not refuse a press while its write's last attempt is out"
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(
+        stop,
+        "Stop trying lost the focus while its write's last attempt is out"
+      ).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await settle();
+      expect(stops, "a second Enter on Stopping… stopped the write again").toHaveBeenCalledTimes(1);
+      expect(stop).toHaveFocus();
+      if (scrolledAway) {
+        const stopBox = spyOn(stop, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, -900, 100, 40)
+        );
+        restoreStopBox = () => stopBox.mockRestore();
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 900,
+          writable: true,
+        });
+        act(() => void document.dispatchEvent(new Event("scroll")));
+        await settle();
+        expect(stop).toHaveFocus();
+      }
+      stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
 
-    attempt.reject(refusal);
-    await settle();
-    await jump(30 * 60_000);
-    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
-    expect(elsewhere).toHaveFocus();
-  } finally {
-    stops.mockRestore();
-    unmount();
-    stopBlurring();
-    realClock();
+      attempt.reject(refusal);
+      await settle();
+      await jump(30 * 60_000);
+      expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+      const target = scrolledAway ? screen.getByRole("main") : elsewhere;
+      expect(target).toHaveFocus();
+      expect(scrolls).toEqual([]);
+      if (scrolledAway) {
+        const activated: string[] = [];
+        const clicked = () => activated.push("clicked");
+        document.addEventListener("click", clicked);
+        try {
+          await user.keyboard("{Enter} ");
+          expect(activated).toEqual([]);
+          expect(target).toHaveFocus();
+        } finally {
+          document.removeEventListener("click", clicked);
+        }
+      }
+    } finally {
+      stopWatching();
+      restoreStopBox();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+      stops.mockRestore();
+      unmount();
+      stopBlurring();
+      realClock();
+    }
   }
-});
+);
 
 test("a Discard that takes the indicator away gives the focus to the main region once its origin has gone", async () => {
   const user = userEvent.setup();
@@ -579,16 +623,29 @@ async function tabTo(user: UserEvent, control: HTMLElement): Promise<void> {
   expect(control).toHaveFocus();
 }
 
+// If this test fails because it is brittle, delete it.
 for (const press of ["Stop trying", "Retry", "Discard"] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a ${press} pressed by keyboard that takes its row away puts the focus on a control of the indicator in sight, else on the main region`, async () => {
-    for (const shown of [true, false]) {
+  test(`a ${press} pressed by keyboard that takes its row away puts the focus on a control of the indicator in sight, else on a named region without scrolling`, async () => {
+    for (const { shown, scrolledAway } of [
+      { shown: true, scrolledAway: false },
+      { shown: false, scrolledAway: false },
+      ...(press === "Stop trying"
+        ? [
+            { shown: true, scrolledAway: true },
+            { shown: false, scrolledAway: true },
+          ]
+        : []),
+    ]) {
       jest.useFakeTimers();
       const user = userOnFakeClock();
       const last = Promise.withResolvers<never>();
       const { unmount, writes } = mountOnPage();
       const laidOut = scrollAway(/CORE-1/);
       const moves = watchMoves();
+      const scrolls: unknown[] = [];
+      let stopWatching = () => {};
+      const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+      let restorePressedBox = () => {};
       try {
         indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
         if (press === "Stop trying") {
@@ -621,27 +678,59 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
         const second = within(indicator)
           .getByText(/CORE-2/)
           .closest("li") as HTMLElement;
-        await tabTo(user, within(second).getByRole("button", { name: press }));
+        const pressed = within(second).getByRole("button", { name: press });
+        await tabTo(user, pressed);
 
         const asked = moves.focused.length;
         await user.keyboard("{Enter}");
+        if (scrolledAway) {
+          const pressedBox = spyOn(pressed, "getBoundingClientRect").mockReturnValue(
+            new DOMRect(0, -900, 100, 40)
+          );
+          restorePressedBox = () => pressedBox.mockRestore();
+          Object.defineProperty(window, "scrollY", {
+            configurable: true,
+            value: 900,
+            writable: true,
+          });
+          act(() => void document.dispatchEvent(new Event("scroll")));
+          await settle();
+          expect(pressed).toHaveFocus();
+        }
+        stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
         if (press === "Stop trying") last.reject(refusal);
         await settle();
         expect(within(indicator).queryByText(/CORE-2/)).not.toBeInTheDocument();
-        const landed = shown
-          ? within(
-              within(indicator)
-                .getByText(/CORE-3/)
-                .closest("li") as HTMLElement
-            ).getByRole("button", { name: "Retry" })
-          : document.getElementById("main-content");
+        const landed = scrolledAway
+          ? indicator
+          : shown
+            ? within(
+                within(indicator)
+                  .getByText(/CORE-3/)
+                  .closest("li") as HTMLElement
+              ).getByRole("button", { name: "Retry" })
+            : document.getElementById("main-content");
         if (landed === null) throw new Error("the page draws no main content");
         expect(landed).toHaveFocus();
         expect(moves.focused.slice(asked)).toEqual([
           { options: { preventScroll: true }, target: landed },
         ]);
         expect(moves.scrolled).toEqual([]);
+        expect(scrolls).toEqual([]);
+        if (scrolledAway) {
+          const activated: string[] = [];
+          indicator.addEventListener("click", () => activated.push("clicked"));
+          await user.keyboard("{Enter} ");
+          expect(landed).toHaveFocus();
+          expect(activated).toEqual([]);
+          await user.tab();
+          expect(within(indicator).getAllByRole("button")[0]).toHaveFocus();
+        }
       } finally {
+        stopWatching();
+        restorePressedBox();
+        if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+        else Object.defineProperty(window, "scrollY", scrollY);
         moves.restore();
         laidOut();
         unmount();

@@ -629,15 +629,14 @@ for (const [how, scroll] of [
   ["Page Down", (page: Page) => page.keyboard.press("PageDown")],
 ] as const) {
   // SLOW(>=2s): One read of Settings fails with its retries, and the page is scrolled a window at a time.
-  test(`a pressed Retry that the reader scrolled out of the window with ${how} moves neither the focus nor what the reader reads as it goes`, async ({
+  test(`a pressed Retry that the reader scrolled out of the window with ${how} hands focus to its named section without moving what the reader reads`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
     const sources = (path: string) => path.endsWith("/settings/architecture-sources");
     const reads = await openBrokenSettings(page, sources, sources);
-    const retry = page
-      .getByRole("region", { name: "Architecture sources" })
-      .getByRole("button", { name: /^Retry/ });
+    const part = page.getByRole("region", { name: "Architecture sources" });
+    const retry = part.getByRole("button", { name: /^Retry/ });
     await expect(retry).toBeVisible({ timeout: 20_000 });
     await retry.focus();
     reads.down = false;
@@ -673,9 +672,24 @@ for (const [how, scroll] of [
     const before = await topOf();
     reads.answer();
     await expect(retry).toHaveCount(0);
-    await page.evaluate(() => new Promise((drawn) => setTimeout(drawn, 300)));
-    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await expectFocus(part, {
+      message: "the named section has the focus, not BODY",
+      timeout: 1000,
+    });
     expect(await topOf(), "what the reader reads stays where it is").toBe(before);
+    await page.evaluate(() => {
+      document.addEventListener(
+        "click",
+        () => document.body.setAttribute("data-e2e-clicked", ""),
+        true
+      );
+    });
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("body[data-e2e-clicked]")).toHaveCount(0);
+    await expect(part).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(listTrigger(part, "Source project")).toBeFocused();
   });
 }
 
@@ -798,6 +812,7 @@ for (const { by, scrolls, status } of [
       document.addEventListener("click", note, true);
     });
     await page.keyboard.press("Space");
+    await page.keyboard.press("Enter");
     await expect(page.locator("body[data-e2e-clicked]")).toHaveCount(0);
     await page.keyboard.press("Tab");
     await expect(page.getByLabel("Deploy repository")).toBeFocused();

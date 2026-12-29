@@ -666,13 +666,19 @@ test("a control the reader moved the focus off moves nothing when it later goes 
   }
 });
 
-test("the bar going with a control the reader scrolled out of sight hands the focus to nothing", async () => {
+test("the bar going with a control the reader scrolled out of sight hands focus to its named region without scrolling or activating a mark, and Tab continues there", async () => {
   let asked = 0;
   const returnFocus = () => {
     asked += 1;
     return rowBox("CORE-2");
   };
-  const view = render(<MarkedList count={2} returnFocus={returnFocus} />);
+  const view = render(
+    <main aria-label="Selected issues">
+      <MarkedList count={2} returnFocus={returnFocus} />
+    </main>
+  );
+  const user = userEvent.setup();
+  const moves = watchMoves();
   let answered: () => void = () => undefined;
   try {
     const line = screen.getByRole("button", { name: "Clear selection" })
@@ -687,13 +693,30 @@ test("the bar going with a control the reader scrolled out of sight hands the fo
       line.dispatchEvent(new Event("scroll"));
     });
     await act(nextFrame);
-    view.rerender(<MarkedList count={0} returnFocus={returnFocus} />);
+    expect(clear).toHaveFocus();
+    const askedToFocus = moves.focused.length;
+    view.rerender(
+      <main aria-label="Selected issues">
+        <MarkedList count={0} returnFocus={returnFocus} />
+      </main>
+    );
     expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
+    const main = screen.getByRole("main", { name: "Selected issues" });
+    expect(main).toHaveFocus();
     expect(rowBox("CORE-2")).not.toHaveFocus();
-    expect(document.activeElement).toBe(document.body);
     expect(asked).toBe(0);
+    expect(moves.focused.slice(askedToFocus)).toEqual([
+      { options: { preventScroll: true }, target: main },
+    ]);
+    expect(moves.scrolled).toEqual([]);
+    await user.keyboard("{Enter} ");
+    expect(rowBox("CORE-2")).not.toBeChecked();
+    expect(main).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
   } finally {
     answered();
+    moves.restore();
     disarm();
     view.unmount();
   }

@@ -38,6 +38,7 @@ import {
   pressOnRowMark,
   registerBarSelection,
   repeatTookFocusFrom,
+  returnFromPlaceOf,
   scrollToNearest,
   visibleMarkPoint,
   type WritePress,
@@ -675,17 +676,22 @@ function markShown(
 
 export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactNode {
   const wentHolding = useRef<Element | null>(null);
+  const returnToPart = useRef<(() => void) | null>(null);
   useEffect(() => {
     const held = wentHolding.current;
     if (held === null) return;
     wentHolding.current = null;
-    if (focusOnDocument() && !outOfSight(held) && (causedByReader(held) || pressOnRowMark())) {
+    if (focusOnDocument() && (causedByReader(held) || pressOnRowMark())) {
+      if (outOfSight(held)) {
+        returnToPart.current?.();
+        return;
+      }
       const named = returnFocus?.() ?? null;
       if (named !== null) landNearest(named);
     }
   });
   if (bar.count === 0 && bar.state === undefined) return null;
-  return <DrawnBar {...bar} wentHolding={wentHolding} />;
+  return <DrawnBar {...bar} returnToPart={returnToPart} wentHolding={wentHolding} />;
 }
 
 const BAR_LINE: Record<ControlSize, string> = {
@@ -728,9 +734,11 @@ function DrawnBar({
   rows,
   size = "comfortable",
   state,
+  returnToPart,
   wentHolding,
 }: Omit<SelectionBarProps, "returnFocus"> & {
   readonly wentHolding: RefObject<Element | null>;
+  readonly returnToPart: RefObject<(() => void) | null>;
 }): ReactNode {
   const ownRef = useRef<HTMLElement>(null);
   const ref = barRef ?? ownRef;
@@ -827,6 +835,9 @@ function DrawnBar({
       onKeyDownCapture={(event) => armOnBarKey(event, rows)}
       onFocus={(event) => {
         focused.current = event.target;
+        if (event.target instanceof HTMLElement) {
+          returnToPart.current = returnFromPlaceOf(event.target, { partOnly: true });
+        }
       }}
       ref={ref as Ref<HTMLDivElement>}
       role="toolbar"

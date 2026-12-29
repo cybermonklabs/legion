@@ -9,6 +9,7 @@ import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/k
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
   answerAskDeclines,
@@ -439,7 +440,8 @@ const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
 
 async function mayHaveBeenMade(
   take: MayTake,
-  check: (pressed: Element | null) => void
+  check: (pressed: Element | null) => void,
+  beforeLanding?: (pressed: Element) => Promise<void>
 ): Promise<void> {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -460,6 +462,8 @@ async function mayHaveBeenMade(
     expect(rowIds()).toContain("ask-a");
     const pressed = document.activeElement;
     expect(pressed).not.toBe(document.body);
+    if (pressed === null) throw new Error("the pressed control has no focus");
+    await beforeLanding?.(pressed);
 
     served = take.after();
     await act(async () => {
@@ -479,15 +483,49 @@ async function mayHaveBeenMade(
   }
 }
 
-test.each(Object.keys(MAY_TAKES) as MayTakeKind[])(
-  "the reader's own %s from the reading column that may have been made hands the focus on when a later read takes its row",
-  async (kind) => {
-    await mayHaveBeenMade(MAY_TAKES[kind](), () => {
-      expect({
-        focused: focusedTarget(),
-        selected: selectedIds(),
-      }).toEqual({ focused: "inbox-pane-scroller", selected: ["ask-b"] });
-    });
+test.each([
+  ...(Object.keys(MAY_TAKES) as MayTakeKind[]).map((kind) => [kind, false] as const),
+  ["decline", true] as const,
+])(
+  "the reader's own %s from the reading column that may have been made hands the focus to the next pane without scrolling when a later read takes its row (scrolled away: %j)",
+  async (kind, scrolledAway) => {
+    const scrolls: unknown[] = [];
+    let stopWatching = () => {};
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    let restorePressedBox = () => {};
+    try {
+      await mayHaveBeenMade(
+        MAY_TAKES[kind](),
+        () => {
+          expect({
+            focused: focusedTarget(),
+            selected: selectedIds(),
+          }).toEqual({ focused: "inbox-pane-scroller", selected: ["ask-b"] });
+          expect(scrolls).toEqual([]);
+        },
+        async (pressed) => {
+          if (!scrolledAway) return;
+          const pressedBox = spyOn(pressed, "getBoundingClientRect").mockReturnValue(
+            new DOMRect(0, -900, 100, 40)
+          );
+          restorePressedBox = () => pressedBox.mockRestore();
+          Object.defineProperty(window, "scrollY", {
+            configurable: true,
+            value: 900,
+            writable: true,
+          });
+          act(() => void document.dispatchEvent(new Event("scroll")));
+          await afterFrameAndTasks();
+          expect(pressed).toHaveFocus();
+          stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+        }
+      );
+    } finally {
+      stopWatching();
+      restorePressedBox();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+    }
   }
 );
 

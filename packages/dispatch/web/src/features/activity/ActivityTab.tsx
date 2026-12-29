@@ -8,9 +8,13 @@ import { usePageRead } from "../../api/page-error";
 import type { UserState } from "../../api/types";
 import {
   focusableIn,
+  focusedOutOfSight,
   focusNoScroll,
   inSightWhole,
+  pressLive,
+  pressOfWrite,
   useFocusLossOwner,
+  type WritePress,
 } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
@@ -70,13 +74,17 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
 
   const section = useRef<HTMLElement>(null);
   const lastRowAtPress = useRef<Element | null>(null);
+  const olderPress = useRef<WritePress>(null);
   const drawnRows = () => [...(section.current?.querySelectorAll("[data-event-seq]") ?? [])];
   const loadOlder = () => {
     lastRowAtPress.current = drawnRows().at(-1) ?? null;
+    olderPress.current = pressOfWrite();
     void log.fetchNextPage();
   };
   useFocusLossOwner(section, () => {
-    if (lastRowAtPress.current === null) return false;
+    if (lastRowAtPress.current === null || !pressLive(olderPress.current) || focusedOutOfSight()) {
+      return false;
+    }
     const rows = drawnRows();
     const at = rows.indexOf(lastRowAtPress.current);
     if (at < 0) return false;

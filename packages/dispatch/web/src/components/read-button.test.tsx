@@ -477,7 +477,7 @@ test.each([
     "Row",
   ],
   ["a draw above pushes it out of the window and the scroll stays", 600, 1_400, 891, "Row"],
-  ["the reader scrolls it out of the window", 600, -182, 1_673, "the body"],
+  ["the reader scrolls it out of the window", 600, -182, 1_673, "the main area"],
 ])("a Retry whose neighbour above goes first, when %s", async (_when, top, next, scroll, name) => {
   const drawnAt = (retry: HTMLElement | undefined, y: number) => {
     if (retry !== undefined) retry.getBoundingClientRect = () => new DOMRect(0, y, 60, 20);

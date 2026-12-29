@@ -10,7 +10,13 @@ import {
 } from "react";
 
 import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
-import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  causedByReader,
+  focusOwnStop,
+  inSightNow,
+  outOfSight,
+} from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
@@ -190,7 +196,12 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const back = from.current;
     forget();
     if (!focusOnDocument()) return;
-    if (!causedByReader(left) || outOfSight(left)) return;
+    if (!causedByReader(left)) return;
+    if (outOfSight(left)) {
+      const target = box ?? document.getElementById("main-content");
+      if (target !== null) focusOwnStop(target);
+      return;
+    }
     const clips = new Map<Element, boolean>();
     const controls = [
       ...(row?.querySelectorAll<HTMLElement>("button") ?? []),

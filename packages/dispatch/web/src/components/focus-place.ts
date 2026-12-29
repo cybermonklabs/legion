@@ -171,13 +171,16 @@ function stopAt(part: HTMLElement): void {
   if (!focusNoScroll(part)) left();
 }
 
-function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | null {
+function walkBackInRegion(
+  element: Element,
+  around: RegionPlace,
+  way = wayBackOfError.get(element)
+): HTMLElement | null {
   const { region, spots } = around;
   if (!present(region)) return null;
   const drawn = drawnIn(region);
   const index = placeLeft({ ...around, element }, region, drawn);
   const back = walkBack(drawn, index, atPlaceOf(rowsIn(spots), region));
-  const way = wayBackOfError.get(element);
   const part = way === undefined ? region : partOf(spots, region);
   let landed: HTMLElement | null = null;
   if (way === undefined) landed = landFirstInSight(back);
@@ -191,7 +194,10 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   return document.activeElement === part ? part : null;
 }
 
-export function returnFromPlaceOf(opener: HTMLElement): () => void {
+export function returnFromPlaceOf(
+  opener: HTMLElement,
+  { partOnly = false }: { partOnly?: boolean } = {}
+): () => void {
   const places: RegionPlace[] = [];
   for (
     let element: HTMLElement | null = opener.parentElement;
@@ -205,7 +211,7 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
   return () => {
     for (const place of places) {
       if (!present(place.region)) continue;
-      walkBackInRegion(opener, place);
+      walkBackInRegion(opener, place, partOnly ? "part" : wayBackOfError.get(opener));
       return;
     }
   };
@@ -272,7 +278,8 @@ export function useFocusPlace(
       return;
     }
     if (held.portal !== null && !held.element.isConnected && present(held.portal)) return;
-    if (!lostInSight(held.element) || releases?.(held.container) === true) {
+    const scrolledAway = !held.element.isConnected && focusLost() && outOfSight(held.element);
+    if (!(scrolledAway || lostInSight(held.element)) || releases?.(held.container) === true) {
       place.current = null;
       return;
     }
@@ -283,6 +290,10 @@ export function useFocusPlace(
     }
     if (press.yieldsTo?.() === true) return;
     place.current = null;
+    if (scrolledAway) {
+      if (held.around !== null) walkBackInRegion(held.element, held.around, "part");
+      return;
+    }
     let walked: HTMLElement[] = [];
     if (held.container.isConnected) {
       const controls = focusableIn(held.container);
@@ -350,21 +361,21 @@ export function useFocusPlace(
   };
 }
 
-function handOffHeldControl(control: Element, place: RegionPlace): boolean {
+function handOffHeldControl(control: Element, place: RegionPlace, partOnly = false): boolean {
   if (!control.isConnected && place.region.matches(SELECTION_BAR)) return false;
   const press = armed;
   if (
     press !== null &&
     focusOnDocument() &&
     causedByReader(control) &&
-    !outOfSight(control) &&
+    (partOnly || !outOfSight(control)) &&
     press.yieldsTo?.() !== true
   ) {
     const handle = handleOfPress.get(press);
     if (handle !== undefined) handle.placingIn = place.region;
     let landing: HTMLElement | null;
     try {
-      landing = walkBackInRegion(control, place);
+      landing = walkBackInRegion(control, place, partOnly ? "part" : wayBackOfError.get(control));
     } finally {
       if (handle !== undefined) handle.placingIn = undefined;
     }
@@ -1392,12 +1403,12 @@ function watchHeldControl(pressed: Element) {
     readOwner = null;
     if (!focusOnDocument() || !causedByReader(control)) {
       resolved.result = "unhandled";
-    } else if (wayBackOfError.get(control) === "part") {
-      resolved.result = outOfSight(control) ? "yielded" : "unhandled";
     } else if (owner?.() === true) {
       resolved.result = focusOnDocument() ? "pending" : "handled";
+    } else if (wayBackOfError.get(control) === "part") {
+      resolved.result = "unhandled";
     } else if (outOfSight(control)) {
-      resolved.result = "yielded";
+      resolved.result = handOffHeldControl(control, lostPlace, true) ? "handled" : "yielded";
     } else {
       resolved.result = handOffHeldControl(control, lostPlace) ? "handled" : "unhandled";
     }
@@ -1996,12 +2007,11 @@ export function giveFocusBack(control: HTMLElement, answered: () => boolean): vo
   if (Date.now() > from.until() || !answered()) return;
   readSight(from.sight);
   const unseen = from.sight.scrolls === null || !from.sight.seen;
-  const press = armed;
   if (unseen && wayBackOfError.has(control)) wayBackOfError.set(control, "part");
   queueMicrotask(() => {
     if (control.isConnected || !focusLost()) return;
     const loss = resolveHeldControlLoss(control);
-    if (loss !== "unhandled" && (loss !== "yielded" || press?.control === control)) return;
+    if (loss !== "unhandled") return;
     if (from.path !== window.location.pathname) return;
     from.back();
     const { activeElement } = document;

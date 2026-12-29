@@ -26,7 +26,8 @@ import {
   armHandOff,
   causedByReader,
   firstFocusableIn,
-  focusedOutOfSight,
+  focusOwnStop,
+  outOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -519,15 +520,11 @@ export function IssuesTable({
     },
     () => null
   );
-  // A pick in a row's Priority that sorts the row out of the window the table draws takes the
-  // row's trigger off the page with it, and the table's own hand-off then walks the focus back
-  // from the row's old place (`DataTable`). The focus follows the row instead, as it does a row
-  // that moves inside the window: the table draws the row where it sorts now and its own trigger
-  // takes the focus (`focusRow`). It follows by the rule the Board shares (`usePriorityPick`), and
-  // never a trigger the reader had scrolled out of their sight or moved the focus off. The trigger
-  // is kept once it has left the page until this commit reads it, past the focus the table's
-  // hand-off gave another control before.
-  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  const focusedPriority = useRef<{
+    element: Element;
+    key: string;
+    scrolledAway: boolean;
+  } | null>(null);
   const followsPriorityPick = usePriorityPick();
   const notePriorityFocus = (event: FocusEvent) => {
     if (focusedPriority.current?.element.isConnected === false) return;
@@ -535,18 +532,24 @@ export function IssuesTable({
     const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
       ? target.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE)
       : undefined;
-    focusedPriority.current = key == null ? null : { element: target, key };
+    focusedPriority.current = key == null ? null : { element: target, key, scrolledAway: false };
   };
   const notePriorityLeft = (event: FocusEvent) => {
     if (event.relatedTarget !== null && event.target === focusedPriority.current?.element) {
       focusedPriority.current = null;
     }
   };
+  const priority = focusedPriority.current;
+  if (priority?.element.isConnected) priority.scrolledAway = outOfSight(priority.element);
   useLayoutEffect(() => {
     const lost = focusedPriority.current;
     if (lost === null || lost.element.isConnected) return;
     focusedPriority.current = null;
-    if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
+    if (!followsPriorityPick(lost)) return;
+    if (lost.scrolledAway) {
+      if (sectionRef.current !== null) focusOwnStop(sectionRef.current);
+      return;
+    }
     model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
   });
 

@@ -14,12 +14,14 @@ import {
   causedByReader,
   focusLost,
   focusNoScroll,
+  focusOwnStop,
   holdHandOff,
   inSightNow,
   keepFocusThroughRedraw,
   landFirstInSight,
   landNearest,
   lostInSight,
+  outOfSight,
   pressMadeIn,
   pressOfWrite,
   pressOnRowMark,
@@ -53,6 +55,7 @@ type HandOff = {
   next: string;
   press: WritePress;
   release: () => void;
+  readonly preventScroll: boolean;
   target: "dismiss" | "scroller";
 };
 
@@ -119,7 +122,7 @@ export function useInboxHandOff({
   const nextItemOf = (place: PanePlace) =>
     paneSelection.id === place.id ? paneSelection.nextAfterSelected() : paneSelection.id;
 
-  const nextPaneControl = (place: PanePlace, target: HandOff["target"]) => {
+  const nextPaneControl = (place: PanePlace, target: HandOff["target"], preventScroll = false) => {
     const next = nextItemOf(place);
     const row = next === undefined ? undefined : byId.get(next);
     if (
@@ -132,7 +135,7 @@ export function useInboxHandOff({
       }
       clearReadingHandOff();
       const press = pressOfWrite();
-      readingHandOff.current = { next, press, release: holdHandOff(press), target };
+      readingHandOff.current = { next, press, preventScroll, release: holdHandOff(press), target };
       return inboxRef.current;
     }
     return mode === "columns" || listScroller.current?.querySelector(ROW_SELECTOR) === null
@@ -200,7 +203,8 @@ export function useInboxHandOff({
     if (place !== null && !place.element.isConnected) itemPlace.current = null;
     if (focusLost() && rowFocusPending()) return true;
     if (place === null || place.element.isConnected) return false;
-    if (!lostInSight(place.element) || !focusLost()) return false;
+    const scrolledAway = outOfSight(place.element);
+    if ((!scrolledAway && !lostInSight(place.element)) || !focusLost()) return false;
     const itemId = place.kind === "pane" ? place.id : place.container.dataset.inboxRow;
     const ownLanding = place.kind === "row" || place.element.closest("form") !== null;
     if (itemId !== undefined && ownLanding && ownSendLeaving(itemId)) {
@@ -215,9 +219,11 @@ export function useInboxHandOff({
       if (askId !== undefined && press !== null) {
         const id = CSS.escape(askId);
         const target =
-          place.container.querySelector<HTMLElement>(
-            `[data-ask-card="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}, [data-ask-record="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}`
-          ) ?? paneScroller();
+          (scrolledAway
+            ? null
+            : place.container.querySelector<HTMLElement>(
+                `[data-ask-card="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}, [data-ask-record="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}`
+              )) ?? paneScroller();
         if (target !== null && focusNoScroll(target)) {
           keepFocusThroughRedraw(press, target);
           return true;
@@ -238,7 +244,7 @@ export function useInboxHandOff({
         itemId === undefined || paneSelection.keepBegun(itemId) !== undefined
           ? undefined
           : askMovedTo(byId.values(), place.changes, itemId);
-      if (moved !== undefined) {
+      if (moved !== undefined && !scrolledAway) {
         const target =
           mode === "reading" && place.kind === "pane"
             ? nextPaneControl(place, "scroller")
@@ -261,6 +267,17 @@ export function useInboxHandOff({
     const press = pressOfWrite();
     if (press === null || !(causedByReader(place.element) || pressMadeIn(place.container))) {
       return false;
+    }
+    if (scrolledAway) {
+      const target =
+        place.kind === "pane"
+          ? nextPaneControl(place, "scroller", true)
+          : (listScroller.current ?? inboxRef.current);
+      if (target === null) return false;
+      focusOwnStop(target);
+      if (document.activeElement !== target) return false;
+      keepFocusThroughRedraw(press, target);
+      return true;
     }
     const target = replacementOf(place);
     if (target === null) return false;
@@ -300,11 +317,14 @@ export function useInboxHandOff({
       paneRef.current === pane;
     const finish = (control: HTMLElement) => {
       if (!canFinish() || !pane.contains(control)) return;
-      reach(control, (target) => {
+      const land = (target: HTMLElement) => {
         if (!canFinish() || !pane.contains(target)) return;
-        if (landNearest(target)) keepFocusThroughRedraw(handoff.press, target);
+        const landed = handoff.preventScroll ? focusNoScroll(target) : landNearest(target);
+        if (landed) keepFocusThroughRedraw(handoff.press, target);
         clearReadingHandOff();
-      });
+      };
+      if (handoff.preventScroll) land(control);
+      else reach(control, land);
     };
     const selector = `[data-inbox-dismiss="${CSS.escape(handoff.next)}"]`;
     const control =
@@ -326,7 +346,10 @@ export function useInboxHandOff({
     undefined,
     (container) => {
       const id = container instanceof HTMLElement ? container.dataset.inboxRow : undefined;
-      return id !== undefined && ownSendLeaving(id);
+      return (
+        (id !== undefined && ownSendLeaving(id)) ||
+        (passiveLoss.current !== null && passiveLoss.current === pressOfWrite())
+      );
     }
   );
 

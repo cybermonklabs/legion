@@ -16,6 +16,7 @@ import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/k
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
@@ -3376,9 +3377,13 @@ const sortedPicks = (["Unset", "P3"] as const).flatMap((picked) =>
   ).map(([words, ending]) => [picked, words, ending] as const)
 );
 
-test.each(sortedPicks)(
-  "in the List sorted by priority, a pick of %s on the first row that %s hands the focus to that row's own Priority trigger past the drawn window",
-  async (picked, _ending, ending) => {
+test.each([
+  ...sortedPicks.map((row) => [...row, "in sight"] as const),
+  ["Unset", "lands with Dispatch's answer", "answer", "scrolled away"] as const,
+  ["Unset", "lands with Dispatch's answer", "answer", "reader left"] as const,
+])(
+  "in the List sorted by priority, a pick of %s on the first row that %s (%s) recovers focus with the trigger %s",
+  async (picked, _ending, ending, sight) => {
     sizeVirtualRows();
     jest.useFakeTimers();
     try {
@@ -3397,6 +3402,11 @@ test.each(sortedPicks)(
       await tick(100);
       const box = tableBox();
       if (box === null) throw new Error("The List drew no box for its rows");
+      const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+      restores.push(() => {
+        if (originalScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+        else Object.defineProperty(window, "scrollY", originalScrollY);
+      });
       Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
       const scrolledTo: number[] = [];
       const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
@@ -3411,10 +3421,35 @@ test.each(sortedPicks)(
         within(screen.getByRole("row", { name: `${key} Work ${key}` })).getByRole("button", {
           name: pickNamed(`Priority of ${key}`),
         });
+      const trigger = priority("CORE-1");
+      const triggerBox = spyOn(trigger, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 100, 100, 40)
+      );
+      restores.push(() => triggerBox.mockRestore());
       act(() => priority("CORE-1").focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
       await user.keyboard("{Enter}");
+      const elsewhere = screen.getByRole("link", { name: "Inbox" });
+      if (sight === "scrolled away") {
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 900,
+          writable: true,
+        });
+        triggerBox.mockReturnValue(new DOMRect(0, -800, 100, 40));
+        act(() => void document.dispatchEvent(new Event("scroll")));
+        await tick(100);
+        expect(trigger).toHaveFocus();
+      } else if (sight === "reader left") {
+        act(() => elsewhere.focus());
+      }
+      const scrolls: unknown[] = [];
+      const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+      restores.push(stopWatching);
+      const priorScrolls = scrolledTo.length;
+      const moves = watchMoves();
+      restores.push(moves.restore);
       const level = picked === "Unset" ? null : 3;
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
       rows[0] = issue("CORE-1", level === null ? {} : { priority: level });
@@ -3430,6 +3465,32 @@ test.each(sortedPicks)(
         await tick(1_000);
       }
       expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
+      if (sight === "scrolled away") {
+        const section = screen.getByRole("region", { name: "Project issues" });
+        expect(section).toHaveFocus();
+        const list = screen.getByRole("table", { name: "Project issues table" });
+        expect(moves.focused.some(({ target }) => target === list)).toBe(true);
+        expect(moves.focused.at(-1)).toEqual({
+          options: { preventScroll: true },
+          target: section,
+        });
+        expect(scrolledTo.slice(priorScrolls)).toEqual([]);
+        expect(scrolls).toEqual([]);
+        const writes = patchIssue.mock.calls.length;
+        await user.keyboard("{Enter} ");
+        expect(section).toHaveFocus();
+        expect(patchIssue).toHaveBeenCalledTimes(writes);
+        await user.tab();
+        expect(
+          within(section).getByRole("group", { name: "Issues by status" }).querySelector("button")
+        ).toHaveFocus();
+        return;
+      }
+      if (sight === "reader left") {
+        expect(elsewhere).toHaveFocus();
+        expect(scrolledTo.slice(priorScrolls)).toEqual([]);
+        return;
+      }
       const end = rows.length * 64 - 600;
       scrollListBoxTo(box, end);
       await tick(100);

@@ -1352,13 +1352,13 @@ test.each(
       if (scrolls.startsWith("after")) scrollAway();
       if (!presses) await readAgain();
       await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      expect(retry).toHaveFocus();
       scrolled = false;
       await act(async () => next.resolve(saved));
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
       const outside = screen.getByRole("button", { name: "Outside" });
-      if (scrolls === "after a press") expect(document.body).toHaveFocus();
-      else if (byThePage && beside) expect(outside).toHaveFocus();
+      if (byThePage && beside) expect(outside).toHaveFocus();
       else expect(formSection()).toHaveFocus();
       expect(scrolled).toBe(false);
       await user.keyboard("{Enter} ");

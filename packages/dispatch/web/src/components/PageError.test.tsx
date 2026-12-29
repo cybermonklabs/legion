@@ -32,7 +32,7 @@ function Page({ read }: { readonly read: () => Promise<string> }): ReactNode {
     write: async () => ({ id: "saved" }),
   });
   return (
-    <main>
+    <main aria-label="Main content">
       <button type="button">Pin</button>
       {page.replaced ? <PageError message="Could not load this page." reads={[page]} /> : null}
       {page.replaced || query.data === undefined ? null : (
@@ -237,7 +237,13 @@ test("an error whose button the reader has scrolled away from gives the focus ba
   });
   try {
     await page.end(2, (read) => read.resolve("Loaded again"));
-    expect(screen.getByRole("main")).toHaveFocus();
+    const main = screen.getByRole("main", { name: "Main content" });
+    expect(main).toHaveFocus();
+    await page.user.keyboard("{Enter} ");
+    expect(page.reads).toHaveLength(3);
+    expect(main).toHaveFocus();
+    await page.user.tab();
+    expect(screen.getByRole("button", { name: "Pin" })).toHaveFocus();
     expect(scrolled).toBe(false);
   } finally {
     stopWatching();
