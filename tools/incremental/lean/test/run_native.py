@@ -206,6 +206,12 @@ class Builds:
             sys.exit(f"{command[0]} ended with {done.returncode}: see {log}")
         return log.read_text(), took
 
+    def begin(self, command, log, tree, who):
+        """Starts a command there and gives the process, for a trial that kills it."""
+        cache = self.cache(who)
+        env = self.env | self.extra | {"XDG_CACHE_HOME": str(cache), "LAKE_CACHE_DIR": str(cache / "lake")}
+        return subprocess.Popen(command, cwd=tree, env=env, stdout=log.open("w"), stderr=subprocess.STDOUT)
+
     def lake(self, case, who="lake", check=True):
         """The jobs that Lake built, how long it took, and the jobs that failed."""
 
@@ -733,6 +739,62 @@ def beside(builds, cases, number):
     return number
 
 
+# the output of a module of `Fast` that comes out of the store in a new checkout, and the setup file beside it that
+# `lake build` writes with each compile of that module
+BACK = pathlib.Path(".lake/build/lib/lean/Fast/A.olean")
+BACK_SETUP = pathlib.Path(".lake/build/ir/Fast/A.setup.json")
+
+
+def killed_setup(builds, cases, number):
+    """A run that is killed after outputs were put back and before this program writes the setup files of the modules
+    that came back. Two checkouts share one store: the second takes everything out of it, and one module of it is
+    changed, so the run still has work to do while the outputs come back. The run is killed at the first output that
+    is there. The next run keeps those modules, and the tree has then to be what a build from nothing of its sources
+    leaves, the setup file of each module among it: `lake build` writes one with each compile, and an output out of
+    the store brings none."""
+    source, ours, lake = "source-killed", f"ours-{number}", f"lake-{number}"
+    first = f"first-{ours}"
+    shutil.rmtree(builds.work / source, ignore_errors=True)
+    shutil.copytree(PROJECT, builds.work / source, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+    for who in (first, ours, lake):
+        shutil.rmtree(builds.work / who, ignore_errors=True)
+        shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+    store = builds.work / f"{ours}-store"
+    def run_at(tree):
+        return [str(builds.bin / "leanplug"), "run", "--store", str(store), "--root", str(tree), "--jobs", builds.jobs]
+
+    tree = builds.work / first
+    builds.run(run_at(tree), builds.logs / f"{number}-first.log", tree, ours, check=False)
+    builds.edit(USE, ours, lake)
+
+    def kill_it(tree):
+        """Starts the second checkout and kills it as soon as the first output is back."""
+        child = builds.begin(run_at(tree), builds.logs / f"{number}-killed.log", tree, ours)
+        began = time.monotonic()
+        while not (tree / BACK).exists() and child.poll() is None and time.monotonic() - began < 600:
+            time.sleep(0.002)
+        alive = child.poll() is None
+        child.kill()
+        child.wait()
+        return alive, (tree / BACK).exists(), (tree / BACK_SETUP).exists()
+
+    alive, back, setup = builds.at(ours, kill_it)
+    print(f"   killed while it ran: {alive}; the output of Fast.A was back: {back}; its setup file was there: {setup}")
+    if not (alive and back):
+        print("   UNKNOWN: nothing came back before the run ended, so the kill is not between the two")
+        cases.say(number, "a run killed after an output came back and before the setup files", None)
+        builds.drop(ours, lake, source, first)
+        return number + 1
+    builds.lake(f"{number}", lake, check=False)
+    ends, _ = builds.leanplug(f"{number}", ours, check=False)
+    kept = sorted(unit for unit, end in ends.items() if end == "kept")
+    print(f"   the run after the kill: {len(ran(ends))} ran, {len(kept)} kept, {len(restored(ends))} put back")
+    same = against_nothing(builds, cases, number, ours, lake, ends)
+    cases.say(number, "a run killed after an output came back and before the setup files of this program", same)
+    builds.drop(ours, lake, source, first)
+    return number + 1
+
+
 def make_control(repo, rev, out):
     """Builds `leanplug` from the sources of `rev`, without the line that says what native code a module compile loads."""
     src = out / "src"
@@ -901,6 +963,7 @@ def main():
     last = checkouts(builds, cases, last)
     last = beside(builds, cases, last)
     last = checkouts(builds, cases, last, cache=True)
+    last = killed_setup(builds, cases, last)
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1
