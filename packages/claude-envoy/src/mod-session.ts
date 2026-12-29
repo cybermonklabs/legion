@@ -67,7 +67,6 @@ export interface ModSession extends ModStopSession {
   runsUnreadPrompt(row: string): boolean
   appendedRow(row: string): boolean
   attributeRow(row: ModRowAttribution): Promise<string | undefined>
-  attributedMessage(token: string): string | undefined
   recordedRow(eventId: string): Promise<string | undefined>
   show(card: {
     readonly text: string
@@ -500,7 +499,6 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
       return row.messageId
     },
-    attributedMessage: (token) => attributions.get(token)?.messageId,
     async recordedRow(eventId) {
       return (await link.request("session.recorded", { eventId })).uuid
     },

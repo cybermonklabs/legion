@@ -122,7 +122,7 @@ test.each([
   },
 )
 
-test.each(QUOTING_VERSIONS)(
+test.each([...QUOTING_VERSIONS])(
   "a prompt that quotes an unread message in Claude Code %s names the message",
   (version) => {
     const quote = { messageId: "m1", attempt: 2, text: "ship it" }

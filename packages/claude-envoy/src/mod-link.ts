@@ -180,18 +180,12 @@ const RowAttributionSchema = z.discriminatedUnion("phase", [
     uuid,
     door: z.enum(MOD_APPEND_DOORS),
     submitted: z.boolean(),
-    phase: z.enum(["before-next", "after-next"]),
-    wrote: z.enum(["message", "pointer"]).optional(),
+    phase: z.literal("before-next"),
   }),
 ])
 
 function readRowAttribution(body: unknown): ModRowAttribution | undefined {
-  const parsed = RowAttributionSchema.safeParse(body)
-  if (!parsed.success) return undefined
-  const row = parsed.data
-  if (row.phase === "before-write" || row.phase === "after-write") return row
-  const { wrote, ...hooked } = row
-  return wrote === undefined ? hooked : { ...hooked, wrote }
+  return RowAttributionSchema.safeParse(body).data
 }
 
 function createEventStream(limit: number): ModEventStream {

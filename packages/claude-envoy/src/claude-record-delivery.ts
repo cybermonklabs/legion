@@ -83,7 +83,6 @@ import type {
   ChannelNotifier,
 } from "./envoy-channel-server"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { hostRecordsProof } from "./host-records-proof"
 import type { SessionIdentity } from "./session-identity"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
 import type { UserTurnState } from "./user-turn-state"
@@ -661,8 +660,6 @@ export function createClaudeRecordDelivery(
         check()
         if (entry !== undefined) entry.state = "handed"
         lifetime.started()
-        const { binding } = runtime
-        void hostRecordsProof("hand-over", { binding, identity }).catch(() => undefined)
       }
       const holding = (): readonly Promise<void>[] =>
         entry?.state === "waiting"
@@ -1236,6 +1233,7 @@ export function claudeRecordTurnState(
       throw new Error("A waiting Claude message must use HostRecords")
     },
     messageOf: runtime.messageOf,
+    rowsOf: () => [],
     delivered: async () => {
       throw new Error("Claude row attribution must use HostRecords")
     },

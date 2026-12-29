@@ -17,6 +17,7 @@ import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
+  type ChannelNotification,
   type ChannelNotifier,
   type ChannelSessionOptions,
   claudeNotifier,
@@ -267,7 +268,7 @@ export function useAnsweringSessions() {
     globalThis.fetch = standIn.fetchImpl
     const identity = new SessionIdentity(SESSION, "/tmp")
     const shown: Shown[] = []
-    let isLinked = linked
+    const isLinked = linked
     let asked = 0
     let ran = 0
     let reads = 0
@@ -293,6 +294,7 @@ export function useAnsweringSessions() {
       },
       "session.message": async ({ message }) => {
         const isRow = message.kind === "status"
+        if (isRow && inPane) return { as: "row", uuid: "row-held-until-the-next-turn" }
         await show(isRow ? "row" : "turn", message.text)
         return isRow ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
       },
@@ -327,10 +329,12 @@ export function useAnsweringSessions() {
         return undefined
       },
     }
+    const atBridge: ChannelNotification[] = []
     const pane: ChannelNotifier = {
-      notification: async ({ content }) => {
+      notification: async (notification) => {
+        atBridge.push(notification)
         await turnEnd
-        await show("card", content)
+        await show("card", notification.content)
         return "taken"
       },
     }
@@ -403,6 +407,7 @@ export function useAnsweringSessions() {
     jest.useFakeTimers()
     let relayed = 0
     return {
+      atBridge,
       asked: () => asked,
       end,
       identity,
@@ -427,9 +432,6 @@ export function useAnsweringSessions() {
             .map(({ data }) => new TextDecoder().decode(data))
       },
       shown,
-      unlink: () => {
-        isLinked = false
-      },
     }
   }
 

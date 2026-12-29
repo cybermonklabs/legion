@@ -1,5 +1,5 @@
 import { type Stats, unwatchFile, watchFile } from "node:fs"
-import { appendFile, type FileHandle, open, readFile, rm, stat } from "node:fs/promises"
+import { type FileHandle, open, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
@@ -53,7 +53,6 @@ import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-clie
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import {
-  hasErrnoCode,
   LoggableError,
   messageFor,
   natsFailureReason,
@@ -847,10 +846,12 @@ export function claudeNotifier(
   findDurable?: FindDurableEvent,
   pane?: ChannelNotifier,
 ): ChannelNotifier {
-  return {
-    ...(pane ?? terminalNotifier(claude, receipt, findDurable)),
-    note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
-  }
+  return (
+    pane ?? {
+      ...terminalNotifier(claude, receipt, findDurable),
+      note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
+    }
+  )
 }
 
 /** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
@@ -2114,80 +2115,19 @@ async function flushThroughRedials(
   }
 }
 
-const HELD_ROW_OPERATIONS = ["mod-before-next", "mod-before-write", "mod-row-written"] as const
-type HeldRowOperation = (typeof HELD_ROW_OPERATIONS)[number]
-
-const RowHoldSchema = z.object({
-  operation: z.enum(HELD_ROW_OPERATIONS),
-  action: z.literal("hold"),
-  dispatchMessageId: z.string().optional(),
-})
-
-async function proofHoldsRow(
-  directory: string,
-  operation: HeldRowOperation,
-  messageId: string,
-): Promise<boolean> {
-  let control: unknown
-  try {
-    control = JSON.parse(await readFile(join(directory, "control.json"), "utf8"))
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) return false
-    if (error instanceof SyntaxError) return true
-    throw error
-  }
-  const hold = RowHoldSchema.safeParse(control)
-  return (
-    hold.success &&
-    hold.data.operation === operation &&
-    (hold.data.dispatchMessageId ?? messageId) === messageId
-  )
-}
-
 export async function attributeModRow(
   row: ModRowAttribution,
   host: {
-    readonly sessionId: string
     readonly attribute: (row: ModRowAttribution) => Promise<string | undefined>
-    readonly messageOf: (token: string) => string | undefined
     readonly warn: (text: string) => void
-    readonly stopping: () => boolean
   },
 ): Promise<ModRowAttributionAnswer> {
-  const proof = configuredValue(process.env["LEGION_HOST_RECORDS_PROOF_DIR"])
-  const step = async (
-    operation: "mod-row-written" | `mod-${ModRowAttribution["phase"]}`,
-    dispatchMessageId: string,
-  ): Promise<void> => {
-    if (proof === undefined) return
-    const { token: _, phase: __, ...named } = row
-    const event = {
-      at: Date.now(),
-      operation,
-      pid: process.pid,
-      binding: { sessionId: host.sessionId, journalId: host.sessionId },
-      ...named,
-      dispatchMessageId,
-    }
-    await appendFile(join(proof, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 })
-    const held = HELD_ROW_OPERATIONS.find((each) => each === operation)
-    if (held === undefined) return
-    while (!host.stopping() && (await proofHoldsRow(proof, held, dispatchMessageId))) {
-      await Bun.sleep(10)
-    }
-  }
-  const named = host.messageOf(row.token)
-  if (row.phase === "after-write" && named !== undefined) await step("mod-row-written", named)
-  let dispatchMessageId: string | undefined
   try {
-    dispatchMessageId = await host.attribute(row)
+    return { saved: (await host.attribute(row)) !== undefined }
   } catch (error) {
     host.warn(`could not save which message a person's row carries — ${messageFor(error)}`)
+    return { saved: false }
   }
-  if (dispatchMessageId === undefined) return { saved: false }
-  if (proof === undefined) return { saved: true }
-  await step(`mod-${row.phase}`, dispatchMessageId)
-  return { saved: true, trace: true }
 }
 
 export function sessionHostRecords(session: {
@@ -4960,11 +4900,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
     attribute: (row) =>
       attributeModRow(row, {
-        sessionId: identity.id,
         attribute: (arrived) => claude.attributeRow(arrived),
-        messageOf: (token) => claude.attributedMessage(token),
         warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-        stopping: () => stopping,
       }),
   }).then(
     (link) => {

@@ -559,8 +559,7 @@ interface ModHookedRow {
   readonly uuid: string
   readonly door: ModAppendDoor
   readonly submitted: boolean
-  readonly phase: "before-next" | "after-next"
-  readonly wrote?: "message" | "pointer"
+  readonly phase: "before-next"
 }
 
 type ModNote = { readonly token: string; readonly door: "note" } & (
@@ -572,7 +571,6 @@ export type ModRowAttribution = ModHookedRow | ModNote
 
 export interface ModRowAttributionAnswer {
   readonly saved: boolean
-  readonly trace?: true
 }
 
 export interface ModRequestsBody {
