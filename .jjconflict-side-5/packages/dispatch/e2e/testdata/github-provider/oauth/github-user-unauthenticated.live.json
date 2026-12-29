@@ -1,0 +1,16 @@
+{
+  "status": 401,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Ratelimit-Limit": "60",
+    "X-Ratelimit-Remaining": "59",
+    "X-Ratelimit-Used": "1",
+    "X-Ratelimit-Resource": "core",
+    "X-Ratelimit-Reset": "1796756230"
+  },
+  "body": {
+    "message": "Requires authentication",
+    "documentation_url": "https://docs.github.com/rest",
+    "status": "401"
+  }
+}

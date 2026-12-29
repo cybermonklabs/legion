@@ -1,0 +1,6 @@
+{
+  "envoy": {
+    "enabled": false,
+    "natsUrls": ["nats://off.internal.example:4222"]
+  }
+}
