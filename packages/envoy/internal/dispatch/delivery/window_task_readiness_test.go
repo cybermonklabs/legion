@@ -480,6 +480,27 @@ func TestAPushOntoOneTasksBaseMovesOnlyThatTasksRow(t *testing.T) {
 	check("after the main push", "UNKNOWN", "UNKNOWN")
 }
 
+func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{
+		{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"},
+		{number: 8, task: "release", digit: "b", baseRef: "release/1.0", baseTip: "release-tip"},
+	})
+	check := func(step string) {
+		t.Helper()
+		for _, number := range []int{7, 8} {
+			if got := readTaskReadinessPushPull(t, r, number).GitHubReadiness.State; got != "YES" {
+				t.Errorf("%s: pull #%d readiness = %s, want YES at its unchanged base", step, number, got)
+			}
+		}
+	}
+	check("before the pushes")
+	for _, branch := range []string{"bot/nightly-sweep-7", "release/2.0"} {
+		routeTaskReadinessPush(t, r, branch, "untracked-tip", "untracked-tip-2", "")
+		check("after push to " + branch)
+	}
+}
+
 func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 	t.Parallel()
 	testPushOfLinkedHead(t, "")
