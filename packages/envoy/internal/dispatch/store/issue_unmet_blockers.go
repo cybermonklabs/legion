@@ -18,6 +18,21 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 			'owed', ` + delivery + `.owed)`
 }
 
+// RequestBlockerFact is IssueBlockerFact in a statement of a request, whose reader may not see the
+// blocker: target is then the alias of a left join that gives no row, and blocker the SQL of the
+// blocker's key. The fact of such a blocker is the one its owner reads
+// (public.dispatch_unseen_blocker_fact, migration 20261229051003), so a statement that names the
+// keys of its unmet blockers names it too, and its caller must not tell that key to the reader.
+//
+// cut is the SQL of the time of a read at a past time, and null in a read of the present
+// (asof.CutArgument). The function reads the present alone, so at a cut it is not asked, and a
+// blocker the reader does not see has no status and holds the issue.
+func RequestBlockerFact(target, delivery, blocker, dependent, cut string) string {
+	return `case when ` + target + `.key is null and ` + cut + ` is null
+			then public.dispatch_unseen_blocker_fact(` + blocker + `, ` + dependent + `)
+			else ` + IssueBlockerFact(target, delivery, dependent) + ` end`
+}
+
 // IssueBlockerDeliveryJoin joins the delivery and close evidence of the blocker whose issues row
 // is the alias target, which IssueBlockerFact reads.
 //
@@ -173,9 +188,20 @@ func taskAcceptedReportOf(slot string) string {
 // 20261225132501), which holds the rule. It names issue_links and issues in the statement itself,
 // so a read at a past time reads the shadows of both (asof.Bind).
 func IssueUnmetBlockersOf(key string) string {
-	return `issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, ` +
-		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `)
-		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key` +
+	return issueUnmetBlockersOf(key, "join", IssueBlockerFact("unmet_target", "unmet_target_delivery", key))
+}
+
+// RequestUnmetBlockersOf is IssueUnmetBlockersOf in a statement of a request: it also judges the
+// blockers its reader does not see, and names those it leaves unmet (RequestBlockerFact, which says
+// what cut is).
+func RequestUnmetBlockersOf(key, cut string) string {
+	return issueUnmetBlockersOf(key, "left join",
+		RequestBlockerFact("unmet_target", "unmet_target_delivery", "unmet_link.target_key", key, cut))
+}
+
+func issueUnmetBlockersOf(key, join, fact string) string {
+	return `issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, ` + fact + `)
+		from issue_links unmet_link ` + join + ` issues unmet_target on unmet_target.key = unmet_link.target_key` +
 		IssueBlockerDecisionJoin("unmet_target") + `
 		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'))`
 }

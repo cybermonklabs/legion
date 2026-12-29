@@ -93,7 +93,7 @@ func projectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) (
 	if err := json.Unmarshal(reply, &issue); err != nil {
 		return nil, fmt.Errorf("read the admission receipt's issue: %w", err)
 	}
-	keys := slices.Concat(issue.BlockedBy, issue.Needs)
+	keys := slices.Concat(issue.BlockedBy, issue.Needs, issue.UnmetBlockers)
 	hidden, err := hiddenIssueKeys(ctx, q, keys)
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func projectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) (
 	fields := []struct {
 		name string
 		keys []string
-	}{{"blocked_by", issue.BlockedBy}, {"needs", issue.Needs}}
+	}{{"blocked_by", issue.BlockedBy}, {"needs", issue.Needs}, {"unmet_blockers", issue.UnmetBlockers}}
 	for _, field := range fields {
 		start, end, found := topLevelMember(reply, field.name)
 		if !found || !slices.ContainsFunc(field.keys, func(key string) bool { return hidden[key] }) {
@@ -238,7 +238,7 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeSh
 		if start, end, found := topLevelMember(object, "components"); found {
 			member(object[start:end], offset+start, "inherited_from")
 		}
-		for _, field := range []string{"blocked_by", "needs"} {
+		for _, field := range []string{"blocked_by", "needs", "unmet_blockers"} {
 			if err := array(object, offset, field, "", nil); err != nil {
 				return err
 			}

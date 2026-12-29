@@ -581,7 +581,7 @@ var issueSummaryBlockersJoin = `left join (
 		with ` + pageBlockerTerms(`l.issue_key in (select key from subjects)`) + `
 		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
 		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, ` +
-	store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)) as unmet
+	store.RequestBlockerFact("pt", "pt", "pl.target_key", "pl.issue_key", asof.CutArgument) + `)) as unmet
 		from page_links pl
 		left join page_targets pt on pt.key = pl.target_key
 		group by pl.issue_key
@@ -1424,9 +1424,10 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt, &r.issue.CancelledCloseSeq)
 }
 
-// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers its
-// reader sees: a null among them is an unmet blocker the reader does not see
-// (issueKeyedSummaryJoins), which holds the issue and is named to nobody.
+// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers that have
+// a key: a null among them is an unmet blocker the reader does not see (issueKeyedSummaryJoins),
+// which holds the issue and is named to nobody. issueKeyProjection withholds a key the reader does
+// not see after this has counted it.
 func summaryEligibility(unmet []*string) model.IssueEligibility {
 	seen := make([]string, 0, len(unmet))
 	for _, key := range unmet {
@@ -2041,7 +2042,7 @@ const issueRowColumnsAfterPriority = `,
 		       `
 
 var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
-		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + store.IssueUnmetBlockersOf("i.key") + `, ` + issueClaimColumns + `,
+		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + store.RequestUnmetBlockersOf("i.key", asof.CutArgument) + `, ` + issueClaimColumns + `,
 		       `
 
 func issueRowColumns(atCut bool) string {

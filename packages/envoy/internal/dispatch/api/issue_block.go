@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,7 +54,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	issueFactBlocker: {
 		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
 		holds: `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` +
-			store.IssueBlockerFact("t", "t", "k.key") + `))) > 0`,
+			store.RequestBlockerFact("t", "t", "l.target_key", "k.key", asof.CutArgument) + `))) > 0`,
 		from: `listed k join page_links l on l.issue_key = k.key
 			left join page_targets t on t.key = l.target_key`,
 	},

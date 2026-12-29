@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +27,7 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	var blockedBy []string
 	if err := tx.QueryRow(ctx, `
 		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
-		       `+store.IssueUnmetBlockersOf("i.key")+`
+		       `+store.RequestUnmetBlockersOf("i.key", asof.CutArgument)+`
 		from issues i where i.key = $1`, workflow.Issue).
 		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
 		return report.WorkflowIssueFacts{}, err
@@ -56,7 +57,7 @@ func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writ
 		return errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
 	var blockedBy []string
-	if err := tx.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
+	if err := tx.QueryRow(ctx, `select `+store.RequestUnmetBlockersOf("$1", asof.CutArgument), issue.Key).Scan(&blockedBy); err != nil {
 		return err
 	}
 	if !workflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {

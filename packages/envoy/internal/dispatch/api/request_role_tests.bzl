@@ -92,6 +92,12 @@ _ISSUE_SURFACE_GROUPS = {
         "TestAnIssueMayStartByEveryBlockerForEveryReader",
         "TestAnOutsidersIssueWriteRecordsEveryBlocker",
     ],
+    "api_issue_unmet_blockers_test": [
+        "TestACheckedAdmissionCountsTheBlockersItsDaemonDoesNotSee",
+        "TestAReadAtACutTakesNoPresentStateOfAHiddenBlocker",
+        "TestEveryReadCountsTheBlockersItsReaderDoesNotSee",
+        "TestOnlyAReaderWhoMissesABlockerAsksForItsFact",
+    ],
     "api_issue_every_holder_test": ["TestAnOutsidersImportFindsEveryHolder"],
     "api_issue_every_order_test": ["TestAnOutsidersIssueWriteMovesEveryRankOrder"],
     "api_issue_every_stop_test": [

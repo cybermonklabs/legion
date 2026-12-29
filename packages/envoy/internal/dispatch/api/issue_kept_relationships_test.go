@@ -60,6 +60,11 @@ func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []str
 		switch field {
 		case "parent", "priority_from", "blocked_by", "needs", "components", "needs_change":
 			continue
+		case "unmet_blockers":
+			if slices.ContainsFunc(issue.UnmetBlockers, func(key string) bool { return !slices.Contains(want, key) }) {
+				t.Errorf("the kept reply names a hidden unmet blocker: %s, want none but %v", projected[field], want)
+			}
+			continue
 		case "write_recipients":
 			if unkeyedNoOp {
 				continue

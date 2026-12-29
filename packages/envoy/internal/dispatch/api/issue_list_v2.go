@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -955,13 +956,13 @@ var issueKeyedSummaryJoins = `left join lateral (
 		from (
 			select array_agg(l.target_key order by l.target_key) filter (where b.seen) as keys,
 			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `) filter (where b.seen)) as seen_unmet,
-			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `)) as every_unmet
+			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.RequestBlockerFact("b", "b_delivery", "l.target_key", "i.key", asof.CutArgument) + `)) as every_unmet
 			from issue_links l
-			cross join lateral (
+			left join lateral (
 				select blocker.key, blocker.project_key, blocker.status, blocker.parent_key, blocker.last_seq,
 				       ` + issueSeenV2("$19")("blocker") + ` as seen
 				from issues blocker where blocker.key = l.target_key limit 1
-			) b` + store.IssueBlockerDecisionJoin("b") + `
+			) b on true` + store.IssueBlockerDecisionJoin("b") + `
 			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) facts
 	) blockers on true

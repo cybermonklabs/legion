@@ -1,0 +1,218 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type waitingIssue struct {
+	holds        string
+	key          string
+	seen, hidden []string
+}
+
+func (w waitingIssue) unmetFor(everything bool) []string {
+	if !everything {
+		return w.seen
+	}
+	return slices.Sorted(slices.Values(slices.Concat(w.seen, w.hidden)))
+}
+
+type hiddenBlockers struct {
+	*sightFixture
+	open    string
+	waiting []waitingIssue
+}
+
+func newHiddenBlockers(t *testing.T) hiddenBlockers {
+	t.Helper()
+	var held hiddenBlockers
+	held.sightFixture = sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true}), func(f *sightFixture) {
+		move := func(key, status string) {
+			wantStatus(t, "move "+key+" to "+status, f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
+		}
+		file := func(project, title, status string, blockers ...string) string {
+			key := createdIssue(t, "file "+title, f.rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": project, "title": title, "labels": []string{"legion"}, "blocked_by": blockers, "force": true,
+			})).Key
+			move(key, status)
+			return key
+		}
+		held.open = file(sightHidden, "Open and unseen", "todo")
+		done, visible := file(sightHidden, "Done and unseen", "done"), file(sightSeen, "Open and seen", "todo")
+		held.waiting = []waitingIssue{
+			{holds: "a hidden open blocker", key: file(sightSeen, "Waits on one", "todo", held.open), hidden: []string{held.open}},
+			{holds: "a hidden done blocker", key: file(sightSeen, "Waits on none", "todo", done)},
+			{holds: "a visible and a hidden open blocker", key: file(sightSeen, "Waits on two", "todo", visible, held.open), seen: []string{visible}, hidden: []string{held.open}},
+		}
+	})
+	return held
+}
+
+type eligibilityRead struct {
+	method, target string
+	body           any
+	eligibility    func(t *testing.T, response *httptest.ResponseRecorder, key string) model.IssueEligibility
+}
+
+func eligibilityOfTheIssue(t *testing.T, response *httptest.ResponseRecorder, _ string) model.IssueEligibility {
+	t.Helper()
+	return decodeBody[model.IssueEligibility](t, response)
+}
+
+func eligibilityOfTheAdmission(t *testing.T, response *httptest.ResponseRecorder, key string) model.IssueEligibility {
+	t.Helper()
+	admission := decodeBody[rule7Snapshot](t, response).Admission
+	if admission == nil {
+		t.Fatalf("the workflow of %s holds no admission: %s", key, response.Body)
+	}
+	return model.IssueEligibility{Eligible: &admission.Eligible, UnmetBlockers: admission.BlockedBy}
+}
+
+func eligibilityListedIn(member string) func(*testing.T, *httptest.ResponseRecorder, string) model.IssueEligibility {
+	return func(t *testing.T, response *httptest.ResponseRecorder, key string) model.IssueEligibility {
+		t.Helper()
+		rows := json.RawMessage(response.Body.Bytes())
+		if member != "" {
+			rows = decodeBody[map[string]json.RawMessage](t, response)[member]
+		}
+		var issues []struct {
+			Key string `json:"key"`
+			model.IssueEligibility
+		}
+		if err := json.Unmarshal(rows, &issues); err != nil {
+			t.Fatalf("read the listed issues: %v: %s", err, response.Body)
+		}
+		for _, issue := range issues {
+			if issue.Key == key {
+				return issue.IssueEligibility
+			}
+		}
+		t.Fatalf("the list holds no %s: %s", key, response.Body)
+		return model.IssueEligibility{}
+	}
+}
+
+func eligibilityReadsAtACut(key string) []eligibilityRead {
+	return []eligibilityRead{
+		{method: http.MethodGet, target: "/api/v1/issues/" + key, eligibility: eligibilityOfTheIssue},
+		{method: http.MethodGet, target: "/api/v1/issues?project=" + sightSeen, eligibility: eligibilityListedIn("")},
+		{method: http.MethodGet, target: "/api/v1/issues?limit=50&project=" + sightSeen, eligibility: eligibilityListedIn("issues")},
+	}
+}
+
+func eligibilityReads(key string) []eligibilityRead {
+	return append(eligibilityReadsAtACut(key),
+		eligibilityRead{method: http.MethodGet, target: "/api/v2/issues/" + key, eligibility: eligibilityOfTheIssue},
+		eligibilityRead{method: http.MethodGet, target: "/api/v2/projects/" + sightSeen + "/issues?limit=50", eligibility: eligibilityListedIn("items")},
+		eligibilityRead{method: http.MethodGet, target: "/api/v2/issues/" + key + "/workflow", eligibility: eligibilityOfTheAdmission},
+		eligibilityRead{method: http.MethodPatch, target: "/api/v1/issues/" + key, body: map[string]any{"title": "Waits still"}, eligibility: eligibilityOfTheIssue})
+}
+
+func (held hiddenBlockers) send(t *testing.T, read eligibilityRead, login string) *httptest.ResponseRecorder {
+	t.Helper()
+	return wantStatus(t, read.method+" "+read.target+" as "+login, dispatchRequest(t, held.rig.handler, read.method, read.target, read.body, login), http.StatusOK)
+}
+
+var hiddenBlockerReaders = map[string]bool{sightControl: true, sightOutsider: false}
+
+func TestEveryReadCountsTheBlockersItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	held := newHiddenBlockers(t)
+	for login, everything := range hiddenBlockerReaders {
+		for _, waiting := range held.waiting {
+			for _, read := range eligibilityReads(waiting.key) {
+				response := held.send(t, read, login)
+				got, eligible, unmet := read.eligibility(t, response, waiting.key), len(waiting.unmetFor(true)) == 0, waiting.unmetFor(everything)
+				if got.Eligible == nil || *got.Eligible != eligible || !slices.Equal(got.UnmetBlockers, unmet) {
+					t.Errorf("%s %s as %s, with %s: %s, want eligible %t and the unmet blockers %v", read.method, read.target, login, waiting.holds, jsonOf(got), eligible, unmet)
+				}
+				if !everything && strings.Contains(response.Body.String(), sightHidden+"-") {
+					t.Errorf("%s %s as %s, with %s, names an issue of %s: %s", read.method, read.target, login, waiting.holds, sightHidden, cutBody(response.Body.String()))
+				}
+			}
+		}
+	}
+}
+
+func TestAReadAtACutTakesNoPresentStateOfAHiddenBlocker(t *testing.T) {
+	t.Parallel()
+	held := newHiddenBlockers(t)
+	waiting := held.waiting[0]
+	cut := databaseCut(t, held.rig.database)
+	awaitDatabasePast(t, held.rig.database, cut.Time())
+	wantStatus(t, "close "+held.open, held.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+held.open, map[string]any{"status": "done"}), http.StatusOK)
+	for login := range hiddenBlockerReaders {
+		for _, read := range eligibilityReadsAtACut(waiting.key) {
+			for _, past := range []bool{false, true} {
+				if past {
+					read.target = withAsOf(t, read.target, cut)
+				}
+				if got := read.eligibility(t, held.send(t, read, login), waiting.key); got.Eligible == nil || *got.Eligible == past {
+					t.Errorf("GET %s as %s: %s, want eligible %t: %s was open at the cut and is done now", read.target, login, jsonOf(got), !past, held.open)
+				}
+			}
+		}
+	}
+}
+
+func TestOnlyAReaderWhoMissesABlockerAsksForItsFact(t *testing.T) {
+	t.Parallel()
+	held := newHiddenBlockers(t)
+	cut := databaseCut(t, held.rig.database)
+	awaitDatabasePast(t, held.rig.database, cut.Time())
+	seedExec(t, held.rig.database, "refuse each question for an unseen blocker", `
+		create or replace function public.dispatch_unseen_blocker_fact(blocker text, dependent text) returns jsonb
+		language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
+		as $$ begin raise exception 'asked for the fact of %', blocker; end $$`)
+	for _, waiting := range held.waiting {
+		for _, read := range eligibilityReads(waiting.key) {
+			held.send(t, read, sightControl)
+		}
+		for _, read := range eligibilityReadsAtACut(waiting.key) {
+			read.target = withAsOf(t, read.target, cut)
+			held.send(t, read, sightOutsider)
+		}
+		if response := dispatchRequest(t, held.rig.handler, http.MethodGet, "/api/v1/issues/"+waiting.key, nil, sightOutsider); response.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s as %s answers %d without the fact of its hidden blocker: %s", waiting.key, sightOutsider, response.Code, cutBody(response.Body.String()))
+		}
+	}
+}
+
+func TestACheckedAdmissionCountsTheBlockersItsDaemonDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	createTestProject(t, rig.handler, sightHidden)
+	key := rig.issue.Key
+	blocker := createdIssue(t, "file the blocker", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightHidden, "title": "Work of another project", "force": true}, "alice")).Key
+	writeRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	for _, private := range []bool{false, true} {
+		sees := http.StatusOK
+		if private {
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, sightHidden, "alice")
+			sees = http.StatusNotFound
+		}
+		wantStatus(t, "read "+blocker+" as the daemon", rig.serve(rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/" + blocker}},
+			tourRequest{As: rig.daemon}, "")), sees)
+		for _, blocking := range []struct {
+			status string
+			want   int
+		}{{"todo", http.StatusConflict}, {"done", http.StatusOK}} {
+			writeRule7Issue(t, rig, blocker, map[string]any{"status": blocking.status})
+			checked := rig.call(t, http.MethodPatch, "", rig.daemon, map[string]any{"expected_sequence": issueLastSeq(t, rig.database, key), "check_admission": true})
+			if checked.Code != blocking.want || blocking.want == http.StatusConflict && !strings.Contains(checked.Body.String(), "no longer qualifies for admission") {
+				t.Errorf("the check with a blocker in %s, of a project that is private: %t, answers %d %s, want %d", blocking.status, private, checked.Code, checked.Body, blocking.want)
+			}
+			if named := strings.Contains(checked.Body.String(), blocker); named != (!private && blocking.want == http.StatusOK) {
+				t.Errorf("the check with a blocker in %s, of a project that is private: %t, names it: %t: %s", blocking.status, private, named, checked.Body)
+			}
+		}
+	}
+}
