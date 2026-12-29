@@ -170,7 +170,8 @@ func registrationBody(id string, topics []string, mentions bool) []byte {
 }
 
 func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registrar {
-	reg := &registrar{listener: &listenerclient.Client{URL: st.cfg.ep.listener, Token: st.cfg.ep.listenerToken, HTTP: &http.Client{Timeout: 10 * time.Second}},
+	reg := &registrar{listener: &listenerclient.Client{URL: st.cfg.ep.listener, Token: st.cfg.ep.listenerToken,
+		HTTP: &http.Client{Timeout: 10 * time.Second, Transport: keepingTransport(driverIdleConns)}},
 		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), relay: ns.relay}
 	for i := range st.ids {
 		reg.bodies[i] = st.registrationFields(i)

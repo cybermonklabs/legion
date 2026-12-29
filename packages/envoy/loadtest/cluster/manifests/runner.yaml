@@ -24,6 +24,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # The driver holds a connection for each request in flight, all to one address of Dispatch.
+      securityContext:
+        sysctls:
+          - {name: net.ipv4.ip_local_port_range, value: "10240 65535"}
       restartPolicy: Never
       terminationGracePeriodSeconds: 5
       containers:

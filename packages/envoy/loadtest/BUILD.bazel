@@ -130,6 +130,7 @@ go_test(
     size = "small",
     srcs = [
         "accept_test.go",
+        "api_connections_test.go",
         "recovery_test.go",
     ],
     embed = [":loadtest_lib"],
@@ -1837,6 +1838,7 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# gazelle:exclude api_connections_test.go
 # gazelle:exclude api_test.go
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
