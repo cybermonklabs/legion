@@ -274,6 +274,9 @@ func grade(task eval.Task, check answerCheck, answer string, blocks []json.RawMe
 		for _, row := range eval.MissingChartRows(task.Grade.Chart.Rows, answer, blocks) {
 			failures = append(failures, "no row "+row)
 		}
+		for _, row := range eval.ExtraChartRows(task.Grade.Chart.Rows, blocks) {
+			failures = append(failures, "draws the row "+row+", which the task's rows do not hold")
+		}
 	}
 	for _, row := range eval.RepeatedRows(answer, blocks) {
 		failures = append(failures, "writes the row "+row+" of its table or chart again")
