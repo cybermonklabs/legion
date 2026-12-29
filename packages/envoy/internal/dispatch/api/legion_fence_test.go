@@ -1030,7 +1030,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 // TestACheckingBuildReadmissionSurvivesConcurrentPrune: a process of this build
 // (processes.Register) whose heartbeat is older than processes.PruneAge is re-admitted by its
 // heartbeat (processes' renew, started by a tick of the registration's fake clock) while the
-// registry's prune (processes.Prune) runs against it, in both orders, each held at a barrier.
+// registry's prune (processes.PruneForTest) runs against it, in both orders, each held at a barrier.
 // Admission first: the admission is held once it has written its fence row and before it upserts
 // its server_processes row (processes.Instance.AfterFenceRow), the prune then waits on the row lock
 // the admission took first, and, released, the admission commits and the prune reads the heartbeat
@@ -1083,7 +1083,7 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 	pruned := make(chan pruneAnswer, 1)
 	go func() {
 		defer conn.Release()
-		count, err := processes.Prune(ctx, conn)
+		count, err := processes.PruneForTest(ctx, conn)
 		pruned <- pruneAnswer{count, err}
 	}()
 	var answer pruneAnswer
@@ -1121,7 +1121,7 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 		t.Fatalf("prune first: begin the prune: %v", err)
 	}
 	defer func() { _ = pruning.Rollback(context.Background()) }()
-	if count, err := processes.Prune(ctx, pruning); err != nil || count != 1 {
+	if count, err := processes.PruneForTest(ctx, pruning); err != nil || count != 1 {
 		t.Fatalf("prune first: the held prune answered %d rows pruned, %v; want 1 and no error", count, err)
 	}
 	at = fenceTick(t, clk, "prune first")
@@ -1149,7 +1149,7 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 // TestACheckingBuildRegistersAndReadmitsBesideAFence: with FENCEA's fence already above 0, a
 // process of this build registers (processes.Register), and its heartbeat (processes' renew,
 // started by a tick of the registration's fake clock) re-admits its row lapsed past
-// processes.LiveWindow and its row the registry's prune (processes.Prune) deleted with its fence
+// processes.LiveWindow and its row the registry's prune (processes.PruneForTest) deleted with its fence
 // row. After each the process is live with its fence row at 1, and a raise to the next epoch
 // answers 200 at each version while it serves.
 //
@@ -1180,7 +1180,7 @@ func TestACheckingBuildRegistersAndReadmitsBesideAFence(t *testing.T) {
 	serves("the lapsed row re-admitted")
 
 	rig.ageHeartbeat(t, registration.ID, processes.PruneAge+time.Second)
-	if count, err := processes.Prune(ctx, rig.database.Pool); err != nil || count != 1 {
+	if count, err := processes.PruneForTest(ctx, rig.database.Pool); err != nil || count != 1 {
 		t.Fatalf("the prune of the process's row answered %d rows pruned, %v; want 1 and no error", count, err)
 	}
 	var marked bool
