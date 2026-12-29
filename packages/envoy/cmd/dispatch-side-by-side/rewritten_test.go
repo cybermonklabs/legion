@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -108,8 +109,9 @@ func TestASideThatNeverSettlesIsADifferenceAndEndsItsWorld(t *testing.T) {
 			}
 			log := newRunLog(nil)
 			log.Requests = requests
+			var kept bytes.Buffer
 			r := &runner{cmp: newComparer(), client: newClient(), sides: [2]*sideServers{left.sideServers, right.sideServers}, shapes: shapes, log: log,
-				settleBound: 300 * time.Millisecond, restlessFor: 2 * time.Second}
+				settleBound: 300 * time.Millisecond, restlessFor: 2 * time.Second, evidence: json.NewEncoder(&kept)}
 			if err := r.sendAll(t.Context(), requests); err != nil {
 				t.Fatalf("send: %v, want the run to go on without the world", err)
 			}
@@ -119,6 +121,11 @@ func TestASideThatNeverSettlesIsADifferenceAndEndsItsWorld(t *testing.T) {
 			}
 			if log.Sent != [2]int{1, 1} || log.Stopped == nil || log.Stopped.Request != 0 {
 				t.Errorf("sent %v, stopped %+v; want the world stopped at its first request", log.Sent, log.Stopped)
+			}
+			var shown evidence
+			if err := json.Unmarshal(kept.Bytes(), &shown); err != nil || shown.Head.Unsettled == "" || shown.Base.Unsettled != "" ||
+				shown.Head.Answer == nil || shown.Head.Answer.Status != http.StatusOK {
+				t.Errorf("the evidence of the request is %+v (%v), want what the head still did beside both sides' answers", shown, err)
 			}
 			whole := joinRuns([]worldRun{{name: "reads", log: newRunLog(nil)}, {name: "writes", log: log}})
 			found := newReport(nil, nil, whole.log, scope{})

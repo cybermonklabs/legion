@@ -13,8 +13,9 @@
 // seed (sidebyside.RecordTest). Each side's binary serves a world on a clone of the seed
 // (sidebyside.ServeTest). The run adds a change log to each clone (side_by_side.changes), sends each
 // request to both sides at once, charges each row a server wrote to the request it served or to the
-// settle after it, and writes <out>/report.json and <out>/report.md. The worlds run side by side,
-// each in processes and on databases of its own.
+// settle after it, and writes <out>/report.json and <out>/report.md, and to <out>/differing.jsonl the
+// whole of what both sides were sent, answered, stored and published at each request that differs. The
+// worlds run side by side, each in processes and on databases of its own.
 //
 // Usage:
 //
@@ -230,13 +231,17 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		selection.Mounts = append(selection.Mounts, mount.Name())
 	}
 	say(progress, "%d routes of %d selected; running %d worlds side by side", len(selected), len(list.Mounts), len(list.Worlds))
+	worldDir := func(k int) string { return filepath.Join(opts.out, fmt.Sprintf("world-%d", k)) }
 	runs, err := runWorlds(ctx, list.Worlds, func(ctx context.Context, k int, name string) (worldRun, error) {
 		selection := selection
 		selection.World = name
-		return runWorld(ctx, worldOptions{options: opts, name: name, dir: filepath.Join(opts.out, fmt.Sprintf("world-%d", k)), selection: selection,
+		return runWorld(ctx, worldOptions{options: opts, name: name, dir: worldDir(k), selection: selection,
 			binaries: binaries, env: env, holdsTables: of.holds, accepted: of.accepted}, progress)
 	})
 	if err != nil {
+		return report{}, err
+	}
+	if err := joinEvidence(opts.out, runs, worldDir); err != nil {
 		return report{}, err
 	}
 	whole := joinRuns(runs)

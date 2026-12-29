@@ -125,8 +125,13 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 		}
 	}
 	say(progress, "%s: both sides serve it; sending", opts.name)
+	differing, err := os.Create(filepath.Join(opts.dir, differingFile))
+	if err != nil {
+		return worldRun{}, err
+	}
+	defer differing.Close()
 	r := &runner{cmp: b.cmp, client: newClient(), sides: b.sides, shapes: b.shapes, keys: keys, origin: record.World.Origin, log: log, progress: progress,
-		private: private}
+		evidence: evidenceWriter(differing), private: private}
 	if err := r.sendAll(ctx, log.Requests); err != nil {
 		return worldRun{}, err
 	}

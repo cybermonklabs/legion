@@ -57,6 +57,8 @@ type runner struct {
 	origin   string
 	log      *runLog
 	progress io.Writer
+	// evidence takes what both sides did at each request at which they differ, where it is set.
+	evidence *json.Encoder
 	// private is each side's path from each table to projects (privatePaths), by which a row a
 	// Setup wrote is found in a private project.
 	private [2]map[string][]privateStep
@@ -91,6 +93,8 @@ func newClient() *http.Client {
 // those whose row it put in a private project; and the rows the line names that the side holds none
 // of. list is the whole of the list the answer is a page of, on a route of idOrdered.
 type served struct {
+	// sent is the request as this side was sent it.
+	sent                  sidebyside.Request
 	answer                answer
 	list                  []any
 	changes               []change
@@ -138,11 +142,18 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 				r.log.Unheld = append(r.log.Unheld, unheld{Request: at, Route: request.Mount, Side: side(which).String(), Row: row})
 			}
 		}
-		if sides[base].unsettled != "" || sides[head].unsettled != "" {
+		known, settled := len(r.log.Differences), sides[base].unsettled == "" && sides[head].unsettled == ""
+		if settled {
+			r.compare(at, request, sides)
+		} else {
 			r.stop(at, requests, sides)
+		}
+		if err := r.keep(at, request, sides, r.log.Differences[known:]); err != nil {
+			return err
+		}
+		if !settled {
 			return nil
 		}
-		r.compare(at, request, sides)
 		if r.progress != nil && time.Since(beaten) >= beat {
 			say(r.progress, "%s: %d of %d requests sent to both sides, the last %s; %d differences", request.World, at+1, len(requests),
 				request.Mount, len(r.log.Differences))
@@ -294,6 +305,7 @@ func (r *runner) ask(ctx context.Context, s *sideServers, request sidebyside.Req
 		return err
 	}
 	sent := s.rewrite(request)
+	done.sent = sent
 	proof, err := r.prove(sent)
 	if err != nil {
 		return err

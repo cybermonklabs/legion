@@ -664,6 +664,8 @@ func (r report) markdown() string {
 		line("")
 		line("## Every difference")
 		line("")
+		line("%s holds, by the request's number, the whole of what both sides were sent, answered, stored and published there.", differingFile)
+		line("")
 		for k, found := range r.Differences {
 			if k == shownDifferences {
 				line("- … and %d more, in report.json", len(r.Differences)-shownDifferences)
