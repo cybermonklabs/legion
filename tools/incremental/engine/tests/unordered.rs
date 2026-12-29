@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{Now, status};
-use incremental::message::{Answer, Asked, Question, Unit};
+use incremental::message::{Answer, Asked, Question, Ran, Seen, Side, Unit, Used};
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -33,6 +33,39 @@ fn reader_by_its_param(scratch: &Scratch) -> Closures<'_> {
         _ => yes(asked),
     };
     Closures::new(vec![unit("make"), unit("first"), needs("use", &["first"])], answer, run)
+}
+
+/// `make` copies `in` to `made.txt`. `use` needs `first` alone, and sees the lines of `made.txt` in part: its run says that it
+/// used the line that begins with `x`. No question of its record names that file.
+fn reader_in_part(scratch: &Scratch) -> Closures<'_> {
+    let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+    let key = |line: &str| u64::from(line.as_bytes()[0]);
+    let run = move |name: &str| match name {
+        "make" => {
+            scratch.write("made.txt", &scratch.read("in"));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "made.txt")
+        }
+        "use" => {
+            let all = lines(&scratch.read("made.txt"));
+            let used: String = all.into_iter().filter(|line| line.starts_with('x')).collect();
+            scratch.write("use.txt", &format!("used {used}"));
+            let used = Some(Used { keys: vec![(vec![1], vec![key("x")])], list: false });
+            Ran { used, ..with_path(done(name, Vec::new()), "text", "use.txt") }
+        }
+        _ => done(name, Vec::new()),
+    };
+    let sees = Some(vec![Seen::Asked(file("made.txt"))]);
+    let units = vec![unit("make"), unit("first"), Unit { sees, ..needs("use", &["first"]) }];
+    let mut plugin = Closures::new(units, |_: Option<&str>, asked: &Question| yes(asked), run);
+    plugin.differs = Box::new(move |two| {
+        let of = |side: &Side| side.file.as_ref().map(|at| lines(&fs::read_to_string(at).unwrap()));
+        let (then, now) = (of(&two.then)?, of(&two.now)?);
+        let only = |one: &[String], other: &[String]| -> Vec<u64> {
+            one.iter().filter(|line| !other.contains(line)).map(|line| key(line)).collect()
+        };
+        Some(vec![(vec![1], [only(&then, &now), only(&now, &then)].concat())])
+    });
+    plugin
 }
 
 /// Twenty units, each of which looked for a file that is not there, `missing/<unit>.txt`, and `more`.
@@ -79,6 +112,29 @@ fn a_unit_that_reads_where_a_unit_that_runs_writes_waits_for_it() {
     let next = scratch.drive(&mut plugin);
     assert!(ran_for(&next["use"], &own("param", "use")), "{next:?}");
     assert_eq!(scratch.read("use.txt"), "used 2");
+}
+
+#[test]
+fn a_unit_that_sees_in_part_what_a_unit_that_runs_writes_waits_for_it() {
+    let scratch = Scratch::new();
+    let mut plugin = reader_in_part(&scratch);
+    scratch.write("in", "x 1\ny 1\n");
+    scratch.write("made.txt", "x 1\ny 1\n");
+    runs_then_keeps(&scratch, &mut plugin);
+    // Nothing runs, so nobody writes there.
+    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+    assert!(said.values().all(|is| matches!(is, Now::Holds(_))), "{said:?}");
+    for (text, used) in [("x 1\ny 2\n", "used x 1"), ("x 2\ny 2\n", "used x 2")] {
+        scratch.write("in", text);
+        let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+        assert!(matches!(said["make"], Now::Runs(_)), "{said:?}");
+        assert!(matches!(said["first"], Now::Holds(_)), "{said:?}");
+        // Nobody knows before `make` ran whether it changes the line that `use` used.
+        assert_eq!(said["use"], Now::Waits("make".to_owned()), "{said:?}");
+        scratch.drive(&mut plugin);
+        scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("use.txt"), used);
+    }
 }
 
 #[test]

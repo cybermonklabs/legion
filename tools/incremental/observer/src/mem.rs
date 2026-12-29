@@ -43,8 +43,9 @@ pub fn is_empty(tid: i32, at: u64) -> bool {
 }
 
 /// A path argument, made absolute. Empty where the call gave an empty path.
-/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there.
-pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool), i32> {
+/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and whether the call itself
+/// gave a whole path, which says that the work knows where that path is ([`crate::Ask::Place`]).
+pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read(tid, at, &mut b[..256])?;
@@ -59,16 +60,16 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool), i32> {
         }
     };
     if end == 0 {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, false));
     }
     let follows = b[..end].ends_with(b"/") || b[..end].ends_with(b"/.");
     if b[0] == b'/' {
-        return Ok((clean(&b[..end]), follows));
+        return Ok((clean(&b[..end]), follows, true));
     }
     let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
     base.push(b'/');
     base.extend_from_slice(&b[..end]);
-    Ok((clean(&base), follows))
+    Ok((clean(&base), follows, false))
 }
 
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {

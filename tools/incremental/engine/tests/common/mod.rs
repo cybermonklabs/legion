@@ -5,9 +5,10 @@ use incremental::Result;
 use incremental::clock::{Clock, settle};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
+use incremental::foreseen::Entry;
 use incremental::message::{
-    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Use,
-    Why,
+    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two,
+    Unit, Use, Why,
 };
 use incremental::plugin::{Event, Plugin, WithoutRun};
 use incremental::store::{Maker, Store};
@@ -20,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A program that a test starts. It gets the few variables that any program needs, as the test has them, and the test names
 /// each other one itself. So it does the same in every session, and nothing of a session gets into a store: a session can
@@ -31,6 +32,11 @@ pub fn program(path: impl AsRef<OsStr>) -> Command {
     program
         .envs(["PATH", "HOME", "LANG", "TMPDIR"].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
     program
+}
+
+/// The program of the engine, as [`program`] starts it.
+pub fn engine_program() -> Command {
+    program(env!("CARGO_BIN_EXE_incremental-engine"))
 }
 
 pub struct Scratch(PathBuf);
@@ -90,7 +96,12 @@ impl Drop for Scratch {
 
 type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
+type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
+
+/// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
+/// came before.
+pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -98,6 +109,10 @@ pub struct Closures<'a> {
     pub units: Vec<Unit>,
     pub answer: AnswerWith<'a>,
     pub run: RunWith<'a>,
+    /// Where two answers differ. It does not know, where no test says it.
+    pub differs: DiffersWith<'a>,
+    /// All two answers that it was asked about.
+    pub compared: RefCell<Vec<Two>>,
     /// What each process shares. A question alone gets the answer that it has when the process starts, where `root` is known.
     pub shared: Vec<Asked>,
     /// The root of the project, which [`Scratch::engine`] sets.
@@ -118,6 +133,10 @@ pub struct Closures<'a> {
     pub looks: Vec<(Option<u64>, Option<Vec<PathBuf>>)>,
     /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
     pub begin: Option<Box<dyn FnMut() + 'a>>,
+    /// Why no later run may use what ended, if there is a reason ([`Plugin::vouch`]).
+    pub refuses: Option<&'static str>,
+    /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
+    pub replaces_unread: bool,
     /// What it read before the engine asked anything, and since when.
     pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
     /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
@@ -126,6 +145,8 @@ pub struct Closures<'a> {
     pub claims: RefCell<Vec<String>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
+    /// What [`Plugin::foresees`] said, in turn.
+    pub foreseen: Vec<PutBack>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -147,6 +168,8 @@ impl<'a> Closures<'a> {
             units,
             answer: Box::new(answer),
             run: Box::new(run),
+            differs: Box::new(|_| None),
+            compared: RefCell::default(),
             shared: Vec::new(),
             root: None,
             asked: RefCell::default(),
@@ -157,10 +180,13 @@ impl<'a> Closures<'a> {
             places: BTreeMap::new(),
             looks: Vec::new(),
             begin: None,
+            refuses: None,
+            replaces_unread: false,
             loaded: None,
             claim: None,
             claims: RefCell::default(),
             without_run: RefCell::default(),
+            foreseen: Vec::new(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -209,6 +235,10 @@ impl Plugin for Closures<'_> {
         self.places.clone()
     }
 
+    fn replaces_unread(&self) -> bool {
+        self.replaces_unread
+    }
+
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         self.loaded.clone()
     }
@@ -233,6 +263,15 @@ impl Plugin for Closures<'_> {
             begin();
         }
         Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
+    }
+
+    fn vouch(&mut self, _: &[&str]) -> Option<String> {
+        self.refuses.map(str::to_owned)
+    }
+
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        self.compared.borrow_mut().extend(two.iter().cloned());
+        Ok(two.iter().map(|two| (self.differs)(two)).collect())
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
@@ -299,6 +338,13 @@ impl Plugin for Closures<'_> {
         Ok(())
     }
 
+    fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
+        let before = self.asked.borrow().len();
+        let text = file.map(|file| fs::read_to_string(file).unwrap());
+        self.foreseen.push((unit.to_owned(), output.to_owned(), entries.to_vec(), text, before));
+        Ok(())
+    }
+
     fn restart(&mut self) -> Result<()> {
         self.events.clear();
         self.last.clear();
@@ -318,6 +364,14 @@ pub fn unit(name: &str) -> Unit {
     needs(name, &[])
 }
 
+/// Waits until what was written up to now counts as written before a load that begins next. To the engine a load begins
+/// 50 ms before the time that it works out for it, and that time is too early by as long as this thread stood still between
+/// two looks at a clock: 12 ms were seen on a busy machine. After a shorter wait a run can end as one that read too early. That
+/// is right, costs one more run, and is not what these tests ask.
+pub fn before_a_load() {
+    std::thread::sleep(Duration::from_millis(500));
+}
+
 pub fn needs(name: &str, needs: &[&str]) -> Unit {
     let needs = needs.iter().map(|need| (*need).to_owned()).collect();
     Unit {
@@ -331,6 +385,8 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
         time_ms: None,
         carry_runs: 0,
         writes: Vec::new(),
+        sees: None,
+        views: BTreeMap::new(),
     }
 }
 
@@ -389,6 +445,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         outputs: BTreeMap::new(),
         asked,
         parts: Vec::new(),
+        used: None,
         sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,

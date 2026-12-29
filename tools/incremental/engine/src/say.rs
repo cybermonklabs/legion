@@ -28,6 +28,16 @@ pub fn because(why: &Why) -> String {
             };
             format!("{} {how}", serde_json::to_string(question).unwrap_or_default())
         }
+        Why::Used { question, then, now, key } => {
+            let (question_text, how) =
+                (serde_json::to_string(question).unwrap_or_default(), changed(question, then, now));
+            if matches!(question, Question::Variable(_)) && are_of_two_keys(then, now) {
+                return format!("{question_text} {how}");
+            }
+            let key =
+                key.map_or_else(String::new, |(kind, name)| format!(" under the key {kind:x}/{name:x}, which it used"));
+            format!("{question_text} {how}, and gives something else{key}")
+        }
         Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
     }
 }
@@ -93,6 +103,10 @@ mod tests {
         because(&Why::Changed { question, then: found(then), now: found(now), then_text: None, now_text: None })
     }
 
+    fn said_of_used(question: Question, then: Answer, now: Answer) -> String {
+        because(&Why::Used { question, then, now, key: Some((0xab, 0xcd)) })
+    }
+
     #[test]
     fn a_fact_of_the_machine_that_changed_is_shown_whole() {
         let (then, now) = ("-1 -1, 8192 8192, -1 -1, nice 0", "-1 -1, 8192 8192, -1 -1, nice 5");
@@ -108,7 +122,27 @@ mod tests {
             for (then, now) in [("then", "now"), ("then and very much longer", "now and very much longer")] {
                 let said = said(question.clone(), then, now);
                 assert!(said.ends_with(" changed") && !said.contains("then") && !said.contains("now"), "{said}");
+                let found = |text: &str| Answer::Found(text.to_owned());
+                let used = said_of_used(question.clone(), found(then), found(now));
+                let end = " changed, and gives something else under the key ab/cd, which it used";
+                assert!(used.ends_with(end) && !used.contains("then") && !used.contains("now"), "{used}");
             }
         }
+    }
+
+    #[test]
+    fn a_question_that_a_run_used_in_part_is_named_with_how_it_changed() {
+        let found = |text: &str| Answer::Found(text.to_owned());
+        let output = || Question::Output("a".to_owned(), "keys".to_owned());
+        let changed = said_of_used(output(), found("0123456789abcdef0123456789"), found("fedcba98765432100123456789"));
+        assert_eq!(
+            changed,
+            r#"{"output":["a","keys"]} was 0123456789ab…, and is fedcba987654…, and gives something else under the key ab/cd, which it used"#
+        );
+        let own = || Question::Own("k".to_owned(), "v".to_owned());
+        let left = said_of_used(own(), found("a value"), Answer::Absent);
+        assert!(left.starts_with(r#"{"own":["k","v"]} is no longer there, and gives something else"#), "{left}");
+        let joined = said_of_used(own(), Answer::Absent, found("a value"));
+        assert!(joined.starts_with(r#"{"own":["k","v"]} is there now, and gives something else"#), "{joined}");
     }
 }

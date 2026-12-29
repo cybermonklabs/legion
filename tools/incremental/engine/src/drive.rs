@@ -281,7 +281,7 @@ fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[Str
     let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
     are_wanted.extend(of_project.iter().filter(|(_, makes)| seeks && **makes).map(|(unit, _)| (*unit).to_owned()));
     let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || are_wanted.contains(unit));
-    plan.add(maker, units, &reads, is_wanted)
+    plan.add(maker, &units, &reads, is_wanted)
 }
 
 /// A request to run units.
@@ -355,6 +355,12 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn settle(mut self) -> Result<BTreeMap<String, End>> {
         self.list(None)?;
+        // A circle is refused before anything is given out: the work of a build that cannot end is work for nothing. Two
+        // units that make one path are not refused here. The one that is settled first keeps or runs, and the other is
+        // refused with the words of `Engine::other_maker`.
+        if let Some((unit, need)) = self.plan.circle() {
+            return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
+        }
         loop {
             if self.waits_for_others() && self.ask_at <= Instant::now() && self.engine.can_ask() {
                 self.claim_busy()?;
@@ -518,7 +524,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             let said = self.engine.claim(&asks, what)?;
             claims.extend(asks.into_iter().map(str::to_owned).zip(said));
         }
-        let (mut again, mut done, mut ended) = ((Vec::new(), Vec::new()), Vec::new(), Vec::new());
+        let (mut again, mut taken, mut ended) = ((Vec::new(), Vec::new()), Vec::with_capacity(units.len()), Vec::new());
         for (unit, verdict) in units {
             match (claims.get(&unit.unit), use_of(&verdict)) {
                 (Some(Claim::Busy), Some(what)) => {
@@ -538,6 +544,13 @@ impl<'a, 'b> Drive<'a, 'b> {
                 }
                 _ => {}
             }
+            taken.push((unit, verdict));
+        }
+        let asked: Vec<String> =
+            taken.iter().filter(|(_, is)| use_of(is).is_some()).map(|(unit, _)| unit.unit.clone()).collect();
+        let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+        let (mut given, mut done) = (self.engine.give_all(&asked)?.into_iter(), Vec::with_capacity(asked.len()));
+        for (unit, verdict) in taken {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made =
                 before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
@@ -553,9 +566,9 @@ impl<'a, 'b> Drive<'a, 'b> {
                 Verdict::Keep { observed_by, .. } => (End::Kept(observed_by), Use::Keep),
                 Verdict::Restore { observed_by, .. } => (End::Restored(observed_by), Use::PutBack),
             };
-            let began = Instant::now();
-            let given = self.engine.give(&unit.unit)?;
-            if matches!(given, Ok(Verdict::Run(_))) && self.engine.is_decided_again(&unit.unit) {
+            let (given, took) =
+                given.next().ok_or_else(|| Error::new(format!("nobody said whether {} is given out", unit.unit)))?;
+            if matches!(given, Ok(Some(_))) && self.engine.is_decided_again(&unit.unit) {
                 // It was decided with looks from before an output was put back. It is held once more, under the claim
                 // that it has: it keeps it, so it is not in `done`, which gives the claims back.
                 match what {
@@ -566,17 +579,17 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             done.push(unit.unit.clone());
             let end = match given {
-                Ok(Verdict::Run(why)) => {
+                Ok(Some(why)) => {
                     self.queue.push((unit, why));
                     continue;
                 }
-                Ok(_) => kept,
+                Ok(None) => kept,
                 Err(why) => End::Unplaced(why),
             };
             self.end(&unit, end.clone())?;
             if !was_good || !matches!(end, End::Kept(_)) {
                 let restored = self.engine.restored(&unit.unit);
-                ended.push(WithoutRun { unit: unit.unit, end, restored, took: began.elapsed() });
+                ended.push(WithoutRun { unit: unit.unit, end, restored, took });
             }
         }
         self.engine.let_go(&done.iter().map(String::as_str).collect::<Vec<_>>())?;

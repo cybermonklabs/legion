@@ -296,3 +296,65 @@ fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
         assert_eq!(texts, ["one", "one", "C"], "{over}");
     }
 }
+
+/// Settles all units with an engine that knows the host's checkouts in `cache` where `checkouts` says so.
+fn with_checkouts(scratch: &Scratch, plugin: &mut Closures, checkouts: bool) -> BTreeMap<String, End> {
+    sleep(Duration::from_millis(60));
+    let dirs = if checkouts { vec![scratch.path("cache")] } else { Vec::new() };
+    plugin.root = Some(scratch.path(""));
+    let world = World::new(scratch.path("")).checking_out(dirs);
+    let mut engine = Engine::new(world, scratch.store(), Some(plugin), Maker::default()).unwrap();
+    drive(&mut engine, &[], 4).unwrap()
+}
+
+/// `f` makes the file `f.txt`. The host's checkout puts a link to the file of its cache in its place, and somebody writes
+/// other bytes through it into that file. The engine puts `f.txt` back over the link, a file again, and writes nothing into
+/// the cache. An engine that does not know the cache can't tell that link from a unit's, and runs `f`.
+#[test]
+fn an_output_is_put_back_over_a_checkout_of_the_host_whose_file_changed() {
+    for checkouts in [true, false] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            clear(&scratch, "f.txt");
+            scratch.write("f.txt", &scratch.read("s.txt"));
+            made(name, &["s.txt"], &["f.txt"])
+        };
+        let mut plugin = Closures::new(vec![unit("f")], |_, asked| yes(asked), run);
+        scratch.write("s.txt", "one");
+        with_checkouts(&scratch, &mut plugin, checkouts);
+        assert_eq!(with_checkouts(&scratch, &mut plugin, checkouts)["f"], KEPT);
+        scratch.write("cache/on/e", "wrong");
+        link(&scratch, scratch.path("cache/on/e"), "f.txt");
+        let ends = with_checkouts(&scratch, &mut plugin, checkouts);
+        if checkouts {
+            assert_eq!(ends["f"], RESTORED, "{ends:?}");
+        } else {
+            assert!(ran_without(&ends["f"], "is a symbolic link now"), "{ends:?}");
+        }
+        assert!(link_at(&scratch.path("f.txt")).is_err(), "{checkouts}");
+        assert_eq!((scratch.read("f.txt"), scratch.read("cache/on/e")), ("one".to_owned(), "wrong".to_owned()));
+    }
+}
+
+/// `f` ends with `f.txt` a link into the host's cache, as a checkout by link puts it there. The output is that content, as
+/// with a copy: once `f.txt` is gone it comes back as a file. An engine that does not know the cache keeps the link.
+#[test]
+fn an_output_that_is_a_checkout_of_the_host_is_kept_as_its_content() {
+    for checkouts in [true, false] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("cache/on/e", &scratch.read("s.txt"));
+            link(&scratch, scratch.path("cache/on/e"), "f.txt");
+            made(name, &["s.txt"], &["f.txt"])
+        };
+        let mut plugin = Closures::new(vec![unit("f")], |_, asked| yes(asked), run);
+        scratch.write("s.txt", "one");
+        with_checkouts(&scratch, &mut plugin, checkouts);
+        assert_eq!(with_checkouts(&scratch, &mut plugin, checkouts)["f"], KEPT);
+        fs::remove_file(scratch.path("f.txt")).unwrap();
+        let ends = with_checkouts(&scratch, &mut plugin, checkouts);
+        assert_eq!(ends["f"], RESTORED, "{ends:?}");
+        assert_eq!(link_at(&scratch.path("f.txt")).is_err(), checkouts, "{checkouts}");
+        assert_eq!(scratch.read("f.txt"), "one");
+    }
+}

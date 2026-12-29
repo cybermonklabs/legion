@@ -10,8 +10,9 @@ use crate::{Ask, Got};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, OsStr};
+use std::fs::File;
 use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -242,20 +243,38 @@ pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
 /// The kernel says of a path that it opens whether there was one. Of any other it can not say it: what a number of the work
 /// leads to is not there for the recorder. Then the recorder goes the way itself.
 pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
+    let said = open_plainly(path, if follows { 0 } else { O_NOFOLLOW }).map(drop);
+    leads_through_proc(path, follows, said)
+}
+
+/// Opens what a path leads to, without a look into it. It fails with `ELOOP` where a link of `/proc` to what a process has is
+/// on the way.
+fn open_plainly(path: &[u8], flags: c_int) -> Result<File, i32> {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
-    let Some(name) = cstr(path) else { return false };
-    let flags = O_PATH | O_CLOEXEC | if follows { 0 } else { O_NOFOLLOW };
-    let how = [flags as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let name = cstr(path).ok_or(ENOENT)?;
+    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, RESOLVE_NO_MAGICLINKS];
     let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
-    if fd >= 0 {
-        unsafe { close(fd as c_int) };
-        return false;
+    if fd < 0 { Err(errno()) } else { Ok(unsafe { File::from_raw_fd(fd as c_int) }) }
+}
+
+/// [`is_through_proc`], where the kernel said this of the whole path.
+///
+/// Another thread of this program can open a file since then, and the file gets the number in the path. So of the directory
+/// too the kernel says in one step whether it is there and no such link leads to it: a second look by itself would find it
+/// there, and miss the link.
+fn leads_through_proc(path: &[u8], follows: bool, said: Result<(), i32>) -> bool {
+    let is_plain = |dir: File| {
+        let mut there: stat64 = unsafe { std::mem::zeroed() };
+        unsafe { fstat64(dir.as_raw_fd(), &raw mut there) == 0 && !is_in_proc(&there) }
+    };
+    match said {
+        Ok(()) => false,
+        // Most looks that fail do so in a directory that is there. No link leads on from there.
+        Err(ENOENT) if stat(path, false).is_err() && open_plainly(split(path).0, O_DIRECTORY).is_ok_and(is_plain) => {
+            false
+        }
+        Err(_) => enters_proc(path, follows),
     }
-    // Most looks that fail do so in a directory that is there. No link leads on from there.
-    if errno() == ENOENT && stat(path, false).is_err() && stat(split(path).0, true).is_ok_and(|dir| !is_in_proc(&dir)) {
-        return false;
-    }
-    enters_proc(path, follows)
 }
 
 fn is_in_proc(there: &stat64) -> bool {
@@ -345,7 +364,7 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
 
 /// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
 pub fn hash(path: &[u8]) -> Result<String, i32> {
-    let file = std::fs::File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let file = File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
     if is_open_for_writing(&file) == Ok(true) {
         return Err(EBUSY);
     }
@@ -614,10 +633,45 @@ pub fn now(ask: &Ask) -> Got {
         Ask::May(path, what) => may(path.as_bytes(), what),
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
+        // Only the client knows where a place is.
+        Ask::Place(_) => Got::Unknown,
     }
 }
 
 /// The path of a C string.
 pub fn bytes(path: &CStr) -> &[u8] {
     path.to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_that_a_file_gets_between_two_looks_is_a_link_of_proc_all_the_same() {
+        // The kernel gives out the lowest number that is free, so no other test gets this one.
+        const NUMBER: c_int = 900;
+        let at = std::env::temp_dir().join(format!("observer-number-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        std::os::unix::fs::symlink("/proc/self/fd", at.join("fd")).unwrap();
+        let path = |name: &str| at.join(name).into_os_string().into_encoded_bytes();
+        let (below, plain) = (path(&format!("fd/{NUMBER}/none")), path("none"));
+        let look = |path: &[u8]| open_plainly(path, 0).map(drop);
+
+        let before = look(&below);
+        assert_eq!(before, Err(ENOENT), "no file has the number");
+        assert!(leads_through_proc(&below, true, before));
+        let dir = File::open(&at).unwrap();
+        assert_eq!(unsafe { dup3(dir.as_raw_fd(), NUMBER, O_CLOEXEC) }, NUMBER);
+        assert!(leads_through_proc(&below, true, before), "a directory got it after the first look");
+        let while_open = look(&below);
+        assert_eq!(while_open, Err(ELOOP));
+        unsafe { close(NUMBER) };
+        assert!(leads_through_proc(&below, true, while_open), "it went after the first look");
+
+        assert_eq!(look(&plain), Err(ENOENT));
+        assert!(!is_through_proc(&plain, true), "nothing on this way leads to /proc");
+        std::fs::remove_dir_all(&at).unwrap();
+    }
 }

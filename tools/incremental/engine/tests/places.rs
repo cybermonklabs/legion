@@ -17,7 +17,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn below(place: &str, path: &str) -> Below {
     Below { place: place.to_owned(), path: path.to_owned() }
@@ -396,7 +395,7 @@ fn a_plug_in_gets_the_real_path_of_the_project_as_its_working_directory() {
         if !link.exists() {
             std::os::unix::fs::symlink(&real, &link).unwrap();
         }
-        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        let done = engine_program()
             .args(["run", "--root", "."])
             .arg("--store")
             .arg(scratch.store_dir())
@@ -408,11 +407,7 @@ fn a_plug_in_gets_the_real_path_of_the_project_as_its_working_directory() {
             .unwrap();
         let said = String::from_utf8(done.stdout).unwrap();
         assert!(done.status.success(), "{said} {}", String::from_utf8_lossy(&done.stderr));
-        let shown = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
-            .args(["show", unit, "--store"])
-            .arg(scratch.store_dir())
-            .output()
-            .unwrap();
+        let shown = engine_program().args(["show", unit, "--store"]).arg(scratch.store_dir()).output().unwrap();
         let shown = String::from_utf8(shown.stdout).unwrap();
         (said.split_whitespace().next().unwrap_or_default().to_owned(), shown, real, link)
     };
@@ -475,14 +470,14 @@ fn the_kit_takes_only_a_new_run_as_the_measure() {
     assert!(done.is_err_and(|error| error.to_string().contains("the store has to be empty")));
 }
 
-/// Runs `check --elsewhere` with the marked plug-in under the recorder, and gives its status, its lines and its last word.
-fn check_elsewhere(units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
+/// Runs `check --elsewhere` with the marked plug-in and these options, and gives its status, its lines and its last word.
+fn check_with(options: &[&str], units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
     let scratch = Scratch::new();
     for checkout in ["a", "b"] {
         scratch.write(&format!("{checkout}/in.txt"), "the same");
     }
     let engine = |dir: &str| -> PathBuf { scratch.path(dir) };
-    let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+    let done = engine_program()
         .arg("check")
         .arg("--store")
         .arg(scratch.store_dir())
@@ -490,13 +485,19 @@ fn check_elsewhere(units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
         .arg(engine("a"))
         .arg("--elsewhere")
         .arg(engine("b"))
-        .args(["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin")])
+        .args(options)
+        .args(["--", env!("CARGO_BIN_EXE_marked-plugin")])
         .args(units)
         .output()
         .unwrap();
     let lines = String::from_utf8(done.stdout).unwrap();
     let lines = lines.lines().filter(|line| line.starts_with('{')).map(|line| serde_json::from_str(line).unwrap());
     (done.status.code(), lines.collect(), String::from_utf8(done.stderr).unwrap())
+}
+
+/// The same under the recorder.
+fn check_elsewhere(units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
+    check_with(&["--watch"], units)
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -507,10 +508,15 @@ fn the_command_compares_two_checkouts() {
     assert!(said.contains("2 units are kept in the other place, and 0 of them would give something else"), "{said}");
     let (status, differ, said) = check_elsewhere(&["one=read:in.txt", "at=shell:pwd"]);
     assert_eq!((status, differ.len()), (Some(0), 0), "{differ:?} {said}");
-    assert!(said.contains("1 units are kept"), "the one that writes where it is ran: {said}");
+    assert!(said.contains("1 units are kept"), "the one that asked the shell where it is ran: {said}");
+    // The engine sees itself that the unit asked where it is, so nothing of it is kept and the kit compares nothing.
     let (status, differ, said) = check_elsewhere(&["one=read:in.txt", "at=where:at.txt"]);
-    assert_eq!((status, differ.len()), (Some(1), 1), "{differ:?} {said}");
-    assert_eq!(differ[0]["unit"], "at");
+    assert_eq!((status, differ.len()), (Some(0), 0), "{differ:?} {said}");
+    assert!(said.contains("1 units are kept"), "the one that asked where it is ran: {said}");
+    // Where nobody watches, this plug-in says nothing of what a unit used, so nothing of it is kept at all and the kit
+    // has nothing to compare.
+    let (status, differ, said) = check_with(&[], &["one=read:in.txt", "at=where:at.txt"]);
+    assert_eq!((status, differ.len()), (Some(2), 0), "nothing was compared: {differ:?} {said}");
     let (status, _, said) = check_elsewhere(&["at=shell:pwd"]);
     assert_eq!(status, Some(2), "nothing was compared: {said}");
 }

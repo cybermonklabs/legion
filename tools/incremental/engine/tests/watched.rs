@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{Scratch, engine_program, program};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -39,18 +40,17 @@ impl Project {
     }
 
     fn engine(&self, command: &str) -> Command {
-        let engine = env!("CARGO_BIN_EXE_incremental-engine");
         let mut engine = match self.starter.split_first() {
             Some((starter, words)) => {
-                let mut starter = Command::new(starter);
-                starter.args(words).arg(engine);
+                let mut starter = program(starter);
+                starter.args(words).arg(env!("CARGO_BIN_EXE_incremental-engine"));
                 starter
             }
-            None => Command::new(engine),
+            None => engine_program(),
         };
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
-        engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
-        engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
+        engine.envs(self.level.map(|level| ("DEMO_LEVEL", level)));
+        engine.envs(self.hands_out.then_some(("HAND_OUT", "1")));
         engine
     }
 
@@ -135,7 +135,7 @@ fn a_unit_kept_on_a_record_made_with_another_by_says_so() {
     let plugin = ["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin"), "one=read:in.txt"];
     let run = |checkout: &str, options: &[&str]| {
         let root = scratch.path(checkout);
-        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        let done = engine_program()
             .arg("run")
             .args(options)
             .arg("--store")
@@ -285,6 +285,8 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     symlink("a", project.scratch.path("dir/link")).unwrap();
     fs::set_permissions(project.scratch.path("tool"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(project.scratch.path("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    // Who runs as root is refused nothing, and then the change below changes nothing for `refused`.
+    let is_refused = fs::read(project.scratch.path("secret.txt")).is_err();
     assert_eq!(project.ran().len(), units.len());
     // The listing of the root has what `copy` made after it, or what the engine made when it kept that.
     let again = project.run();
@@ -314,9 +316,7 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     for (unit, change) in changes {
         change(&project);
         let ran = project.ran();
-        // Whoever runs as the owner of everything is refused nothing.
-        let is_refused = unit != "refused" || project.records("refused")[0]["outputs"]["found"]["text"] == "s";
-        assert!(ran.contains(&unit.to_owned()) || !is_refused, "{unit}: {ran:?}");
+        assert_eq!(ran.contains(&unit.to_owned()), unit != "refused" || is_refused, "{unit}: {ran:?}");
         assert!(ran.iter().all(|one| one == unit || one == "root"), "{unit}: {ran:?}");
         project.run();
     }
@@ -932,4 +932,92 @@ fn a_file_that_a_killed_check_changed_is_put_back_with_its_permissions() {
     assert!(scratch.store().put_back(&root).unwrap().is_empty());
     assert_eq!(scratch.read("run.sh"), "was");
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o751);
+}
+
+/// Runs the engine under the recorder in `root`, with this store, for these units of the marked plug-in. Gives for each
+/// unit the word that the engine said of it: `kept`, `restored` or `ran`.
+fn in_checkout(store: &Path, root: &Path, units: &[&str], given: &[(&str, String)]) -> BTreeMap<String, String> {
+    let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+    engine.arg("run").arg("--store").arg(store).arg("--root").arg(root).arg("--watch");
+    for (name, value) in given {
+        engine.args(["--give", name]).env(name, value);
+    }
+    engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(units);
+    let ran = engine.output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let said = String::from_utf8(ran.stdout).unwrap();
+    let line = |one: &str| {
+        let (word, rest) = one.split_once(' ')?;
+        Some((rest.trim_start().split_once(": ")?.0.to_owned(), word.to_owned()))
+    };
+    said.lines().map(|one| line(one).unwrap_or_else(|| panic!("no line of a unit: {one:?}"))).collect()
+}
+
+/// Two checkouts `a` and `b` of one project with the same bytes, which share a store. Every unit runs in the first. Then
+/// `data/target.txt` of the FIRST changes, so that a unit which reads it by its whole path would give another answer in
+/// the second than its record says. Gives what the engine said of each unit in the second checkout.
+fn in_another_checkout(units: &[&str], given: &dyn Fn(&Path) -> Vec<(&str, String)>) -> BTreeMap<String, String> {
+    let scratch = Scratch::new();
+    for checkout in ["a", "b"] {
+        scratch.write(&format!("{checkout}/data/target.txt"), "A\n");
+        scratch.write(&format!("{checkout}/data/plain.txt"), "the same\n");
+    }
+    let first = scratch.path("a").canonicalize().unwrap();
+    let whole = first.display().to_string();
+    for checkout in ["a", "b"] {
+        // Both checkouts hold the same bytes: the path of the first, whole, and in a piece without its first slash.
+        scratch.write(&format!("{checkout}/data/where.txt"), &format!("{whole}/data/target.txt\n"));
+        scratch.write(&format!("{checkout}/data/part.txt"), &format!("{}\n", whole.trim_start_matches('/')));
+    }
+    let store = scratch.store_dir();
+    let said = in_checkout(&store, &first, units, &given(&first));
+    assert!(said.values().all(|word| word == "ran"), "all of them run in the first checkout: {said:?}");
+    scratch.write("a/data/target.txt", "B\n");
+    let second = scratch.path("b").canonicalize().unwrap();
+    in_checkout(&store, &second, units, &given(&first))
+}
+
+#[test]
+fn a_unit_that_named_a_file_of_the_project_by_its_whole_path_runs_in_another_checkout() {
+    let said = in_another_checkout(&["whole=follow:data/where.txt", "plain=read:data/plain.txt"], &|_| Vec::new());
+    assert_eq!(said.get("whole").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: it knows no whole path: {said:?}");
+}
+
+#[test]
+fn a_whole_path_that_a_unit_put_together_out_of_pieces_counts_too() {
+    let said = in_another_checkout(&["built=pieces:data/part.txt", "plain=read:data/plain.txt"], &|_| Vec::new());
+    assert_eq!(said.get("built").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: {said:?}");
+}
+
+#[test]
+fn a_variable_whose_value_is_the_root_tells_each_unit_where_it_is() {
+    let units = ["plain=read:data/plain.txt"];
+    let said = in_another_checkout(&units, &|root| vec![("WHERE", root.display().to_string())]);
+    assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
+    let other = in_another_checkout(&units, &|_| vec![("WHERE", "nowhere".to_owned())]);
+    assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: it names no root: {other:?}");
+}
+
+#[test]
+fn an_argument_of_the_plug_in_that_is_the_root_tells_each_unit_where_it_is() {
+    let names_the_root = |says_where: bool| {
+        let scratch = Scratch::new();
+        for checkout in ["a", "b"] {
+            scratch.write(&format!("{checkout}/data/plain.txt"), "the same\n");
+        }
+        let (first, second) = (scratch.path("a").canonicalize().unwrap(), scratch.path("b").canonicalize().unwrap());
+        let told =
+            format!("other=told:{}", if says_where { first.display().to_string() } else { "nowhere".to_owned() });
+        let units = ["plain=read:data/plain.txt", &told];
+        let store = scratch.store_dir();
+        let said = in_checkout(&store, &first, &units, &[]);
+        assert!(said.values().all(|word| word == "ran"), "{said:?}");
+        in_checkout(&store, &second, &units, &[])
+    };
+    let said = names_the_root(true);
+    assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
+    let other = names_the_root(false);
+    assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: {other:?}");
 }

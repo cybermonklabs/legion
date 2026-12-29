@@ -5,6 +5,7 @@
 //! `link …`, with where it leads: an output that is a link is kept as that link, and not as what it leads to.
 
 use crate::apart::apart;
+use crate::facts::{Map, Mix, Set};
 use crate::foreseen::{Entry, Foreseen, Reach, listed_with};
 use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
@@ -15,10 +16,11 @@ use crate::stays::Stays;
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, OnceCell, Ref, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
+use std::hash::{BuildHasher as _, BuildHasherDefault};
 use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -89,8 +91,8 @@ pub struct World {
     next: Cell<u64>,
     /// Whether looks may be kept at all: only where the engine starts every unit itself, and so knows when one may write.
     shares: Cell<bool>,
-    /// Each path that was looked at, and how many looks were at one of them once more.
-    looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
+    /// A number for each path that was looked at, and how many looks were at one of them once more. This only counts.
+    looked: RefCell<(Set<u64>, usize)>,
     /// [`World::device`], once it was asked.
     device: OnceCell<Option<u64>>,
     /// How many questions were asked of which the answer of the same looks was there already.
@@ -115,6 +117,9 @@ pub struct World {
     plain: Vec<String>,
     /// What a status foresees at the places of outputs that a run would put back ([`World::foresee`]).
     foreseen: RefCell<Foreseen>,
+    /// The directories of the host's own cache: a symbolic link into one of them, where an output has to be, is the host's
+    /// copy of a content and no result of a unit ([`World::checking_out`]).
+    checkouts: Vec<PathBuf>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -126,12 +131,14 @@ struct Looks {
     first: u64,
     /// The moment before all of them: what is decided with them counts from there, so that a later change shows next time.
     at: Moment,
-    /// What `lstat` gave, and what `stat` gave, each with the time right before it looked.
-    there: [HashMap<PathBuf, Look>; 2],
-    /// Where each link leads.
-    links: HashMap<PathBuf, Option<PathBuf>>,
+    /// What `lstat` gave, and what `stat` gave, each with the time right before it looked. The key is the bytes of the path:
+    /// a path hashes and compares itself by its parts, which is far more work, and byte equality is the stricter of the two,
+    /// so a key that is not found can only cost a look and never give a wrong answer.
+    there: [Map<Vec<u8>, Look>; 2],
+    /// Where each link leads, by the bytes of the path.
+    links: Map<Vec<u8>, Option<PathBuf>>,
     /// The answers, each with how many outputs were foreseen to be put back when it was found ([`Foreseen::count`]).
-    answers: HashMap<Question, (Option<Answer>, u64)>,
+    answers: Map<Question, (Option<Answer>, u64)>,
     /// The questions whose answers went while the others stayed, each with the number of the looks since then.
     gone: Vec<(u64, Question)>,
     /// Where the engine put an output while these looks stayed, each with the number of the looks since then.
@@ -159,7 +166,8 @@ struct Seen {
 impl ByPath {
     fn of(root: &Path, looks: &Looks) -> Self {
         let mut all = Self { root: lexical(root), paths: BTreeMap::new() };
-        looks.there.iter().flat_map(HashMap::keys).chain(looks.links.keys()).for_each(|path| all.add_path(path));
+        let paths = looks.there.iter().flat_map(Map::keys).chain(looks.links.keys());
+        paths.for_each(|path| all.add_path(Path::new(OsStr::from_bytes(path))));
         looks.answers.keys().for_each(|question| all.add_question(question));
         all
     }
@@ -222,6 +230,7 @@ pub fn path_of(question: &Question) -> Option<&str> {
         | Question::Units(_)
         | Question::Asks(_)
         | Question::MayKeep(_)
+        | Question::View(_)
         | Question::Own(..)
         | Question::Load(_) => None,
     }
@@ -653,6 +662,7 @@ impl World {
             hidden: OnceCell::new(),
             plain: Vec::new(),
             foreseen: RefCell::default(),
+            checkouts: Vec::new(),
         }
     }
 
@@ -693,8 +703,8 @@ impl World {
     /// [`World::moved`]: an edit that someone else makes in the meantime counts in the next run.
     pub fn begin_looks(&self, at: Moment) -> Moment {
         if self.shares.get() {
-            let (number, there) = (self.next(), [HashMap::new(), HashMap::new()]);
-            let (links, answers) = (HashMap::new(), HashMap::new());
+            let (number, there) = (self.next(), [Map::default(), Map::default()]);
+            let (links, answers) = (Map::default(), Map::default());
             let (gone, put, by_path) = (Vec::new(), Vec::new(), None);
             let looks = Looks { number, first: number, at, there, links, answers, gone, put, by_path };
             *self.looks.borrow_mut() = Some(looks);
@@ -752,9 +762,9 @@ impl World {
         for Seen { paths, questions } in by_path.take(at) {
             for path in paths {
                 for there in &mut looks.there {
-                    there.remove(&path);
+                    there.remove(bytes(&path));
                 }
-                looks.links.remove(&path);
+                looks.links.remove(bytes(&path));
             }
             for question in questions {
                 looks.answers.remove(&question);
@@ -809,7 +819,7 @@ impl World {
         let fresh = self.fresh.get();
         let mut is_kept = false;
         if let Some(looks) = &*self.looks.borrow()
-            && let Some((kept, at)) = looks.there[usize::from(follow)].get(path)
+            && let Some((kept, at)) = looks.there[usize::from(follow)].get(bytes(path))
         {
             if fresh.is_none_or(|fresh| *at >= fresh) {
                 return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
@@ -817,7 +827,7 @@ impl World {
             is_kept = true;
         }
         let (once, again) = &mut *self.looked.borrow_mut();
-        if !once.insert((path.to_owned(), follow)) {
+        if !once.insert(number_of(path, follow)) {
             *again += 1;
         }
         let at = SystemTime::now();
@@ -825,7 +835,7 @@ impl World {
         // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path.
         if !is_kept && let Some(looks) = &mut *self.looks.borrow_mut() {
             let kept = found.as_ref().map(Clone::clone).map_err(io::Error::kind);
-            looks.there[usize::from(follow)].insert(path.to_owned(), (kept, at));
+            looks.there[usize::from(follow)].insert(bytes(path).to_vec(), (kept, at));
             if let Some(by_path) = &mut looks.by_path {
                 by_path.add_path(path);
             }
@@ -837,7 +847,7 @@ impl World {
     fn read_link(&self, path: &Path) -> Option<PathBuf> {
         let is_fresh = self.fresh.get().is_some();
         if let Some(looks) = &*self.looks.borrow()
-            && let Some(kept) = looks.links.get(path)
+            && let Some(kept) = looks.links.get(bytes(path))
         {
             if !is_fresh {
                 return kept.clone();
@@ -846,7 +856,7 @@ impl World {
         }
         let found = fs::read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
-            looks.links.insert(path.to_owned(), found.clone());
+            looks.links.insert(bytes(path).to_vec(), found.clone());
             if let Some(by_path) = &mut looks.by_path {
                 by_path.add_path(path);
             }
@@ -892,6 +902,14 @@ impl World {
     pub fn hiding(mut self, key: Option<Key>, plain: Vec<String>) -> Self {
         self.hidden = key.map_or_else(OnceCell::new, |key| Hidden::new(key, plain.clone()).into());
         self.plain = plain;
+        self
+    }
+
+    /// Names the directories of the host's own cache, into which it puts symbolic links in place of outputs that are files:
+    /// a checkout. Such a link is no result of a unit, and the engine puts its output back over it.
+    pub fn checking_out(mut self, dirs: Vec<PathBuf>) -> Self {
+        let real: Vec<PathBuf> = dirs.iter().filter_map(|dir| fs::canonicalize(dir).ok()).collect();
+        self.checkouts = dirs.into_iter().map(|dir| dir.components().collect()).chain(real).collect();
         self
     }
 
@@ -970,7 +988,7 @@ impl World {
         Err(Error::new(format!("another engine works in {}", self.root().display())))
     }
 
-    /// Takes what an earlier engine saw.
+    /// Takes what an earlier engine saw, as the store has it.
     pub fn remember(&self, stamps: Stamps) {
         let mut seen = self.seen.borrow_mut();
         seen.files.extend(stamps.files);
@@ -979,12 +997,18 @@ impl World {
         }
     }
 
+    /// Takes what somebody else saw since then, which the store does not have.
+    pub fn learn(&self, stamps: Stamps) {
+        self.learned.set(true);
+        self.remember(stamps);
+    }
+
     /// What this one saw, with what it took.
     pub fn seen(&self) -> Ref<'_, Stamps> {
         self.seen.borrow()
     }
 
-    /// Whether this one took a stamp that it did not remember.
+    /// Whether this one took a stamp that it did not remember. Where not, [`World::seen`] is what the store has.
     pub fn learned(&self) -> bool {
         self.learned.get()
     }
@@ -1004,6 +1028,7 @@ impl World {
                 | Question::Asks(_)
                 | Question::MayKeep(_)
                 | Question::Own(..)
+                | Question::View(_)
         )
     }
 
@@ -1100,7 +1125,8 @@ impl World {
             | Question::Units(_)
             | Question::Asks(_)
             | Question::MayKeep(_)
-            | Question::Own(..) => return None,
+            | Question::Own(..)
+            | Question::View(_) => return None,
         };
         Some(match found {
             Ok(text) => Answer::Found(text),
@@ -1453,7 +1479,25 @@ impl World {
 
     /// Whether this content is where the output has to be. Fails where what is there can't be read for another reason than
     /// that it is not there, naming the part that can't be read: nobody can tell what would be put over it.
+    ///
+    /// A unit has many outputs and each is asked about more than once, so where a file is as it was when its digest was taken,
+    /// this says so from the stamp alone: the question itself, and its answer, are not put together then. Both ways give the
+    /// same, as both rest on that look at the file. An output that is a link is compared by where it leads, and not by the file
+    /// that is there. What is foreseen to be put back is not on the disk, so the stamp says
+    /// nothing of it.
     pub fn has(&self, output: &Below, content: &str) -> std::result::Result<bool, Unread> {
+        if !matches!(kind_of(content).0, Kind::Tree | Kind::Link)
+            && self.foreseen.borrow().is_empty()
+            && let Some(at) = self.places.at(output)
+            && let Ok((there, _)) = self.looked(&at, true)
+            && there.is_file()
+            && let stamp = Stamp::of(&there)
+            && let Some(known) = self.seen.borrow().files.get(&at).filter(|known| known.stamp == stamp)
+            && let Some(seen) = &known.content
+        {
+            self.see_first(&stamp, there.nlink());
+            return Ok(seen == content);
+        }
         match self.answer(&self.question(output, content)) {
             Some(Answer::Found(found)) if found == content => return Ok(true),
             Some(Answer::Found(found)) if found != REFUSED => return Ok(false),
@@ -1468,16 +1512,30 @@ impl World {
         };
         match found {
             Ok(found) => Ok(found == content),
-            Err(unread) if matches!(unread.error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Err(unread) if is_gone(&unread.error) => Ok(false),
             Err(unread) => Err(unread),
         }
     }
 
-    /// Whether a symbolic link is where this output has to be.
-    pub fn is_link(&self, output: &Below) -> bool {
+    /// Whether a symbolic link is where this output has to be that is no checkout of the host ([`World::leads_into_checkout`]).
+    pub fn is_link_of_no_checkout(&self, output: &Below) -> bool {
         let at = self.places.at(output).unwrap_or_default();
         let question = Question::Link(at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy().into_owned());
-        matches!(self.answer(&question), Some(Answer::Found(found)) if link_target(&found).is_some())
+        let is_link = matches!(self.answer(&question), Some(Answer::Found(found)) if link_target(&found).is_some());
+        is_link && !self.leads_into_checkout(&at)
+    }
+
+    /// Whether a symbolic link is at this path that leads into a directory of [`World::checking_out`], as its text says or
+    /// where it ends: the host's copy of a content, which is kept as that content.
+    pub fn leads_into_checkout(&self, at: &Path) -> bool {
+        if self.checkouts.is_empty() || !fs::symlink_metadata(at).is_ok_and(|there| there.is_symlink()) {
+            return false;
+        }
+        let Ok(to) = fs::read_link(at) else { return false };
+        let leads: PathBuf = at.parent().unwrap_or(at).join(to).components().collect();
+        let real = fs::canonicalize(at).ok();
+        let is_in = |dir: &PathBuf| leads.starts_with(dir) || real.as_ref().is_some_and(|real| real.starts_with(dir));
+        self.checkouts.iter().any(is_in)
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
@@ -1634,6 +1692,27 @@ impl World {
         }
     }
 
+    /// The places whose location the values of these questions hold: the value of a variable, and the arguments with which
+    /// the plug-in started. Whoever has such a value can make a whole path of its own, so a result of such a unit holds in
+    /// that checkout alone. The paths of the questions themselves are [`Places::named_by`].
+    pub fn in_values<'q>(&self, questions: impl IntoIterator<Item = &'q Question>) -> BTreeSet<String> {
+        let mut search = self.places.search();
+        for question in questions {
+            let value = match question {
+                Question::Variable(name) => self.variable(name),
+                Question::Arguments(()) => {
+                    let words: Vec<&str> = self.command.iter().filter_map(|word| word.to_str()).collect();
+                    Answer::Found(words.join(" "))
+                }
+                _ => continue,
+            };
+            if let Answer::Found(text) = value {
+                search.whole(text.as_bytes());
+            }
+        }
+        search.found()
+    }
+
     fn on_path(&self, name: &str) -> io::Result<PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
@@ -1641,6 +1720,16 @@ impl World {
             .find(|at| self.there(at, true).is_ok_and(|there| there.is_file() && runs(&there)))
             .ok_or_else(|| ErrorKind::NotFound.into())
     }
+}
+
+/// The bytes of a path, which is what a map of looks is keyed by.
+fn bytes(path: &Path) -> &[u8] {
+    path.as_os_str().as_bytes()
+}
+
+/// A number for a path, to count which were looked at.
+fn number_of(path: &Path, follow: bool) -> u64 {
+    BuildHasherDefault::<Mix>::default().hash_one((bytes(path), follow))
 }
 
 /// The digest of these bytes, as the engine writes it.
@@ -1924,6 +2013,15 @@ fn content_where(
         add(&mut list, &content);
     }
     Ok(format!("tree {}", digest(Object::List(&list), &there).map_err(unread(path))?))
+}
+
+/// The first part of what is at this path that can't be read, for another reason than that it is not there, if there is one.
+pub(crate) fn unread_at(path: &Path) -> Option<Unread> {
+    content_where(path, &mut |object, _| object.digest()).err().filter(|unread| !is_gone(&unread.error))
+}
+
+fn is_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 /// Names the part where an error is.

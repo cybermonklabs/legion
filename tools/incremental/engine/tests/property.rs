@@ -5,6 +5,8 @@
 //! looks at the project, so it makes an edit at each of these moments in turn, and undoes it at a later one or not.
 #![allow(missing_docs)]
 
+mod common;
+
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -296,7 +298,7 @@ fn put(project: &Project, root: &Path) {
 fn command(project: &Project, root: &Path, jobs: usize) -> Command {
     let (store, log) = (root.with_file_name("store"), root.with_file_name("log"));
     let _ = fs::remove_file(&log);
-    let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+    let mut engine = common::engine_program();
     engine.args(["run", "--jobs", &jobs.to_string(), "--store"]).arg(store).arg("--root").arg(root);
     engine.args(["--", "sh", "-c", "exec \"$0\" --exact the_plugin --nocapture 3>&1 >/dev/null"]);
     engine.arg(std::env::current_exe().unwrap()).env("LOG", &log);

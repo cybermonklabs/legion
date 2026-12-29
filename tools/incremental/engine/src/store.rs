@@ -5,10 +5,11 @@ use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
 use crate::foreseen::{self, Entry};
 use crate::hidden;
-use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
+use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
 use crate::today::{Key, Layer};
+use crate::views::{self, Digest, ViewNo, Views};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
@@ -89,10 +90,23 @@ pub struct Record {
     /// [`Question::MayKeep`](crate::message::Question::MayKeep), the second of
     /// [`Question::Asks`](crate::message::Question::Asks).
     pub notes: Vec<Notes>,
+    /// What its unit saw and what of it the run used, where the unit sees something that it can use in part.
+    pub sees: Option<Sees>,
     /// For each of the last lists of [`Record::notes`]: how many runs before this one asked last what it holds. This run did
     /// not ask it, and each note has the answer of when this run was decided
     /// ([`Unit::carry_runs`](crate::message::Unit::carry_runs)).
     pub carried: Vec<usize>,
+}
+
+/// What a run saw and may have used in part ([`Unit::sees`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sees {
+    /// The digest of the list that the run saw.
+    pub view: Digest,
+    /// The name of the object with the keys that it used, or `None` where it used all.
+    pub keys: Option<String>,
+    /// Whether it used the list itself.
+    pub list: bool,
 }
 
 impl Record {
@@ -194,6 +208,8 @@ pub struct Store {
     newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
+    /// Those that the version before wrote, here or in another store.
+    of_before: HashSet<String>,
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
@@ -225,7 +241,7 @@ pub struct Packed {
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
-        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals"] {
+        for part in ["records", "objects", "views", "withdrawals", "scratch", "halves", "originals"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let layers = dir.join("layers");
@@ -241,6 +257,7 @@ impl Store {
             newest: 0,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
+            of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
@@ -351,6 +368,9 @@ impl Store {
             let mut is_damaged = bytes.is_err();
             let records = bytes.and_then(|bytes| {
                 let records = file::read_records(&mut self.facts, &name, &bytes).on(path.display());
+                if file::is_of_before(&bytes) {
+                    self.of_before.insert(name.clone());
+                }
                 is_damaged = records.is_err() && !file::is_whole(&name, &bytes);
                 records
             });
@@ -389,6 +409,11 @@ impl Store {
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
         let all = self.all(unit);
         &all[..all.len().min(LOOKED_AT)]
+    }
+
+    /// The units of which there are records.
+    pub fn units(&self) -> impl Iterator<Item = &String> {
+        self.records.keys()
     }
 
     /// The questions that the run of the one record asked itself and the other record does not have.
@@ -484,6 +509,85 @@ impl Store {
         })
     }
 
+    /// Keeps these lists, and gives the name of their file. A list that they name and that is not among them is kept already.
+    pub fn keep_views(&self, views: &Views, which: &[ViewNo]) -> Result<()> {
+        let (name, bytes) = file::write_views(&self.facts, views, which);
+        self.replace(&self.dir.join("views").join(name), &bytes)
+    }
+
+    /// Reads all lists that were kept, here and in the stores whose results serve here too. Gives the digests of those that
+    /// this store has.
+    pub fn views(&mut self, views: &mut Views) -> Result<Vec<Digest>> {
+        let mut written: Vec<views::Written> = self.written_views(&self.dir.clone())?.into_values().flatten().collect();
+        let digests = written.iter().map(|one| one.digest).collect();
+        for other in self.others.clone() {
+            written.extend(self.written_views(&other)?.into_values().flatten());
+        }
+        views.take(&self.facts, written);
+        Ok(digests)
+    }
+
+    /// The names of the records of runs that a decision can use.
+    pub fn names(&self) -> HashSet<&str> {
+        self.records.values().flatten().map(|record| record.first()).collect()
+    }
+
+    /// The lists of each file of the store in this directory. One that was made of a single record has none.
+    fn written_views(&mut self, store: &Path) -> Result<BTreeMap<String, Vec<views::Written>>> {
+        let _span = Span::new(Class::Records);
+        let dir = store.join("views");
+        let mut all = BTreeMap::new();
+        let entries = match fs::read_dir(&dir) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(all),
+            entries => entries.on(dir.display())?,
+        };
+        for entry in entries {
+            let path = entry.on(dir.display())?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let bytes = match fs::read(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                bytes => bytes.on(path.display())?,
+            };
+            profile::bytes(Class::Records, bytes.len());
+            match file::read_views(&mut self.facts, &name, &bytes).on(path.display()) {
+                Ok(written) => drop(all.insert(name, written)),
+                Err(error) => self.refused.push(error),
+            }
+        }
+        Ok(all)
+    }
+
+    /// The lists at which records were found to hold too, by this version of this plug-in.
+    pub fn keeps(&mut self, maker: &Maker) -> Result<file::Keeps> {
+        self.read(&for_version("keeps", maker), |_, bytes| file::read_keeps(maker, bytes))
+    }
+
+    /// Keeps these in place of those before.
+    pub fn keep_keeps(&self, maker: &Maker, keeps: &file::Keeps) -> Result<()> {
+        self.replace(&self.dir.join(for_version("keeps", maker)), &file::write_keeps(maker, keeps))
+    }
+
+    /// Under which keys two answers give something else, as this version of this plug-in said.
+    pub fn differs(&mut self, maker: &Maker) -> Result<file::Differs> {
+        self.read(&for_version("differs", maker), |facts, bytes| file::read_differs(facts, maker, bytes))
+    }
+
+    /// Keeps these in place of those before.
+    pub fn keep_differs(&self, maker: &Maker, differs: &file::Differs) -> Result<()> {
+        self.replace(&self.dir.join(for_version("differs", maker)), &file::write_differs(&self.facts, maker, differs))
+    }
+
+    /// Keeps the keys that a run used, and gives the name of their object.
+    pub fn put_keys(&self, groups: &[Group]) -> Result<String> {
+        self.put_object(Object::List(&views::write_groups(groups)), &mut Search::nothing()).on("the keys of a run")
+    }
+
+    /// The keys with this name, or `None` where they are gone or not as they were.
+    pub fn keys(&self, name: &str) -> Option<Vec<Group>> {
+        let bytes = fs::read(self.object_of_any(name)).ok().filter(|bytes| world::digest(bytes) == name)?;
+        views::read_groups(&bytes)
+    }
+
     /// Nothing is at this path: no engine ever had the name.
     fn scratch(&self) -> PathBuf {
         scratch_in(&self.clock_dir())
@@ -565,6 +669,12 @@ impl Store {
         if own.exists() { own } else { of_others().unwrap_or(own) }
     }
 
+    /// Where the store has the object of this file, without a look at what is in it: `None` for a directory and a link.
+    pub fn file_of(&self, content: &str) -> Option<PathBuf> {
+        let (kind, digest) = world::kind_of(content);
+        matches!(kind, Kind::File | Kind::Program).then(|| self.object_of_any(digest)).filter(|object| object.exists())
+    }
+
     /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
@@ -601,6 +711,13 @@ impl Store {
     /// The record with this name, or one that states it anew.
     pub fn record(&self, id: &str) -> Option<&Record> {
         self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
+    }
+
+    /// Whether the version before wrote this record into this store. That of another store is only read: what somebody withdraws
+    /// there later would not reach a copy.
+    pub fn is_of_before(&self, record: &Record) -> bool {
+        let file = file_of(record);
+        self.of_before.contains(file) && self.files.contains(file)
     }
 
     /// Notes that the result of this record was used. A file of records goes only a while after its last use.
@@ -640,6 +757,11 @@ impl Store {
             search.whole(to.as_os_str().as_bytes());
             return Ok(Some(world::link_content(to.as_os_str().as_bytes())));
         }
+        self.put_through(path, search)
+    }
+
+    /// As [`Store::put`], but a symbolic link at the path is kept as what it leads to: where a host's checkout put it there.
+    pub fn put_through(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
         match world::content(path, &mut |object| self.put_object(object, search)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -1034,6 +1156,9 @@ impl Store {
                 }
             }
         }
+        let day = since(DAY);
+        let live_views = self.name_views(&live, oldest, &mut named)?;
+        self.sweep("views", |name, written| !live_views.contains(name) && written < day)?;
         self.sweep("layers", |_, written| written < oldest)?;
         let dir = self.dir.join("layers");
         for entry in fs::read_dir(&dir).on(dir.display())? {
@@ -1045,13 +1170,62 @@ impl Store {
         for part in OLDER_PARTS {
             remove(&self.dir.join(part))?;
         }
-        let day = since(DAY);
         // Another engine can have written a file since this store was opened.
         let records = self.sweep("records", |name, _| !live.contains(name) && self.files.contains(name))?;
         self.records.values_mut().for_each(|all| all.retain(|record| live.contains(&of(record))));
         let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
         self.sweep("scratch", |_, written| written < day)?;
         Ok(Collected { records, objects })
+    }
+
+    /// The names of the files of lists that have one that a record of a live file saw, or at which it was found to hold too, or
+    /// that such a list names. Adds the contents that they name, by which a plug-in can say where two answers differ, and the
+    /// keys of these records.
+    fn name_views(
+        &mut self,
+        live: &HashSet<String>,
+        oldest: SystemTime,
+        named: &mut HashSet<String>,
+    ) -> Result<HashSet<String>> {
+        let records = self.records.values().flatten().filter(|record| live.contains(file_of(record)));
+        let sees: Vec<Sees> = records.filter_map(|record| record.sees.clone()).collect();
+        named.extend(sees.iter().filter_map(|sees| sees.keys.clone()));
+        let mut open: Vec<Digest> = sees.into_iter().map(|sees| sees.view).collect();
+        for entry in fs::read_dir(&self.dir).on(self.dir.display())? {
+            let entry = entry.on(self.dir.display())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_keeps = name.starts_with("keeps-");
+            if !is_keeps && !name.starts_with("differs-") {
+                continue;
+            }
+            let written = entry.metadata().and_then(|there| there.modified()).on(entry.path().display())?;
+            if written < oldest {
+                remove(&entry.path())?;
+            } else if is_keeps {
+                open.extend(self.read(&name, |_, bytes| file::views_of_keeps(bytes))?);
+            }
+        }
+        let files = self.written_views(&self.dir.clone())?;
+        let mut place: HashMap<Digest, (&String, &views::Written)> = HashMap::new();
+        for (name, written) in &files {
+            place.extend(written.iter().map(|one| (one.digest, (name, one))));
+        }
+        let (mut live, mut seen) = (HashSet::new(), HashSet::new());
+        while let Some(digest) = open.pop() {
+            let Some((name, written)) = place.get(&digest).filter(|_| seen.insert(digest)) else { continue };
+            live.insert((*name).clone());
+            for item in &written.items {
+                match item {
+                    views::WrittenItem::View(digest) => open.push(*digest),
+                    views::WrittenItem::Note(note) => {
+                        if let Answer::Found(content) = &self.facts.notes.get(*note).answer {
+                            named.insert(world::kind_of(content).1.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(live)
     }
 
     /// Adds the digests that this content names. A link names none.
@@ -1098,6 +1272,11 @@ fn file_of(record: &Record) -> &str {
 /// Where the layers of a version of a plug-in are.
 fn layers_of(maker: &Maker) -> String {
     format!("layers/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
+}
+
+/// Where a store keeps something of this kind for a version of a plug-in.
+fn for_version(kind: &str, maker: &Maker) -> String {
+    format!("{kind}-{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
 }
 
 /// What older engines kept in the store and this one never reads: `sets`, the fact sets for a run without the plug-in, and

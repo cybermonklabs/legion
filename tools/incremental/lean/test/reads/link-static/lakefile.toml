@@ -1,0 +1,10 @@
+name = "link_static"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLinkArgs = ["-Lnative", "-lfoo"]
+
+[[lean_lib]]
+name = "X"

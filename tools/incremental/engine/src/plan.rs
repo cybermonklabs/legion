@@ -43,7 +43,7 @@ impl Plan {
     pub fn add(
         &mut self,
         maker: Option<&str>,
-        units: Vec<Unit>,
+        units: &[Unit],
         reads: &BTreeMap<String, BTreeSet<String>>,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<()> {
@@ -54,7 +54,7 @@ impl Plan {
                 return Err(Error::new(format!("the unit {} is listed twice", unit.unit)));
             }
             self.all.push(Planned {
-                unit,
+                unit: unit.clone(),
                 reads: Vec::new(),
                 is_needed: false,
                 is_decided: false,
@@ -224,5 +224,70 @@ impl Plan {
             let open = needs.copied().find(|other| !self.is_settled(*other) && !self.made(no, *other));
             (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
         })
+    }
+
+    /// A needed unit that can never be ready, with one that it needs: these two stand in a circle of needs, or behind one.
+    /// Nothing may be given out to run before this is known, because the build cannot end whatever it makes.
+    ///
+    /// Only what a unit needs counts. Two units may turn out to read from each other, and [`Plan::take`] settles that.
+    /// This is for the plan as it was listed, before anything is decided: the counts of what each unit waits for are the
+    /// ones from the list then, and a decision lowers them. The assertion says so, in a release build too.
+    pub fn circle(&self) -> Option<(&str, &str)> {
+        assert!(
+            !self.all.iter().any(|one| one.is_decided),
+            "the circle of needs is looked for after a unit was decided, and the counts no longer say what waits"
+        );
+        let mut waits: Vec<usize> = self.all.iter().map(|one| one.waits).collect();
+        let mut ready: Vec<No> = (0..self.all.len()).filter(|no| self.all[*no].is_needed && waits[*no] == 0).collect();
+        while let Some(no) = ready.pop() {
+            for (behind, is_need) in &self.all[no].behind {
+                if *is_need && waits[*behind] > 0 {
+                    waits[*behind] -= 1;
+                    if waits[*behind] == 0 {
+                        ready.push(*behind);
+                    }
+                }
+            }
+        }
+        let left = self.all.iter().enumerate().filter(|(no, one)| one.is_needed && waits[*no] > 0);
+        left.map(|(no, one)| {
+            let needs = one.unit.needs.iter().filter_map(|need| self.by_name.get(need));
+            let open = needs.copied().find(|other| waits[*other] > 0 && !self.made(no, *other));
+            (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
+        })
+        .next()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Plan;
+    use crate::message::Unit;
+    use std::collections::BTreeMap;
+
+    fn unit(json: &str) -> Unit {
+        serde_json::from_str(json).expect(json)
+    }
+
+    fn plan() -> Plan {
+        let mut plan = Plan::default();
+        let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b","needs":["a"]}"#)];
+        plan.add(None, &units, &BTreeMap::new(), |_| true).expect("the plan takes the two units");
+        plan
+    }
+
+    #[test]
+    fn there_is_no_circle_where_one_unit_needs_the_other() {
+        assert_eq!(plan().circle(), None);
+    }
+
+    /// The counts that `circle` walks are the ones from the list. Once a unit is decided they no longer say what waits
+    /// for what, and the answer would be about another plan than the one that is going to run.
+    #[test]
+    #[should_panic(expected = "after a unit was decided")]
+    fn the_circle_is_not_looked_for_after_a_unit_was_decided() {
+        let mut plan = plan();
+        assert_eq!(plan.take(false).len(), 1, "only `a` is ready");
+        plan.circle();
     }
 }
