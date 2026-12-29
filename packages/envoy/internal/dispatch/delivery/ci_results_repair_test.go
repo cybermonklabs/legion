@@ -11,8 +11,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestAPassRecordsACIResultsRunNoEventBrought: a pass lists the completed CI-results runs of a
@@ -155,9 +157,7 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 
 func (h *harness) clearLimits() {
 	h.t.Helper()
-	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
-		h.t.Fatalf("clear the rate limits: %v", err)
-	}
+	ratelimittest.ClearLimits(h.t, &store.Store{Pool: h.pool})
 }
 
 // TestASecondPassListsCIResultsRunsFromTheWatermark: a process's first pass lists the hour before

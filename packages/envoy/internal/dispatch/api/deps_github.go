@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -19,7 +20,7 @@ type githubDeps struct {
 	// GitHub App key. Other GitHub work must use GitHub.
 	ResultsGitHub *githubapp.Client
 	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
-	GitHubConnections *store.GitHubConnections
+	GitHubConnections *github.Connections
 	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
 	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
 	// refreshes and revokes nothing.
@@ -68,9 +69,9 @@ func newGitHubDeps(input GitHubDepsInput, database *store.Store) (githubDeps, er
 	if err != nil {
 		return githubDeps{}, err
 	}
-	var connections *store.GitHubConnections
+	var connections *github.Connections
 	if database != nil && !input.GitHubTokenKeys.Empty() {
-		connections = store.NewGitHubConnections(database.Pool, input.GitHubTokenKeys)
+		connections = github.NewConnections(database.Pool, input.GitHubTokenKeys)
 	}
 	return githubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
 }

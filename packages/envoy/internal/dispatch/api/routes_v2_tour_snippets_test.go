@@ -14,8 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func init() { addTourSteps("snippets", snippetsTourSteps) }
@@ -122,13 +123,13 @@ func (tour *routeTour) sealedRepository(t *testing.T) {
 func (tour *routeTour) linkGitHubReader(t *testing.T, login string) {
 	t.Helper()
 	reader := tourGitHubReaders[login]
-	connections := store.NewGitHubConnections(tour.database.Pool, testSigningKey)
-	if held, err := connections.Get(t.Context(), reader.principal); err != nil {
+	connections := github.NewConnections(tour.database.Pool, testSigningKey)
+	if held, err := connections.Account(t.Context(), reader.principal); err != nil {
 		t.Fatalf("read the GitHub account of %s: %v", login, err)
-	} else if held.State != store.GitHubUnlinked {
+	} else if held.State != github.Unlinked {
 		return
 	}
-	linkGitHub(t, connections, login, reader.principal, reader.user, githuboauth.Tokens{AccessToken: reader.token, AccessExpiresIn: pastTheRun})
+	githubtest.Link(t, connections, reader.principal, reader.user, githuboauth.Tokens{AccessToken: reader.token, AccessExpiresIn: pastTheRun})
 }
 
 func tourGitHubJSON(t *testing.T, status int, body any) http.HandlerFunc {

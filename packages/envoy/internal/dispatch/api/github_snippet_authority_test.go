@@ -14,11 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -306,7 +305,7 @@ func TestASnippetReadRefreshesAnExpiredTokenAndKeepsTheConnection(t *testing.T) 
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PRIVATE")
 	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
-	linkGitHub(t, store.NewGitHubConnections(rig.database.Pool, testSigningKey), "alice", principal, githuboauth.User{ID: 10, Login: "alice"},
+	githubrows.Link(t, github.NewConnections(rig.database.Pool, testSigningKey), principal, githuboauth.User{ID: 10, Login: "alice"},
 		githuboauth.Tokens{AccessToken: "ghu_expired", RefreshToken: "ghr_first", AccessExpiresIn: time.Hour, RefreshExpiresIn: pastTheRun})
 	seedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
 	connection := func() (state string, generation int64) {
@@ -429,22 +428,7 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(t.Context(), `select visibility from github_repository_visibility`).Scan(&visibility); err != nil {
 		t.Fatal(err)
 	}
-	if visibility == string(githubauthority.Public) {
+	if visibility == string(github.Public) {
 		t.Fatal("late read restored PUBLIC authority")
-	}
-}
-
-func linkGitHub(t *testing.T, connections *store.GitHubConnections, login string, principal auth.Principal, user githuboauth.User, tokens githuboauth.Tokens) {
-	t.Helper()
-	nonce := uuid.NewString()
-	if err := connections.StartLink(t.Context(), nonce, login, principal, time.Hour); err != nil {
-		t.Fatalf("start the link of %s's GitHub account: %v", login, err)
-	}
-	claim, err := connections.ClaimLink(t.Context(), nonce, login, principal, time.Hour)
-	if err != nil {
-		t.Fatalf("claim the link of %s's GitHub account: %v", login, err)
-	}
-	if err := connections.CompleteLink(t.Context(), claim, user, tokens, nil); err != nil {
-		t.Fatalf("complete the link of %s's GitHub account: %v", login, err)
 	}
 }
