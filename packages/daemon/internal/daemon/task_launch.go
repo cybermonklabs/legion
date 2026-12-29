@@ -721,8 +721,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		startBinding = launch.BindingID
 	}
 	starting := withTaskLaunch(ctx, launchSpec)
+	var turn supervise.TaskStartTurn
+	if w.taskIssues != nil {
+		turn = w.sourceReadTurn(snapshot.Issue)
+	}
 	if recoverNotice == nil {
-		err = m.StartTaskProcess(starting, startBinding, prepare)
+		err = m.StartTaskProcess(starting, startBinding, turn, prepare)
 	} else {
 		if prepare != nil {
 			prepare = func(ctx context.Context, generation uint64, _ string) error {
@@ -732,7 +736,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return w.bootStore.BindTaskProcess(ctx, launch, generation)
 			}
 		}
-		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
+		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, turn, recoverNotice, confirm, prepare)
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
@@ -744,8 +748,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	if errors.Is(err, supervise.ErrTaskStartPaced) {
-		// The wake pacing keeps the claim's place; at its turn the machine asks for this issue again
-		// (taskStartDue), and that pass starts the process.
+		// The wake pacing keeps the claim's place; at its turn the machine calls the turn's Ask (sourceReadTurn), and
+		// the read it offers starts the process.
 		return nil
 	}
 	var mismatch runtime.MissingCheckout
@@ -774,23 +778,14 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 	return m.TakeTaskReadmission(ctx, readmitted)
 }
 
-// taskStartDue reads the claim's task issue again: the wake pacing held its task process start
-// (supervise.ErrTaskStartPaced), and its turn has come. The read is offered at once, since the reconcile
-// loop runs a deferred read only at its retry interval, which is longer than a turn of the pacing. It runs
-// on the claim's machine, so it offers the read on its own goroutine and does not wait for it. A read the
-// queue does not take now waits for that retry (deferRead), as the held pod start does.
-func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
-	q := w.taskIssues
-	if q == nil || c.Issue == "" {
-		return
-	}
-	hint := intake.IssueHint{Issue: c.Issue, Reload: true}
-	go func() {
-		ctx := context.Background()
-		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) {
-			q.deferRead(hint)
-		}
-	}()
+// sourceReadTurn is the turn of a task process start the wake pacing held (supervise.ErrTaskStartPaced): it offers
+// a read of the task's source issue at once, and that read's pass starts the process. The source is the issue whose
+// workflow holds the task (applyOutsideTasks starts an outside team's task from its source's read), not the claim's
+// issue, which for an outside team's task is the team's. The source keys the turn, so each source a pod slot's claim
+// serves is read once at the turn. The turn runs on the claim's machine; the offer does not wait, and when the
+// reconcile engine has no room for it, the read waits for the reconcile loop's retry.
+func (w *workflowRuntime) sourceReadTurn(source string) supervise.TaskStartTurn {
+	return supervise.TaskStartTurn{Key: source, Ask: func() { w.taskIssues.wakeOutsideIssue(source) }}
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
