@@ -2069,13 +2069,21 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	var failures []error
+	startedRoles := make(map[string]bool)
 	for _, action := range taskgraph.Decide(facts) {
 		var err error
 		switch action.Kind {
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
 		case taskgraph.Launch:
-			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+			slot := slots[action.Task]
+			if slot.LaunchReady {
+				if startedRoles[slot.Role] {
+					continue
+				}
+				startedRoles[slot.Role] = true
+			}
+			err = w.launchSelectedTask(ctx, snapshot, slot)
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.RequestClose:
