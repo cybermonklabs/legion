@@ -269,7 +269,7 @@ func unfinishedString(rest []byte) []byte {
 	if len(rest) == 0 || rest[0] != '"' {
 		return nil
 	}
-	partial := rest[1:]
+	partial := rest
 	for cut := len(partial); cut >= 0 && cut >= len(partial)-6; cut-- {
 		var text string
 		if json.Unmarshal(append(append([]byte{'"'}, partial[:cut]...), '"'), &text) == nil {
