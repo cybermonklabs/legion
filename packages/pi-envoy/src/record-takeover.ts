@@ -11,12 +11,10 @@ import type {
   Binding,
   CommandPayload,
   DurableEffect,
-  DurableReceipt,
   HostRead,
   HostRecord,
   LegacyEvidence,
   RecordView,
-  RowReference,
   TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records";
 import { relayPosition } from "@legion/envoy-client/host/saved-follows";
@@ -28,7 +26,7 @@ import { commandReceipts } from "./dispatch-command-receipts";
 import {
   cardIdentity,
   type EntryRecords,
-  entryLocation,
+  entryReceipt,
   hostRecord,
   type JournalSurvey,
   type StoredRow,
@@ -149,25 +147,6 @@ function personTraces(
   );
 }
 
-async function coveringReceipt(
-  { binding, store }: EntryRecords,
-  rows: readonly StoredRow[]
-): Promise<HostRead<DurableReceipt>> {
-  if (store.capability !== "confirmed") return { kind: "absent" };
-  let newest: RowReference | undefined;
-  for (const { row } of rows) {
-    if (newest === undefined || entryLocation(row).ordinal > entryLocation(newest).ordinal) {
-      newest = row;
-    }
-  }
-  if (newest === undefined) return { kind: "absent" };
-  const confirmed = await store.confirmRow(binding, newest);
-  if (confirmed.kind === "absent") {
-    return { kind: "unavailable", reason: "a row changed while its journal was taken over" };
-  }
-  return confirmed.kind === "found" ? { kind: "found", value: confirmed.value.receipt } : confirmed;
-}
-
 function olderCommands(
   binding: Binding,
   entries: readonly unknown[],
@@ -209,11 +188,8 @@ export async function takeOverRecords(
   now: number
 ): Promise<HostRead<RecordView>> {
   const { binding, store } = records;
-  const confirmed = await records.confirmRecords();
-  if (confirmed.kind === "unavailable") return confirmed;
-  if (confirmed.kind === "absent") {
-    return { kind: "unavailable", reason: "the newest entry of records left the journal" };
-  }
+  const saved = await records.untilSaved();
+  if (saved.kind !== "found") return saved;
   const read = await store.read(binding);
   if (read.kind !== "found") return read;
   const surveyed = await records.survey();
@@ -230,8 +206,8 @@ export async function takeOverRecords(
   if (!needsLegacyTakeover(view, checkpoint)) return read;
   const batch = await takeoverBatch(records, view, surveyed.value, checkpoint, now);
   if (batch.kind !== "found") return batch;
-  const saved = await store.append(binding, batch.value);
-  return saved.kind === "unavailable" ? saved : store.read(binding);
+  const appended = await store.append(binding, batch.value);
+  return appended.kind === "unavailable" ? appended : store.read(binding);
 }
 
 async function takeoverBatch(
@@ -245,30 +221,16 @@ async function takeoverBatch(
   const { entries } = survey;
   const cards = printedCards(binding, survey);
   const traces = personTraces(binding, survey, cards, now);
-  const lines = [...traces.values()]
-    .flat()
-    .flatMap((trace) => (trace.kind === "shown" && trace.row !== undefined ? [trace.row] : []));
-  const covering = await coveringReceipt(records, [...survey.cards, ...lines]);
-  if (covering.kind === "unavailable") return covering;
-  const effect = (stored: StoredRow): DurableEffect | undefined =>
-    covering.kind === "found"
-      ? {
-          kind: "conversation",
-          row: stored.row,
-          receipt: covering.value,
-          confirmedAt: writtenAt(stored, now),
-        }
-      : undefined;
+  const effect = (stored: StoredRow): DurableEffect => ({
+    kind: "conversation",
+    row: stored.row,
+    receipt: entryReceipt(stored.row),
+    confirmedAt: writtenAt(stored, now),
+  });
 
   const evidenceOf = (id: string, row: StoredRow | undefined): LegacyEvidence => {
-    const shown = row === undefined ? undefined : effect(row);
-    if (shown !== undefined) return { kind: "conversation", effect: shown };
-    return {
-      kind: "take",
-      source: OLDER_PLUGIN,
-      fingerprint: id,
-      ...(row === undefined ? {} : { takenAt: writtenAt(row, now) }),
-    };
+    if (row !== undefined) return { kind: "conversation", effect: effect(row) };
+    return { kind: "take", source: OLDER_PLUGIN, fingerprint: id };
   };
   const people: { readonly identity: HandledIdentity; readonly evidence?: LegacyEvidence }[] = [];
   for (const [id, left] of traces) {
@@ -308,31 +270,19 @@ async function takeoverBatch(
     if (imported.has(exact)) continue;
     imported.add(exact);
     if (decideDelivery(view, identity, undefined, now).kind === "handled") continue;
-    const shown = effect(stored);
     batch.push(
       hostRecord(
         binding,
         "completion",
-        shown === undefined
-          ? {
-              identity,
-              confirmation: "unconfirmed-host",
-              outcome: {
-                kind: "conversation",
-                shown: true,
-                row: stored.row,
-                writtenAt: writtenAt(stored, now),
-              },
-            }
-          : {
-              identity,
-              confirmation: "confirmed",
-              outcome: {
-                kind: "legacy-unknown",
-                shown: "unknown",
-                evidence: { kind: "conversation", effect: shown },
-              },
-            },
+        {
+          identity,
+          confirmation: "confirmed",
+          outcome: {
+            kind: "legacy-unknown",
+            shown: "unknown",
+            evidence: { kind: "conversation", effect: effect(stored) },
+          },
+        },
         now
       )
     );

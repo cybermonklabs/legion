@@ -177,6 +177,8 @@ export type HostRecordPayloads = {
     /** When a Stop came while Dispatch was asked for the attempt. */
     readonly stoppedAt?: number | undefined;
   };
+  /** Saved before the harness gets a card. A card whose hand-over is saved and whose line is not may be a repeat. */
+  readonly "hand-over": { readonly identity: HandledIdentity };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
     | { readonly attribution: PersonRowAttribution }
@@ -239,6 +241,7 @@ export type RecordView = {
     { readonly identity: HandledIdentity; readonly key: string }
   >;
   readonly attempts: ReadonlyMap<string, HostRecord<"acceptance-attempt">>;
+  readonly handOvers: readonly HandledIdentity[];
   readonly personRows: ReadonlyMap<WordsKey, RowReference>;
   readonly personAttributions: ReadonlyMap<WordsKey, PersonRowAttribution>;
   readonly gaps: ReadonlyMap<string, HostRecord<"gap">>;
@@ -584,6 +587,13 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
     })
     .passthrough(),
   z
+    .object({
+      ...envelope,
+      kind: z.literal("hand-over"),
+      payload: z.object({ identity: HandledIdentitySchema }).passthrough(),
+    })
+    .passthrough(),
+  z
     .object({ ...envelope, kind: z.literal("command-state"), payload: CommandPayloadSchema })
     .passthrough(),
   z
@@ -662,6 +672,7 @@ const kinds: Readonly<Record<string, true>> = {
   completion: true,
   "display-confirmed": true,
   "acceptance-attempt": true,
+  "hand-over": true,
   "command-state": true,
   "person-row": true,
   gap: true,
@@ -787,6 +798,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     { readonly identity: HandledIdentity; readonly key: string }
   >();
   const attempts = new Map<string, HostRecord<"acceptance-attempt">>();
+  const handOvers: HandledIdentity[] = [];
   const personRows = new Map<WordsKey, RowReference>();
   const personAttributions = new Map<WordsKey, PersonRowAttribution>();
   const gaps = new Map<string, HostRecord<"gap">>();
@@ -873,6 +885,9 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         if (!attempts.has(key) || record.payload.stoppedAt !== undefined) attempts.set(key, record);
         break;
       }
+      case "hand-over":
+        handOvers.push(record.payload.identity);
+        break;
       case "command-state":
         setCommand(record.payload);
         break;
@@ -906,6 +921,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       commands,
       commandsByName,
       attempts,
+      handOvers,
       personRows,
       personAttributions,
       gaps,

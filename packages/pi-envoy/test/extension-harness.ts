@@ -184,6 +184,7 @@ function setUpRow(): void {
   advanceRowGeneration();
   jest.useRealTimers();
   contextTimers.length = 0;
+  listedEntries.clear();
   resetFileState();
   resetEnvoyPluginInterfaceForTests();
   resetEnvoySessionsForTests();
@@ -347,10 +348,38 @@ export function createPi(
   options: { readonly clipboardError?: Error; readonly zod?: typeof z } = {}
 ) {
   clipboardState.error = options.clipboardError;
-  return {
-    ...createStandInHost({ zod: options.zod }),
-    copiedSessionIDs: clipboardState.copiedSessionIDs,
+  const host = createStandInHost({ zod: options.zod });
+  let session = "";
+  const pi: typeof host.pi = {
+    ...host.pi,
+    on: (event, handler) =>
+      host.pi.on(event, async (data, context) => {
+        session = context?.sessionManager?.getSessionId() ?? session;
+        if ((event as string) === "message_end") listEntry(session, writtenLine(data));
+        return await handler(data, context);
+      }),
+    appendEntry: (customType, data) => {
+      host.pi.appendEntry(customType, data);
+      listEntry(session, { type: "custom", customType, data });
+    },
   };
+  return { ...host, pi, copiedSessionIDs: clipboardState.copiedSessionIDs };
+}
+
+const listedEntries = new Map<string, object[]>();
+
+function listEntry(session: string, entry: object): void {
+  const entries = listedEntries.get(session) ?? [];
+  listedEntries.set(session, entries);
+  const timestamp = new Date().toISOString();
+  entries.push({ id: `line-${session}-${entries.length}`, timestamp, ...entry });
+}
+
+/** The entry that Oh My Pi writes for a message before it tells the extensions of its end. */
+function writtenLine(event: unknown): object {
+  const { message } = event as { readonly message: Readonly<Record<string, unknown>> };
+  const { role, ...card } = message;
+  return role === "custom" ? { ...card, type: "custom_message" } : { type: "message", message };
 }
 
 export const contextTimers: Promise<void>[] = [];
@@ -360,7 +389,9 @@ export const TIMER_HORIZON_MS = 1_000;
 export const topLevelSession = {
   getSessionFile: (): string | undefined => undefined,
   ensureOnDisk: async (): Promise<void> => undefined,
-  getEntries: (): readonly unknown[] => [],
+  getEntries(this: { readonly getSessionId?: () => string }): readonly unknown[] {
+    return listedEntries.get(this.getSessionId?.() ?? "") ?? [];
+  },
 };
 
 export function sessionContext(

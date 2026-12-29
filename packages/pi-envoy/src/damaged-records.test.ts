@@ -6,7 +6,6 @@ import { until } from "@legion/test-fixtures/wait";
 import {
   bootRecordedHost,
   ConfirmedJournal,
-  confirmCalls,
   RECORDED_STREAM,
   sessionMail,
 } from "../test/confirmed-host";
@@ -17,13 +16,12 @@ import { createEntryRecords, type RecordHost } from "./host-records";
 useExtensionHarness();
 
 function storeOver(journal: ConfirmedJournal) {
-  const { appendEntryConfirmed, ...confirming } = confirmCalls(() => journal);
-  const sendMessageConfirmed = () => {
-    throw new Error("the store sends no message");
+  const host: RecordHost = {
+    appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
   };
-  const host = { appendEntryConfirmed, sendMessageConfirmed } as unknown as RecordHost;
   const manager = {
-    ...confirming,
+    ensureOnDisk: async () => undefined,
+    flushSyncThenConfirm: () => journal.save(),
     getEntries: () => [...journal.rows],
     getLeafId: () => journal.rows.at(-1)?.id ?? null,
     getSessionId: () => journal.sessionId,
@@ -39,7 +37,7 @@ test.each([
   "an entry of records that holds %s cannot be read, and is never passed over as absent",
   async (_held, data) => {
     const journal = new ConfirmedJournal();
-    const binding = { sessionId: journal.sessionId, journalId: journal.journalId };
+    const binding = { sessionId: journal.sessionId, journalId: journal.sessionId };
     const position = (sequence: number): HostRecord => ({
       format: 1,
       required: true,

@@ -107,7 +107,6 @@ function harness() {
     hostSession: undefined as string | undefined,
     settled: true,
     answers: true,
-    confirms: false,
     refuseHand: false,
     refuseRecord: false,
     refuseTell: false,
@@ -116,7 +115,6 @@ function harness() {
   const written: HandledIdentity[] = [];
   const notShown: { session: string; identity: HandledIdentity }[] = [];
   const handed: Handed[] = [];
-  const saving: PromiseWithResolvers<HandledOutcome>[] = [];
   const told: (string | undefined)[] = [];
   const toldAsWithdrawn: boolean[] = [];
   const withdrawn: [string, string][] = [];
@@ -138,10 +136,6 @@ function harness() {
         identity,
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
       });
-      if (!state.confirms) return undefined;
-      const saved = Promise.withResolvers<HandledOutcome>();
-      saving.push(saved);
-      return saved.promise;
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
     handNotice: (_id, content) => {
@@ -182,7 +176,6 @@ function harness() {
     written,
     notShown,
     handed,
-    saving,
     told,
     toldAsWithdrawn,
     notices,
@@ -202,9 +195,6 @@ describe("a card handed to the host", () => {
 
     expect(frames.sendCard("s1", "card", "aside", frame, claim)).toBe("queued");
     expect(handed).toEqual([{ content: "card", deliverAs: "aside", identity: frame }]);
-    expect(
-      frames.waitsOnCard({ sessionId: "s1", source: "dispatch", dedupeKey: "dispatch-1" })
-    ).toBe(true);
     expect(became).toEqual([]);
 
     await frames.written({
@@ -213,7 +203,6 @@ describe("a card handed to the host", () => {
 
     expect(written).toEqual([frame]);
     expect(became).toEqual(["conversation"]);
-    expect(frames.waitsOnCard(frame)).toBe(false);
     await frames.written({ card: { sessionId: "s1", source: "dispatch", eventId: "event-1" } });
     expect(became).toEqual(["conversation"]);
   });
@@ -253,7 +242,6 @@ describe("a card handed to the host", () => {
     expect(() => frames.sendCard("s1", "card", "card", frame, claim)).toThrow(
       "the host refused the card"
     );
-    expect(frames.waitsOnCard(frame)).toBe(false);
     expect(became).toEqual(["released"]);
 
     state.refuseHand = false;
@@ -271,49 +259,11 @@ describe("a card handed to the host", () => {
 
     expect(handed).toEqual([]);
     expect(notShown).toEqual([{ session: "s2", identity: frame }]);
-    expect(frames.waitsOnCard(frame)).toBe(false);
     expect(became).toEqual(["released"]);
 
     state.session = "s2";
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
-  });
-});
-
-describe("a card the host's journal took", () => {
-  test("is never handed again, and ends once its row is saved", async () => {
-    const { frames, state, handed, saving, written } = harness();
-    const frame = frameOf(1);
-    const { claim, became } = notingClaim();
-    state.confirms = true;
-    frames.sendCard("s1", "card", "card", frame, claim);
-
-    await frames.written({ card: frame });
-    frames.runAborted();
-    frames.handBackWithdrawn();
-    frames.handBackWithdrawn();
-    expect(handed).toHaveLength(1);
-    expect(became).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
-
-    saving[0]?.resolve(SHOWN);
-    await settled();
-    expect(became).toEqual(["conversation"]);
-    expect(written).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(false);
-  });
-
-  test("is released once the session's records close before its row is saved", async () => {
-    const { frames, state, saving, failures } = harness();
-    const { claim, became } = notingClaim();
-    state.confirms = true;
-    frames.sendCard("s1", "card", "card", frameOf(1), claim);
-
-    saving[0]?.reject(new Error("the records closed"));
-    await settled();
-
-    expect(became).toEqual(["released"]);
-    expect(failures).toEqual(["event-1: the records closed"]);
   });
 });
 
@@ -337,7 +287,6 @@ describe("a card the host withdrew unwritten", () => {
       { content: "card", deliverAs: "aside", identity: frame },
     ]);
     expect(became).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(2);
   });
@@ -373,7 +322,6 @@ describe("a card the host withdrew unwritten", () => {
     state.refuseHand = true;
     frames.handBackWithdrawn();
     expect(failures).toEqual(["event-1: the host refused the card"]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
     expect(became).toEqual([]);
 
     state.refuseHand = false;
@@ -391,7 +339,6 @@ describe("an inert card", () => {
 
     expect(frames.sendCard("s1", "card", "inert", frame, claim)).toBe("queued");
     expect(handed).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
 
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
@@ -417,7 +364,6 @@ describe("an inert card", () => {
     frames.handBackWithdrawn();
     expect(notices).toEqual(["notice"]);
     expect(handed).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
 
     state.answers = true;
     frames.handBackWithdrawn();
@@ -445,7 +391,6 @@ describe("an inert card", () => {
     frames.handBackWithdrawn();
     expect(failures).toEqual(["event-1: the host refused the card"]);
     expect(handed).toEqual([]);
-    expect(frames.waitsOnCard(frame)).toBe(true);
     expect(became).toEqual([]);
 
     state.refuseHand = false;
@@ -462,7 +407,6 @@ describe("an inert card", () => {
 
     state.session = "s2";
     frames.releaseOtherSessions("s2");
-    expect(frames.waitsOnCard(frame)).toBe(false);
     expect(became).toContain("released");
 
     state.settled = true;
@@ -942,7 +886,6 @@ describe("a person's turn withdrawn by Stop", () => {
     ]);
     expect([...frames.typedTurns("s2").keys()]).toEqual(["m-2"]);
     expect(frames.typedTurns("unknown").size).toBe(0);
-    expect(frames.waitsOnCard(card)).toBe(true);
   });
 });
 
@@ -1105,7 +1048,6 @@ describe("a session change", () => {
     expect(leftCard.became).toContain("released");
     expect(leftTurn.became).toEqual(["released"]);
     expect(keptCard.became).toEqual([]);
-    expect(frames.waitsOnCard(frameOf(1))).toBe(false);
     await frames.written({ card: frameOf(1) });
     await frames.written({ card: kept });
     expect(written).toEqual([kept]);

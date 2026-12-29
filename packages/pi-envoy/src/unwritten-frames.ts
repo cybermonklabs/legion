@@ -16,7 +16,8 @@ import {
   writtenNoticeId,
 } from "./missed-messages";
 
-export type CardDelivery = "card" | "aside" | "inert";
+/** A notice is an inert card of the session's own. */
+export type CardDelivery = "card" | "aside" | "inert" | "notice";
 
 /** How long a Stop waits for the save of a withdrawal before the person is told instead. */
 export const STOP_SAVE_WAIT_MS = 1_500;
@@ -41,7 +42,6 @@ interface UnwrittenCard extends Unwritten {
   readonly deliverAs: CardDelivery;
   readonly delivery: DispatchDelivery | undefined;
   readonly handedAt: number | undefined;
-  readonly taken: boolean;
 }
 
 export interface HandedTurn extends Unwritten {
@@ -75,7 +75,7 @@ export interface UnwrittenFramesHost {
     deliverAs: CardDelivery,
     identity: HandledIdentity,
     dispatchMessageId: string | undefined
-  ): Promise<HandledOutcome> | undefined;
+  ): void;
   cardNotShown(sessionID: string, identity: HandledIdentity): void;
   handNotice(id: string, content: string): void;
   cardOf(message: unknown): HandledIdentity | undefined;
@@ -132,10 +132,10 @@ export class UnwrittenFrames {
       deliverAs,
       delivery,
       handedAt: undefined,
-      taken: false,
     };
     this.#awaitWrite(card);
-    if (deliverAs === "inert" && !this.#host.settled()) return "queued";
+    const isInert = deliverAs === "inert" || deliverAs === "notice";
+    if (isInert && !this.#host.settled()) return "queued";
     try {
       this.#hand(card);
     } catch (error) {
@@ -143,10 +143,6 @@ export class UnwrittenFrames {
       throw error;
     }
     return "queued";
-  }
-
-  waitsOnCard(next: HandledIdentity): boolean {
-    return this.#cards.some(({ identity }) => repeats(heldAs(identity, STILL_HELD), next, 0));
   }
 
   sendNotice(content: string, onceAs?: string): boolean {
@@ -256,18 +252,13 @@ export class UnwrittenFrames {
   async written(message: unknown): Promise<void> {
     const card = this.#host.cardOf(message);
     const noticeId = writtenNoticeId(message);
-    if (
-      noticeId !== undefined &&
-      this.#unwrittenNotices.delete(noticeKey(this.#host.sessionID(), noticeId))
-    ) {
-      this.#recordHanded(noticeId);
-    }
+    if (noticeId !== undefined) this.#noticeWritten(this.#host.sessionID(), noticeId);
     const waiting =
       card === undefined
         ? undefined
         : (this.#cards.find(({ identity }) => joins(identity, card)) ??
           this.#cards.find(({ identity }) => repeats(heldAs(identity, STILL_HELD), card, 0)));
-    if (waiting !== undefined && !waiting.taken) {
+    if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
       await this.#settleWritten(waiting);
     }
@@ -275,6 +266,14 @@ export class UnwrittenFrames {
     const messageID = this.#host.matchTurn(message);
     const turn = messageID === undefined ? undefined : this.#takeTurn(messageID);
     if (turn !== undefined) await this.#settleWritten(turn);
+  }
+
+  #noticeWritten(sessionID: string, id: string): void {
+    const key = noticeKey(sessionID, id);
+    if (!this.#unwrittenNotices.delete(key)) return;
+    this.#notices = this.#notices.filter((held) => noticeKey(held.sessionID, held.id) !== key);
+    this.#handedNotices.add(key);
+    this.#recordHanded(id);
   }
 
   runAborted(): void {
@@ -297,7 +296,7 @@ export class UnwrittenFrames {
     const sessionID = this.#host.sessionID();
     const cards = this.#host.recordsAnswer() ? [...this.#cards] : [];
     for (const card of cards) {
-      if (card.sessionID !== sessionID || card.taken) continue;
+      if (card.sessionID !== sessionID) continue;
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
       try {
         this.#hand(card);
@@ -319,8 +318,7 @@ export class UnwrittenFrames {
   }
 
   releaseOtherSessions(sessionID: string): void {
-    const leaves = (frame: Unwritten): boolean =>
-      frame.sessionID !== sessionID && !("taken" in frame && frame.taken);
+    const leaves = (frame: Unwritten): boolean => frame.sessionID !== sessionID;
     const cards = this.#cards.filter(leaves);
     const turns = [...this.#turns].filter(([, turn]) => leaves(turn));
     const withdrawn = [...this.#untold].filter(leaves);
@@ -329,6 +327,9 @@ export class UnwrittenFrames {
     for (const turn of withdrawn) this.#untold.delete(turn);
     for (const { claim } of [...cards, ...turns.map(([, turn]) => turn), ...withdrawn]) {
       claim.release();
+    }
+    for (const notice of this.#notices.filter((held) => held.sessionID !== sessionID)) {
+      this.#unwrittenNotices.delete(noticeKey(notice.sessionID, notice.id));
     }
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }
@@ -344,6 +345,10 @@ export class UnwrittenFrames {
       }
       const isLasting = hasLastingId(notice.id);
       const key = noticeKey(notice.sessionID, notice.id);
+      if (this.#unwrittenNotices.has(key)) {
+        index += 1;
+        continue;
+      }
       if (isLasting) this.#unwrittenNotices.add(key);
       try {
         this.#host.handNotice(notice.id, notice.content);
@@ -352,10 +357,14 @@ export class UnwrittenFrames {
         this.#host.handNoticeFailed(error);
         return;
       }
+      if (isLasting) {
+        index += 1;
+        continue;
+      }
       this.#notices.splice(index, 1);
-      if (!notice.recorded && !isLasting) continue;
+      if (!notice.recorded) continue;
       this.#handedNotices.add(key);
-      if (!isLasting) this.#recordHanded(notice.id);
+      this.#recordHanded(notice.id);
     }
   }
 
@@ -370,32 +379,12 @@ export class UnwrittenFrames {
   #hand(card: UnwrittenCard): void {
     const handed: UnwrittenCard = { ...card, handedAt: this.#moments };
     this.#awaitWrite(handed);
-    let saved: Promise<HandledOutcome> | undefined;
     try {
-      saved = this.#host.handCard(
-        card.content,
-        card.deliverAs,
-        card.identity,
-        cardTag(card.delivery)
-      );
+      this.#host.handCard(card.content, card.deliverAs, card.identity, cardTag(card.delivery));
     } catch (error) {
       this.#stopAwaitingWrite(handed);
       throw error;
     }
-    if (saved === undefined) return;
-    const taken: UnwrittenCard = { ...handed, taken: true };
-    this.#awaitWrite(taken);
-    void saved.then(
-      (outcome) => {
-        this.#stopAwaitingWrite(taken);
-        void card.claim.settle(outcome);
-      },
-      (error: unknown) => {
-        this.#stopAwaitingWrite(taken);
-        card.claim.release();
-        this.#host.handBackFailed(card.identity, error);
-      }
-    );
   }
 
   #tellUnplaced(messageID: string, turn: UnwrittenTurn): void {

@@ -23,13 +23,10 @@ import {
   type HostRecord,
   type HostRecordKind,
   type HostRecordPayloads,
-  type HostRecords,
   type RecordProjection,
   type RecordView,
   type RowReference,
   sameBinding,
-  type UnconfirmedHostRecords,
-  type UnconfirmedOutcome,
 } from "@legion/envoy-client/host/records";
 import { cardText } from "@legion/pi-shared/card-content";
 import { customData } from "@legion/pi-shared/custom-entry";
@@ -40,7 +37,7 @@ import {
   hostRecordsFromEntry,
   isTargetedPost,
 } from "@legion/pi-shared/dispatch-user-turn";
-import type { JournalBinding, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import {
@@ -52,30 +49,11 @@ import {
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
-export type HandledOutcome = ConfirmedOutcome | UnconfirmedOutcome;
+export type HandledOutcome = ConfirmedOutcome;
 
-export type RecordHost = Pick<
-  PiApi,
-  "appendEntry" | "appendEntryConfirmed" | "sendMessageConfirmed"
->;
+export type RecordHost = Pick<PiApi, "appendEntry">;
 
 type SessionManager = SessionContext["sessionManager"];
-
-interface ConfirmingManager extends SessionManager {
-  readonly getJournalBinding: NonNullable<SessionManager["getJournalBinding"]>;
-  readonly getEntryReference: NonNullable<SessionManager["getEntryReference"]>;
-  readonly confirmEntry: NonNullable<SessionManager["confirmEntry"]>;
-}
-
-function confirms(host: RecordHost, manager: SessionManager): manager is ConfirmingManager {
-  return (
-    host.appendEntryConfirmed !== undefined &&
-    host.sendMessageConfirmed !== undefined &&
-    manager.getJournalBinding !== undefined &&
-    manager.getEntryReference !== undefined &&
-    manager.confirmEntry !== undefined
-  );
-}
 
 export interface StoredRow {
   readonly entry: object;
@@ -116,11 +94,14 @@ export function entryReceipt(row: RowReference): DurableReceipt {
   };
 }
 
+const entryId = (entry: unknown, ordinal: number): string =>
+  stringField(entry, "id") ?? `entry-${ordinal}`;
+
 function entryRow(binding: Binding, entry: object, ordinal: number): RowReference {
   return {
     binding,
     journal: { journalId: binding.journalId, incarnation: binding.journalId },
-    location: { kind: "entry", entryId: stringField(entry, "id") ?? `entry-${ordinal}`, ordinal },
+    location: { kind: "entry", entryId: entryId(entry, ordinal), ordinal },
   };
 }
 
@@ -179,7 +160,7 @@ export function hostRecord<Kind extends HostRecordKind>(
 ): HostRecord<Kind> {
   return {
     format: 1,
-    required: true,
+    required: kind !== "hand-over",
     ...binding,
     id: randomUUID(),
     recordedAt,
@@ -196,44 +177,6 @@ function isForeign(binding: Binding, record: unknown): boolean {
     journalId !== undefined &&
     !sameBinding(binding, { sessionId, journalId })
   );
-}
-
-function reboundCheckpoint({ sessionId, journalId }: Binding, checkpoint: object): object {
-  const sources = field(checkpoint, "sources");
-  if (!Array.isArray(sources)) return checkpoint;
-  return {
-    ...checkpoint,
-    sources: sources.map((source: unknown) =>
-      stringField(source, "incarnation") === sessionId
-        ? { ...(source as object), incarnation: journalId }
-        : source
-    ),
-  };
-}
-
-function rebound(binding: Binding, record: unknown): unknown {
-  const { sessionId, journalId } = binding;
-  if (typeof record !== "object" || record === null) return record;
-  if (stringField(record, "sessionId") !== sessionId) return record;
-  if (stringField(record, "journalId") !== sessionId) return record;
-  const payload = field(record, "payload");
-  const checkpoint = field(payload, "checkpoint");
-  if (typeof checkpoint === "object" && checkpoint !== null) {
-    const moved = reboundCheckpoint(binding, checkpoint);
-    return { ...record, journalId, payload: { ...(payload as object), checkpoint: moved } };
-  }
-  const outcome = field(payload, "outcome");
-  const row = field(outcome, "row");
-  if (row === undefined) return { ...record, journalId };
-  const journal = { journalId, incarnation: journalId };
-  return {
-    ...record,
-    journalId,
-    payload: {
-      ...(payload as object),
-      outcome: { ...(outcome as object), row: { ...(row as object), binding, journal } },
-    },
-  };
 }
 
 interface AcceptedPost {
@@ -270,8 +213,7 @@ interface Fold {
   readonly tagged: StoredRow[];
   readonly accepted: Map<string, AcceptedPost[]>;
   readonly acceptedNames: Map<string, string[]>;
-  readonly unconfirmed: Map<string, RowReference>;
-  lastRecord: RowReference | undefined;
+  readonly unsaved: Map<string, RowReference>;
   olderEntries: number;
   used: boolean;
   failure: Extract<HostRead<never>, { kind: "unavailable" }> | undefined;
@@ -295,28 +237,33 @@ export interface JournalSurvey {
 
 export interface EntryRecords {
   readonly binding: Binding;
-  readonly journal: JournalBinding | undefined;
-  readonly store: HostRecords;
+  readonly store: ConfirmedHostRecords;
+  /** Without it, each write counts as saved at once. */
+  readonly tellsSaves: boolean;
   isOpen(): boolean;
   survey(): Promise<HostRead<JournalSurvey>>;
-  rowOf(entryId: string): Promise<HostRead<RowReference>>;
+  /** The row as an effect to record. The save of that record covers the row too, since it stands before it. */
+  effectOf(row: RowReference): Promise<HostRead<DurableEffect>>;
+  /** Settles once the session's store holds every entry that the session has so far. */
+  untilSaved(): Promise<HostRead<undefined>>;
   /** Dispatch gave this session that attempt of its message, and it gives a session one. */
   took(identity: HandledIdentity): void;
   mayOwnLine(identity: HandledIdentity): Promise<HostRead<boolean>>;
-  confirmRecords(): Promise<HostRead<undefined>>;
   branchMoved(): void;
 }
 
+interface WrittenBatch {
+  readonly records: readonly HostRecord[];
+  row: RowReference | undefined;
+}
+
+const SAVE_LIMIT_MS = 10_000;
+
 export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
-  const confirmer = confirms(host, manager) ? manager : undefined;
-  const journal = confirmer?.getJournalBinding();
   const sessionId = manager.getSessionId();
-  const binding: Binding = {
-    sessionId,
-    journalId: journal?.journalId ?? manager.getHeader?.()?.journalId ?? sessionId,
-  };
+  const binding: Binding = { sessionId, journalId: sessionId };
   const saving = new Set<string>();
-  const saved: HostRecord[] = [];
+  const written = new Map<string, WrittenBatch>();
   const taken = new Set<string>();
   let entries: readonly unknown[] = [];
   let fold: Fold | undefined;
@@ -332,8 +279,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     tagged: [],
     accepted: new Map(),
     acceptedNames: new Map(),
-    unconfirmed: new Map(),
-    lastRecord: undefined,
+    unsaved: new Map(),
     olderEntries: 0,
     used: false,
     failure: undefined,
@@ -362,17 +308,14 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       into.failure = unavailable("an entry of host records holds no list of records");
       return;
     }
-    const own = records
-      .map((record) => rebound(binding, record))
-      .filter((record) => !isForeign(binding, record));
+    const own = records.filter((record) => !isForeign(binding, record));
     if (own.length === 0) return;
     const row = entryRow(binding, entry, ordinal);
-    into.lastRecord = row;
     const settled = own.filter((record) => {
       const id = stringField(record, "id");
       if (id === undefined) return true;
       if (!saving.has(id)) return !into.applied.has(id);
-      into.unconfirmed.set(id, row);
+      into.unsaved.set(id, row);
       return false;
     });
     if (settled.length > 0) apply(into, settled, ordinal);
@@ -408,11 +351,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     for (const key of storedCardKeys(entry)) push(into.cardsByKey, key, stored);
   };
 
-  const isOpen = (): boolean => {
-    if (manager.getSessionId() !== binding.sessionId) return false;
-    if (confirmer !== undefined) return sameBinding(binding, confirmer.getJournalBinding());
-    return (manager.getHeader?.()?.journalId ?? binding.journalId) === binding.journalId;
-  };
+  const isOpen = (): boolean => manager.getSessionId() === binding.sessionId;
 
   const walk = async (address: Binding): Promise<HostRead<Fold>> => {
     try {
@@ -437,8 +376,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       }
       next.tip = entries[next.length - 1];
       next.leaf = leaf;
-      const unlisted = saved.filter(({ id }) => !next.applied.has(id));
-      if (unlisted.length > 0 && next.failure === undefined) apply(next, unlisted, next.length);
       fold = next;
       return next.failure ?? { kind: "found", value: next };
     } catch (error) {
@@ -545,6 +482,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     findRepeat: search,
   };
 
+  let initialized = false;
   const prepare = async (
     address: Binding,
     records: readonly HostRecord[]
@@ -553,19 +491,20 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     if (walked.kind !== "found") return unavailable(reasonOf(walked));
     const view = walked.value.projection.read();
     if (view.kind !== "found") return unavailable(reasonOf(view));
-    const batch =
+    initialized ||=
       view.value.initialization !== undefined ||
-      records.some(({ kind }) => kind === "initialization")
-        ? records
-        : [
-            hostRecord(
-              binding,
-              "initialization",
-              { firstUpgradedAt: 0, checkpoint: { sources: [] } },
-              Date.now()
-            ),
-            ...records,
-          ];
+      records.some(({ kind }) => kind === "initialization");
+    const batch = initialized
+      ? records
+      : [
+          hostRecord(
+            binding,
+            "initialization",
+            { firstUpgradedAt: 0, checkpoint: { sources: [] } },
+            Date.now()
+          ),
+          ...records,
+        ];
     const valid = walked.value.projection.prepare(batch);
     return valid.kind === "found" ? { kind: "found", value: batch } : unavailable(reasonOf(valid));
   };
@@ -577,114 +516,127 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     return run;
   };
 
-  const unconfirmedStore = (): UnconfirmedHostRecords => ({
-    ...reader,
-    capability: "unconfirmed-host",
-    append: (address, records) =>
-      inTurn(async () => {
-        const prepared = await prepare(address, records);
-        if (prepared.kind !== "found") return prepared;
-        try {
-          host.appendEntry(HOST_RECORD_ENTRY, { records: prepared.value });
-        } catch (error) {
-          return unavailable(messageFor(error));
-        }
-        saved.push(...prepared.value);
-        if (fold !== undefined) apply(fold, prepared.value, fold.length);
-        return { kind: "written" as const };
-      }),
-  });
+  let onDisk: Promise<void> | undefined;
+  const save = async (): Promise<void> => {
+    onDisk ??= manager.ensureOnDisk().catch((error: unknown) => {
+      onDisk = undefined;
+      throw error;
+    });
+    await onDisk;
+    await manager.flushSyncThenConfirm?.();
+  };
+  const untilSaved = async (): Promise<Exclude<HostRead<undefined>, { kind: "absent" }>> => {
+    if (manager.flushSyncThenConfirm === undefined) return { kind: "found", value: undefined };
+    const limit = Promise.withResolvers<never>();
+    const timer = setTimeout(
+      () => limit.reject(new Error(`no save within ${SAVE_LIMIT_MS / 1_000} seconds`)),
+      SAVE_LIMIT_MS
+    );
+    try {
+      await Promise.race([save(), limit.promise]);
+      // Oh My Pi answers for the session that it has open now, which may have changed since the call.
+      if (!isOpen()) return unavailable("the session changed while its store saved");
+      return { kind: "found", value: undefined };
+    } catch (error) {
+      return unavailable(messageFor(error));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
-  const confirmedStore = (
-    source: ConfirmingManager,
-    held: JournalBinding
-  ): ConfirmedHostRecords & { confirm(row: RowReference): Promise<HostRead<DurableEffect>> } => {
-    const batches = new Map<string, readonly HostRecord[]>();
-    const confirm = async (row: RowReference): Promise<HostRead<DurableEffect>> => {
-      const { entryId, ordinal } = entryLocation(row);
-      if (
-        !sameBinding(row.binding, binding) ||
-        row.journal.incarnation !== binding.journalId ||
-        stringField(entries[ordinal], "id") !== entryId
-      ) {
-        return { kind: "absent" };
-      }
-      try {
-        await source.confirmEntry(source.getEntryReference(held, entryId));
-      } catch (error) {
-        return unavailable(messageFor(error));
-      }
-      return {
-        kind: "found",
-        value: {
-          kind: "conversation",
-          row,
-          receipt: entryReceipt(row),
-          confirmedAt: Date.now(),
-          seenAt: entryTime(entries[ordinal]),
-        },
-      };
-    };
-    const append = async (address: Binding, records: readonly HostRecord[]) => {
-      const key = JSON.stringify(records.map(({ id }) => id));
-      const walked = await walk(address);
-      if (walked.kind !== "found") return unavailable(reasonOf(walked));
-      let batch = batches.get(key);
-      if (batch === undefined) {
-        const prepared = await prepare(address, records);
-        if (prepared.kind !== "found") return prepared;
-        batch = prepared.value;
-        batches.set(key, batch);
-      }
-      const [first] = batch;
-      if (first === undefined) return unavailable("a batch of host records holds none");
-      const listed = walked.value.unconfirmed.get(first.id);
-      if (listed !== undefined) {
-        const confirmed = await confirm(listed);
-        if (confirmed.kind !== "found") return unavailable(reasonOf(confirmed));
-      } else {
-        for (const { id } of batch) saving.add(id);
-        try {
-          if (host.appendEntryConfirmed === undefined)
-            throw new Error("the host stopped confirming");
-          await host.appendEntryConfirmed(held, HOST_RECORD_ENTRY, { records: batch });
-        } catch (error) {
-          return unavailable(messageFor(error));
+  const write = async (
+    address: Binding,
+    key: string,
+    records: readonly HostRecord[]
+  ): Promise<Exclude<HostRead<WrittenBatch>, { kind: "absent" }>> => {
+    const earlier = written.get(key);
+    if (earlier !== undefined) return { kind: "found", value: earlier };
+    const prepared = await prepare(address, records);
+    if (prepared.kind !== "found") return prepared;
+    for (const { id } of prepared.value) saving.add(id);
+    try {
+      host.appendEntry(HOST_RECORD_ENTRY, { records: prepared.value });
+    } catch (error) {
+      for (const { id } of prepared.value) saving.delete(id);
+      return unavailable(messageFor(error));
+    }
+    initialized = true;
+    const batch: WrittenBatch = { records: prepared.value, row: undefined };
+    written.set(key, batch);
+    return { kind: "found", value: batch };
+  };
+
+  /** The store saves entries in their order, so every entry before a saved one is saved too. */
+  const applyThrough = (into: Fold, last: WrittenBatch): void => {
+    for (const batch of written.values()) {
+      const [first] = batch.records;
+      const row = first === undefined ? undefined : into.unsaved.get(first.id);
+      if (batch.row === undefined && row !== undefined) {
+        batch.row = row;
+        for (const { id } of batch.records) {
+          saving.delete(id);
+          into.unsaved.delete(id);
         }
+        apply(into, batch.records, entryLocation(row).ordinal);
       }
-      const seen = await walk(address);
-      if (seen.kind !== "found") return unavailable(reasonOf(seen));
-      const row = seen.value.unconfirmed.get(first.id);
-      if (row === undefined) return unavailable("the journal does not list an entry it saved");
-      batches.delete(key);
-      for (const { id } of batch) {
-        saving.delete(id);
-        seen.value.unconfirmed.delete(id);
-      }
-      apply(seen.value, batch, entryLocation(row).ordinal);
-      return { kind: "committed" as const, receipt: entryReceipt(row) };
-    };
+      if (batch === last) return;
+    }
+  };
+
+  const effectOf = async (
+    address: Binding,
+    row: RowReference
+  ): Promise<HostRead<DurableEffect>> => {
+    const walked = await walk(address);
+    if (walked.kind !== "found") return walked;
+    const { entryId: listed, ordinal } = entryLocation(row);
+    const entry = entries[ordinal];
+    if (!sameBinding(row.binding, binding) || entryId(entry, ordinal) !== listed) {
+      return { kind: "absent" };
+    }
     return {
-      ...reader,
-      capability: "confirmed",
-      confirm,
-      async confirmRow(address, row) {
-        const walked = await walk(address);
-        return walked.kind === "found" ? confirm(row) : walked;
+      kind: "found",
+      value: {
+        kind: "conversation",
+        row,
+        receipt: entryReceipt(row),
+        confirmedAt: Date.now(),
+        seenAt: entryTime(entry),
       },
-      append: (address, records) => inTurn(() => append(address, records)),
     };
   };
 
-  const confirmed =
-    confirmer === undefined || journal === undefined
-      ? undefined
-      : confirmedStore(confirmer, journal);
+  const store: ConfirmedHostRecords = {
+    ...reader,
+    capability: "confirmed",
+    async confirmRow(address, row) {
+      const listed = await effectOf(address, row);
+      if (listed.kind !== "found") return listed;
+      const saved = await untilSaved();
+      return saved.kind === "found" ? listed : saved;
+    },
+    async append(address, records) {
+      const key = JSON.stringify(records.map(({ id }) => id));
+      const entered = await inTurn(() => write(address, key, records));
+      if (entered.kind !== "found") return entered;
+      const saved = await untilSaved();
+      if (saved.kind !== "found") return saved;
+      const batch = entered.value;
+      if (batch.row === undefined) {
+        const seen = await walk(address);
+        if (seen.kind !== "found") return unavailable(reasonOf(seen));
+        applyThrough(seen.value, batch);
+      }
+      if (batch.row === undefined) return unavailable("the journal does not list an entry it saved");
+      written.delete(key);
+      return { kind: "committed", receipt: entryReceipt(batch.row) };
+    },
+  };
 
   return {
     binding,
-    journal,
-    store: confirmed ?? unconfirmedStore(),
+    store,
+    tellsSaves: manager.flushSyncThenConfirm !== undefined,
     isOpen,
     async survey() {
       const walked = await walk(binding);
@@ -692,15 +644,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const { cards, tagged, olderEntries, used } = walked.value;
       return { kind: "found", value: { entries, cards, tagged, olderEntries, used } };
     },
-    async rowOf(entryId) {
-      const walked = await walk(binding);
-      if (walked.kind !== "found") return walked;
-      const ordinal = entries.findLastIndex((entry) => stringField(entry, "id") === entryId);
-      const entry = entries[ordinal];
-      return typeof entry === "object" && entry !== null
-        ? { kind: "found", value: entryRow(binding, entry, ordinal) }
-        : { kind: "absent" };
-    },
+    effectOf: (row) => effectOf(binding, row),
+    untilSaved,
     took({ person }) {
       if (person !== undefined) taken.add(handledAttemptKey(person.id, person.attempt));
     },
@@ -716,16 +661,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
             : attemptKey(owner) === key && repeats(heldAs(owner, STILL_HELD), identity, 0)
         ),
       };
-    },
-    async confirmRecords() {
-      const walked = await walk(binding);
-      if (walked.kind !== "found") return walked;
-      const newest = walked.value.lastRecord;
-      if (confirmed === undefined || newest === undefined) {
-        return { kind: "found", value: undefined };
-      }
-      const settled = await confirmed.confirm(newest);
-      return settled.kind === "found" ? { kind: "found", value: undefined } : settled;
     },
     branchMoved() {
       if (fold !== undefined) fold.leaf = undefined;
