@@ -876,12 +876,15 @@ html[data-issue-page-drawn] {
 
 /* The conversation tree draws its controls at the sizes the approved prototype gives them, and a
    finger presses each over a larger area that moves no line: the bullet and the fold mark over
-   their column 44 px tall, an act button 9 px above and below. A menu or a dialog keeps 44 px. A
-   row's words start 8 px after the bullet, so the phone's touch adjustment does not move a tap at
-   the start of the words onto the bullet. */
+   their column 44 px tall, an act button 9 px above and below. A menu, a dialog and the options of
+   an answer form keep 44 px, and an answered question's options keep the same lines, so its answer
+   moves no row. A row's words start 8 px after the bullet, so the phone's touch adjustment does not
+   move a tap at the start of the words onto the bullet. */
 @media (width < 80rem) and (any-pointer: coarse) {
   [data-conversation-tree]
-    :is(button, a, input, select, textarea, label):not([role="menu"] *):not([role="dialog"] *) {
+    :is(button, a, input, select, textarea, label):not([role="menu"] *):not([role="dialog"] *):not(
+      [data-tree-answering] label
+    ) {
     min-width: revert-layer;
     min-height: revert-layer;
     display: revert-layer;
@@ -916,6 +919,10 @@ html[data-issue-page-drawn] {
 
   [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
     margin-left: 8px;
+  }
+
+  [data-conversation-tree] li[data-selected] {
+    min-height: 44px;
   }
 }
 

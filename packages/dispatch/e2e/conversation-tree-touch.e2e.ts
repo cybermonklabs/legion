@@ -262,6 +262,42 @@ test("tree-touch-answer-refused: when the server refuses an answer, the question
   await expect(field, "the typed words come back").toHaveValue("Only after lunch.");
 });
 
+// SLOW(>=2s): one page load; letters typed while an option of the answer form holds the focus.
+test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question", async ({
+  page,
+}) => {
+  const { id } = await questionAbovePost(page, "Letters that stay in the answer");
+  const question = rowOf(page, `ask/${id}`);
+  await question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" }).tap();
+  const chosen = question.getByRole("radio", { name: "After noon" });
+  await expect(chosen).toBeChecked();
+  await chosen.focus();
+  const address = page.url();
+  const title = await page.getByRole("heading", { level: 1 }).innerText();
+  await page.keyboard.type("the quick brown fox jumps over a lazy dog and knows why");
+  await expect(page, "no letter moved the reader").toHaveURL(address);
+  await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
+  expect(await page.getByRole("heading", { level: 1 }).innerText(), "the title stands").toBe(title);
+  await expect(question.locator(":focus"), "the focus stays in the question").toHaveCount(1);
+  await expect(chosen, "the choice stands").toBeChecked();
+});
+
+// SLOW(>=2s): one page load with an open question.
+test("tree-touch-answer-size: on a touch screen each option of the answer form is at least 44 px tall", async ({
+  page,
+}) => {
+  const { id } = await questionAbovePost(page, "Options a finger can take");
+  const lines = rowOf(page, `ask/${id}`).locator("label:has(> [data-ask-option])");
+  await expect(lines).toHaveCount(OPTIONS.length);
+  const heights = await lines.evaluateAll((elements) =>
+    elements.map((element) => element.getBoundingClientRect().height)
+  );
+  expect(
+    heights.filter((height) => height < 44),
+    "no option of the answer form is under 44 px"
+  ).toEqual([]);
+});
+
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
 test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
   page,

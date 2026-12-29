@@ -43,10 +43,12 @@ function inAnswer(): boolean {
   return document.activeElement?.closest(`[${ANSWERING}]`) != null;
 }
 
+/** Inside an answer form the tree's own keys stand aside for the form's; a fallback, which takes
+    only the keys nobody else uses, stays on, so a letter typed on an option stays in the tree. */
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
   return rowBindings(keys).map((binding) => ({
     ...binding,
-    when: () => !inAnswer() && (binding.when?.() ?? true),
+    when: () => (binding.fallback === true || !inAnswer()) && (binding.when?.() ?? true),
   }));
 }
 
