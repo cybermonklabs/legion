@@ -1,6 +1,7 @@
 package shimwire
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -86,6 +87,12 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"error":{"code":"overloaded","message":"529 Overloaded","retryable":true,"retryAt":"2026-12-29T07:00:00Z"},"nextTry":"2026-12-29T07:00:00Z"}}`,
 			LauncherTurnEnded{ID: "end-3", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-3", Number: 3, Reason: launcherwire.EndReasonFailed, At: at,
 				Error: &LauncherTurnError{Code: "overloaded", Message: "529 Overloaded", Retryable: &retryable, RetryAt: at}, NextTry: at}}},
+		{"a saved report", `{"type":"launcher_saved_report","id":"rep-1","generation":9,"request":{"kind":"report","unknown":[1.0]}}`,
+			LauncherSavedReport{ID: "rep-1", Generation: 9, Request: json.RawMessage(`{"kind":"report","unknown":[1.0]}`)}},
+		{"a final answer to a saved report", `{"type":"launcher_saved_report_answer","id":"rep-1","status":409,"body":"{\"code\": \"CONFLICT\"}\n"}`,
+			LauncherSavedReportAnswer{ID: "rep-1", Status: 409, Body: "{\"code\": \"CONFLICT\"}\n"}},
+		{"a saved report without a final answer", `{"type":"launcher_saved_report_answer","id":"rep-1","error":"Dispatch is away"}`,
+			LauncherSavedReportAnswer{ID: "rep-1", Error: "Dispatch is away"}},
 		{"a saved end", `{"type":"launcher_turn_ended_answer","id":"end-1"}`, LauncherTurnEndedAnswer{ID: "end-1"}},
 		{"an end that is not saved", `{"type":"launcher_turn_ended_answer","id":"end-1","error":"the store is away"}`, LauncherTurnEndedAnswer{ID: "end-1", Error: "the store is away"}},
 	} {
@@ -145,6 +152,9 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		"an enrolment of one run":               (AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9}).Validate(),
 		"an enrolment of a shim":                (AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}).Validate(),
 		"a token request of one run":            (AgentSecretsToken{ID: "tok-1", Generation: 9}).Validate(),
+		"a saved report":                        (LauncherSavedReport{ID: "rep-1", Generation: 9, Request: json.RawMessage("{}")}).Validate(),
+		"a final answer without a body":         (LauncherSavedReportAnswer{ID: "rep-1", Status: 200}).Validate(),
+		"a report without a final answer":       (LauncherSavedReportAnswer{ID: "rep-1", Error: "Dispatch is away"}).Validate(),
 		"a question":                            (LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}).Validate(),
 	} {
 		if err != nil {
@@ -185,6 +195,12 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"may start without a binding", "launch", answer(func(f *LauncherStartTaskAnswer) { f.Launch.BindingID = "" })},
 		{"wait with a launch", "launch", answer(func(f *LauncherStartTaskAnswer) { f.State, f.Reason = StartTaskWait, "Later." })},
 		{"wait without a reason", "reason", (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskWait}).Validate()},
+		{"a report without an id", "id", (LauncherSavedReport{Generation: 9, Request: json.RawMessage("{}")}).Validate()},
+		{"a report without a generation", "generation", (LauncherSavedReport{ID: "rep-1", Request: json.RawMessage("{}")}).Validate()},
+		{"a report without its request", "request", (LauncherSavedReport{ID: "rep-1", Generation: 9}).Validate()},
+		{"a final answer without an id", "id", (LauncherSavedReportAnswer{Status: 200}).Validate()},
+		{"an answer that says nothing", "status", (LauncherSavedReportAnswer{ID: "rep-1"}).Validate()},
+		{"a final answer with an error", "status", (LauncherSavedReportAnswer{ID: "rep-1", Status: 200, Error: "Dispatch is away"}).Validate()},
 		{"a login without a thumbprint", "thumbprint", loggedInChild(func(id *AgentSecretsHello) { id.Thumbprint = "" })},
 		{"a login whose thumbprint is no digest", "thumbprint", loggedInChild(func(id *AgentSecretsHello) { id.Thumbprint = "C5WQkXy3" })},
 		{"a login without a token", "podToken", loggedInChild(func(id *AgentSecretsHello) { id.PodToken = "" })},
@@ -193,5 +209,41 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
 		}
+	}
+}
+
+func TestTheLargestSavedReportFitsOneLine(t *testing.T) {
+	t.Parallel()
+	file, err := json.Marshal(launcherwire.SavedReport{
+		Key: "5f0c3a52-6d3e-4a53-9a51-0f3c2f1f7a10", Method: "PUT", Path: "/api/v2/issues/ACME-945/runs/run-1/reports", Body: "@",
+		Issue: "ACME-945", Attempt: "run-1", Launch: 3, BindingID: "bind-1", Session: "ses_1", SavedAt: time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file = append(bytes.Replace(file, []byte("{"), []byte("{\n"), 1), '\n')
+	room := launcherwire.SavedRequestBytes - len(file) + len("@")
+	unit := `<\"\u003c>&` + "\u2028"
+	body := strings.Repeat(unit, room/len(unit))
+	body += strings.Repeat("<", room-len(body))
+	file = bytes.Replace(file, []byte("@"), []byte(body), 1)
+	if len(file) != launcherwire.SavedRequestBytes {
+		t.Fatalf("the test made a file of %d bytes, want %d", len(file), launcherwire.SavedRequestBytes)
+	}
+	var line bytes.Buffer
+	if err := NewWriter(&line).WriteFrame(LauncherSavedReport{ID: strings.Repeat("a", 64), Generation: 1<<64 - 1, Request: file}); err != nil {
+		t.Fatalf("the largest file that the dispatch command saves does not fit one line: %v", err)
+	}
+	read, err := NewReader(&line).ReadLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := Decode(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.TrimSpace(bytes.ReplaceAll(file, []byte("\n"), []byte(" ")))
+	if got, ok := frame.(LauncherSavedReport); !ok || !bytes.Equal(got.Request, want) {
+		t.Fatalf("the daemon reads a %T with other characters than the saved file", frame)
 	}
 }

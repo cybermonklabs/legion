@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -43,8 +44,9 @@ const (
 	agentConfigDir  = "claude"
 )
 
-// agentEndBound is how long the launcher waits, after the program has ended, for the runner to send
-// its last ends and to return. The runner itself keeps to ten seconds.
+// agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
+// its last ends and to return. The runner itself keeps to ten seconds. A run whose program ended by
+// itself has no such limit: its runner returns when each saved report has its final answer.
 const agentEndBound = 15 * time.Second
 
 const agentWriteGrace = time.Second
@@ -375,6 +377,26 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	return line
 }
 
+// SendReport gives the daemon a report that the agent saved, and returns the final answer to it.
+func (d *agentDaemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+	frame := shimwire.LauncherSavedReport{ID: randomID(), Generation: d.generation, Request: report}
+	answer, err := d.m.agentCall(ctx, frame.ID, frame)
+	if err != nil {
+		return 0, "", err
+	}
+	said, ok := answer.(shimwire.LauncherSavedReportAnswer)
+	if !ok {
+		return 0, "", fmt.Errorf("the daemon answered %T, want a launcher_saved_report_answer", answer)
+	}
+	if err := said.Validate(); err != nil {
+		return 0, "", err
+	}
+	if said.Error != "" {
+		return 0, "", fmt.Errorf("the saved report has no final answer: %s", said.Error)
+	}
+	return said.Status, said.Body, nil
+}
+
 // errWaitNotTaken is the error of a daemon that takes no declared wait. It is the runner's own, so
 // the runner keeps the wait and lets the ends of turns go on; any other error holds them back.
 var errWaitNotTaken = agentrun.ErrWaitNotTaken
@@ -493,6 +515,8 @@ func (m *manager) agentAnswerFrame(calls *agentCalls) func(shimwire.Frame) bool 
 		case shimwire.LauncherStartTaskAnswer:
 			m.agentAnswer(calls, answer.ID, answer)
 		case shimwire.LauncherTurnEndedAnswer:
+			m.agentAnswer(calls, answer.ID, answer)
+		case shimwire.LauncherSavedReportAnswer:
 			m.agentAnswer(calls, answer.ID, answer)
 		default:
 			return false
@@ -675,7 +699,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	life, endRun := context.WithCancel(ctx)
 	m.mu.Lock()
-	active.endRun = endRun
+	active.endRun, active.runOrdered = endRun, life.Done()
 	m.mu.Unlock()
 	go func() {
 		select {
@@ -718,6 +742,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 func (m *manager) agentProgramEnded(active *child) (bool, error) {
 	if active.runEnded == nil {
 		return false, nil
+	}
+	select {
+	case <-active.runEnded:
+		return true, nil
+	case <-active.runOrdered:
 	}
 	select {
 	case <-active.runEnded:

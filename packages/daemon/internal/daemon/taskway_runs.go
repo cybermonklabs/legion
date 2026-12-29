@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,7 +25,10 @@ const startTaskBudget = 25 * time.Second
 
 const startTaskUnwired = "The daemon does not decide tasks of this kind yet. Ask again."
 
-var errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
+var (
+	errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
+	errReportsUnwired  = errors.New("this daemon sends no saved report yet")
+)
 
 // taskwayRuns answers the launcher of an agent run for the daemon. The sandbox runtime takes it when
 // it is built, before any launcher connects, and the supervision gives it what it answers with as
@@ -39,6 +43,7 @@ type taskwayRuns struct {
 	post      func(claim.Token, supervise.Event) bool
 	log       *slog.Logger
 	recorder  taskwayRunRecorder
+	reports   *savedReports
 	now       func() time.Time
 	launches  taskwayLaunchReader
 	claimOf   func(claim.Token) (supervise.Claim, bool)
@@ -91,6 +96,13 @@ func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.agents, t.runs, t.post, t.recorder, t.now, t.log = agents, runs, post, recorder, now, log
+}
+
+// sends gives the runs what sends a saved report, which the daemon has only once its workflow is open.
+func (t *taskwayRuns) sends(reports savedReports) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.reports = &reports
 }
 
 func (t *taskwayRuns) held() (*taskway.Agents, *taskway.Registry, func(claim.Token, supervise.Event) bool) {
@@ -316,6 +328,18 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, ended sh
 			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
 	}
 	return nil
+}
+
+// SendReport sends a report that the agent of a claim saved. Until the daemon can send one it says so,
+// and the launcher keeps the report.
+func (t *taskwayRuns) SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (int, string, error) {
+	t.mu.RLock()
+	reports := t.reports
+	t.mu.RUnlock()
+	if reports == nil {
+		return 0, "", errReportsUnwired
+	}
+	return reports.send(ctx, token, file)
 }
 
 // Ordered writes the run the daemon is about to order, first to the store, which a later daemon

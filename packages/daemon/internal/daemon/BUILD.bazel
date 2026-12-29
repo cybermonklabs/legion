@@ -111,6 +111,7 @@ go_library(
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
@@ -210,6 +211,10 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/apifixture",
@@ -335,6 +340,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",

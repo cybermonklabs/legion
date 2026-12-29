@@ -1,6 +1,8 @@
 package shimwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -14,6 +16,9 @@ const (
 	TypeLauncherStartTaskAnswer = "launcher_start_task_answer"
 	TypeLauncherTurnEnded       = "launcher_turn_ended"
 	TypeLauncherTurnEndedAnswer = "launcher_turn_ended_answer"
+
+	TypeLauncherSavedReport       = "launcher_saved_report"
+	TypeLauncherSavedReportAnswer = "launcher_saved_report_answer"
 )
 
 // AgentProgramClaudeCode is the program of a run that the launcher speaks to itself: Claude Code
@@ -132,6 +137,54 @@ type LauncherTurnEndedAnswer struct {
 	Error string `json:"error,omitempty"`
 }
 
+// LauncherSavedReport gives the daemon a report that an agent saved and that has no final answer yet.
+// Request is the saved file, a launcherwire.SavedReport, and a Writer writes its characters as they
+// are: an escape could make the largest file longer than MaxFrameBytes. The launcher sends it again
+// until a LauncherSavedReportAnswer without an Error comes.
+type LauncherSavedReport struct {
+	ID         string          `json:"id"`
+	Generation uint64          `json:"generation"`
+	Request    json.RawMessage `json:"request"`
+}
+
+// LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that
+// Dispatch gave, or the daemon's own refusal in the same form. Without a final answer it comes with an
+// Error, which says why.
+type LauncherSavedReportAnswer struct {
+	ID     string `json:"id"`
+	Status int    `json:"status,omitempty"`
+	Body   string `json:"body,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+func (LauncherSavedReport) FrameType() string       { return TypeLauncherSavedReport }
+func (LauncherSavedReportAnswer) FrameType() string { return TypeLauncherSavedReportAnswer }
+
+func (f LauncherSavedReport) MarshalJSON() ([]byte, error) {
+	return f.line()
+}
+
+func (f LauncherSavedReport) line() ([]byte, error) {
+	if !json.Valid(f.Request) {
+		return nil, fmt.Errorf("%w: launcher_saved_report carries a request that is no JSON", ErrMalformedFrame)
+	}
+	head, err := marshalFrame(TypeLauncherSavedReport, struct {
+		ID         string `json:"id"`
+		Generation uint64 `json:"generation"`
+	}{f.ID, f.Generation})
+	if err != nil {
+		return nil, err
+	}
+	line := append(bytes.TrimSuffix(head, []byte("}")), `,"request":`...)
+	line = append(line, bytes.ReplaceAll(f.Request, []byte("\n"), []byte(" "))...)
+	return append(line, '}'), nil
+}
+
+func (f LauncherSavedReportAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedReportAnswer
+	return marshalFrame(TypeLauncherSavedReportAnswer, plain(f))
+}
+
 func (LauncherStartTask) FrameType() string       { return TypeLauncherStartTask }
 func (LauncherStartTaskAnswer) FrameType() string { return TypeLauncherStartTaskAnswer }
 func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
@@ -226,6 +279,28 @@ func (f LauncherStartTaskAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_start_task_answer %s carries a launch", ErrMalformedFrame, f.State)
 	case f.State == StartTaskWait && f.Reason == "":
 		return fmt.Errorf("%w: launcher_start_task_answer wait carries no reason", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherSavedReport) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_saved_report carries no id", ErrMalformedFrame)
+	case f.Generation == 0:
+		return fmt.Errorf("%w: launcher_saved_report carries no generation", ErrMalformedFrame)
+	case len(f.Request) == 0:
+		return fmt.Errorf("%w: launcher_saved_report carries no request", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherSavedReportAnswer) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_saved_report_answer carries no id", ErrMalformedFrame)
+	case (f.Status == 0) == (f.Error == ""):
+		return fmt.Errorf("%w: launcher_saved_report_answer status is %d with the error %q, want one of them", ErrMalformedFrame, f.Status, f.Error)
 	}
 	return nil
 }
