@@ -63,6 +63,14 @@ type routeTour struct {
 	routeRequests               *routeRequests
 }
 
+type compatibilityPremortemFixture struct {
+	rig       premortemRig
+	project   string
+	documents []string
+	refKeys   []string
+	state     string
+}
+
 func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
 	return tourRequest{
 		Path: map[string]string{"key": issue.Key},

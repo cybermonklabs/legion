@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// B6: a parent's team may not start a child again while something open holds it, whether or not the team sees what holds it.
-func TestIndependentAHiddenOpenBlockerHoldsAResumedChild(t *testing.T) {
+func TestAHiddenOpenBlockerHoldsAResumedChild(t *testing.T) {
 	told := map[bool]map[string]string{false: {}, true: {}}
 	for _, private := range []bool{false, true} {
 		rig := provenSessionsRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}})

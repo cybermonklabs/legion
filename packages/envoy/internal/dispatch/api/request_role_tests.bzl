@@ -88,6 +88,17 @@ _ISSUE_SURFACE_GROUPS = {
         "TestKeptGoingReviewRefusalDoesNotTellAHiddenIssueFromAMissingOne",
         "TestKeptGoingReviewRefusalsHideEachIssueMadePrivate",
     ],
+    "api_issue_every_blocker_test": [
+        "TestAnIssueMayStartByEveryBlockerForEveryReader",
+        "TestAnOutsidersIssueWriteRecordsEveryBlocker",
+    ],
+    "api_issue_every_holder_test": ["TestAnOutsidersImportFindsEveryHolder"],
+    "api_issue_every_order_test": ["TestAnOutsidersIssueWriteMovesEveryRankOrder"],
+    "api_issue_every_stop_test": [
+        "TestAHiddenOpenBlockerHoldsAResumedChild",
+        "TestAnOutsidersCloseWakesEveryWaitingIssue",
+        "TestAnOutsidersStopReachesEveryIssueBelow",
+    ],
     "api_issue_create_replay_test": [
         "TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates",
         "TestIssueCreateReplayReauthorizesTheSavedIssueWithoutRepeatingTheWrite",

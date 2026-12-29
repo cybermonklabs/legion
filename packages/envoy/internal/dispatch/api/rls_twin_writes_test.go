@@ -20,8 +20,6 @@ var twinNoise = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 func twinScrub(text string) string {
 	return strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`).Replace(twinNoise.ReplaceAllString(text, "X"))
 }
-
-// twinStored is every row of every table, with ids, times and the writer's name taken out.
 func twinStored(t *testing.T, database *store.Store) map[string][]string {
 	t.Helper()
 	var tables []string
@@ -43,8 +41,6 @@ func twinStored(t *testing.T, database *store.Store) map[string][]string {
 	}
 	return all
 }
-
-// twinOnly is the rows of a that b does not hold, each as often as it is missing.
 func twinOnly(a, b []string) []string {
 	held := map[string]int{}
 	for _, row := range b {
@@ -67,11 +63,10 @@ type twinCall struct {
 }
 
 type twinCase struct {
-	row, name string
-	seed      func(*testing.T, *store.Store)
-	calls     []twinCall
-	want      []int
-	// reach is what the full viewer's write must store, or the case never meets the hidden issue.
+	row, name    string
+	seed         func(*testing.T, *store.Store)
+	calls        []twinCall
+	want         []int
 	table, reach string
 }
 
@@ -158,11 +153,26 @@ func twinCases() []twinCase {
 	}
 	return cases
 }
+func TestAnOutsidersIssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForAFullViewer(t, "B1") }
 
-// The same write by an outsider and by a person who sees everything ends in the same rows, whatever table holds them.
-func TestIndependentAnOutsidersWriteStoresWhatAFullViewersStores(t *testing.T) {
+func TestAnOutsidersIssueWriteMovesEveryRankOrder(t *testing.T) { storesAsForAFullViewer(t, "B2") }
+
+func TestAnOutsidersStopReachesEveryIssueBelow(t *testing.T) { storesAsForAFullViewer(t, "B3") }
+
+func TestAnOutsidersCloseWakesEveryWaitingIssue(t *testing.T) { storesAsForAFullViewer(t, "B4") }
+
+func TestAnOutsidersImportFindsEveryHolder(t *testing.T) { storesAsForAFullViewer(t, "B10") }
+
+func storesAsForAFullViewer(t *testing.T, row string) {
+	t.Parallel()
+	ran := 0
 	for _, c := range twinCases() {
-		t.Run(c.row+" "+c.name, func(t *testing.T) {
+		if c.row != row {
+			continue
+		}
+		ran++
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			run := func(person string) (stored, fresh map[string][]string, answers []string) {
 				database := storetest.Open(t)
 				seedIssueWriteProjects(t, database)
@@ -219,8 +229,11 @@ func TestIndependentAnOutsidersWriteStoresWhatAFullViewersStores(t *testing.T) {
 				}
 			}
 			slices.Sort(loud)
-			t.Logf("TWIN %s %s: %d tables, differing by chance: %v", c.row, c.name, len(full), loud)
+			t.Logf("%s: %d tables, differing by chance: %v", c.name, len(full), loud)
 		})
+	}
+	if ran == 0 {
+		t.Fatalf("no case of %s ran", row)
 	}
 }
 
@@ -229,8 +242,6 @@ func twinCode(answer string) string {
 	_ = json.Unmarshal([]byte(answer), &refusal)
 	return refusal.Code
 }
-
-// twinEligible is each eligible, blocked and blocked-count field of an answer, by its path.
 func twinEligible(value any, path string, into map[string]string) {
 	switch value := value.(type) {
 	case map[string]any:
@@ -246,11 +257,11 @@ func twinEligible(value any, path string, into map[string]string) {
 		}
 	}
 }
-
-// Whether an issue may start is worked out from all of its blockers for every reader; only the names differ.
-func TestIndependentEligibilityCountsEveryBlockerForEveryReader(t *testing.T) {
+func TestAnIssueMayStartByEveryBlockerForEveryReader(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"in_progress", "done"} {
 		t.Run("hidden blocker "+status, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			seedIssueWriteProjects(t, database)
 			mounted := newRLSServer(t, database, true, testServerOptions{})

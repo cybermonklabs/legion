@@ -324,7 +324,7 @@ func (rep *v1FormsReport) write(w io.Writer) error {
 	}
 
 	md.line("\n## The streams' cost\n")
-	md.line("The shared pool has %d connections.\n", dispatchSharedPool)
+	md.line("The request pool has %d connections.\n", dispatchRequestPool)
 	md.header("reads", "most streamed lists under way at one time", "most holding a connection at one time", "longest `stream_hold_ms`")
 	for _, row := range []struct {
 		name  string
