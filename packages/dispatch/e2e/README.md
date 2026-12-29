@@ -133,6 +133,15 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+`DISPATCH_E2E_DECISIONS=fake` starts one listener more, `e2e/fake-decider.ts`, the stand-in for the command bar's decision model. It answers the System One decisions over TLS with a certificate it makes at its start, and `e2e/run-server.sh` points the server's `DISPATCH_DECISION_MODEL_*` settings at it and trusts that certificate through `SSL_CERT_FILE`. A row scripts its answers with `setDecisions` from `e2e/fake-decider-helpers.ts`: the yes-or-no questions it answers yes, and the option of each choice question, by question id. The server makes changes only with both models, so `e2e/going-plan-card.e2e.ts` needs this switch and `DISPATCH_E2E_MODELS=fake`, and is skipped without them:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-plan-card
+```
+
+`//packages/dispatch:e2e_going_agent` runs it so in CI.
+
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
 It still expects the rows of the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.

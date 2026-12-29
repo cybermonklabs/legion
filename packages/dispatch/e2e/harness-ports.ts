@@ -1,3 +1,4 @@
+import { usesFakeDecisions } from "./harness-decisions";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";
 import { harnessProcessCount } from "./harness-processes";
@@ -64,6 +65,7 @@ export const harnessVariables = {
   dispatchA: "DISPATCH_E2E_PORT_A",
   dispatchB: "DISPATCH_E2E_PORT_B",
   fakeBroker: "FAKE_BROKER_PORT",
+  fakeDecider: "FAKE_DECIDER_PORT",
   fakeEmbedder: "FAKE_EMBEDDER_PORT",
   fakeEnvoy: "FAKE_ENVOY_PORT",
   fakeGithub: "FAKE_GITHUB_PORT",
@@ -131,6 +133,7 @@ export function harnessPorts(
     dispatchA: harnessPort(env, harnessVariables.dispatchA),
     dispatchB: harnessPort(env, harnessVariables.dispatchB),
     fakeBroker: harnessPort(env, harnessVariables.fakeBroker),
+    fakeDecider: harnessPort(env, harnessVariables.fakeDecider),
     fakeEmbedder: harnessPort(env, harnessVariables.fakeEmbedder),
     fakeEnvoy: harnessPort(env, harnessVariables.fakeEnvoy),
     fakeGithub: harnessPort(env, harnessVariables.fakeGithub),
@@ -148,6 +151,7 @@ export function harnessPorts(
       (harnessSignIn === "oidc" || entry !== ports.signinIssuer) &&
       (usesRealBroker || (entry !== ports.devIssuer && entry !== ports.realBroker)) &&
       (usesFakeEmbedder || entry !== ports.fakeEmbedder) &&
+      (usesFakeDecisions || entry !== ports.fakeDecider) &&
       (githubEventsRun || (entry !== ports.githubListener && entry !== ports.pgRelay))
   );
   const collisions = [...new Set(given.map((entry) => entry.port))]
