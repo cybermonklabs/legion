@@ -1794,7 +1794,11 @@ allows, and otherwise fix the new version forward. Do not roll Dispatch back pas
 `legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
 lock of an issue that a write names before it looks for that issue
 ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
-`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready. Dispatch can start against a
+`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
+Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): #13801 makes a create take its project's rank lock before its project-owner locks.
+Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
+PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load

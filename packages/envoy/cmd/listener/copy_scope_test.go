@@ -139,6 +139,10 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 				msg := bus.SessionMessage{Subject: subject, Header: header, Data: data}
 				privately := relays.privateWithholds(reader, msg)
 				edge := edgeFrameVerdict(repositories, projects[reader], messageScope(reader, msg))
+				requireRecordedVerdict(t, "the private rule", relays, reader, msg, privately)
+				delivery := &sessionDelivery{}
+				delivery.admissions.admit(reader, projects[reader])
+				requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: repositories}, reader, msg, edge)
 				wantPass := reader == with || row.withoutPasses
 				if (privately.action == framePass) != (wantPass || row.privatePassesOwnAgentSubject) || (edge.action == framePass) != wantPass {
 					t.Errorf("%s: the private rule's action is %d (%q) and the edge rule's %d (%q), want the private rule to pass %t and the edge rule %t",
