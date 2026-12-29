@@ -551,3 +551,51 @@ func TestTheRegistrarsOwnRegistrationRepairsABindingThatNamesNoHolder(t *testing
 		t.Fatalf("after the registration the binding names %q and the name is held by %q; want %s in both, with no expiry", named, holding, holder)
 	}
 }
+
+// TestAFixedClaimIsPermanentOnlyWhereTheBindingNamesItsAccount holds the narrowing of the keep
+// branch. An account that already holds a name keeps it under any live binding, since keeping
+// moves the name to nobody, but a claim the settings fix makes that hold permanent only where the
+// live binding names that same account: a hold written before this release, or through the gap
+// this release closes, may name an account the registration did not, and settings do not make
+// such a hold permanent while the binding names another account or none.
+func TestAFixedClaimIsPermanentOnlyWhereTheBindingNamesItsAccount(t *testing.T) {
+	ctx := context.Background()
+	const claiming = "account:system:serviceaccount:example-ns:example-claiming"
+	for _, row := range []struct {
+		name, session, holder string
+		permanent             bool
+	}{
+		{name: "the live binding names no holder", session: "keep-under-legacy-binding", holder: ""},
+		{name: "the live binding names the claiming account", session: "keep-under-own-binding", holder: claiming, permanent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, pool := newStore(t)
+			var holder *string
+			if row.holder != "" {
+				holder = &row.holder
+			}
+			if _, err := pool.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, holder)
+				values (gen_random_uuid(), $1, 'actor-uid', 1, $2, 'example-session', 'key-thumbprint', 'ada@example.com', 'named', '{ACME}', $3)`,
+				row.session, registrarA, holder); err != nil {
+				t.Fatalf("write the binding of %s: %v", row.session, err)
+			}
+			if _, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() + interval '1 hour')`,
+				row.session, claiming); err != nil {
+				t.Fatalf("write the hold of %s: %v", row.session, err)
+			}
+			if _, err := s.BindSession(ctx, row.session, claiming, true, time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("the claim the settings fix, by the account that holds %s = %v; want it kept", row.session, err)
+			}
+			var principal string
+			var forever, live bool
+			if err := pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz, expires_at > now() from oauth_session_bindings where session = $1`,
+				row.session).Scan(&principal, &forever, &live); err != nil {
+				t.Fatalf("read the hold of %s: %v", row.session, err)
+			}
+			if principal != claiming || !live || forever != row.permanent {
+				t.Fatalf("after the claim %s is held by %q, live = %t, with no expiry = %t; want %s, live, with no expiry = %t",
+					row.session, principal, live, forever, claiming, row.permanent)
+			}
+		})
+	}
+}

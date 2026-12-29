@@ -691,10 +691,11 @@ func holdOf(t *testing.T, f *signInFixture, session string) (string, bool) {
 	return holder, live
 }
 
-// tradeThePilotsNameTo trades a Google token of machine for the pilot's session through a broker
-// whose settings do not name the pilot, as a replica a rollout has not reached runs. The trade
-// takes the name while the pilot's hold has lapsed, and the hold it leaves has an expiry.
-func tradeThePilotsNameTo(t *testing.T, f *signInFixture, machine, fleet string) {
+// tradeThePilotsNameThrough trades a Google token of machine for the pilot's session through a
+// broker whose settings do not name the pilot, as a replica a rollout has not reached runs, while
+// the pilot's hold has lapsed. This release refuses such a trade, since the pilot's binding is
+// live and names another holder; it answers the refusal for its caller to read.
+func tradeThePilotsNameThrough(t *testing.T, f *signInFixture, machine, fleet string) (int, map[string]any) {
 	t.Helper()
 	config, identities := f.config, f.identities
 	identities.machines = []google.GoogleEntry{{Account: machine, Service: fleet}}
@@ -704,22 +705,29 @@ func tradeThePilotsNameTo(t *testing.T, f *signInFixture, machine, fleet string)
 	form := exchangeForm(f.machineToken(t, machine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
 	form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
 	status, _, body := trading.post(t, "/token", form, newKey(t))
-	accessTokenOf(t, status, body)
+	return status, body
 }
 
 // TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName gives the pilot's hold an expiry,
 // as the pass of a broker from before the rule that keeps it left it, and lets it lapse. Another
-// machine then trades the name through a broker whose settings do not name the pilot, as a
-// replica a rollout has not reached, and holds it with an expiry of its own. The pilot's binding
-// is still live, so a pass must not read the binding as the hold's registration and make that
-// machine's hold permanent: the hold the registration took is the one it names (migration 0075).
+// machine's trade through a broker whose settings do not name the pilot is refused now, since the
+// binding is live and names the pilot, so the hold it took is written here as a release before
+// this one left it. The pilot's binding is still live, so a pass must not read the binding as
+// that hold's registration and make the machine's hold permanent: the hold the registration took
+// is the one it names (migration 0075).
 func TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
 	binding := registerPilot(t, f, newKey(t), 1)
 	lapsePilotHold(t, f, "before another machine trades the name")
-	tradeThePilotsNameTo(t, f, secondMachine, secondFleet)
+	if status, body := tradeThePilotsNameThrough(t, f, secondMachine, secondFleet); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+		t.Fatalf("the other machine's trade of the pilot's lapsed name = %d %v; want 400 invalid_grant while the binding is live", status, body)
+	}
 	claimant := google.Principal(secondMachine)
+	if taken, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set principal = $2, expires_at = now() + interval '1 hour' where session = $1`,
+		pilotSession, claimant); err != nil || taken.RowsAffected() != 1 {
+		t.Fatalf("hand the hold to the other machine, as a release before this one let it: %d rows, %v", taken.RowsAffected(), err)
+	}
 	if holder, live := holdOf(t, f, pilotSession); holder != claimant || !live {
 		t.Fatalf("after the trade, %s is held by %q with a live expiry = %t; want %q with one", pilotSession, holder, live, claimant)
 	}
