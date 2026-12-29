@@ -1,4 +1,4 @@
-import type { RoleGiven, RoleHost, RoleNotice, RoleWord } from "../../../src/native/host";
+import type { HostWord, RoleGiven, RoleHost, RoleNotice } from "../../../src/native/host";
 import type { EndTimes, Role, RoleAnswer, RoleRequest } from "../../../src/native/role";
 import type { RoleActor, RoleActorOptions } from "../../../src/native/role-actor";
 import { KNOWN } from "../envelope-text";
@@ -90,7 +90,7 @@ export class OrderWorld {
   readonly #later: (() => void)[] = [];
   #now = START_MS;
   #timer: Timer | undefined;
-  #give: ((word: RoleWord) => void) | undefined;
+  #give: ((word: HostWord) => void) | undefined;
   #asks = 0;
   #arePagesSlow = false;
   #inside: "release" | "end" | undefined;

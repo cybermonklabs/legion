@@ -17,7 +17,7 @@ import {
   takeAnswer,
   takePage,
 } from "../native/hand-over";
-import type { RoleWord } from "../native/host";
+import type { HostWord } from "../native/host";
 import { hostSince } from "../native/row";
 
 const PAGE = 100;
@@ -126,7 +126,7 @@ class Row {
     return this.run();
   }
 
-  answer(name: string, word: RoleWord): this {
+  answer(name: string, word: HostWord): this {
     const call = this.#calls.get(name);
     if (call === undefined) throw new Error(`the host has no call for ${name}`);
     const taken = takeAnswer(this.state, call, word, this.now);

@@ -1,4 +1,4 @@
-import type { RoleWord } from "./host";
+import type { HostWord } from "./host";
 
 export const HOST_CALLS_MAX = 16;
 export const PUT_OFF_MS = 5_000;
@@ -110,7 +110,7 @@ export function giveNext<T>(
 export function takeWord<T>(
   row: Row<T>,
   call: number,
-  word: RoleWord,
+  word: HostWord,
   now: number,
   isMail: (item: T) => boolean
 ): {

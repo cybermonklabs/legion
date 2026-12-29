@@ -16,12 +16,12 @@ import {
   takeAnswer,
   takePage,
 } from "../native/hand-over";
-import type { RoleWord } from "../native/host";
+import type { HostWord } from "../native/host";
 import { HOST_CALLS_MAX, PUT_OFF_MS } from "../native/row";
 
 const RUNS = 1_500;
 const NEVER = "never" as const;
-const DEFINITE: readonly RoleWord[] = ["handled", "handled-before", NEVER];
+const DEFINITE: readonly HostWord[] = ["handled", "handled-before", NEVER];
 
 interface Stored {
   readonly mail: RoleMailCopy;
@@ -177,7 +177,7 @@ class World {
     this.#say(call, "not-now");
   }
 
-  #say(call: number, word: RoleWord): void {
+  #say(call: number, word: HostWord): void {
     const open = this.#open.get(call);
     if (open === undefined) return;
     this.#open.delete(call);
