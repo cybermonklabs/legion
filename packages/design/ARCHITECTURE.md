@@ -43,7 +43,8 @@ This package has no `AGENTS.md`.
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
 
-- A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to a control outside that popup, such as one that a press beside it focused.
+- A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
+  A popup opened after this one counts as part of it, and a focus that stayed on the trigger, as in a combobox's input, still goes where the caller's `restoreFocusTo` names.
   A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
 
 - A check of built CSS fails when it cannot read what it checks.

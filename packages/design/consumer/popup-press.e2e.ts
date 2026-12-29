@@ -144,21 +144,27 @@ for (const how of ["mouse", "touch"] as const) {
   });
 }
 
-for (const [key, name] of [
-  ["Tab", "Open popover"],
-  ["Shift+Tab", "Actions"],
+for (const [name, key, next, after] of [
+  ["Menu", "Tab", "Popover", "closes"],
+  ["Menu", "Shift+Tab", "Menu", "closes"],
+  ["Popover", "Tab", "Select", "closes"],
+  ["Popover", "Shift+Tab", "Popover", "stays open"],
 ] as const) {
-  test(`${key} from an open Menu passes Base UI's focus guards and lands on ${name}`, async ({
+  test(`${key} from an open ${name} passes Base UI's focus guards to the ${next} trigger, and the ${name} ${after}`, async ({
     page,
   }) => {
     await load(page, "mouse");
-    const trigger = POPUPS.Menu.trigger(page);
+    const trigger = POPUPS[name].trigger(page);
     await trigger.focus();
     await trigger.press("Enter");
-    await expect(POPUPS.Menu.popup(page)).toBeVisible();
+    const popup = POPUPS[name].popup(page);
+    await expect(popup).toBeVisible();
+    await expect(trigger).not.toBeFocused();
     await page.keyboard.press(key);
-    await expect(POPUPS.Menu.popup(page)).toBeHidden();
+    await expect(POPUPS[next].trigger(page)).toBeFocused();
     await nextFrames(page);
-    await expect(page.getByRole("button", { name, exact: true })).toBeFocused();
+    if (after === "closes") await expect(popup).toBeHidden();
+    else await expect(popup).toBeVisible();
+    await expect(POPUPS[next].trigger(page)).toBeFocused();
   });
 }
