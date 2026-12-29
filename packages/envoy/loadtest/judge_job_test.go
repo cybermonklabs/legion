@@ -84,7 +84,15 @@ func runJudgeJob(t *testing.T, monitoring http.Handler, extra ...string) (string
 	if err := os.WriteFile(filepath.Join(src, judgeInputFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	handedOver := filepath.Join(src, "steps", "prewarm-stop")
+	if err := os.MkdirAll(handedOver, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(handedOver, "pods.json"), []byte("[]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	lines := frameToLines(t, src, "run-7", judgeInputFile)
+	lines = append(lines, frameToLines(t, src, "run-7", "steps/prewarm-stop/pods.json")[0])
 
 	logSrv := httptest.NewServer(&fakeJobLogging{lines: lines, at: winStart.Add(time.Minute)})
 	defer logSrv.Close()
@@ -136,9 +144,9 @@ func readJudgeReport(t *testing.T, step string) report {
 }
 
 // TestJudgeJobFetchesReadsCPUAndDiskAndJudges: judge -job fetches the Job's judge-input.json from
-// its log (fake Cloud Logging), reads the clone's CPU and disk operations over the window (fake
-// Cloud Monitoring) into cloudsql-cpu.json and the two disk diagnostics, and judges. The fixture
-// passes, so the command exits 0 (returns nil).
+// its log (fake Cloud Logging), whatever a file that the run handed over beside it lacks there, reads the
+// clone's CPU and disk operations over the window (fake Cloud Monitoring) into cloudsql-cpu.json and the
+// two disk diagnostics, and judges. The fixture passes, so the command exits 0 (returns nil).
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles' client, shortClient), whose idle connections another test's httptest.Server.Close closes.
 func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
