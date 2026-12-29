@@ -357,7 +357,7 @@ func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing
 				}
 				releaseWrite()
 				testwait.Receive(t, "the failed live write to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, waitingPID, queued, resumeFailure, true)
+				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, true, nil)
 				writeAnswer := testwait.Receive(t, "the failed live write", failed)
 				if outcome == "refused" {
 					requireFenceRefusal(t, "the live write", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -409,7 +409,7 @@ func TestServedRequestsQueuedBehindAFailedSettlementKeepStoredBlockIDs(t *testin
 				}
 				rig.resume()
 				testwait.Receive(t, "the failed settlement to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, waitingPID, queued, resumeFailure, false)
+				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, false, nil)
 				writeAnswer := testwait.Receive(t, "the failed close", failed)
 				if outcome == "refused" {
 					requireFenceRefusal(t, "the close", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -442,7 +442,7 @@ func holdGapInsert(t *testing.T, database *store.Store, artifact string, pid uin
 	seedExec(t, database, "install the insert hold", `
 		create function hold_gap_insert() returns trigger language plpgsql as $$
 		begin
-			if new.artifact_id::text = TG_ARGV[0] and pg_backend_pid()::text = TG_ARGV[1] then
+			if new.artifact_id::text = TG_ARGV[0] and TG_ARGV[1] in ('0', pg_backend_pid()::text) then
 				perform pg_advisory_xact_lock(7307, 1);
 			end if;
 			return new;
@@ -453,7 +453,33 @@ func holdGapInsert(t *testing.T, database *store.Store, artifact string, pid uin
 	return release
 }
 
-func gapResumeRequest(t *testing.T, rig *refusedWriteRig, pid uint32, queued <-chan *httptest.ResponseRecorder, resume func(), live bool) *httptest.ResponseRecorder {
+func gapAnswerPastDrop(t *testing.T, rig *refusedWriteRig, artifact string, queued <-chan *httptest.ResponseRecorder, resume, dropEdit func()) *httptest.ResponseRecorder {
+	t.Helper()
+	hook, read, flush := holdGapRoom(t, artifact)
+	rig.documents.OnReadPointDrainForTest(hook)
+	resume()
+	select {
+	case answered := <-queued:
+		return answered
+	case <-read:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the queued request neither answered nor read the document")
+	}
+	rig.documents.OnReadPointDrainForTest(nil)
+	dropEdit()
+	t.Log("the browser's edit was dropped between the queued request's read and its flush")
+	flush()
+	return testwait.Receive(t, "the queued request", queued)
+}
+
+func awaitGapDrop(t *testing.T, rig *refusedWriteRig) {
+	t.Helper()
+	testwait.Eventually(t, "the failed room to drop the browser's edit", func() bool {
+		return rig.documents.RoomFigures().DurableAppends == 0
+	})
+}
+
+func gapResumeRequest(t *testing.T, rig *refusedWriteRig, artifact string, pid uint32, queued <-chan *httptest.ResponseRecorder, resume func(), live bool, dropEdit func()) *httptest.ResponseRecorder {
 	t.Helper()
 	var answered *httptest.ResponseRecorder
 	testwait.Eventually(t, "the queued request to answer or reach the failed commit's barrier", func() bool {
@@ -474,6 +500,9 @@ func gapResumeRequest(t *testing.T, rig *refusedWriteRig, pid uint32, queued <-c
 		}
 		return holds
 	})
+	if answered == nil && dropEdit != nil {
+		answered = gapAnswerPastDrop(t, rig, artifact, queued, resume, dropEdit)
+	}
 	resume()
 	if answered == nil {
 		answered = testwait.Receive(t, "the queued request", queued)
@@ -517,7 +546,14 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 				}
 				release()
 				testwait.Receive(t, "the failed browser flush to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, waitingPID, queued, resumeFailure, false)
+				var dropEdit func()
+				if outcome == "failed" {
+					dropEdit = func() {
+						releasePersistence()
+						awaitGapDrop(t, rig)
+					}
+				}
+				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, false, dropEdit)
 				writeAnswer := testwait.Receive(t, "the failed browser flush", failed)
 				if outcome == "refused" {
 					requireFenceRefusal(t, "the browser flush", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -529,5 +565,49 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 				reload()
 			})
 		}
+	}
+}
+
+func TestServedRequestsThatWaitForAFailedBrowserSaveKeepStoredBlockIDs(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"comment", "ask", "version"} {
+		t.Run(kind, func(t *testing.T) {
+			rig := newRefusedWriteRig(t)
+			issue := rig.issues[fenceTestProject]
+			artifact := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
+			evictionHook, _, reload := holdGapRoom(t, artifact)
+			rig.documents.BeforeFailedEvictionForTest(evictionHook)
+			peer := connectBrowserPeer(t, rig.documents, artifact)
+			testcleanup.Add(t, peer.close)
+			failGapCommit(t, rig.database, artifact, 0)
+			commit := holdGapInsert(t, rig.database, artifact, 0)
+			typeGapParagraph(t, rig, peer, true)
+			save := testwait.Until(t, "the browser's save to hold the document's lock", func() (uint32, bool) {
+				var pid uint32
+				if err := rig.database.Pool.QueryRow(context.Background(), `
+					select coalesce(min(pid), 0) from pg_locks
+					where locktype = 'advisory' and not granted and classid = 7307 and objsubid = 2
+						and database = (select oid from pg_database where datname = current_database())`).Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				return pid, pid != 0
+			})
+			seedExec(t, rig.database, "select the browser save's backend", `insert into gap_failed_backend values ($1)`, save)
+			waiting, waitingPID := rig.oneConnectionServer(t)
+			queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
+			testwait.UntilBeforeAnswer(t, "the browser's save to block the request", "the queued "+kind, queued, func() (bool, bool) {
+				var blocked bool
+				if err := rig.database.Pool.QueryRow(context.Background(), `select $1 = any(pg_blocking_pids($2))`, save, waitingPID).Scan(&blocked); err != nil {
+					t.Fatal(err)
+				}
+				return blocked, blocked
+			})
+			answer := gapAnswerPastDrop(t, rig, artifact, queued, commit, func() { awaitGapDrop(t, rig) })
+			if answer.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s behind the failed browser save: status=%d body=%s", kind, answer.Code, answer.Body.String())
+			}
+			requireGapRecords(t, rig, issue, artifact, kind, answer)
+			reload()
+		})
 	}
 }
