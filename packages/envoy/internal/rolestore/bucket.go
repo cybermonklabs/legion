@@ -81,7 +81,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 			}
 			var landed bool
 			if last.Revision > 0 {
-				landed, err = b.Write(ctx, key, last.Value, newest)
+				landed, err = b.put(ctx, key, last.Value, newest)
 			} else {
 				landed, err = b.Delete(ctx, key, newest)
 			}
@@ -136,7 +136,28 @@ func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
 	return atLeader(ctx, func(ctx context.Context) ([]string, error) { return b.kv.StoredKeys(ctx, filter, 0) })
 }
 
+// Write makes room for the value first, since the one that it replaces was read as a good one.
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	defer cancel()
+	if b.byNumber() {
+		_, err := atLeader(ctx, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, b.kv.MakeRoom(ctx, key, read, KeptValues)
+		})
+		if err != nil {
+			return false, err
+		}
+	}
+	return b.put(ctx, key, value, read)
+}
+
+// byNumber says that the values of the bucket are deleted one by one. Its stream has so many keys that one purge
+// could stop every other call for seconds.
+func (b *Bucket) byNumber() bool {
+	return b.kv.Bucket() == bus.RoleLeasesBucket || b.kv.Bucket() == bus.RoleSuccessionBucket
+}
+
+func (b *Bucket) put(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
 	seen := b.seen.of(key)
@@ -151,6 +172,9 @@ func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint6
 func (b *Bucket) Delete(ctx context.Context, key string, read uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
+	if b.byNumber() {
+		return b.kv.DeleteEach(ctx, key, read)
+	}
 	return b.kv.DeleteThrough(ctx, key, read)
 }
 

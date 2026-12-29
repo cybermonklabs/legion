@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 
 	"github.com/nats-io/nats.go"
 
@@ -28,7 +30,7 @@ type KeptValue struct {
 //
 // A value is good if good says so, and if a client surely wrote it (WrittenByClient) and named the revision
 // that it replaces, as a create and an update do. So a plain put is never good, and neither is a delete
-// marker: a key of such a bucket is deleted with DeleteThrough. The bucket must allow no roll-up, since one
+// marker: a key of such a bucket is deleted with DeleteThrough or DeleteEach. The bucket must allow no roll-up, since one
 // that the server stores drops good values unseen.
 //
 // newest is the revision that key has now, 0 for none. If it is not last.Revision, the newest value is
@@ -97,18 +99,10 @@ func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64)
 		}{from, subject}
 	}
 	for range 2 {
-		var stored struct {
-			Message struct {
-				Subject  string `json:"subject"`
-				Sequence uint64 `json:"seq"`
-				Header   []byte `json:"hdrs"`
-				Data     []byte `json:"data"`
-			} `json:"message"`
-		}
-		if err := kv.askLeader(ctx, "STREAM.MSG.GET", key, ask, &stored); err != nil {
+		message, err := kv.messageFromLeader(ctx, key, ask)
+		if err != nil {
 			return KeptValue{}, false, err
 		}
-		message := stored.Message
 		if message.Subject != subject {
 			continue
 		}
@@ -117,6 +111,21 @@ func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64)
 		return KeptValue{message.Data, message.Sequence}, named && !marks, nil
 	}
 	return KeptValue{}, false, fmt.Errorf("read a value of key %s of KV bucket %s: %w", key, kv.Bucket(), ErrOtherSubject)
+}
+
+type storedMessage struct {
+	Subject  string `json:"subject"`
+	Sequence uint64 `json:"seq"`
+	Header   []byte `json:"hdrs"`
+	Data     []byte `json:"data"`
+}
+
+func (kv KeyValue) messageFromLeader(ctx context.Context, key string, ask any) (storedMessage, error) {
+	var stored struct {
+		Message storedMessage `json:"message"`
+	}
+	err := kv.askLeader(ctx, "STREAM.MSG.GET", key, ask, &stored)
+	return stored.Message, err
 }
 
 func (kv KeyValue) askLeader(ctx context.Context, call, key string, ask, answer any) error {
@@ -169,4 +178,114 @@ func (kv KeyValue) DeleteThrough(ctx context.Context, key string, revision uint6
 	}
 	left, _, err := kv.valuesListed(ctx, key)
 	return err == nil && left == 0, err
+}
+
+// DeleteEach does what DeleteThrough does, and deletes each value by its number, the oldest first. For a purge of
+// one key the server can have to read the whole stream, and it answers nothing else meanwhile. It finds a number at
+// once, and each value names the one that it replaced. The value at revision goes last, and only if the leader
+// counts no other: a value below it would stand again. If there is another one, which no value names or that is
+// newer, DeleteThrough does the rest.
+//
+// It needs the right to ask STREAM.MSG.DELETE of the stream, beside those of DeleteThrough.
+func (kv KeyValue) DeleteEach(ctx context.Context, key string, revision uint64) (bool, error) {
+	if err := kv.deleteCheck(key); err != nil {
+		return false, err
+	}
+	if !natsKeyValid(key) {
+		return false, kvAnswer(key, nats.ErrInvalidKey)
+	}
+	values, err := kv.valuesDownFrom(ctx, key, revision)
+	if err != nil || len(values) == 0 {
+		return false, err
+	}
+	for _, older := range slices.Backward(values[1:]) {
+		if _, err := kv.deleteValue(ctx, key, older); err != nil {
+			return false, err
+		}
+	}
+	left, _, err := kv.valuesListed(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if left != 1 {
+		return kv.DeleteThrough(ctx, key, revision)
+	}
+	if deleted, err := kv.deleteValue(ctx, key, revision); err != nil || !deleted {
+		return false, err
+	}
+	left, _, err = kv.valuesListed(ctx, key)
+	return err == nil && left == 0, err
+}
+
+// MakeRoom deletes the oldest value of key if the bucket has as many as it keeps, so that the server has not to
+// look for it when the next one is written. newest is the revision that this write will name. It has to be a good
+// value: under a spoiled one the oldest can be the only good one. If a value names none that it replaced, nothing is
+// deleted. It needs the right to ask STREAM.MSG.DELETE of the stream.
+func (kv KeyValue) MakeRoom(ctx context.Context, key string, newest uint64, keeps int) error {
+	values, err := kv.valuesDownFrom(ctx, key, newest)
+	if err != nil || len(values) < keeps {
+		return err
+	}
+	_, err = kv.deleteValue(ctx, key, values[len(values)-1])
+	return err
+}
+
+// valuesDownFrom gives the revisions of the values from revision to the oldest that is reached by the revision that
+// each one names. A number under which another key's value stands, as in a stream that was copied, ends it.
+func (kv KeyValue) valuesDownFrom(ctx context.Context, key string, revision uint64) ([]uint64, error) {
+	var values []uint64
+	for revision > 0 {
+		replaced, found, err := kv.valueAt(ctx, key, revision)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			break
+		}
+		values = append(values, revision)
+		if replaced >= revision {
+			break
+		}
+		revision = replaced
+	}
+	return values, nil
+}
+
+func (kv KeyValue) valueAt(ctx context.Context, key string, revision uint64) (replaced uint64, found bool, err error) {
+	message, err := kv.messageFromLeader(ctx, key, struct {
+		Seq uint64 `json:"seq"`
+	}{revision})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return 0, false, nil
+	}
+	if err != nil || message.Subject != subjectsPrefix(kv.Bucket())+key || message.Sequence != revision {
+		return 0, false, err
+	}
+	if named, ok := ClientHeader(message.Header, nats.ExpectedLastSubjSeqHdr); ok {
+		replaced, _ = strconv.ParseUint(named, 10, 64)
+	}
+	return replaced, true, nil
+}
+
+func (kv KeyValue) deleteValue(ctx context.Context, key string, revision uint64) (bool, error) {
+	var answer struct {
+		Success bool `json:"success"`
+	}
+	err := kv.askLeader(ctx, "STREAM.MSG.DELETE", key, struct {
+		Seq     uint64 `json:"seq"`
+		NoErase bool   `json:"no_erase"`
+	}{revision, true}, &answer)
+	if refused := (*nats.APIError)(nil); err == nil && answer.Success || err != nil && !errors.As(err, &refused) {
+		return answer.Success, err
+	}
+	_, stands, readErr := kv.valueAt(ctx, key, revision)
+	switch {
+	case readErr != nil:
+		return false, readErr
+	case !stands:
+		return false, nil
+	case err == nil:
+		err = fmt.Errorf("STREAM.MSG.DELETE for key %s of KV bucket %s: the value at %d still stands", key, kv.Bucket(), revision)
+	}
+	return false, err
 }

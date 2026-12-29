@@ -1207,6 +1207,9 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		want["$JS.API.STREAM.PURGE."+stream] = stream
 	}
+	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession"} {
+		want["$JS.API.STREAM.MSG.DELETE."+stream] = stream
+	}
 	for _, stream := range []string{
 		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_role_outcomes",
 		"KV_envoy_presence", "KV_envoy_session_marks", "KV_envoy_private_projects",

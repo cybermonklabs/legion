@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The role service deletes a lease, a link and the key of a suspended role value by value, by the numbers of
+  the values, and no longer with one purge. In a store with 254,000 keys one such purge held back every
+  other call for more than 10 seconds, and a write to a key with three values for about 5. So the service
+  also deletes the oldest value by its number before it writes a fourth one.
+  **The auth service gets this release before the role service:** its `role-storage` login may now ask
+  `STREAM.MSG.DELETE` of `KV_envoy_role_leases` and `KV_envoy_role_succession`. Neither stream may have
+  `deny_delete`; a new process does not start on one that has it.
+time: 2026-12-29T09:15:00Z
+custom:
+  Issue: INFRA-8535

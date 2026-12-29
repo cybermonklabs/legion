@@ -2059,7 +2059,19 @@
   {
     "kind": "role-storage",
     "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
     "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_role_succession",
     "crosses": true
   },
   {

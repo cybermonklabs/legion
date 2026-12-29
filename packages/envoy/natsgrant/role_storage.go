@@ -43,6 +43,9 @@ func RoleStorage() Permissions {
 	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
 		publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bucket)
 	}
+	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket} {
+		publish = append(publish, jsAPI+"STREAM.MSG.DELETE."+kvStream+bucket)
+	}
 	const leases = kvStream + bus.RoleLeasesBucket
 	publish = append(publish,
 		jsAPI+"STREAM.INFO."+bus.Stream,

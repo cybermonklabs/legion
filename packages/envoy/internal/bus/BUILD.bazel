@@ -221,6 +221,7 @@ go_test(
         "kv_create_test.go",
         "kv_default_wait_test.go",
         "kv_delete_at_read_test.go",
+        "kv_delete_each_test.go",
         "kv_delete_within_test.go",
         "kv_denied_test.go",
         "kv_key_test.go",

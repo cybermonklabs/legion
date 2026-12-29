@@ -877,9 +877,10 @@ the inbox prefix, so its account can also hold an entry for another CONNECT user
 read the records of other programs that the role service asks for, the suspend marks among them, and
 store its notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
 `envoy_fanout`, which holds the projects of each session. Of `envoy_role_groups` and `envoy_role_groups_copy` it
-writes the two groups' records alone. It deletes a key of the leases, the succession or the groups
-with a purge of that key's values, which leaves no marker, so it may purge those four streams and those of
-the role mail, any key of them, since that right names no key. Its login lasts at most 10 minutes (`natsgrant.MailLoginLife`). Under an account layout its
+writes the two groups' records alone. It deletes a key of the groups with a purge of that key's values, which
+leaves no marker, and a key of the leases or the succession value by value, by their numbers, and only if a value
+cannot be found so with a purge too. So it may purge those four streams and those of the role mail, and delete
+each message of `KV_envoy_role_leases` and `KV_envoy_role_succession`: neither right names a key. Its login lasts at most 10 minutes (`natsgrant.MailLoginLife`). Under an account layout its
 user sits in `ROLE`.
 
 List at most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's

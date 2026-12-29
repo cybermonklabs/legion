@@ -66,6 +66,8 @@ func engineSubjects(t *testing.T) []string {
 	return slices.Concat(subjects, engineNotices(t), []string{
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.STREAM.PURGE." + leases,
+		"$JS.API.STREAM.MSG.DELETE." + leases,
+		"$JS.API.STREAM.MSG.DELETE.KV_" + bus.RoleSuccessionBucket,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleSuccessionBucket,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsBucket,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsCopyBucket,
@@ -164,7 +166,10 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 		if !slices.Contains(append([]string{leases, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}, mail...), stream) {
 			refused = append(refused, "$JS.API.STREAM.PURGE."+stream)
 		}
-		refused = append(refused, "$JS.API.STREAM.MSG.DELETE."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream, "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.MSG.NEXT."+stream+".c")
+		if stream != leases && stream != "KV_"+bus.RoleSuccessionBucket {
+			refused = append(refused, "$JS.API.STREAM.MSG.DELETE."+stream)
+		}
+		refused = append(refused, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream, "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.MSG.NEXT."+stream+".c")
 	}
 	for _, bucket := range []string{bus.RoleClaimBucket, native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket} {
 		refused = append(refused, "$KV."+bucket+".k")
@@ -198,9 +203,10 @@ func TestOnlyTheNamedWritersPublishInTheRoleServicesBuckets(t *testing.T) {
 
 func TestOnlyTheRoleServiceDeletesInItsBuckets(t *testing.T) {
 	t.Parallel()
-	for bucket, deletes := range map[string][]string{
-		bus.RoleLeasesBucket: {"RoleStorage()"}, bus.RoleSuccessionBucket: {"RoleStorage()"}, bus.RoleGroupsBucket: {"RoleStorage()"},
-		bus.RoleGroupsCopyBucket: {"RoleStorage()"}, bus.RoleOutcomesBucket: nil,
+	service := []string{"RoleStorage()"}
+	for bucket, may := range map[string]struct{ purge, single []string }{
+		bus.RoleLeasesBucket: {service, service}, bus.RoleSuccessionBucket: {service, service},
+		bus.RoleGroupsBucket: {service, nil}, bus.RoleGroupsCopyBucket: {service, nil}, bus.RoleOutcomesBucket: {},
 	} {
 		stream := "KV_" + bucket
 		var purge, single []string
@@ -215,8 +221,8 @@ func TestOnlyTheRoleServiceDeletesInItsBuckets(t *testing.T) {
 				single = append(single, name)
 			}
 		}
-		require.ElementsMatch(t, deletes, purge, "the grants that purge %s", stream)
-		require.Empty(t, single, "the grants that delete a message of %s", stream)
+		require.ElementsMatch(t, may.purge, purge, "the grants that purge %s", stream)
+		require.ElementsMatch(t, may.single, single, "the grants that delete a message of %s", stream)
 	}
 }
 

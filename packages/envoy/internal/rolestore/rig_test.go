@@ -41,6 +41,8 @@ func rights() []string {
 		"$JS.API.CONSUMER.CREATE." + leasesStream + ".>",
 		"$JS.API.CONSUMER.DELETE." + leasesStream + ".>",
 		"$JS.FC." + leasesStream + ".>",
+		"$JS.API.STREAM.MSG.DELETE." + leasesStream,
+		"$JS.API.STREAM.MSG.DELETE." + linksStream,
 		"$KV." + bus.RoleLeasesBucket + ".>",
 		"$KV." + bus.RoleSuccessionBucket + ".>",
 		"$KV." + bus.RoleOutcomesBucket + ".>",

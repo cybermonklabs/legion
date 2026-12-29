@@ -57,6 +57,7 @@ func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 	t.Run("each key gets its last good value", func(t *testing.T) { lastGoodStandsAgain(t, r, client) })
 	t.Run("a role keeps its holder", func(t *testing.T) { roleKeepsItsHolder(t, r, client) })
 	t.Run("a newer value comes during the repair", func(t *testing.T) { newerValueStays(t, r) })
+	t.Run("a repair that dies loses no good value", func(t *testing.T) { deadRepairLosesNothing(t, r) })
 	t.Run("of two claims one wins", func(t *testing.T) { oneOfTwoClaimsWins(t, r, client) })
 	t.Run("a deletion", func(t *testing.T) { deletionStands(t, r, client) })
 	t.Run("a roll-up", func(t *testing.T) { rollUpDeletesNothing(t, r, client) })
@@ -65,6 +66,25 @@ func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 	t.Run("a lease that the copy cannot read", func(t *testing.T) { copyHidesNoRole(t, r, client) })
 	t.Run("the list of private projects", func(t *testing.T) { privateStaysPrivate(t, r, client) })
 	t.Run("a reader without the right to write", func(t *testing.T) { readerWritesNothing(t, r) })
+}
+
+// Both values over the good one name what they replaced, so the good one could be found and deleted to make room.
+func deadRepairLosesNothing(t *testing.T, r *rig) {
+	r.empty(t, leasesStream)
+	good := storetest.Record("good")
+	r.put(t, bus.RoleLeasesBucket, role, good)
+	for range rolestore.KeptValues - 1 {
+		r.put(t, bus.RoleLeasesBucket, role, []byte("no record"))
+	}
+	dead := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+bus.RoleLeasesBucket+"."+role)
+	dead.Arm(1000)
+	if record, err := r.bucket(t, r.client(t, dead.URL()), bus.RoleLeasesBucket).Read(testwait.Context(t), role); err == nil {
+		t.Fatalf("the repair whose write is lost ends with %+v", record)
+	}
+	record, err := r.bucket(t, r.client(t, r.cluster.URL()), bus.RoleLeasesBucket).Read(testwait.Context(t), role)
+	if err != nil || !bytes.Equal(record.Value, good) {
+		t.Errorf("then the lease is %q (%v), want the good value", record.Value, err)
+	}
 }
 
 func newerValueStays(t *testing.T, r *rig) {

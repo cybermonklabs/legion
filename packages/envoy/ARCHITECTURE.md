@@ -654,7 +654,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Such an answer can copy a whole record that somebody wrote elsewhere, with headers of the hub that nats.go does not always show, or with no header at all.
   So a stored message is judged by its raw header (`bus.WrittenByClient`): a put counts only if it names the revision that it replaces, and a message in a mailbox only if a client surely wrote it.
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
-  A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
+  A key is deleted at the leader then, which leaves no marker and tells no watch: a group's record by a purge, a lease or a link value by value, by their numbers.
+  In a store with that many keys the server reads the whole stream for a purge of one key, and for a write that has to drop the oldest of its values, and holds back every other call meanwhile (`bus.KeyValue.DeleteEach`, `MakeRoom`).
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   Its text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
   The answer to a suspend mark has no version, and counts by its `id` and its `state`.

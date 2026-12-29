@@ -111,6 +111,8 @@ func (b *Bucket) checked(ctx context.Context) error {
 		wrong = "lets a message end before its time (allow_msg_ttl)"
 	case config.DenyPurge && name != bus.RoleOutcomesBucket:
 		wrong = "lets nobody delete a key (deny_purge)"
+	case config.DenyDelete && b.byNumber():
+		wrong = "lets nobody delete a value (deny_delete)"
 	case config.MaxAge != rolelease.CopyAge && name == bus.RoleOutcomesBucket:
 		wrong = fmt.Sprintf("keeps an outcome for %s, not for %s", config.MaxAge, rolelease.CopyAge)
 	case config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten:

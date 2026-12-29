@@ -195,6 +195,11 @@ Each command writes both buckets, `envoy_role_groups` first, and prints what the
 It exits with 1 if a record is not as asked, for example because a bucket gives no answer.
 Run it again then: a note that is made twice does no harm.
 
+The service deletes a key of the leases and of the links value by value, by the number of each, and makes room so before it writes a fourth value.
+A purge of one key can make the hub read the whole stream, and nothing else is answered meanwhile.
+So these two streams must allow `STREAM.MSG.DELETE`, with the right that this release of the auth service gives.
+Make them without `deny_delete`: a bucket that a NATS client library makes has it, and no update takes it out of a stream.
+
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
 After you delete a lease, run `envoy-role-service groups note-loss`.
