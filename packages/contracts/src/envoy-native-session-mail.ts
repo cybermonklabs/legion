@@ -177,8 +177,9 @@ export interface SessionNewerCopy extends SessionCopyName {
 }
 
 /**
- * A copy that could be named and not read, and why. A session refuses it alone. `word` is its kind where
- * that could be read. `before` and `list_seq` are absent where they could not.
+ * A copy that could be named and not read, and why. A session refuses it alone, but for a live copy with a
+ * wrong header (`decodeSessionLiveCopy`). `word` is its kind where that could be read. `before` and
+ * `list_seq` are absent where they could not.
  */
 export interface SessionUnreadableCopy extends SessionCopyId {
   readonly before?: bigint;
@@ -651,8 +652,9 @@ export function encodeSessionMailAnswer(answer: SessionCallAnswer<SessionMailPag
 /**
  * Reads a live copy of the mail of `session`. Its headers and its body together are a copy of a page, no
  * field stands in both, and other headers are passed over. A copy that its headers do not name is a fault of
- * the whole, and any other fault gives a `SessionUnreadableCopy`: a session drops it, keeps its number as
- * `reach` and reads it from a page.
+ * the whole, and any other fault gives a `SessionUnreadableCopy`. After a fault of a header, `list_seq` or
+ * `word` is absent: a session drops that copy, keeps its number as `reach` and reads it from a page. With both
+ * there the body is at fault, and a session refuses the copy.
  */
 export function decodeSessionLiveCopy(
   session: string,

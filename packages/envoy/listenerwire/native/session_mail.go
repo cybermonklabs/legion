@@ -59,9 +59,9 @@ type SessionMailRequest struct {
 // A Kind that is none of the SessionMailCopyKind constants comes from a later release. Such a copy has its
 // name alone, the fields up to Kind, and a session refuses it as RefuseKindNewerFormat.
 //
-// Fault is why a copy that could be named could not be read, and a session refuses that copy alone. It has
-// its Kind where that could be read, and nothing that follows it. Before and ListSeq are 0 where they could
-// not be read, which happens in a page alone.
+// Fault is why a copy that could be named could not be read, and a session refuses that copy alone, but for a
+// live copy with a wrong header (DecodeSessionLiveCopy). It has its Kind where that could be read, and nothing
+// that follows it. Before and ListSeq are 0 where they could not be read.
 type SessionMailCopy struct {
 	Session           string
 	Seq               uint64
@@ -567,8 +567,9 @@ func (p SessionMailPage) object() *markObject {
 
 // DecodeSessionLiveCopy reads a live copy of the mail of session. Its headers and its body together are a copy
 // of a page, no field stands in both, and other headers are passed over. A copy that its headers do not name is an
-// error, and any other fault gives a copy with a Fault: a session drops it, keeps its number as Reach and reads it
-// from a page.
+// error, and any other fault gives a copy with a Fault. After a fault of a header, ListSeq is 0 or Kind is empty: a
+// session drops that copy, keeps its number as Reach and reads it from a page. With both set the body is at fault,
+// and a session refuses the copy.
 func DecodeSessionLiveCopy(session string, headers map[string][]string, body []byte) (SessionLiveCopy, error) {
 	r := &recordReader{what: "live copy", fields: map[string]json.RawMessage{"session": appendJSONString(nil, session)}, err: new(error)}
 	header := func(r *recordReader, name string) string {
