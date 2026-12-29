@@ -52,7 +52,7 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 		{"a title in double quotes", "[a][ref]\n\n[ref]: /u \"title\"\n", "[a](/u \"title\")\n"},
 		{"a title in single quotes", "[a][ref]\n\n[ref]: /u 'title'\n", "[a](/u \"title\")\n"},
 		{"a title in parentheses", "[a][ref]\n\n[ref]: /u (title)\n", "[a](/u \"title\")\n"},
-		{"a title of two lines in a paragraph", "[a][ref]\n\n[ref]: /u \"one\ntwo\"\n", "[a](/u \"one\ntwo\")\n"},
+		{"a title of two lines in a paragraph", "[a][ref]\n\n[ref]: /u \"one\ntwo\"\n", "[a](/u \"one&#10;two\")\n"},
 		{"a label of two lines, in a list item with a tab", "- See [t][a b].\n\n\t[a \t\n\t b]:\n\t/u\n", "- See [t](/u).\n"},
 		{"escaped addresses on lines of their own", "[a][x] [b][y] [c][z]\n\n[x]:\n</a\\> b>\n'title'\n[y]:\n/v\\_w\n[z\\]z]:\n\t/&amp;\n", "[a](</a\\> b> \"title\") [b](/v_w) [c][z]\n\n[z]z]: /&\n"},
 		{
