@@ -67,9 +67,9 @@ import {
 import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
+import { projectDocumentInventory, projectDocumentPage } from "./dispatch-document-request";
 import { fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
-import { projectDocumentInventory, projectDocumentPage } from "./dispatch-document-request";
 
 const makeDirectory = temporaryDirectories("dispatch-execute");
 

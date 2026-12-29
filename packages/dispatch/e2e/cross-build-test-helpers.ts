@@ -17,7 +17,7 @@ import {
   pagePinCookie,
   webDistOf,
 } from "./harness-processes";
-import { type SavedEditDocument } from "./kept-edits";
+import type { SavedEditDocument } from "./kept-edits";
 import { stopProcess } from "./process-control";
 import { proxyRequests, proxySockets } from "./proxy-client";
 import { sql } from "./psql";
@@ -35,7 +35,7 @@ import { settlesWithin } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { type Dist, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
-import { type AuthenticationOutcome } from "./witness/doc-wire";
+import type { AuthenticationOutcome } from "./witness/doc-wire";
 import { openRoomProbe, type RoomProbe } from "./witness/room-probe";
 import { documentText, treeOf } from "./witness/shadow";
 
