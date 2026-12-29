@@ -154,8 +154,13 @@ if (toolCallText.length === 0) {
 if (toolIsError === true) {
   throw new Error(`tool call returned isError: ${toolCallText}`);
 }
-if (!toolCallText.includes("[exit")) {
-  throw new Error(`response missing [exit marker: ${toolCallText.substring(0, 120)}`);
+if (!toolCallText.trimEnd().endsWith("[exit 0]")) {
+  throw new Error(
+    `response does not end with [exit 0]: ${toolCallText.substring(toolCallText.length - 40)}`
+  );
+}
+if (!toolCallText.includes("Usage: dispatch <command> [flags]")) {
+  throw new Error("response missing dispatch --help header");
 }
 if (lookupCalls === 0) {
   throw new Error("lookup-thread was never called -- sibling discovery did not reach the server");

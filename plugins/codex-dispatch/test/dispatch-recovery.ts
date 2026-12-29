@@ -142,8 +142,13 @@ async function runOnce(label: string): Promise<{ text: string; exitCode: number 
   if (toolIsError === true) {
     throw new Error(`[${label}] tool call returned isError: ${toolCallText}`);
   }
-  if (!toolCallText.includes("[exit")) {
-    throw new Error(`[${label}] response missing [exit marker: ${toolCallText.substring(0, 120)}`);
+  if (!toolCallText.trimEnd().endsWith("[exit 0]")) {
+    throw new Error(
+      `[${label}] response does not end with [exit 0]: ${toolCallText.substring(toolCallText.length - 40)}`
+    );
+  }
+  if (!toolCallText.includes("Usage: dispatch <command> [flags]")) {
+    throw new Error(`[${label}] response missing dispatch --help header`);
   }
   const after = lookupCalls;
   if (after <= before) {
