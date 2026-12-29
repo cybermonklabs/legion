@@ -220,11 +220,13 @@ func oneOfTwoAcknowledged(t *testing.T, observer *nats.Conn, stream, name string
 
 // Before the hold, on a closed hub, the operator user of each store account makes every store that
 // the step moves there, changes a setting of it and reads the change back, as the account's observer
-// does. It deletes a store and restores it from a backup. It reaches no store of another account: the
-// create and the update of one are refused by name, and its delete of one, whose subject is every
-// store's, finds none in its own account. On a hub in use the same users under a hold are refused the
-// create and the update of a store that the held grant names none for, and keep those of the
-// notification stream.
+// does. It deletes a store, restores it from a backup and reads every message of the copy by a snapshot,
+// as it does for each store. It reaches no store of another account: the create, the update, the snapshot
+// and the read of a message of one are refused by name, and its delete of one, whose subject is every
+// store's, finds none in its own account. The server sends a snapshot to any address that the request
+// names, and the user may subscribe to none but its own replies. On a hub in use the same users under a hold are refused the
+// create, the update and the snapshot of a store that the held grant names none for, and the read of a
+// message of the CI stream, and keep those of the notification stream.
 func TestClosedOperatorCreatesAndUpdatesEachDestinationStore(t *testing.T) {
 	t.Parallel()
 	r := newPlacementRig(t, config.NATSOperator)
@@ -241,13 +243,15 @@ func TestClosedOperatorCreatesAndUpdatesEachDestinationStore(t *testing.T) {
 		js, err := closed.observer(t, account.Name).JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		for _, stream := range account.JetStream.Streams {
-			settings := storeOf(stream, "memory")
+			settings := storeOf(stream, "file")
 			operator.granted(t, "$JS.API.STREAM.CREATE."+stream, settings)
 			settings["max_msgs"] = 7
 			operator.granted(t, "$JS.API.STREAM.UPDATE."+stream, settings)
 			info, err := js.StreamInfo(stream)
 			require.NoError(t, err, "%s in %s", stream, account.Name)
 			require.EqualValues(t, 7, info.Config.MaxMsgs, "%s in %s", stream, account.Name)
+			_, err = snapshotStream(t, operator.Conn, stream)
+			require.NoError(t, err, "%s in %s; the server sent:\n%s", stream, account.Name, operator.errs)
 		}
 		var listed struct {
 			Streams []struct {
@@ -282,10 +286,28 @@ func TestClosedOperatorCreatesAndUpdatesEachDestinationStore(t *testing.T) {
 	restored, err := restoreStream(t, mover.Conn, backup)
 	require.NoError(t, err, "the server sent:\n%s", mover.errs)
 	require.EqualValues(t, 3, restored)
+	copied, err := snapshotStream(t, mover.Conn, mailboxes)
+	require.NoError(t, err, "the server sent:\n%s", mover.errs)
+	mover.granted(t, "$JS.API.STREAM.DELETE."+mailboxes, nil)
+	restored, err = restoreStream(t, mover.Conn, copied)
+	require.NoError(t, err, "the server sent:\n%s", mover.errs)
+	require.EqualValues(t, 3, restored, "the messages of the operator's own snapshot of the copy")
 
 	const interests = "KV_envoy_interests"
 	mover.refused(t, "$JS.API.STREAM.CREATE."+interests, storeOf(interests, "memory"))
 	mover.refused(t, "$JS.API.STREAM.UPDATE."+interests, storeOf(interests, "memory"))
+	copyOf := func(operator *operatorConn) map[string]any {
+		return map[string]any{"deliver_subject": operator.NewRespInbox()}
+	}
+	mover.refused(t, "$JS.API.STREAM.SNAPSHOT."+interests, copyOf(mover))
+	mover.refused(t, "$JS.SNAPSHOT.ACK."+interests+".example", nil)
+	const elsewhere = "fixture.elsewhere"
+	_, err = mover.SubscribeSync(elsewhere)
+	require.NoError(t, err)
+	mover.errs.await(t, `Permissions Violation for Subscription to "`+elsewhere+`"`)
+	for _, stream := range []string{mailboxes, interests, "ENVOY_CI_EVENTS"} {
+		mover.refused(t, "$JS.API.STREAM.MSG.GET."+stream, map[string]any{"seq": 1})
+	}
 	missing := answered(t, mover.Conn, "$JS.API.STREAM.DELETE."+interests, nil)
 	require.NotNil(t, missing.Error, "MAILBOXES' operator deleted %s: %s", interests, missing.raw)
 	require.Equal(t, 10059, missing.Error.ErrCode, "%s", missing.raw)
@@ -298,6 +320,8 @@ func TestClosedOperatorCreatesAndUpdatesEachDestinationStore(t *testing.T) {
 		operator := serving.operator(t, account)
 		operator.refused(t, "$JS.API.STREAM.CREATE."+stream, storeOf(stream, "memory"))
 		operator.refused(t, "$JS.API.STREAM.UPDATE."+stream, storeOf(stream, "memory"))
+		operator.refused(t, "$JS.API.STREAM.SNAPSHOT."+stream, copyOf(operator))
+		operator.refused(t, "$JS.API.STREAM.MSG.GET."+stream, map[string]any{"seq": 1})
 	}
 	notifications := serving.operator(t, "JETSTREAM")
 	notifications.granted(t, "$JS.API.STREAM.CREATE."+bus.Stream, storeOf(bus.Stream, "memory"))
@@ -309,7 +333,7 @@ func TestClosedOperatorCreatesAndUpdatesEachDestinationStore(t *testing.T) {
 // ClickHouse, a listener's and a session's on the notification stream, and ClickHouse's on the CI
 // stream, each by the plain create and by the one that names its filter. The account's observer reads
 // each position, and the message that it pulls after the reset is the one at that position. The
-// operator reads the same settings and position.
+// operator reads the same settings and position, and the last message on the consumer's filter.
 func TestClosedOperatorCopiesReaderAtItsPosition(t *testing.T) {
 	t.Parallel()
 	r := newPlacementRig(t, config.NATSOperator)
@@ -328,6 +352,15 @@ func TestClosedOperatorCopiesReaderAtItsPosition(t *testing.T) {
 		observer, operator := closed.observer(t, row.account), closed.operator(t, row.account)
 		seedStream(t, observer, row.stream, row.lane, 6)
 		filter := row.lane + ".fixture"
+		var last struct {
+			Message struct {
+				Sequence uint64 `json:"seq"`
+				Data     []byte `json:"data"`
+			} `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal(operator.granted(t, "$JS.API.STREAM.MSG.GET."+row.stream, map[string]any{"last_by_subj": filter}).raw, &last))
+		require.EqualValues(t, 6, last.Message.Sequence, "the last message of %s on %s", row.stream, filter)
+		require.Equal(t, "6", string(last.Message.Data))
 		for _, name := range row.names {
 			for _, suffix := range []string{"", "." + filter} {
 				consumer := row.stream + "." + name

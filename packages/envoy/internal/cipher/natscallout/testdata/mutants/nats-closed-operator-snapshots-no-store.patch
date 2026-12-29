@@ -1,0 +1,14 @@
+# nats-closed-operator-snapshots-no-store: the closed hub's operator takes no snapshot of a store, so a move cannot compare the copy with the store that it left.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAClosedHubDecidesForTheOperatorAlone/released
+# must fail: TestClosedOperatorCreatesAndUpdatesEachDestinationStore
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -310,7 +310,6 @@
+ 		if closed {
+ 			mirrored := layout.MirroredStreams(store.Name)
+ 			grant, owner = natsgrant.OperatorClosedIn(store.JetStream.Streams, mirrored), natsgrant.ClosedOperatorOwner(mirrored)
+-			grant = withPublish(grant, comparedRows(layout, store.Name))
+ 		} else {
+ 			grant, owner = natsgrant.OperatorHeldIn(store.JetStream.Streams), natsgrant.OperatorOwner(phase)
+ 		}

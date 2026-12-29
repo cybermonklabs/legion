@@ -13,4 +13,4 @@
 +		if held {
  			mirrored := layout.MirroredStreams(store.Name)
  			grant, owner = natsgrant.OperatorClosedIn(store.JetStream.Streams, mirrored), natsgrant.ClosedOperatorOwner(mirrored)
- 		} else {
+ 			grant = withPublish(grant, comparedRows(layout, store.Name))
