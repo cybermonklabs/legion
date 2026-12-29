@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: lensInvoked{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal,
 			documentDeletedRefusal,
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},

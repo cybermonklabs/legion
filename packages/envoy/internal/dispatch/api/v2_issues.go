@@ -129,13 +129,13 @@ var (
 
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
+		undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
 }
 
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+	return []apicode.Refusal{undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 var issuePinnedAuthority = authorityRule{
