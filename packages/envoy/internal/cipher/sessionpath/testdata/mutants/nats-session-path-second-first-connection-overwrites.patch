@@ -13,5 +13,5 @@
 +		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at,
 +			holder = excluded.holder, programs = excluded.programs, actor = excluded.actor
  		returning session)
- 		select exists(select from stored), access.* from (values (true)) asked left join access on true`
+ 		select exists(select from stored)`
  }

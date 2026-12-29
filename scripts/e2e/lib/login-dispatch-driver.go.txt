@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/login/people"
@@ -179,8 +180,13 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 	if candidate {
 		s.loginURL = storetest.DatabaseURL(t)
 		s.source = newFollowerSource(t, s.loginURL)
+		dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+			project: {Visibility: "public"}, "LOAD-UPDATE": {Visibility: "public"},
+		}, nil)
 		env = append(env, offersNative, startsOnNative, "BROKER_NATS_NATIVE_INSTALL="+pathInstall,
-			"BROKER_NATS_LOGIN_DATABASE_URL="+s.loginURL, "LEGION_FOLLOWER_PROOF_PUBLIC_KEY="+s.source.public)
+			"BROKER_NATS_LOGIN_DATABASE_URL="+s.loginURL, "BROKER_NATS_ACCESS_LIST_KEYS="+s.source.public,
+			"BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
+			"BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n")))
 	}
 	near, far := slices.Clone(env), slices.Clone(env)
 	pathPool, holdPool := 8, 2
@@ -389,7 +395,7 @@ func TestFollowerLoad(t *testing.T) {
 	}
 	count := followerInt(t, "LEGION_FOLLOWER_SESSIONS", 21700)
 	rounds := followerInt(t, "LEGION_FOLLOWER_ROUNDS", 5)
-	followerEmit(t, map[string]any{"kind": "configuration", "case": mode, "sessions": count, "rounds": rounds, "rtt_ms": followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50), "binding": "overlay", "candidate": os.Getenv("LEGION_FOLLOWER_COMMIT"), "baseline": os.Getenv("LEGION_FOLLOWER_BASELINE"), "nofile": limit.Cur})
+	followerEmit(t, map[string]any{"kind": "configuration", "case": mode, "sessions": count, "rounds": rounds, "rtt_ms": followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50), "binding": "production", "candidate": os.Getenv("LEGION_FOLLOWER_COMMIT"), "baseline": os.Getenv("LEGION_FOLLOWER_BASELINE"), "nofile": limit.Cur})
 	followerDatabase(t)
 	if mode == "distance" {
 		followerNetworkCosts(t)

@@ -7,8 +7,8 @@
  		if err != nil {
  			return Standing{}, err
  		}
--		refused := l.Refused || l.judgeAccess(now.access) != nil
-+		refused := l.Refused
+-		accessRefused := l.judgeAccess(now.access) != nil
++		accessRefused := false
+ 		refused := l.Refused || accessRefused
  		kept := true
  		switch {
- 		case path == "" && (refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):

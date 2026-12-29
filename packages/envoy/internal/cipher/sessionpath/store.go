@@ -248,14 +248,15 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 		if err != nil {
 			return Standing{}, err
 		}
-		refused := l.Refused || l.judgeAccess(now.access) != nil
+		accessRefused := l.judgeAccess(now.access) != nil
+		refused := l.Refused || accessRefused
 		kept := true
 		switch {
 		case path == "" && (refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain, Refused: refused}, nil
 		case path == "":
 			path = Legacy
-			kept, _, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs(), now.access)
+			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs(), now.access)
 		case path == Legacy:
 			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
 		}
@@ -264,7 +265,7 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 		}
 		if kept {
 			standing := rules.standing(l, path, now.place())
-			standing.Refused = standing.Refused || refused
+			standing.Refused = standing.Refused || accessRefused
 			return standing, nil
 		}
 	}
@@ -427,7 +428,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			if path == "" {
 				path, link = l.firstPath(), logindb.NewID()
 			}
-			kept, _, err = s.storeFirst(ctx, l, path, link, programs, access)
+			kept, err = s.storeFirst(ctx, l, path, link, programs, access)
 		}
 		if err != nil {
 			return Admission{}, nil, err
@@ -439,27 +440,24 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 }
 
 func (s Store) insertPath() string {
-	return `with access as (` + people.SelectReading(s.Schema, "$8") + `), stored as (
+	return `with access as (` + people.SelectReading(s.Schema, "$7") + `), stored as (
 		insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
 		select $1::text, $2::text, $3::text, clock_timestamp(), clock_timestamp(), nullif($4::text, ''), $5::text[], $6::boolean
 		where $7::text is null or $7 = (select hash from access)` + overARowThatCountsAsNone + `
 		returning session)
-		select exists(select from stored), access.* from (values (true)) asked left join access on true`
+		select exists(select from stored)`
 }
 
-func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path, judged *people.State) (bool, *people.State, error) {
+func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path, judged *people.State) (bool, error) {
 	var hash *string
 	if judged != nil {
 		hash = &judged.Hash
 	}
-	reading := s.Access.Reading()
 	var kept bool
-	err := s.Pool.QueryRow(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor, hash, reading.Known()).
-		Scan(append([]any{&kept}, reading.Into()...)...)
-	if err != nil {
-		return false, nil, fmt.Errorf("sessionpath: store a session's first path: %w", err)
+	if err := s.Pool.QueryRow(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor, hash).Scan(&kept); err != nil {
+		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
 	}
-	return kept, reading.State(), nil
+	return kept, nil
 }
 
 func (l Login) judgeAccess(state *people.State) error {

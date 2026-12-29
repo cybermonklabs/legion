@@ -32,27 +32,21 @@ The evidence directory must not contain an earlier `events.jsonl`.
 
 ## Binding and limits
 
-The candidate currently uses a test-only binding overlay.
-It sets `Access` on the path and list stores and forwards the path admission's list hash to `List.Judged`.
-It changes no admission rule, retry, deadline or wait.
-An observer counts `people.Changed` returns without changing their error values.
-The baseline receives none of these changes.
+The candidate configures the production source-key setting and the ordinary Dispatch project-access client.
+Both login stores receive the applied-list reader through production composition.
+The baseline has no source-key setting.
+The driver reads changed-list retries from `broker_nats_callout_reads_total`, with `read="project_list",result="changed"`.
+There is no candidate source-binding overlay or separate observation endpoint.
+The distance preparation control alone patches statement preparation in its separate control binary.
 
-The overlay patch must apply to the candidate's source without fuzz.
-An incompatible production binding stops the command rather than letting the test hide it.
-Every summary records `binding=overlay` and `qualifying=false`, including a successful full-size run.
-Production follower integration must replace this overlay before qualifying measurements.
+Every summary records `binding=production`.
+A smaller run remains non-qualifying even when every condition passes.
 The eleven-minute `dispatch-outage` script-step case is not implemented by this command.
-
-The full-size workload was not run.
-Both small runs found that a changed list reaches the hub before the caller judges it again within its deadline.
-The resulting external retries fail the 1.2 ratio.
-Production integration must first pass 3,000 sessions with that retry, then run the full rounds without the binding overlay.
 
 The source changes an unrelated project's visibility during every candidate and capacity-control wave.
 This exercises real `BeginRead` and `Apply` concurrently with admission without intentionally removing the workload's rights.
-A separate controlled race requires a `list_changed` refusal followed by successful admission.
-A no-update wave requires zero `list_changed` refusals.
+A separate controlled race requires the changed list to be judged again and admitted on the same connection, one changed read and no refusal.
+A no-update wave requires zero changed reads.
 
 ## Wave
 
@@ -96,7 +90,7 @@ This control changes no admission budget.
 
 Distance keeps the wave ratio and capacity conditions.
 The distant candidate must also admit at least half the baseline's count.
-The five-round, full-size comparison is required for qualification after the production binding exists.
+The five-round, full-size comparison is required for qualification.
 
 ## Evidence and verdict
 
@@ -110,6 +104,6 @@ Its focused regression suite is:
 python3 -m unittest discover -s scripts/e2e/lib -p login_dispatch_judge_test.py
 ```
 
-The evidence directory also retains candidate and baseline commits, binary build information, generated driver sources, applied overlay patches, `driver.log` and process logs for every completed round.
+The evidence directory also retains candidate and baseline commits, binary build information, generated driver sources, the distance control patch where used, `driver.log` and process logs for every completed round.
 Fixture tokens and private keys stay in the test's temporary directories.
 The command removes only its own scratch directory.
