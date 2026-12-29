@@ -411,6 +411,9 @@ func TestFullPageGuard(t *testing.T) {
 			if most := int(got.took/fullOldLeast) + 2; got.questions > most || got.took > 20*time.Second+2*fullOldMost {
 				t.Errorf("the session asks %d times in %s, want at most %d times", got.questions, got.took, most)
 			}
+			if cuts != 0 && d.questions != 0 {
+				t.Errorf("the reader is asked %d times for copies of which none is old", d.questions)
+			}
 			d.quiet()
 		})
 	}
@@ -657,6 +660,27 @@ func TestFullReaderStays(t *testing.T) {
 			t.Errorf("without the right to read the reader stops %d times, want 1", stops)
 		}
 		d.quiet()
+	})
+}
+
+func TestFullReaderPauses(t *testing.T) {
+	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+		const calls = 1000
+		numbers := d.mail(20)
+		d.ages()
+		d.tells(slices.Repeat([]error{errors.New("no consumer can be made")}, calls)...)
+		began := time.Now()
+		d.next(fullDeskSession, 0)
+		for range 1000 {
+			d.reader.wake()
+			time.Sleep(5 * time.Millisecond)
+		}
+		unsaid, _ := d.tells()
+		if most := int(time.Since(began)/fullOldTick) + 1; calls-unsaid > most {
+			t.Errorf("in %s the reader calls a consumer that fails %d times, want at most %d", time.Since(began), calls-unsaid, most)
+		}
+		got := d.all(fullDeskSession, 0)
+		d.want("the consumer brings copies again", got.numbers, numbers)
 	})
 }
 

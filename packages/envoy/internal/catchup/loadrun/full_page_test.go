@@ -31,6 +31,7 @@ const (
 const (
 	fullWaitsForRow     = "the row is behind"
 	fullWaitsForPlace   = "no place is free"
+	fullWaitsForCopy    = "a copy does not come"
 	fullWaitsForMailbox = "the mailbox is another one"
 	fullWaitsForReader  = "the reader says nothing"
 )
@@ -190,6 +191,9 @@ func (s *fullPages) page(ctx context.Context, request fullReadRequest, place uin
 	switch {
 	case got.noPlace:
 		return fullPage{wait: fullOldWait(), why: fullWaitsForPlace}, nil
+	case got.failed:
+		// The reader would read everything behind the session's place for it.
+		return fullPage{wait: fullOldWait(), why: fullWaitsForCopy, reads: got.reads}, nil
 	case len(got.texts) != 0:
 		page = fullPage{texts: got.texts, reads: got.reads}
 	case behind && time.Since(got.unfit) < fullRowIn:
@@ -280,8 +284,8 @@ type fullFetched struct {
 	// misfit says that the first copy does not bear the row out, and unfit when the mailbox stored it.
 	misfit bool
 	unfit  time.Time
-	// noPlace says that no place was free in time.
-	noPlace bool
+
+	noPlace, failed bool
 }
 
 // fetch reads the oldest copies of above, a page of them at most and as many at once as there are places. Where the row
@@ -330,6 +334,7 @@ func (s *fullPages) fetch(ctx context.Context, sid string, session int, place ui
 			continue
 		}
 		absent := errors.Is(err, errPlainNoCopy) || errors.Is(err, errFullUnread) || errors.Is(err, errFullBeyond)
+		got.failed = !whole && err != nil && !absent
 		if got.misfit = i <= 1 && (absent || err == nil && (whole || !stands)); got.misfit && err == nil {
 			got.unfit = time.Unix(0, read.copied.at)
 		}

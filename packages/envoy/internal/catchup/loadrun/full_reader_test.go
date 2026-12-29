@@ -215,7 +215,11 @@ func (r *fullReader) goesUp(ctx context.Context) bool {
 	r.mail.brought(time.Now(), work, reads, through, r.consumer.began())
 	r.mu.Unlock()
 	r.rows.row("stretches", work.from, through, began, time.Now(), len(copies), waiting, held, way)
-	return err == nil
+	if err != nil {
+		// No question ends this, or a server that makes no consumer would be asked for one as often as questions come.
+		fullSleep(ctx, fullOldTick)
+	}
+	return true
 }
 
 // asksLeader asks for the number whose turn it is, and says whether there was one.
