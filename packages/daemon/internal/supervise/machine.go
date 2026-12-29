@@ -2819,10 +2819,6 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt st
 			"row", row, "startRow", m.cancelRow)
 		return false
 	}
-	if m.namesAnotherStart(attempt) {
-		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
-		return false
-	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
 	m.cancelStart(cause)
 	m.startStopped = true
