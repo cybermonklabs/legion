@@ -370,12 +370,23 @@ export async function startTask(
 
 export { DECLARE_WAIT_COMMAND, REPORT_COMMAND } from "./dispatch-launcher-commands";
 
+export interface PullRequestMeta {
+  readonly merged: boolean;
+  readonly head_sha: string;
+}
+
+export type QueryPullRequest = (
+  repository: string,
+  number: number
+) => Promise<PullRequestMeta | "not_found" | "error">;
+
 export interface LauncherCliIo {
   stdout(text: string): void;
   stderr(text: string): void;
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   readonly readText?: (path: string) => string;
   readonly resolveGitRemote?: (repository: string) => string;
+  readonly queryPullRequest?: QueryPullRequest;
 }
 
 export function isAgentCommand(argv: readonly string[]): boolean {
@@ -395,17 +406,33 @@ export function isReportCommand(argv: readonly string[]): boolean {
 }
 
 const GIT_LS_REMOTE_TIMEOUT_MS = 15_000;
-const COMMIT_SHA_RE = /^[0-9a-f]{4,40}$/;
-const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const GH_API_TIMEOUT_MS = 15_000;
+const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 
-function gitLsRemote(
-  repository: string,
-  refPatterns: readonly string[]
-): Promise<{ ok: true; stdout: string } | { ok: false }> {
+function isValidRepoPath(repo: string): boolean {
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) return false;
+  for (const segment of repo.split("/")) {
+    if (segment === "." || segment === "..") return false;
+  }
+  return true;
+}
+
+function isPullRequestBody(value: unknown): value is { repository: string; number: number } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.repository === "string" &&
+    typeof obj.number === "number" &&
+    Number.isInteger(obj.number) &&
+    obj.number >= 1
+  );
+}
+
+function gitLsRemote(repository: string): Promise<{ ok: true; stdout: string } | { ok: false }> {
   return new Promise((resolve) => {
     const child = execFile(
       "git",
-      ["ls-remote", "--", repository, ...refPatterns],
+      ["ls-remote", "--heads", "--", repository],
       {
         timeout: GIT_LS_REMOTE_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
@@ -429,12 +456,70 @@ function gitLsRemote(
   });
 }
 
+function ghQueryPull(
+  repository: string,
+  number: number
+): Promise<PullRequestMeta | "not_found" | "error"> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      "gh",
+      [
+        "api",
+        `repos/${repository}/pulls/${number}`,
+        "--jq",
+        "{merged: .merged, head_sha: .head.sha}",
+      ],
+      {
+        timeout: GH_API_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          GH_NO_UPDATE_NOTIFIER: "1",
+        },
+      },
+      (error, stdout) => {
+        if (error) {
+          const msg = (error as { stderr?: string }).stderr ?? "";
+          if (msg.includes("404") || msg.includes("Not Found")) {
+            resolve("not_found");
+          } else {
+            resolve("error");
+          }
+          return;
+        }
+        try {
+          const parsed: unknown = JSON.parse(stdout);
+          if (
+            typeof parsed === "object" &&
+            parsed !== null &&
+            typeof (parsed as Record<string, unknown>).merged === "boolean" &&
+            typeof (parsed as Record<string, unknown>).head_sha === "string"
+          ) {
+            resolve({
+              merged: (parsed as Record<string, unknown>).merged as boolean,
+              head_sha: (parsed as Record<string, unknown>).head_sha as string,
+            });
+          } else {
+            resolve("error");
+          }
+        } catch {
+          resolve("error");
+        }
+      }
+    );
+    child.stdin?.end();
+  });
+}
+
 export async function checkCommitPushed(
   remoteUrl: string,
+  repository: string,
   pullNumber: number,
-  commit: string
-): Promise<"pushed" | "pull_head" | "unreachable" | "not_found"> {
-  const branchResult = await gitLsRemote(remoteUrl, ["refs/heads/*"]);
+  commit: string,
+  queryPull: QueryPullRequest = ghQueryPull
+): Promise<"pushed" | "merged_head" | "unreachable" | "not_found"> {
+  const branchResult = await gitLsRemote(remoteUrl);
   if (!branchResult.ok) return "unreachable";
 
   for (const line of branchResult.stdout.split("\n")) {
@@ -442,13 +527,10 @@ export async function checkCommitPushed(
     if (sha === commit) return "pushed";
   }
 
-  const pullResult = await gitLsRemote(remoteUrl, [`refs/pull/${pullNumber}/head`]);
-  if (!pullResult.ok) return "unreachable";
-
-  for (const line of pullResult.stdout.split("\n")) {
-    const sha = line.split("\t")[0];
-    if (sha === commit) return "pull_head";
-  }
+  const prMeta = await queryPull(repository, pullNumber);
+  if (prMeta === "error") return "unreachable";
+  if (prMeta === "not_found") return "not_found";
+  if (prMeta.merged && prMeta.head_sha === commit) return "merged_head";
 
   return "not_found";
 }
@@ -911,28 +993,28 @@ export async function runReportCommand(
     }
 
     if (identity.role === "implementer") {
-      const pr = bodyObj.pull_request;
       const bodyCommit = bodyObj.commit;
       if (
-        typeof pr === "object" &&
-        pr !== null &&
-        !Array.isArray(pr) &&
-        typeof (pr as Record<string, unknown>).repository === "string" &&
-        typeof (pr as Record<string, unknown>).number === "number" &&
-        Number.isInteger((pr as Record<string, unknown>).number) &&
-        (pr as Record<string, unknown>).number >= 1 &&
+        isPullRequestBody(bodyObj.pull_request) &&
         typeof bodyCommit === "string" &&
-        COMMIT_SHA_RE.test(bodyCommit) &&
-        REPO_RE.test((pr as Record<string, unknown>).repository as string)
+        FULL_SHA_RE.test(bodyCommit) &&
+        isValidRepoPath(bodyObj.pull_request.repository)
       ) {
-        const prObj = pr as { repository: string; number: number };
+        const prObj = bodyObj.pull_request;
         const remoteUrl = io.resolveGitRemote
           ? io.resolveGitRemote(prObj.repository)
           : `https://github.com/${prObj.repository}.git`;
-        const pushStatus = await checkCommitPushed(remoteUrl, prObj.number, bodyCommit);
+        const queryPull = io.queryPullRequest ?? ghQueryPull;
+        const pushStatus = await checkCommitPushed(
+          remoteUrl,
+          prObj.repository,
+          prObj.number,
+          bodyCommit,
+          queryPull
+        );
         if (pushStatus === "not_found") {
           io.stderr(
-            `dispatch report: commit ${bodyCommit} is not on any branch of ${prObj.repository} and does not match pull request #${prObj.number} head; push first\n`
+            `dispatch report: commit ${bodyCommit} is not on any branch of ${prObj.repository} and does not match the merged head of pull request #${prObj.number}; push first\n`
           );
           return REFUSED;
         }

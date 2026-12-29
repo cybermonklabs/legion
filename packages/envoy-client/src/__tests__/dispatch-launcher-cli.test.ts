@@ -12,6 +12,8 @@ import {
 } from "@legion/contracts/launcher";
 import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
+  type PullRequestMeta,
+  type QueryPullRequest,
   checkCommitPushed,
   isAgentCommand,
   isDeclareWaitCommand,
@@ -5281,41 +5283,77 @@ describe("pre-save commit push check", () => {
     return sha;
   }
 
-  test("checkCommitPushed returns pushed when commit is on a branch tip", async () => {
+  const stubPull =
+    (meta: PullRequestMeta | "not_found" | "error"): QueryPullRequest =>
+    async () =>
+      meta;
+
+  test("pushed: commit on a branch tip", async () => {
     const bare = makeBareOrigin();
     const sha = pushCommitToBranch(bare, "main");
-    expect(await checkCommitPushed(bare, 1, sha)).toBe("pushed");
+    const qp = stubPull("not_found");
+    expect(await checkCommitPushed(bare, "test/repo", 1, sha, qp)).toBe("pushed");
   });
 
-  test("checkCommitPushed returns not_found when commit is not pushed", async () => {
+  test("not_found: commit not on any branch, PR query returns not_found", async () => {
     const bare = makeBareOrigin();
     pushCommitToBranch(bare, "main");
-    const unpushed = "a".repeat(40);
-    expect(await checkCommitPushed(bare, 1, unpushed)).toBe("not_found");
+    const qp = stubPull("not_found");
+    expect(await checkCommitPushed(bare, "test/repo", 1, "a".repeat(40), qp)).toBe("not_found");
   });
 
-  test("checkCommitPushed returns unreachable for nonexistent remote", async () => {
+  test("unreachable: nonexistent git remote", async () => {
     const fake = join(tempDir(), "does-not-exist.git");
-    expect(await checkCommitPushed(fake, 1, "a".repeat(40))).toBe("unreachable");
+    const qp = stubPull("not_found");
+    expect(await checkCommitPushed(fake, "test/repo", 1, "a".repeat(40), qp)).toBe("unreachable");
   });
 
-  test("checkCommitPushed returns not_found when pull head points to a different commit", async () => {
+  test("unreachable: PR query returns error (network)", async () => {
     const bare = makeBareOrigin();
-    const branchSha = pushCommitToBranch(bare, "main");
-    const otherSha = pushCommitToBranch(bare, "other");
-    git(bare, "update-ref", "refs/pull/42/head", otherSha);
-    const queried = "b".repeat(40);
-    expect(queried).not.toBe(branchSha);
-    expect(queried).not.toBe(otherSha);
-    expect(await checkCommitPushed(bare, 42, queried)).toBe("not_found");
+    pushCommitToBranch(bare, "main");
+    const qp = stubPull("error");
+    expect(await checkCommitPushed(bare, "test/repo", 1, "b".repeat(40), qp)).toBe("unreachable");
   });
 
-  test("checkCommitPushed returns pull_head when branch is deleted but pull ref matches", async () => {
+  test("merged_head: branch deleted, merged PR head matches commit", async () => {
     const bare = makeBareOrigin();
     const sha = pushCommitToBranch(bare, "feature");
-    git(bare, "update-ref", "refs/pull/7/head", sha);
     git(bare, "update-ref", "-d", "refs/heads/feature");
-    expect(await checkCommitPushed(bare, 7, sha)).toBe("pull_head");
+    const qp = stubPull({ merged: true, head_sha: sha });
+    expect(await checkCommitPushed(bare, "test/repo", 7, sha, qp)).toBe("merged_head");
+  });
+
+  test("not_found: open PR whose head matches the commit but is not merged", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "c".repeat(40);
+    const qp = stubPull({ merged: false, head_sha: commit });
+    expect(await checkCommitPushed(bare, "test/repo", 5, commit, qp)).toBe("not_found");
+  });
+
+  test("not_found: closed-unmerged PR whose head matches the commit", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "d".repeat(40);
+    const qp = stubPull({ merged: false, head_sha: commit });
+    expect(await checkCommitPushed(bare, "test/repo", 8, commit, qp)).toBe("not_found");
+  });
+
+  test("not_found: merged PR whose original head differs from the commit", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "e".repeat(40);
+    const qp = stubPull({ merged: true, head_sha: "f".repeat(40) });
+    expect(await checkCommitPushed(bare, "test/repo", 9, commit, qp)).toBe("not_found");
+  });
+
+  test("not_found: merge SHA offered as commit, merged PR head is different", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const mergeSha = "1".repeat(40);
+    const realHead = "2".repeat(40);
+    const qp = stubPull({ merged: true, head_sha: realHead });
+    expect(await checkCommitPushed(bare, "test/repo", 10, mergeSha, qp)).toBe("not_found");
   });
 
   test("non-implementer report skips the push check", async () => {
@@ -5349,6 +5387,7 @@ describe("pre-save commit push check", () => {
       { preconnect(): void {} }
     );
     (io as Record<string, unknown>).resolveGitRemote = () => bare;
+    (io as Record<string, unknown>).queryPullRequest = stubPull("not_found");
 
     const code = await runReportCommand(
       [
@@ -5384,6 +5423,7 @@ describe("pre-save commit push check", () => {
       preconnect(): void {},
     });
     (io as Record<string, unknown>).resolveGitRemote = () => bare;
+    (io as Record<string, unknown>).queryPullRequest = stubPull("not_found");
 
     const code = await runReportCommand(
       [
@@ -5402,5 +5442,69 @@ describe("pre-save commit push check", () => {
     expect(stderr.join("")).toContain("push first");
     const savedFiles = readdirSync(dir).filter((f) => f.endsWith(".json"));
     expect(savedFiles).toHaveLength(0);
+  });
+
+  test("malformed repository path with .. is skipped (no refusal)", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "../secret", number: 1 },
+          commit: "a".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("short commit SHA is skipped (not full 40 chars)", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "test/repo", number: 1 },
+          commit: "abc1234",
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
   });
 });
