@@ -858,3 +858,70 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		requireQuoted(t, "the reply's own "+own.deleted, deleted[0], own.id, unquoted)
 	}
 }
+
+func TestABlockThatNamesAHiddenIssueTakesNoQuote(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of the change", nil)
+	visible := rig.issue(t, brokerTestProject, "Visible issue of the change", nil)
+	hidden := rig.issue(t, privateTestProject, "Other issue of the change", nil)
+	const owner, colleague = brokerTestPerson, "bob"
+	body := "Dispatch reopened " + visible + ", because " + hidden + " is still open after a re-read.\n\n- " +
+		visible + " moved from `todo` to `done` (`include_children`)"
+	generated := storeLegacyStatusComment(t, rig, parent, body)
+	as := func(login, method, path string, input any) *httptest.ResponseRecorder {
+		return rig.serve(withPerson(brokerRequest(t, method, path, input, "", ""), login))
+	}
+	comments := "/api/v1/issues/" + parent + "/comments"
+	copied := createdID(t, as(colleague, http.MethodPost, comments, map[string]any{"body": body}))
+	blocks := map[string][]string{}
+	for _, id := range []string{generated, copied} {
+		read := as(owner, http.MethodGet, "/api/v2/comments/"+id+"/body", nil)
+		requireTaken(t, "read the comment's blocks", read, http.StatusOK)
+		for _, block := range decodeBody[commentBodyV2](t, read).Blocks {
+			blocks[id] = append(blocks[id], block.ID)
+		}
+		if len(blocks[id]) != 2 {
+			t.Fatalf("the comment has the blocks %v, want its summary and its list", blocks[id])
+		}
+	}
+	rig.makePrivate(t)
+	const summary, list = 0, 1
+	reply := func(login, comment string, block int, quote string) *httptest.ResponseRecorder {
+		return as(login, http.MethodPost, comments,
+			withQuote(map[string]any{"body": "On these words.", "reply_to": comment}, "reply_to_block", blocks[comment][block], quote, -1))
+	}
+
+	var refused string
+	for _, quote := range []string{hidden, privateTestProject + "-77", "an issue", "Dispatch reopened " + visible} {
+		response := reply(colleague, generated, summary, quote)
+		refusal := decodeBody[refusalAnswer](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_COMMENT" || !strings.Contains(refusal.Error, "names an issue you may not see") {
+			t.Errorf("a quote of %q: %d %s, want the refusal of a block that names a hidden issue", quote, response.Code, response.Body)
+		}
+		if refused == "" {
+			refused = response.Body.String()
+		}
+		if got := response.Body.String(); got != refused {
+			t.Errorf("a quote of %q answers %s, want the answer to the hidden key: %s", quote, got, refused)
+		}
+	}
+
+	for _, taken := range []struct {
+		login, comment string
+		block          int
+		quote          string
+	}{
+		{colleague, generated, list, "done"},
+		{colleague, copied, summary, hidden},
+		{owner, generated, summary, hidden},
+	} {
+		response := reply(taken.login, taken.comment, taken.block, taken.quote)
+		step := fmt.Sprintf("%s's quote of %q", taken.login, taken.quote)
+		requireTaken(t, step, response, http.StatusCreated)
+		id := createdID(t, response)
+		read := as(owner, http.MethodGet, "/api/v1/comments/"+id, nil)
+		requireTaken(t, step+" read by a reader of both projects", read, http.StatusOK)
+		requireQuoted(t, step, read.Body.Bytes(), id, quoting(taken.quote, 0))
+	}
+}

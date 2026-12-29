@@ -90,7 +90,7 @@ type replyRowPlan struct {
 }
 
 func (s *server) planReplyBlock(
-	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
+	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID string, commentAuthor model.Actor, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *namedBlock, error) {
 	repair, err := refs.PlanItemIfOwed(ctx, tx, kind, itemID, s.deps.Origins)
@@ -115,6 +115,11 @@ func (s *server) planReplyBlock(
 		text, _ = repair.BlockText(blockID)
 	} else if text, err = refs.CurrentItemBlockText(ctx, tx, kind, node); err != nil {
 		return refs.ItemRepair{}, nil, err
+	}
+	if shownCommentBody(ctx, commentAuthor, text) != text {
+		return refs.ItemRepair{}, nil, errorf(code,
+			"block %s of %s %s names an issue you may not see, so its words cannot be quoted; leave quote out to answer the whole block",
+			blockID, kind, itemID)
 	}
 	if err := block.setQuote(text, quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err
