@@ -489,20 +489,11 @@ func main() {
 		fatal(err)
 	}
 
-	var waker func(context.Context, string, string, string)
-	if cfg.EnvoyURL != "" {
-		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
-		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
-			sid, _ := reqMachine.SessionID(ctx, requestID)
-			if sid == "" {
-				sid, _ = enr.SessionID(ctx, enrollmentID)
-			}
-			if sid != "" {
-				w.Notify(ctx, sid, requestID, state)
-			}
-		}
-	}
-	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
+	wakes, err := openWakes(cfg, st)
+	fatal(err)
+	defer wakes.Close()
+	reqMachine.Wakes = wakes
+	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore)
 	if page != nil {
 		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
 	}
@@ -544,6 +535,10 @@ func main() {
 		deps.ProxyReady = airlockCA.Ready
 	}
 	deps.PolicyReady = replica.Ready
+	var callout atomic.Pointer[natscallout.Service]
+	if cfg.NATS.Enabled() {
+		deps.LoginReady = loginReady(&callout)
+	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
 	srv := &http.Server{
@@ -597,7 +592,6 @@ func main() {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: cfg.EdgeURL, VerificationURL: cfg.EdgeMachineLoginURL, WorkspaceDomains: cfg.WorkspaceDomains()})
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
-	var callout atomic.Pointer[natscallout.Service]
 	metricsServer := &http.Server{
 		Handler:           metricsHandler(registry, &callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
@@ -636,15 +630,24 @@ func main() {
 		fatal(err)
 		callout.Store(service)
 		go func() {
-			if err := service.Ready(ctx); err == nil {
-				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services))
+			level, err := service.Answering(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					fatal(err)
+				}
+				return
 			}
+			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
+				"login_level", level)
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
 	replica.serving = serving
+	if current.Staged() && cfg.NATS.Enabled() {
+		replica.held = hubHolds(&callout)
+	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
 			pause := time.NewTimer(time.Second)
@@ -964,15 +967,29 @@ func brokerSweep(cfg config.Config) time.Duration {
 
 // newBrokerSweeper is the broker's sweeper, every BROKER_SWEEP_SECONDS in the broker's time unit
 // (config.Config.TimeUnit).
-func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store, waker func(context.Context, string, string, string)) *requests.Sweeper {
+func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store) *requests.Sweeper {
 	return &requests.Sweeper{
 		Enrollments:   enr,
 		Machine:       reqMachine,
 		MachineLogins: mach,
 		OAuth:         oauthStore,
 		Interval:      brokerSweep(cfg),
-		Wake:          waker,
 	}
+}
+
+func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
+	wakes := &wake.Wakes{Pool: st.Pool, OnLane: cfg.EnvoyWakeOnLane}
+	if cfg.EnvoyURL != "" {
+		wakes.Listener = &wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
+	}
+	if cfg.EnvoyWakeTokenFile != "" {
+		lane, err := wake.OpenLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		if err != nil {
+			return nil, err
+		}
+		wakes.Lane = lane
+	}
+	return wakes, nil
 }
 
 // newServingClock is the broker's serving clock, beating every BROKER_SWEEP_SECONDS in the broker's
