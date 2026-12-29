@@ -81,7 +81,9 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             }
             frame.done();
           },
-          gap: (notice) => failures.push(notice.message),
+          gap: (notice) => {
+            failures.push(notice.message);
+          },
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
         },
         publish: (reply, body) => nats.publish(reply, body),
@@ -112,6 +114,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           });
         },
@@ -173,7 +176,9 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             frame.done();
             if (delivered.length === 3) arrived.resolve();
           },
-          gap: (notice) => failures.push(notice.message),
+          gap: (notice) => {
+            failures.push(notice.message);
+          },
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
         },
         publish: (reply, body) => nats.publish(reply, body),
@@ -201,6 +206,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           }),
         answered: (result) => delivery.answered(result.delivery),

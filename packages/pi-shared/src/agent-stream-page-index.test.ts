@@ -120,7 +120,11 @@ test("a page whose walk of the transcript a later page's read overtook places it
 
 test("the page index goes with the watch: the first page after a viewer arms a lapsed ring again places the transcript again", async () => {
   let now = 1_000;
-  const stream = new AgentStreamPublisher({ now: () => now, publish: () => undefined });
+  const stream = new AgentStreamPublisher({
+    now: () => now,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
   let read = new Set<object>();
   const row = (timestamp: number) => countedRow(timestamp, () => read);
   const messages = Array.from({ length: 1_000 }, (_, index) => row(index + 1));
