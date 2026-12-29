@@ -181,8 +181,6 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		})
 	}
 	t.Run("session", func(t *testing.T) {
-		grant, err := natsgrant.Session("ses_a")
-		require.NoError(t, err)
-		check(t, grant, false)
+		check(t, sessionAnswer(t, newSession(t, "ses_a", time.Hour)), false)
 	})
 }
