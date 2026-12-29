@@ -56,7 +56,8 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 
 func refusesEveryBrowser(rule callerRule) bool {
 	switch rule.Kind {
-	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone,
+		callerNoticeDaemon:
 		return true
 	}
 	return false
@@ -69,7 +70,7 @@ func answersEveryBrowserItsRule(route apiRoute) bool {
 func refusesEveryBrowserLate(rule callerRule) bool {
 	switch rule.Kind {
 	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession,
-		callerProvenSession, callerPrivacyStore:
+		callerProvenSession, callerPrivacyStore, callerNamedSession:
 		return true
 	}
 	return false

@@ -331,6 +331,7 @@ go_test(
         "window_events_test.go",
         "window_facts_test.go",
         "window_file_choose_test.go",
+        "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
         "window_github_readiness_scale_test.go",
         "window_github_readiness_test.go",
@@ -379,17 +380,22 @@ go_test(
         "resources:memory:1600",
     ],  # keep
     tools = ["git"],  # keep
+    # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",  # keep
+        "//packages/envoy/cirecord/cirecordtest",  # keep
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/consumernames",  # keep
+        "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/bodybudget",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/bodybudget",  # keep
+        "//packages/envoy/internal/bus",  # keep
+        "//packages/envoy/internal/bus/bustest",  # keep
+        "//packages/envoy/internal/cistore",  # keep
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
@@ -431,14 +437,16 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/webhook",
+        "//packages/envoy/internal/webhook",  # keep
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
+        "//packages/envoy/webhooktest",  # keep
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",

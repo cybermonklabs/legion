@@ -145,6 +145,12 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// MessageSupersededByModeChange is the error of a message's attempt that a Retry in another mode
+// superseded, in its row and in its message.delivery receipt: the message is still on its way, by a
+// later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
+// builds serve one store while a release rolls, so its words are a stored format.
+const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
@@ -296,6 +302,8 @@ const (
 	OwedAnySession  = "any-session"
 )
 
+const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
+
 // MentionCopyHolderSQL reads the earlier event a copy of a mention waits behind before it reaches
 // the session it is bound for - its id and its publish_error, the reason its last publish attempt
 // failed - and no row while the copy waits for nothing. The copy is of the comment whose
@@ -322,13 +330,17 @@ const (
 // that read that event writes it again, whatever that write was and whether its own event is
 // published yet: the comment's own event moves last_seq too, so a copy waits for a record made
 // after its comment of each earlier event still unpublished. The newest event is read as the
-// owner's newest that is no pending subscription command (api/subscribers.go): such a command
-// moves last_seq too, but makes no session a destination and no batch reads it, so counting it
-// would hold a copy until the earlier event's own back-off ended
-// (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The record that writes owed_keys
-// writes owed_seq beside it, under the same hold; a record that writes neither - one made after
-// its process lost the publisher hold, or one of the release before this one - leaves both as
-// they were, and the copy waits on them.
+// owner's newest that a batch has read or will read. Two kinds of event are neither: a pending
+// subscription command (a subscription.remove_requested with `pending: true`, which only an
+// earlier build writes), and an event stored as already published - a program's report of an
+// unsubscribe, a message's withdrawal (events.Broker.QueueAppendWithLogins) - whose published_at
+// is its created_at, both the now() of the transaction that appended it, where the outbox
+// publishes an event in a later one. Such an event moves last_seq too, but makes no session a
+// destination and no batch reads it, so counting it would hold a copy until the earlier event's
+// own back-off ended (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The
+// record that writes owed_keys writes owed_seq beside it, under the same hold; a record that
+// writes neither - one made after its process lost the publisher hold, or one of the release
+// before this one - leaves both as they were, and the copy waits on them.
 //
 // An event the outbox has not recorded yet (owed_keys and owed_seq null) owes its topic family at
 // least, the first destination of every event, so it holds every copy. It must: a new event has
@@ -355,11 +367,11 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		cross join lateral (
 			select coalesce(
 				(select n.seq from events n where n.issue_key = c.issue_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.artifact_id = c.artifact_id
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.project_key = c.project_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1)
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1)
 			) as last_seq offset 0
 		) o
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
@@ -478,6 +490,9 @@ type MessageDelivery struct {
 	AcceptedAt  *time.Time `json:"accepted_at"`
 	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+
+	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
 
 const connectedOnlyMark = "connected_only"
