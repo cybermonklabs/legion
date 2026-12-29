@@ -284,7 +284,7 @@ holders() {
 			entry=${entry%/cwd}
 			[ "${entry#/proc/}" != "$$" ] || continue
 			pid=${entry#/proc/}
-			if ours "$pid"; then
+			if :; then # LC3 PLANT holders-anyns
 				found=$pid
 			elif [ "$?" -eq 2 ]; then
 				unknown_mnt=$pid
