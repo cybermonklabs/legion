@@ -101,7 +101,7 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 			t.Run(row.name, func(t *testing.T) {
 				got := fixtureReading(t)
 				got.Servers[0].Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: row.authorized, Class: row.class, Kind: row.kind, User: row.user, Start: "2026-12-23T11:00:00Z", Type: "client"}}
-				reason := evaluate(got, nil, nil, fixtureRule())
+				reason := evaluate(got, nil, nil, nil)
 				require.NotNil(t, reason)
 				require.Equal(t, row.want, reason.Code)
 			})
@@ -109,12 +109,12 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 	})
 	t.Run("empty drops retain all opens and recent closed", func(t *testing.T) {
 		got := fixtureReading(t)
-		require.Nil(t, evaluate(got, nil, nil, fixtureRule()))
+		require.Nil(t, evaluate(got, nil, nil, nil))
 		retained := retainRecent(got)
 		require.Len(t, retained.Servers[0].Connections, 4)
 		require.Equal(t, []string{"9007199254740993", "2", "3", "5"}, []string{retained.Servers[0].Connections[0].CID, retained.Servers[0].Connections[1].CID, retained.Servers[0].Connections[2].CID, retained.Servers[0].Connections[3].CID})
 		got.Servers[0].ClosedWindow = ClosedWindow{Complete: false, Since: "2026-12-23T11:59:30Z"}
-		reason := evaluate(got, nil, nil, fixtureRule())
+		reason := evaluate(got, nil, nil, nil)
 		require.NotNil(t, reason)
 		require.Equal(t, ReasonClosedWindow, reason.Code)
 	})
@@ -130,19 +130,19 @@ func TestCensusEvaluatorUsesTheFullMonotonicWindow(t *testing.T) {
 			got.Servers[0].VarzAfter.Now = now
 			got.Servers[0].VarzBefore.Now = serverNow.Add(-3 * time.Minute).Format(time.RFC3339Nano)
 			got.Servers[0].Connections = []Connection{{CID: "42", State: "closed", AuthorizedUser: "session/real", Class: ClassAuthService, Kind: "session", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Stop: serverNow.Add(-3 * time.Minute).Format(time.RFC3339Nano), Reason: "Client Closed"}}
-			reason := evaluate(got, []string{"session"}, nil, fixtureRule())
+			reason := evaluate(got, []string{"session"}, nil, nil)
 			require.NotNil(t, reason)
 			require.Equal(t, ReasonClosedRecent, reason.Code)
 			require.Contains(t, reason.Message, "42")
 			got.Servers[0].Connections[0].Stop = serverNow.Add(-4*time.Minute - time.Nanosecond).Format(time.RFC3339Nano)
-			require.Nil(t, evaluate(got, []string{"session"}, nil, fixtureRule()))
+			require.Nil(t, evaluate(got, []string{"session"}, nil, nil))
 		})
 	}
 	for _, bad := range []string{"", "-1", "900000000001", "1.5", "18446744073709551616"} {
 		t.Run("lookback "+bad, func(t *testing.T) {
 			got := fixtureReading(t)
 			got.GuardLookbackNanos = bad
-			reason := evaluate(got, nil, nil, fixtureRule())
+			reason := evaluate(got, nil, nil, nil)
 			require.NotNil(t, reason)
 			require.Equal(t, ReasonCensusOutput, reason.Code)
 		})
