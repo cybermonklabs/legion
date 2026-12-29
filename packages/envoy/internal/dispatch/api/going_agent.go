@@ -430,7 +430,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
-		viewer, err := a.s.viewerOf(ctx, goingVisibilityActor(caller.actor))
+		viewer, err := a.s.viewerOf(ctx, caller.actor)
 		if err != nil {
 			return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
 		}
