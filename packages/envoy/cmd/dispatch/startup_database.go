@@ -87,11 +87,11 @@ func (startup *startupState) openDatabase() {
 		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
@@ -166,7 +166,7 @@ func (startup *startupState) openDatabase() {
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
-				os.Exit(1)
+				startup.exit(1)
 			}
 		}
 
@@ -177,7 +177,7 @@ func (startup *startupState) openDatabase() {
 		}
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 
@@ -277,10 +277,10 @@ func explainMigrateError(err error) error {
 		)
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
-			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
-				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
-				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
-				"release; not something retrying the migration fixes)",
+			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
+				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
+				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)
 	}

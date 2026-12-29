@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -56,15 +55,6 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	if inbox := inboxAskIDs(t, f.handler); !slices.Contains(inbox, f.approvalAsk) {
 		t.Fatalf("inbox after the reopen's settlement = %v, want the restored approval request %s", inbox, f.approvalAsk)
 	}
-}
-
-type closedEditFixture struct {
-	handler   http.Handler
-	database  *store.Store
-	documents *docs.Service
-	spec      string
-	peer      *syncedPeer
-	clocks    []*clocktest.Fake
 }
 
 func replaceFirstParagraph(from, to string) func(*pmdoc.Node) error {

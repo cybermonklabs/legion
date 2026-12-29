@@ -529,6 +529,9 @@ Retry only the newest push-triggered release after this cutover with `gh run rer
 A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
 Before planning, an automatic run inside `release-production` ends without reserving anything if a non-completed main-push run of the same workflow is at a strict descendant.
 An unreadable run list or commit comparison fails that run.
+Each signer publishes in a queue of its own, so a slow publisher holds up neither planning nor the other signers.
+A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
+The Legion release is made outside every queue, so it can appear after a newer Legion release; readers find a release by its tag, not by its order.
 Manual chosen-commit builds use neither production planning nor the production lock.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
@@ -1106,10 +1109,13 @@ gh workflow run test-target.yaml --ref <workflow-ref> \
 Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
 The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
 An invalid request fails without a whole-suite fallback.
+The workflow sets no `LEGION_BASE_SHA`, so a test that needs the commit a change lands on, such as `TestTheAddedAndMergedMigrationsAgreeInBothOrders`, fails there: run it with `legion-remote-test.sh --bazel`, which sets the base, or as the top of [`bazel/change_base.bzl`](../bazel/change_base.bzl) says.
+A skipped case in the `test.xml` of a requested target refuses the whole request and turns the run red, although Bazel reports the target as passed.
+Send such a target in a request of its own: that run is still red, but it does not refuse the other targets.
 The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
 With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log, report and undeclared outputs.
 The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
-At most 64 actions are in flight at a time, as in `ci.yaml`: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
+At most 64 actions are in flight at a time: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
 Tests execute on the hosted runner, not a remote executor.
 The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
 
@@ -1389,7 +1395,9 @@ The project's `default_steps` and the operator's `legion claims spawn` take Legi
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
 Such a role runs on Oh My Pi.
-The role part of its agent's prompt is the daemon's `roles/pod.md`, the role's text from its block or file, and the daemon's `roles/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
+The daemon puts `roles/pod.md` first and `roles/common.md` last, with the role's own text from its block or file between them.
+For `planning`, `implementation`, `testing` and `review`, the daemon puts the corresponding built-in instructions just before the role's own text.
+These instructions apply within the role's existing authority.
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.

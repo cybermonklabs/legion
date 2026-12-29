@@ -1,8 +1,5 @@
 //go:build testhooks
 
-// This state table tests how testServerOptions.documentClock holds, runs and drains
-// document settlements, and how awaitSettledOn and the shared quiet waits drive it.
-
 package api
 
 import (
@@ -23,9 +20,6 @@ import (
 
 const fakeDocumentClockChildEnv = "DISPATCH_FAKE_DOCUMENT_CLOCK_CHILD"
 
-// fakeDocumentClockChildGuard is the child's hang guard, not its verdict. The whole child run,
-// including process startup, took 183 ms under -race in a two-CPU gVisor pod. One minute is
-// more than 300 times that span and leaves the shared wait's 30 s margin.
 const fakeDocumentClockChildGuard = time.Minute
 
 func TestTheFakeDocumentClock(t *testing.T) {
@@ -53,7 +47,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		return issue.PrimaryArtifactID
 	}
 
-	// C1 proves an armed settlement cannot run while the fake stands still.
 	run("C1 an unmoved clock leaves the settlement pending", true, func(t *testing.T) {
 		fake := clocktest.New(start)
 		handler, database, _ := newTestServer(t, testServerOptions{documentClock: fake})
@@ -65,7 +58,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		}
 	})
 
-	// C2 proves the wait reaches a settlement exactly one production settle delay ahead.
 	run("C2 the wait moves to the settlement deadline", true, func(t *testing.T) {
 		fake := clocktest.New(start)
 		handler, database, _ := newTestServer(t, testServerOptions{documentClock: fake})
@@ -76,7 +68,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		requireFakeDocumentState(t, state, false, seed)
 	})
 
-	// C3 proves an idle clock does not move or make a holding read repeat.
 	run("C3 a holding read returns at once without a settlement", true, func(t *testing.T) {
 		fake := clocktest.New(start)
 		newTestServer(t, testServerOptions{documentClock: fake})
@@ -91,7 +82,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		requireFakeDocumentTime(t, fake, start)
 	})
 
-	// C4 proves two writes before the deadline start one settlement and keep the edit's version.
 	run("C4 two writes before the deadline settle once", true, func(t *testing.T) {
 		fake := clocktest.New(start)
 		handler, database, deps := newTestServer(t, testServerOptions{documentClock: fake})
@@ -105,8 +95,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("edit the spec: status=%d body=%s", response.Code, response.Body.String())
 		}
-		// The edit route snapshots the changed text before it answers. The later settlement
-		// deletes the pending row without writing another copy of that version.
 		edit := fakeDocumentVersion{Number: 2, Markdown: "after\n"}
 		requireFakeDocumentState(t, readFakeDocumentState(t, database, artifact), true, seed, edit)
 		if got := starts.Load(); got != 0 {
@@ -120,7 +108,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		}
 	})
 
-	// C5 proves the settled-documents wait drives the fake clock registered on the database.
 	run("C5 the settled documents wait moves the registered clock", true, func(t *testing.T) {
 		fake := clocktest.New(start)
 		handler, database, _ := newTestServer(t, testServerOptions{documentClock: fake})
@@ -131,7 +118,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		requireFakeDocumentState(t, readFakeDocumentState(t, database, artifact), false, seed)
 	})
 
-	// C6 proves the quiet wait drives a registered clock even when it does not require every pending row to clear.
 	run("C6 the quiet wait moves the clock without requiring settlements", true, func(t *testing.T) {
 		fake := clocktest.New(start)
 		handler, database, _ := newTestServer(t, testServerOptions{documentClock: fake})
@@ -142,7 +128,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		requireFakeDocumentState(t, readFakeDocumentState(t, database, artifact), false, seed)
 	})
 
-	// C7 proves a build with both options fails by name, rather than returning or panicking.
 	run("C7 the build refuses both clock and settle options", false, func(t *testing.T) {
 		if child {
 			newTestServer(t, testServerOptions{documentClock: clocktest.New(start), settle: time.Second})
@@ -165,7 +150,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		}
 	})
 
-	// C8 proves a second wait does not move a settled clock or leave another deadline in reach.
 	run("C8 another wait leaves the settled clock still", true, func(t *testing.T) {
 		fake := clocktest.New(start)
 		handler, database, _ := newTestServer(t, testServerOptions{documentClock: fake})
@@ -183,7 +167,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		}
 	})
 
-	// C9 proves cleanup returns without moving the clock and either settles the spec or leaves it owed.
 	run("C9 shutdown finishes with the clock held still", false, func(t *testing.T) {
 		database := storetest.Open(t)
 		fake := clocktest.New(start)
@@ -196,7 +179,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 			t.Fatal("the inner server test and its cleanups did not pass")
 		}
 		requireFakeDocumentTime(t, fake, start)
-		// Settling unchanged text and leaving its settlement owed both preserve version 1.
 		state := readFakeDocumentState(t, database, artifact)
 		if !slices.Equal(state.Versions, []fakeDocumentVersion{seed}) {
 			t.Errorf("after shutdown: %+v, want only the seeded version whether or not settlement is pending", state)
@@ -214,7 +196,6 @@ type fakeDocumentState struct {
 	Versions []fakeDocumentVersion
 }
 
-// readFakeDocumentState reads the pending row and the spec's versions at the same database snapshot.
 func readFakeDocumentState(t *testing.T, database *store.Store, artifact string) fakeDocumentState {
 	t.Helper()
 	var state fakeDocumentState
