@@ -753,7 +753,7 @@ func devSignInCancelAppFence(boot bootConfig) error {
 	return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
 }
 
-const deferredMigrationSmallPoolLine = "dispatch: the shared pool is too small for a deferred index migration beside the meaning graph builds"
+const deferredMigrationSmallPoolLine = "dispatch: the shared pool can be too small for a deferred index migration beside the meaning graph builds"
 
 func warnOfDeferredMigrationInSmallPool(boot bootConfig, problems *settingProblems) {
 	const step, pool, cpus = "DISPATCH_MIGRATE_STEP", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_MEANING_GRAPH_BUILD_CPUS"
