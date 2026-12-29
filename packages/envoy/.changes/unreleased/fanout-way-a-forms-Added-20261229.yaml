@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add the shared session-list prefix, fan-out checkpoint forms, copy headers and bodies, gap
+  entries and stream-loss values in `listenerwire/native`, generated from `packages/contracts`.
+  Places keep log and mailbox positions with independent log timestamps.
+  Session slices use the topology package's FNV-1a assignment.
+time: 2026-12-29T08:30:00Z
+custom:
+  Issue: INFRA-8633
