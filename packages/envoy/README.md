@@ -54,7 +54,7 @@ The package's result includes its declared files even if the build leaves them o
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
-vet `infra/` too (`infra/README.md`, "Changing the module").
+vet `infra/` too.
 
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and `BROKER_TEST_DATABASE_URL` (the secrets broker).
 Without them most of those tests skip, and `go test` still prints `ok`.
