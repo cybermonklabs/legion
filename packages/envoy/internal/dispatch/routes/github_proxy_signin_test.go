@@ -133,11 +133,6 @@ func TestTheGitHubProxyReadsItsClientsCloseAs499(t *testing.T) {
 	}
 }
 
-// A sign-in on the proxy that fails for any other reason than the client's close, and is answered
-// with a 5xx, writes one WARN line beside its answer that names the route, the code and the cause
-// as docs.LoggedFault renders it, never the error's text, which can name the person: here a login
-// no request carries. A sign-in refused 401 writes no such line.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
 func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 	for _, row := range []struct {
@@ -198,7 +193,7 @@ func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 				`msg="dispatch: caller lookup failed"`,
 				" route=" + githubRESTPath.Pattern() + " ",
 				" code=" + row.code + " ",
-				`sentinel="context deadline exceeded"`,
+				`sentinels=[context.DeadlineExceeded]`,
 			} {
 				if !strings.Contains(warning, want) {
 					t.Errorf("its WARN line does not hold %s: %s", want, warnings[0])
@@ -208,10 +203,6 @@ func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 	}
 }
 
-// A restricted-member read that fails while its client stays connected is the server's fault: the
-// proxy answers 500 and writes one ERROR line that names the cause as docs.LoggedFault renders it,
-// here a passed deadline, and no part of the error's text.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
 func TestTheGitHubProxysRestrictedMemberReadFailureLogsItsCause(t *testing.T) {
 	handler := storeRouterWith(t, storetest.Open(t), func(*peoplestore.PgPeopleStore) identity.Identity {
@@ -235,7 +226,7 @@ func TestTheGitHubProxysRestrictedMemberReadFailureLogsItsCause(t *testing.T) {
 	}
 	for _, want := range []string{
 		`msg="dispatch: the GitHub proxy could not read whether its caller is a restricted member"`,
-		`sentinel="context deadline exceeded"`,
+		`sentinels=[context.DeadlineExceeded]`,
 	} {
 		if !strings.Contains(faults[0], want) {
 			t.Errorf("its ERROR line does not hold %s: %s", want, faults[0])

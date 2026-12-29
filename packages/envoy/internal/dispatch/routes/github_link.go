@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -34,29 +35,20 @@ type GitHubLink struct {
 }
 
 const (
-	githubLinkStartPath          = "/auth/github/start"
-	githubLinkCallbackPath       = "/auth/github/callback"
-	githubLinkCompletePath       = "/auth/github/complete"
-	githubLinkSettingsPage       = "/settings"
-	githubLinkCookie             = "dispatch_github_link"
-	githubLinkCookiePath         = "/auth/github"
-	githubLinkMaxAge             = oauthStateMaxAge
-	githubLinkStateFormat        = "gs1"
-	githubLinkFlowFormat         = "gf1"
-	githubLinkStatePurpose       = "dispatch github link state v1"
-	githubLinkFlowPurpose        = "dispatch github link flow v1"
-	githubLinkMaxBody            = 16 << 10
-	githubLinkMaxState           = 2048
-	githubLinkCompletionTimeout  = 2*githuboauth.Timeout + 15*time.Second
-	codeGitHubLinkUnconfigured   = "GITHUB_LINK_UNCONFIGURED"
-	codeGitHubLinkStartFailed    = "GITHUB_LINK_START_FAILED"
-	codeGitHubLinkParamsInvalid  = "GITHUB_LINK_PARAMS_INVALID"
-	codeGitHubLinkStateInvalid   = "GITHUB_LINK_STATE_INVALID"
-	codeGitHubLinkPersonChanged  = "GITHUB_LINK_PERSON_CHANGED"
-	codeGitHubLinkRefused        = "GITHUB_LINK_REFUSED"
-	codeGitHubLinkEnded          = "GITHUB_LINK_ENDED"
-	codeGitHubLinkFailed         = "GITHUB_LINK_FAILED"
-	codeGitHubLinkOutcomeUnknown = "GITHUB_LINK_OUTCOME_UNKNOWN"
+	githubLinkStartPath         = "/auth/github/start"
+	githubLinkCallbackPath      = "/auth/github/callback"
+	githubLinkCompletePath      = "/auth/github/complete"
+	githubLinkSettingsPage      = "/settings"
+	githubLinkCookie            = "dispatch_github_link"
+	githubLinkCookiePath        = "/auth/github"
+	githubLinkMaxAge            = oauthStateMaxAge
+	githubLinkStateFormat       = "gs1"
+	githubLinkFlowFormat        = "gf1"
+	githubLinkStatePurpose      = "dispatch github link state v1"
+	githubLinkFlowPurpose       = "dispatch github link flow v1"
+	githubLinkMaxBody           = 16 << 10
+	githubLinkMaxState          = 2048
+	githubLinkCompletionTimeout = 2*githuboauth.Timeout + 15*time.Second
 )
 
 const githubLinkTTL = githubLinkMaxAge * time.Second
@@ -93,18 +85,18 @@ func setNoStoreNoReferrer(header http.Header) {
 
 func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
-		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
 		return
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, err)
+		identity.WriteError(w, req, apirefusal.V1, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	link := r.ctx.GitHubLink
 	if link.ClientID == "" || link.ClientSecret == "" || link.WebOrigin == "" || link.CallbackURL == "" {
-		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)", codeGitHubLinkUnconfigured)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkUnconfigured, "GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)")
 		return
 	}
 	if !verified {
@@ -112,12 +104,12 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 			http.Redirect(w, req, "/auth/start?next="+url.QueryEscape(githubLinkSettingsPage), http.StatusSeeOther)
 			return
 		}
-		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
 		return
 	}
 	origin := r.ctx.hosts.publicOrigin(req)
 	if origin == "" {
-		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
 		return
 	}
 	nonce := auth.RandomToken("", 24)
@@ -127,7 +119,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		Nonce: nonce, Origin: origin, Exp: exp,
 	})
 	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeGitHubLinkStartFailed)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStartFailed, "state")
 		return
 	}
 	verifier := oauth2.GenerateVerifier()
@@ -136,13 +128,13 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		Generation: generation, Origin: origin, Exp: exp,
 	})
 	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "flow", codeGitHubLinkStartFailed)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStartFailed, "flow")
 		return
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			slog.Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
+			slog.Error("dispatch: record a GitHub account link's start failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStartFailed, "pending link")
 			return
 		}
 	}
@@ -165,15 +157,15 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		var refused *auth.CallbackError
 		if errors.As(err, &refused) {
-			writeCodeError(w, http.StatusBadRequest, "GitHub did not authorize the link; start again in Settings", codeGitHubLinkParamsInvalid)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkParamsInvalid, "GitHub did not authorize the link; start again in Settings")
 			return
 		}
-		writeCodeError(w, http.StatusBadRequest, "GitHub link callback: "+err.Error(), codeGitHubLinkParamsInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkParamsInvalid, "GitHub link callback: "+err.Error())
 		return
 	}
 	state, ok := verifyGitHubLinkState(r.ctx.SigningKey, signed, r.now())
 	if !ok || !r.ctx.hosts.serves(state.Origin) {
-		writeCodeError(w, http.StatusBadRequest, "invalid or expired GitHub link state; start again in Settings", codeGitHubLinkStateInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStateInvalid, "invalid or expired GitHub link state; start again in Settings")
 		return
 	}
 	relay := url.Values{"code": {code}, "state": {signed}}
@@ -202,10 +194,10 @@ var githubLinkRelayScript = `(function () {
           return;
         }
         return response.json().catch(function () { return {}; }).then(function (answer) {
-          if (answer.code === "` + codeGitHubLinkOutcomeUnknown + `") {
+          if (answer.code === "` + apicode.GitHubLinkOutcomeUnknown.ServerName() + `") {
             status.textContent = answer.error;
             again.hidden = false;
-          } else if (response.status !== 404 || answer.code !== "NOT_FOUND" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
+          } else if (response.status !== 404 || answer.code !== "` + apicode.NotFound.V1Name() + `" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
             refused(answer.error || "the server answered " + response.status);
           } else if (attempt === waits.length) {
             refused(` + strconv.Quote(contracts.NoRouteRollingReleaseMessage) + `);
@@ -249,81 +241,81 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	setNoStoreNoReferrer(w.Header())
 	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
-		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
 	}
 	connections, client := r.ctx.apiDeps.GitHubConnections, r.ctx.apiDeps.GitHubOAuth
 	if connections == nil || client == nil || r.ctx.GitHubLink.CallbackURL == "" {
-		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server", codeGitHubLinkUnconfigured)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkUnconfigured, "GitHub account linking is not configured on this server")
 		return
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, err)
+		identity.WriteError(w, req, apirefusal.V1, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	if !verified {
-		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
 		return
 	}
 	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
 	if err := req.ParseForm(); err != nil {
-		writeCodeError(w, http.StatusBadRequest, "the completion's form could not be read", codeGitHubLinkParamsInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkParamsInvalid, "the completion's form could not be read")
 		return
 	}
 	code, signed := strings.TrimSpace(req.PostForm.Get("code")), strings.TrimSpace(req.PostForm.Get("state"))
 	if code == "" || signed == "" || len(code) > oidc.MaxCallbackCode || len(signed) > githubLinkMaxState {
-		writeCodeError(w, http.StatusBadRequest, "the completion needs the code and the state GitHub's callback carried", codeGitHubLinkParamsInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkParamsInvalid, "the completion needs the code and the state GitHub's callback carried")
 		return
 	}
 	flow, ok := r.githubLinkInFlight(req, signed)
 	if !ok {
-		writeCodeError(w, http.StatusBadRequest, "no GitHub link this browser started at this address matches the completion; start again in Settings", codeGitHubLinkStateInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStateInvalid, "no GitHub link this browser started at this address matches the completion; start again in Settings")
 		return
 	}
 	generation := r.sourceGeneration(req)
 	if flow.Email != email || flow.Issuer != principal.Issuer || flow.Subject != principal.Subject || !sameGeneration(flow.Generation, generation) {
 		slog.Warn("dispatch: a GitHub account link was completed by another person or session than started it", "email", email)
-		writeCodeError(w, http.StatusForbidden, "this GitHub link was started by another person or session; start again in Settings", codeGitHubLinkPersonChanged)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkPersonChanged, "this GitHub link was started by another person or session; start again in Settings")
 		return
 	}
 	claim, err := connections.ClaimLink(req.Context(), flow.Nonce, email, principal, githubLinkTTL)
 	if errors.Is(err, store.ErrGitHubLinkNotPending) {
-		writeCodeError(w, http.StatusBadRequest, "this GitHub link has expired, was completed already or was ended; start again in Settings", codeGitHubLinkStateInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStateInvalid, "this GitHub link has expired, was completed already or was ended; start again in Settings")
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
+		slog.Error("dispatch: take a GitHub account link's pending flow failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkFailed, "the pending link could not be read")
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
 	defer cancel()
 	tokens, err := client.Exchange(work, code, flow.Verifier, r.ctx.GitHubLink.CallbackURL)
 	if err != nil {
-		writeGitHubLinkFailure(w, email, "exchange the code", err)
+		writeGitHubLinkFailure(w, req, email, "exchange the code", err)
 		return
 	}
 	user, err := client.User(work, tokens.AccessToken)
 	if err != nil {
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
-		writeGitHubLinkFailure(w, email, "read the account at /user", err)
+		writeGitHubLinkFailure(w, req, email, "read the account at /user", err)
 		return
 	}
 	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
-			slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
+			slog.Error("dispatch: a GitHub account link's outcome is unknown", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkOutcomeUnknown, "GitHub may have been linked. Open Settings to see whether it is connected.")
 			return
 		}
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		if errors.Is(err, store.ErrGitHubLinkEnded) {
-			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkEnded, "the GitHub link was ended while it completed; start again in Settings")
 			return
 		}
-		slog.Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
+		slog.Error("dispatch: record a GitHub account link failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkFailed, "the link could not be recorded")
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
@@ -354,19 +346,19 @@ func sameGeneration(a, b *int64) bool {
 	return *a == *b
 }
 
-func writeGitHubLinkFailure(w http.ResponseWriter, email, what string, err error) {
+func writeGitHubLinkFailure(w http.ResponseWriter, req *http.Request, email, what string, err error) {
 	if errors.Is(err, githuboauth.ErrRefused) {
-		slog.Warn("dispatch: GitHub refused a GitHub account link", "email", email, "step", what, "error", err)
-		writeCodeError(w, http.StatusBadRequest, fmt.Sprintf("GitHub refused to %s; start again in Settings", what), codeGitHubLinkRefused)
+		slog.Warn("dispatch: GitHub refused a GitHub account link", append([]any{"email", email, "step", what}, apirefusal.LogFields(err)...)...)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkRefused, fmt.Sprintf("GitHub refused to %s; start again in Settings", what))
 		return
 	}
-	slog.Error("dispatch: a GitHub account link failed at GitHub", "email", email, "step", what, "error", err)
-	writeCodeError(w, http.StatusBadGateway, fmt.Sprintf("GitHub could not %s; start again in Settings", what), codeGitHubLinkFailed)
+	slog.Error("dispatch: a GitHub account link failed at GitHub", append([]any{"email", email, "step", what}, apirefusal.LogFields(err)...)...)
+	apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkUnanswered, fmt.Sprintf("GitHub could not %s; start again in Settings", what))
 }
 
 func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, token string) {
 	if err := client.Revoke(ctx, token); err != nil {
-		slog.Warn("dispatch: GitHub did not revoke the token of a GitHub account link that was not kept", "error", err)
+		slog.Warn("dispatch: GitHub did not revoke the token of a GitHub account link that was not kept", apirefusal.LogFields(err)...)
 	}
 }
 

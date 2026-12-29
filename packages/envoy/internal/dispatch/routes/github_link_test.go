@@ -13,6 +13,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -206,8 +207,8 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 
 	unconfigured, cookies := linkRouter(t, GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin})
 	response := startLink(unconfigured, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured || flowCookieOf(response) != nil {
-		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() || flowCookieOf(response) != nil {
+		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
 }
 
@@ -279,8 +280,8 @@ func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	link.ClientSecret = ""
 	handler, cookies := linkRouter(t, link)
 	response := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured {
-		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() {
+		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
 	if response.Header().Get("Location") != "" || flowCookieOf(response) != nil {
 		t.Errorf("a start without the client secret started a link: Location %q, flow cookie %v", response.Header().Get("Location"), flowCookieOf(response))
