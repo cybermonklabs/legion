@@ -563,6 +563,7 @@ func TestRevertWithoutWorker(t *testing.T) {
 		{"missing with completed upload", true, ErrNoWorkerOnNode, codes.OK},
 		{"unavailable with completed upload", true, status.Error(codes.Unavailable, "worker down"), codes.OK},
 		{"deadline with completed upload", true, status.Error(codes.DeadlineExceeded, "worker late"), codes.OK},
+		{"raw node deadline with completed upload", true, context.DeadlineExceeded, codes.OK},
 		{"unavailable with pending upload", false, status.Error(codes.Unavailable, "worker down"), codes.Unavailable},
 		{"permission denied with completed upload", true, status.Error(codes.PermissionDenied, "refused"), codes.PermissionDenied},
 	} {
