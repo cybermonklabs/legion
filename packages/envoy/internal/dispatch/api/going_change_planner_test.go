@@ -451,7 +451,14 @@ func TestARunThatRepliedBeforeARestartRepliesOnce(t *testing.T) {
 	if err := (&changeWork{a: planner, run: *claim.Run}).reply(ctx, "Said before the restart."); err != nil {
 		t.Fatal(err)
 	}
-	planner.workChange(ctx, "before-restart", *claim.Run)
+	if _, err := w.db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, claim.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	claim, refusal = planner.claim(ctx, agentwire.ClaimRequest{Instance: "after-restart"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run after the restart: %+v, %v", claim, refusal)
+	}
+	planner.workChange(ctx, "after-restart", *claim.Run)
 	w.reaches(t, path, "done")
 	if got := w.replies(t, path); got != "Said before the restart." {
 		t.Fatalf("replies = %q, want the one from before the restart", got)
