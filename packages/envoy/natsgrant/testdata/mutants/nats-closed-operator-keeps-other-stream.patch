@@ -1,0 +1,16 @@
+# nats-closed-operator-keeps-other-stream: the closed hub's operator keeps the calls on a protected consumer of any stream, so the held grant's delete of every consumer reaches one of a stream that no mirror copies.
+# package: ./natsgrant/
+# must fail: TestClosedOperatorKeepsOnlyMirroredReaderMutations
+# package: ./internal/cipher/natscallout/
+# must fail: TestServingOperatorCannotMutateCopiedProtectedReaders
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -325,7 +325,7 @@
+ 		if owner.phase != OperatorPhaseHeld {
+ 			return 0
+ 		}
+-		if slices.Contains(owner.mirrored, name.stream) {
++		if len(owner.mirrored) > 0 {
+ 			return consumerCreate | consumerReset | consumerDelete
+ 		}
+ 		// The rollout of the dedicated CI streams retires dispatch-ci on the notification stream under

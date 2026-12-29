@@ -60,6 +60,7 @@ var protectedCallForms = [...]struct {
 }
 
 type protectedConsumer struct {
+	stream     string
 	family     consumerFamily
 	key        string
 	generation int
@@ -94,6 +95,7 @@ type ConsumerOwner struct {
 	machineID string
 	projects  []string
 	phase     OperatorPhase
+	mirrored  []string
 }
 
 func SessionListenerOwner(machineID string) ConsumerOwner {
@@ -118,6 +120,13 @@ func DaemonOwner() ConsumerOwner {
 
 func OperatorOwner(phase OperatorPhase) ConsumerOwner {
 	return ConsumerOwner{kind: ownerOperator, phase: phase}
+}
+
+// ClosedOperatorOwner is the operator's user in a store account of a new hub that is closed until its
+// stores have moved in: the held operator's owner, which also keeps the create, the reset and the
+// delete of every consumer of mirrored, the streams of the account that a mirror copies.
+func ClosedOperatorOwner(mirrored []string) ConsumerOwner {
+	return ConsumerOwner{kind: ownerOperator, phase: OperatorPhaseHeld, mirrored: slices.Clone(mirrored)}
 }
 
 func ClickHouseOwner() ConsumerOwner {
@@ -258,7 +267,7 @@ func (pc *ProtectedConsumers) add(name string, family consumerFamily, key string
 func (pc *ProtectedConsumers) addOn(stream, name string, family consumerFamily, key string, generation int) {
 	const consumerAPI = jsAPI + "CONSUMER."
 	durable := stream + "." + name
-	pc.names = append(pc.names, protectedConsumer{family: family, key: key, generation: generation, forms: [9]string{
+	pc.names = append(pc.names, protectedConsumer{stream: stream, family: family, key: key, generation: generation, forms: [9]string{
 		consumerAPI + "CREATE." + durable,
 		consumerAPI + "CREATE." + durable + ".>",
 		consumerAPI + "DURABLE.CREATE." + durable,
@@ -315,6 +324,9 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 	case ownerOperator:
 		if owner.phase != OperatorPhaseHeld {
 			return 0
+		}
+		if slices.Contains(owner.mirrored, name.stream) {
+			return consumerCreate | consumerReset | consumerDelete
 		}
 		// The rollout of the dedicated CI streams retires dispatch-ci on the notification stream under
 		// a hold, and no other grant can delete it.
