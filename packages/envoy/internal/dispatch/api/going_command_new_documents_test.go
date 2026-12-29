@@ -129,6 +129,9 @@ func TestCommandBarKeepsANewDocumentThatSomeoneChangedAndSaysWhy(t *testing.T) {
 			requireCommandStatus(t, "Bob comments on the document", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments",
 				map[string]any{"body": "Why pages of 500?", "anchor": map[string]string{"artifact": id, "quote": "pages of 500 cards"}}, ""), http.StatusCreated)
 		}, goingDocumentCommented},
+		{"the issue closed", func(t *testing.T, f newDocumentFixture, _ string) {
+			closeIssue(t, f.alice, f.issue)
+		}, goingDocumentClosed},
 	} {
 		t.Run(strings.ReplaceAll(test.name, " ", "_"), func(t *testing.T) {
 			t.Parallel()
@@ -140,13 +143,41 @@ func TestCommandBarKeepsANewDocumentThatSomeoneChangedAndSaysWhy(t *testing.T) {
 			res := reverseCommand(f.alice, path)
 			requireCommandStatus(t, "Undo after a change", res, http.StatusOK)
 			requireUndoLine(t, res.Body.String(), false, test.says)
-			if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; !held {
-				t.Fatal("Undo deleted a document that someone changed")
+			var live bool
+			if err := f.db.Pool.QueryRow(t.Context(), `select exists(select 1 from artifacts where id = $1)`, made.ID).Scan(&live); err != nil || !live {
+				t.Fatalf("Undo deleted a document that someone changed (%v)", err)
 			}
 			if read := f.readPlan(t, path); read.Rows[0].Result != "" || read.Rows[0].Reason != test.says {
 				t.Fatalf("the plan row does not say why the document was kept: %+v", read.Rows[0])
 			}
 		})
+	}
+}
+
+func TestCommandBarWritesNoNewDocumentOnAClosedIssue(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	path, plan, client := f.write(t, newDocumentChange(t, "issue", f.issue))
+	closeIssue(t, f.alice, f.issue)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+		Kind: agentwire.KindRoute, Row: &run.Rows[0].PlanRow, Tool: run.Rows[0].Tool, Arguments: run.Rows[0].Arguments})
+	requireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; held {
+		t.Fatal("the run wrote a document on a closed issue")
+	}
+	if read := f.readPlan(t, path); len(read.Rows) != 1 {
+		t.Fatalf("the plan is not readable after its issue closed: %+v", read)
+	}
+
+	created := dispatchRequest(t, f.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: newDocumentWords}, "")
+	requireCommandStatus(t, "start a run", created, http.StatusCreated)
+	client, request := e4Lease(t, f.server, decodeBody[struct{ ID string }](t, created).ID)
+	request.Proposal = &agentwire.PlanProposal{Summary: newDocumentWords, Changes: []agentwire.PlanChange{newDocumentChange(t, "issue", f.issue)}}
+	_, err = client.Call(t.Context(), request)
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	if !strings.Contains(err.Error(), "a closed issue takes no new document") {
+		t.Fatalf("the refusal does not say the issue is closed: %v", err)
 	}
 }
 

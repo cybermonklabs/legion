@@ -47,9 +47,6 @@ func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArgume
 		if err != nil {
 			return goingplan.Words{}, err
 		}
-		if issue.ClosedAt != nil {
-			return goingplan.Words{}, goingplan.Refusal{Reason: "a closed issue takes no new document"}
-		}
 		words.Item, words.Issue = issue.Key, issue.Key
 		words.Call.Path = "/api/v2/issues/" + url.PathEscape(issue.Key) + "/artifacts"
 	case args.text("project") != "" && args.text("issue") == "":
@@ -76,9 +73,16 @@ func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArgume
 	return words, nil
 }
 
-func (b *planBackend) newDocumentNameFree(ctx context.Context, words goingplan.Words, raw map[string]any) error {
+func (b *planBackend) newDocumentPermitted(ctx context.Context, words goingplan.Words, raw map[string]any) error {
 	target := artifactTarget{Project: words.Item}
 	if words.Issue != "" {
+		issue, err := b.issue(ctx, words.Issue)
+		if err != nil {
+			return err
+		}
+		if issue.ClosedAt != nil {
+			return goingplan.Refusal{Reason: "a closed issue takes no new document"}
+		}
 		target = artifactTarget{IssueKey: &words.Issue}
 	}
 	name := strings.TrimSpace(goingPostArguments(raw).text("name"))

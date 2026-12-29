@@ -102,7 +102,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		}
 		words, err := b.words(ctx, change.Tool, raw)
 		if err == nil && change.Tool == "dispatch_artifact" {
-			err = b.newDocumentNameFree(ctx, words, raw)
+			err = b.newDocumentPermitted(ctx, words, raw)
 		}
 		return err
 	case "dispatch_follow", "dispatch_unfollow":
