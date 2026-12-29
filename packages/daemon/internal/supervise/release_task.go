@@ -55,7 +55,7 @@ func (m *Machine) endNamesAnotherStart(request RequestEnd) bool {
 	}
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
-	return request.StartAttempt != m.startAttempt || m.cancelStart != nil && m.startGeneration == 0
+	return request.StartAttempt != m.startAttempt
 }
 
 func (m *Machine) markStartGeneration() {
