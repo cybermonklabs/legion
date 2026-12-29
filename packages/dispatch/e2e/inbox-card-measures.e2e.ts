@@ -16,7 +16,8 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
+import { asTester, PROJECT, seedProject } from "./ask-card";
+import { indexedBlockAsk } from "./editor";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
@@ -43,6 +44,16 @@ const OPTIONS = [
   { description: "The mirror asks again on its next cycle.", label: "Hand back at once" },
 ];
 
+const HANDOVER_BLOCK = "handover-window";
+const HANDOVER_SPEC = `# Lease handover\n\nThe old holder keeps a lease until the new one writes its first row.\n
+:::ask{#${HANDOVER_BLOCK} urgency="high" multiple="false"}
+How long may both holders see the lease during a handover?
+
+- One cycle: The new holder takes it on its next cycle.
+- Two cycles: The old holder keeps it one cycle longer.
+:::
+`;
+
 interface Item {
   readonly card: string;
   readonly row: string;
@@ -66,7 +77,17 @@ async function seedItems(): Promise<Record<Kind, Item>> {
     },
     asTester
   );
-  const decision = await seedSurface("decision block", { title: "Lease handover window" });
+  const handover = await createIssue(
+    {
+      assignee: "alice",
+      force: true,
+      project: PROJECT,
+      spec: HANDOVER_SPEC,
+      title: "Lease handover window",
+    },
+    asTester
+  );
+  const decision = await indexedBlockAsk(handover.key, HANDOVER_BLOCK);
   const moved = await createIssue({
     assignee: "alice",
     force: true,
@@ -99,7 +120,7 @@ async function seedItems(): Promise<Record<Kind, Item>> {
   );
   return {
     approval: { card: `[data-ask-card="${approval}"]`, row: approval },
-    decision: { card: `[data-ask-card="${decision.askId}"]`, row: decision.askId },
+    decision: { card: `[data-ask-card="${decision.id}"]`, row: decision.id },
     question: { card: `[data-ask-card="${question.id}"]`, row: question.id },
     thread: { card: `article[data-inbox-thread-card="${thread}"]`, row: replyRowId(thread) },
   };
