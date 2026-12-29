@@ -2309,13 +2309,13 @@ function installUnwrittenFrames(
     recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
     handCard,
     cardNotShown,
-    handNotice: (id, content) => {
+    handNotice: (notice) => {
       void pi.sendMessage(
         {
           customType: "envoy-message",
-          content,
+          content: notice.content,
           display: true,
-          details: noticeDetails(vars.sessionID, id, content),
+          details: noticeDetails(vars.sessionID, notice),
         },
         { deliverAs: "steer", triggerTurn: false }
       );
@@ -2359,9 +2359,9 @@ function installUnwrittenFrames(
         error: messageFor(error),
       });
     },
-    recordNotice: (id, content) => {
+    recordNotice: ({ id, content, once }) => {
       if (hostSessionID() !== vars.sessionID) throw new Error("the host is on another session");
-      pi.appendEntry(REPLAY_NOTICE_ENTRY, { id, content });
+      pi.appendEntry(REPLAY_NOTICE_ENTRY, { id, content, ...(once ? { once } : {}) });
     },
     noticeHanded: (id) => {
       pi.appendEntry(REPLAY_NOTICE_ENTRY, { id, handed: true });
@@ -2946,9 +2946,10 @@ function installPersonTurns(
     });
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
-    const reply = underWay(owner.sessionID, () =>
-      postDispatchReply(delivery, { body: MOVED_ACCEPTED_SEND_REPLY }, owner.sessionID)
-    )
+    const reply = underWay(owner.sessionID, async () => {
+      const end = await sendAnswer(delivery, owner.sessionID, { body: MOVED_ACCEPTED_SEND_REPLY });
+      if (end.kind === "refused") throw end.error;
+    })
       .catch((error: unknown) => {
         logger.warn("envoy: could not reply to an accepted message returned by a closed relay", {
           attempt: delivery.attempt,
@@ -2992,7 +2993,7 @@ function installPersonTurns(
     const inFlight = movedBtwReplies.get(file);
     if (inFlight !== undefined) return inFlight;
     const reply = underWay(session, async () => {
-      await postDispatchReply(delivery, { error: MOVED_BTW_REFUSAL }, session);
+      await sendAnswer(delivery, session, { error: MOVED_BTW_REFUSAL });
       rememberMovedBtw(file, "answered");
       return true;
     })

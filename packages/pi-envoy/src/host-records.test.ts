@@ -1042,6 +1042,34 @@ describe("a handled message stays handled while its conversation lasts", () => {
   );
 
   test(
+    "a gap's notice that stands in the conversation is not told again after a kill before its record",
+    inRow(async () => {
+      const gap = { stream_id: RECORDED_STREAM, sequence: 7 };
+      const notice = "no longer holds some messages";
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("gap-killed", journal);
+      journal.hold((row) => row.type === "custom" && !beginsRecords(row));
+      host.relay(8, sessionMail("after gap"), { gap });
+      await until(
+        "the gap's notice",
+        rowProbe(() => host.shown(notice).length > 0)
+      );
+      await settle();
+      const kept = journal.reopened();
+      await host.kill();
+
+      const next = await bootRecordedHost("gap-killed-next", kept);
+      next.relay(8, sessionMail("after gap"), { gap, delivered: 2 });
+      await until(
+        "the gap's confirmation after the kill",
+        rowProbe(() => next.registrations.some((row) => row.confirmedGap !== undefined))
+      );
+      expect(next.shown(notice)).toEqual([]);
+      expect(kept.cards(notice)).toHaveLength(1);
+    })
+  );
+
+  test(
     "an Oh My Pi that confirms nothing tells one loss once, also when the listener names it again after a restart",
     inRow(async () => {
       const notice = "no longer holds some messages";

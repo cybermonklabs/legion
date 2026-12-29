@@ -2,8 +2,19 @@ import { expect, test } from "bun:test";
 import type { HostRecord } from "@legion/envoy-client/host/records";
 import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { ConfirmedJournal, confirmCalls } from "../test/confirmed-host";
+import { until } from "@legion/test-fixtures/wait";
+import {
+  bootRecordedHost,
+  ConfirmedJournal,
+  confirmCalls,
+  RECORDED_STREAM,
+  sessionMail,
+} from "../test/confirmed-host";
+import { rowProbe, useExtensionHarness } from "../test/extension-harness";
+import { inRow } from "../test/listener-stand-in";
 import { createEntryRecords, type RecordHost } from "./host-records";
+
+useExtensionHarness();
 
 function storeOver(journal: ConfirmedJournal) {
   const { appendEntryConfirmed, ...confirming } = confirmCalls(() => journal);
@@ -51,4 +62,43 @@ test.each([
     expect((await store.append(binding, [position(2)])).kind).toBe("unavailable");
     expect(damaged.rows).toHaveLength(journal.rows.length);
   }
+);
+
+test(
+  "a saved position that owes a message with an unreadable time lets the session start and take its mail",
+  inRow(async () => {
+    const journal = new ConfirmedJournal();
+    const before = await bootRecordedHost("position-before", journal);
+    await before.kill();
+    const kept = journal.reopened("all");
+    const topic = "notifications.team.deploys";
+    const ended = Date.now() - 60_000;
+    const position: HostRecord = {
+      format: 1,
+      required: true,
+      sessionId: kept.sessionId,
+      journalId: kept.journalId,
+      id: "position-damaged",
+      recordedAt: ended,
+      kind: "relay-position",
+      payload: {
+        consumer: RECORDED_STREAM,
+        sequence: 4,
+        follows: { [topic]: ended - 60_000 },
+        ended: { [topic]: ended },
+        drain: { passed: ended, owed: [{ seq: 5, subject: topic, stored_at: "not a time" }] },
+      },
+    };
+    kept.append("custom", { customType: HOST_RECORD_ENTRY, data: { records: [position] } });
+
+    const host = await bootRecordedHost("position-damaged", kept);
+    const inbox = host.relay(6, sessionMail("after"));
+    await until(
+      "the host to settle the frame",
+      rowProbe(() => host.settled(inbox).length > 0)
+    );
+    expect(host.settled(inbox)).toEqual(["done"]);
+    expect(host.shown("words after")).toHaveLength(1);
+    expect(host.shown("Envoy inbound")).toEqual([]);
+  })
 );

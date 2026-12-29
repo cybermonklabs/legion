@@ -36,7 +36,7 @@ import {
   hostRecord,
   type RecordHost,
 } from "./host-records";
-import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
+import { ENVOY_MESSAGE, type HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
 const STORE_RETRY_MS = 250;
@@ -58,7 +58,11 @@ const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
 
 export const gapEvent = (key: KeyedGapNotice["key"]): string => `gap:${gapIdOf(key)}`;
 
-export const noticeIdentity = (sessionId: string, eventId: string, content: string): HandledIdentity => ({
+export const noticeIdentity = (
+  sessionId: string,
+  eventId: string,
+  content: string
+): HandledIdentity => ({
   sessionId,
   source: "envoy",
   sessionMail: true,
@@ -67,12 +71,9 @@ export const noticeIdentity = (sessionId: string, eventId: string, content: stri
   eventId,
 });
 
-export const noticeDetails = (sessionId: string, eventId: string, content: string) =>
-  hasLastingId(eventId)
-    ? {
-        ...LOCAL_ENVOY_NOTICE,
-        envoyIdentity: noticeIdentity(sessionId, eventId, content),
-      }
+export const noticeDetails = (sessionId: string, { id, content, once }: HeldReplayNotice) =>
+  once
+    ? { ...LOCAL_ENVOY_NOTICE, envoyIdentity: noticeIdentity(sessionId, id, content) }
     : LOCAL_ENVOY_NOTICE;
 
 class RecordsClosedError extends Error {
@@ -189,11 +190,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   };
   const save: RecordRuntime["save"] = async (kind, payload) => {
     const record = hostRecord<HostRecordKind>(binding, kind, payload, Date.now());
-    if (store.capability === "confirmed") {
-      await settled(() => store.append(binding, [record]));
-    } else {
-      await settled(() => store.append(binding, [record]));
-    }
+    await settled<{ readonly kind: string }>(() => store.append(binding, [record]));
   };
   const complete = (identity: HandledIdentity, outcome: HandledOutcome): Promise<void> =>
     save("completion", {
@@ -416,7 +413,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
               customType: ENVOY_MESSAGE,
               content,
               display: true,
-              details: noticeDetails(binding.sessionId, eventId, content),
+              details: noticeDetails(binding.sessionId, { id: eventId, content, once: true }),
             },
             { deliverAs: "nextTurn", triggerTurn: false }
           ),

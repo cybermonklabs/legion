@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { HandledOutcome } from "./host-records";
+import { ENVOY_MESSAGE } from "./missed-messages";
 import {
   type CardDelivery,
   type HandedTurn,
@@ -121,7 +123,13 @@ function harness() {
   const failures: string[] = [];
   const notices: string[] = [];
   const noticeFailures: string[] = [];
-  const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
+  const noticeRecords: {
+    session: string;
+    id: string;
+    content?: string;
+    once?: true;
+    handed?: true;
+  }[] = [];
   const recordFailures: string[] = [];
   const frames = new UnwrittenFrames({
     sessionID: () => state.session,
@@ -142,7 +150,7 @@ function harness() {
       return saved.promise;
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
-    handNotice: (_id, content) => {
+    handNotice: ({ content }) => {
       if (state.refuseHand) throw new Error("the host refused the notice");
       notices.push(content);
     },
@@ -164,9 +172,9 @@ function harness() {
     tellStoppedFailed: (messageID, error) =>
       failures.push(`${messageID}: ${(error as Error).message}`),
     handNoticeFailed: (error) => noticeFailures.push((error as Error).message),
-    recordNotice: (id, content) => {
+    recordNotice: ({ id, content, once }) => {
       if (state.refuseRecord) throw new Error("the session file refused the record");
-      noticeRecords.push({ session: state.session, id, content });
+      noticeRecords.push({ session: state.session, id, content, ...(once ? { once } : {}) });
     },
     noticeHanded: (id) => {
       if (state.refuseRecord) throw new Error("the session file refused the record");
@@ -505,6 +513,9 @@ describe("an inert card", () => {
 });
 
 describe("a replay notice", () => {
+  const LOSS = "loss-of-stream-1-at-7";
+  const NEXT_LOSS = "loss-of-stream-1-at-8";
+
   test("sent while the host is not settled is held, and handed once at the first settled moment", () => {
     const { frames, state, notices, handed } = harness();
     state.settled = false;
@@ -660,7 +671,7 @@ describe("a replay notice", () => {
     state.settled = false;
     frames.sendNotice("stream recreated");
     const recordedHeld = noticeRecords.length;
-    const held = [{ id: "notice-1", content: "retention gap" }];
+    const held = [{ id: "notice-1", content: "retention gap", once: false }];
 
     frames.restoreNotices({ held, handed: new Set() });
     frames.restoreNotices({ held, handed: new Set() });
@@ -679,27 +690,35 @@ describe("a replay notice", () => {
 
   test("of one loss is saved before it is handed, is handed once however often the loss is named, and counts as handed once its row is written", async () => {
     const { frames, state, notices, noticeRecords } = harness();
-    const row = (eventId: string) => ({
-      card: { sessionId: "s1", source: "envoy", sender: "envoy", words: "gap", eventId },
-    });
-    const saved = { session: "s1", id: "gap:7", content: "retention gap" };
+    const row = (eventId: string, mark: object = LOCAL_ENVOY_NOTICE) => {
+      const envoyIdentity = { sessionId: "s1", source: "envoy", sender: "envoy", eventId };
+      return {
+        role: "custom",
+        customType: ENVOY_MESSAGE,
+        details: { ...mark, envoyIdentity },
+        card: envoyIdentity,
+      };
+    };
+    const saved = { session: "s1", id: LOSS, content: "retention gap", once: true } as const;
     state.settled = false;
-    frames.sendNotice("retention gap", "gap:7");
-    frames.sendNotice("retention gap", "gap:7");
+    frames.sendNotice("retention gap", LOSS);
+    frames.sendNotice("retention gap", LOSS);
     state.settled = true;
     frames.handBackWithdrawn();
-    frames.sendNotice("retention gap", "gap:7");
+    frames.sendNotice("retention gap", LOSS);
     expect(notices).toEqual(["retention gap"]);
     expect(noticeRecords).toEqual([saved]);
 
-    await frames.written(row("gap:7"));
-    await frames.written(row("gap:7"));
-    expect(frames.sendNotice("another gap", "gap:8")).toBe(true);
+    await frames.written(row(LOSS, {}));
+    expect(noticeRecords).toEqual([saved]);
+    await frames.written(row(LOSS));
+    await frames.written(row(LOSS));
+    expect(frames.sendNotice("another gap", NEXT_LOSS)).toBe(true);
     expect(notices).toEqual(["retention gap", "another gap"]);
     expect(noticeRecords).toEqual([
       saved,
-      { session: "s1", id: "gap:7", handed: true },
-      { session: "s1", id: "gap:8", content: "another gap" },
+      { session: "s1", id: LOSS, handed: true },
+      { session: "s1", id: NEXT_LOSS, content: "another gap", once: true },
     ]);
   });
 
@@ -707,11 +726,22 @@ describe("a replay notice", () => {
     const { frames, state, noticeRecords } = harness();
     state.settled = false;
     state.refuseRecord = true;
-    expect(frames.sendNotice("retention gap", "gap:7")).toBe(false);
+    expect(frames.sendNotice("retention gap", LOSS)).toBe(false);
 
     state.refuseRecord = false;
-    expect(frames.sendNotice("retention gap", "gap:7")).toBe(true);
-    expect(noticeRecords).toEqual([{ session: "s1", id: "gap:7", content: "retention gap" }]);
+    expect(frames.sendNotice("retention gap", LOSS)).toBe(true);
+    expect(noticeRecords).toEqual([
+      { session: "s1", id: LOSS, content: "retention gap", once: true },
+    ]);
+  });
+
+  test("of one loss that is restored from its entry waits for its row again, whatever its id looks like", async () => {
+    const { frames, notices, noticeRecords } = harness();
+    const saved = { id: LOSS, content: "retention gap", once: true };
+    frames.restoreNotices({ held: [saved], handed: new Set() });
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords).toEqual([]);
   });
 
   test("held for a session, then restored from a fork's copy of its entry, is handed once in the fork", () => {
@@ -719,7 +749,7 @@ describe("a replay notice", () => {
     state.settled = false;
     frames.sendNotice("retention gap");
     const id = noticeRecords[0]?.id ?? "";
-    const held = [{ id, content: "retention gap" }];
+    const held = [{ id, content: "retention gap", once: false }];
 
     state.session = "s2";
     frames.restoreNotices({ held, handed: new Set() });

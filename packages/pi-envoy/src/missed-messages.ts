@@ -23,6 +23,8 @@ export const CONSUMER_STATE_ENTRY = "envoy-consumer-state";
 export interface HeldReplayNotice {
   readonly id: string;
   readonly content: string;
+  /** Whether the id names what the notice tells of, so that it is shown once under that id. */
+  readonly once: boolean;
 }
 
 export function newestReplayState(entries: readonly unknown[]): LedgerState | undefined {
@@ -54,18 +56,16 @@ export interface ReplayNotices {
   readonly handed: ReadonlySet<string>;
 }
 
-export const hasLastingId = (noticeId: string): boolean =>
-  /^(?:answer-lost|answer-waits|gap):/.test(noticeId);
-
-function writtenNoticeId(entry: unknown): string | undefined {
+/** The id of a notice that this process wrote itself. A card's sender can call itself anything. */
+export function writtenNoticeId(entry: unknown): string | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
   if (stringField(entry, "customType") !== ENVOY_MESSAGE) return undefined;
-  const identity: unknown = storedFacts(entry).details?.envoyIdentity;
-  return stringField(identity, "source") === "envoy" ? stringField(identity, "eventId") : undefined;
+  const { details } = storedFacts(entry);
+  return details?.localNotice === true ? stringField(details.envoyIdentity, "eventId") : undefined;
 }
 
 export function replayNotices(entries: readonly unknown[]): ReplayNotices {
-  const held = new Map<string, string>();
+  const held = new Map<string, HeldReplayNotice>();
   const handed = new Set<string>();
   for (const data of customEntries(entries, REPLAY_NOTICE_ENTRY)) {
     if (typeof data !== "object" || data === null) continue;
@@ -76,17 +76,15 @@ export function replayNotices(entries: readonly unknown[]): ReplayNotices {
       continue;
     }
     const content = stringField(data, "content");
-    if (content !== undefined && !held.has(id)) held.set(id, content);
+    if (content !== undefined && !held.has(id)) {
+      held.set(id, { id, content, once: Reflect.get(data, "once") === true });
+    }
   }
   for (const entry of entries) {
     const id = writtenNoticeId(entry);
     if (id !== undefined) handed.add(id);
   }
-  const notices: HeldReplayNotice[] = [];
-  for (const [id, content] of held) {
-    if (!handed.has(id)) notices.push({ id, content });
-  }
-  return { held: notices, handed };
+  return { held: [...held.values()].filter(({ id }) => !handed.has(id)), handed };
 }
 
 export function consumerSnapshot(
