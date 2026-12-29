@@ -32,10 +32,11 @@ func RequestClosedBy(t testing.TB, database *store.Store, atEnd func(func())) *s
 
 // AskAsStepTwo has the requests of a build of step 1 ask database for their role as a build of step 2, which works as
 // store.OpenRole while nothing can be hidden and not as the tables' owner. The function that the migrations made goes on
-// under the name dispatch_role_for_step. Where applications are named, only their connections ask so.
+// under the name dispatch_role_for_step. Where applications are named, only their connections ask so. The server's own work
+// asks for step 1 without a viewer (store.MayHideSQL) and keeps that answer, as it does beside a build of step 2.
 func AskAsStepTwo(t testing.TB, database *store.Store, applications ...string) {
 	t.Helper()
-	asks := "build_step = 1"
+	asks := "build_step = 1 and nullif(current_setting('dispatch.viewer_open', true), '') is not null"
 	if len(applications) != 0 {
 		asks += " and split_part(current_setting('application_name'), '/', 1) in ('" + strings.Join(applications, "', '") + "')"
 	}
