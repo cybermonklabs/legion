@@ -66,6 +66,7 @@ func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T)
 	w.mergedHead(testRepo, 92, headSHA(92), time.Now())
 	w.openHead("acme/..", 93, headSHA(93))
 	w.openHead("acme/renamed", 94, headSHA(94))
+	w.openHead("Acme/Gadgets", 95, headSHA(95))
 	want := map[string]int{}
 	for i, link := range []struct {
 		url   string
@@ -84,6 +85,7 @@ func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T)
 		{"https://github.com/" + testRepo + "/pull/92", 0},
 		{"https://github.com/acme/../pull/93", 0},
 		{"https://github.com/acme/former-name/pull/94", 0},
+		{"https://github.com/acme/gadgets/pull/95", 1},
 	} {
 		key := fmt.Sprintf("GVUP-%d", 201+i)
 		w.issue(key)

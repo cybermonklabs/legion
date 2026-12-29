@@ -7,7 +7,7 @@ It is not on npm, no installer installs it, and no pod loads the copy the worker
 
 ## Parts
 
-- The `dispatch` command: `bin/dispatch` runs `dist/dispatch.js`, a bundle of the entry point in `@legion/dispatch-client`.
+- The `dispatch` command: `bin/dispatch` runs `dist/dispatch.js`, a bundle of `packages/envoy-client/bin/dispatch.ts` built by `@legion/dispatch-client`.
   The plugin bundles no Envoy client of its own: the bundle holds only what the command imports.
 
 - The extension: its one job is to put the plugin's `bin/` first on the session's `PATH`.

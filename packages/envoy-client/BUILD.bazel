@@ -9,6 +9,7 @@ _TEST_SUPPORT = glob(
     [
         "src/**/*.ts",
         "test/**/*.ts",
+        "test/native/*.json",
     ],
     exclude = [
         "**/*.test.ts",
@@ -152,6 +153,8 @@ _DELIVERY_TESTS = [
 
 _DEVICE_LOGIN = ["src/__tests__/device-login.test.ts"]
 
+_NATIVE_ROLES = glob(["src/__tests__/native-*.test.ts"])
+
 _DISPATCH_SUBCOMMANDS = [
     "src/__tests__/artifact-delete-command.test.ts",
     "src/__tests__/artifact-held-file-name.test.ts",
@@ -199,12 +202,13 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLES + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_device_login", _DEVICE_LOGIN),
+        ("bun_test_native_roles", _NATIVE_ROLES),
         ("bun_test_settings", _SETTINGS_TESTS),
         ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
@@ -304,6 +308,24 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = None,
+)
+
+bun_script_test(
+    name = "native_lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "packages/envoy-client/src/native",
+    ],
+    data = glob(["src/native/**"]) + ["//:biome_config"],
+    directory = "",
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -524,6 +546,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "src/__tests__/**",
+            "src/native/**",
         ],
     ) + [
         "bunfig.toml",

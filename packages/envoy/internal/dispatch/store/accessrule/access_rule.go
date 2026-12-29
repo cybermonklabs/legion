@@ -23,7 +23,6 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 			select 1
 			from %[4]sproject_access listed
 			join %[4]saccess_group_members member on member.group_name = listed.principal
-			join %[4]speople full_member on full_member.email = member.person and full_member.member_kind = 'full'
 			where listed.project_key = %[3]s.key and listed.principal_kind = 'group' and member.person = %[1]s
 			offset 0)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
