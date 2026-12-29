@@ -318,6 +318,17 @@ The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since producti
 No write of the replay or of the open-documents drive goes to either project, so the counts that *copy.json* records for the probe hold after an unprobed replay.
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
 
+For an image-migrated copy, keep Dispatch stopped after the multiply.
+Run `loadgen copy-fills -dsn-file FILE -target cloudsql|incluster -copy-id ID -out DIR -image-migrated -after-copy-fill search_items` with the same target guard flags as `copy`.
+This command runs the harness's compiled search fill with its cursor in `loadtest_fills`, not in a server-owned progress table.
+It requires the recorded source counts of all five search kinds and compares each count times the copy's multiple with both the live source tables and `search_items`.
+It writes `copy-fills.json` and the `search-fill` copy-progress step, and removes its cursor schema on success.
+It calls none of the document-search, embedding-project, priority-membership, priority-fields, priority-order or resolved-issue fills: the target's live triggers keep those rows.
+After it succeeds, start Dispatch and let `seed-finish` wait for its queues and other boot work.
+
+To regenerate a target's invented schema and worker-row fixtures on a heavy-run machine, run `bazel test //packages/envoy/loadtest:loadtest_fill_fixture_generate --test_arg=FULL_SERVER_COMMIT`.
+The manual target builds that commit's own migration runner and queue worker, writes its catalog, compressed database and expected rows into the test's undeclared outputs, and prints their SHA-256 digests.
+
 **Where each run goes.**
 Runs execute as Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity;
 only the restore Job reads the dump bucket.
