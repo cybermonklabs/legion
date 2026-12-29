@@ -1471,7 +1471,19 @@ class Limits(unittest.TestCase):
                 ("a package move at one report path that a removed test pays for",
                  [keep, slow("//pkg/sub:source"), slow(whole), slow(part)],
                  [keep, slow("//pkg:sub/source"), slow("//pkg:other_test"), reserve],
-                 move("//pkg/sub:source", "//pkg:other_test") + move(whole, "//pkg:sub/source"), "", None)):
+                 move("//pkg/sub:source", "//pkg:other_test") + move(whole, "//pkg:sub/source"), "", None),
+                # a part moved to another package at its report path keeps that path's budget, as a kept row does
+                *((name, [keep, slow("//pkg/sub:source"), moved_part],
+                   [keep, slow("//pkg:sub/source"), rule("//pkg:sub/source_shard_2", "small", "long", tags=tags)],
+                   move("//pkg/sub:source", "//pkg:sub/source"), "", expected)
+                  for name, moved_part, tags, expected in (
+                      ("a target and its part moved to another package at one report path",
+                       slow("//pkg/sub:source_shard_2"), (), None),
+                      ("a part moved to another package at one report path, and made larger",
+                       rule("//pkg/sub:source_shard_2", "medium", "long"), (),
+                       "//pkg/sub:source_shard_2: a new test above 60 s"),
+                      ("a part moved to another package at one report path, that ci starts to run",
+                       slow("//pkg/sub:source_shard_2"), ("manual",), "//pkg/sub:source_shard_2: a new test above 60 s")))):
             with self.subTest(name):
                 problems = self.check(head_rules, base_rules, {ROWS_FILE: LISTED + head_rows},
                                       {ROWS_FILE: LISTED + base_rows})

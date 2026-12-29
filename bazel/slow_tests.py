@@ -1174,11 +1174,22 @@ def check(graph, base_graph, head=None, base=None):
         spare = Counter(ci_runs(base_graph, label, before[label]) for label in pool)
         for path in unpaid:
             take(spare, (target := test_now.get(path)) is not None and ci_runs(graph, target, now[target]))
-        parts = [label for label in sorted(now.keys() - before.keys())
-                 if above(now[label]) and not lifted(label) and (whole := unshard(label)) != label and whole in now
+        new = [label for label in sorted(now.keys() - before.keys())
+               if above(now[label]) and not lifted(label) and unshard(label) != label]
+        kept = {label for label in new if keeps(label, set(named.values()))}
+        parts = [label for label in new if label not in kept and (whole := unshard(label)) in now
                  and now[whole] == now[label] and lifted(whole)]
         ci = [label for label in parts if ci_runs(graph, label, now[label])]
-        return {label for label in ci + [label for label in parts if label not in ci] if take(spare, label in ci)}
+        return kept | {label for label in ci + [label for label in parts if label not in ci] if take(spare, label in ci)}
+
+    def keeps(label, named):
+        """Whether a part moved to another package at its report path keeps the budget of the change base's
+        test there, as a row kept by report path does: that test is gone, no row this change adds names it,
+        and the part is no larger and ci's test step does not start to run it."""
+        same = test_before.get(path_of(label))
+        return (same is not None and same not in now and same not in named and above(before[same])
+                and SIZES.index(now[label][0]) <= SIZES.index(before[same][0]) and now[label][2] <= before[same][2]
+                and not entering(label, base_graph, same))
 
     covered = covered_shards()
     for label in sorted(now.keys() - before.keys()):  # a new test is lifted only by a row this change moves
