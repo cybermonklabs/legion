@@ -1259,7 +1259,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	echoed := key != "" && response.Header.Get(IdempotencyKeyHeader) == key
 	replayed := strings.TrimSpace(response.Header.Get(IdempotencyReplayedHeader)) == "?1"
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
-		return nil, fmt.Errorf("read Dispatch %s %s (HTTP %d): %w", method, path, response.StatusCode, ErrStoredFile)
+		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {

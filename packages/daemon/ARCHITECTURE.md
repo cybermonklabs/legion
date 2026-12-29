@@ -349,16 +349,11 @@ A fact passes through one pipeline:
 ### Credentials, the controller and prompts
 
 - Startup can continue when the listener's role store returns a fault after its credential check.
-  `legion probe-credentials` needs a role lookup result, because a proxy can return the same HTTP 500 without checking the credential.
-  Its refusal and retry warnings print each service error's `Unquoted` text (`withoutAnswers`), with no words from the answer: a service can echo the credential it refuses, and a Job's log keeps the probe's output.
-  `Unquoted` prints Dispatch's code only when Dispatch's API declares it (`dispatchcode.Known`, over `apicode`), and the listener's status number with a decode failure's reason but none of its bytes.
-  The broker client, the listener lookup and the probe (for Dispatch and any error of Go's JSON decoder in the chain, `decoderQuoter`) say a decode failure with one function, envoy's `answerreason.Decode`: the kind of failure and the byte where the decoder stopped or the type it wanted.
-  The probe (`CredentialProbe`) records each credential it presents (`presentedCredentials`: the trade's subject token, each request's bearer and DPoP proof, and the broker token the trade returns) and prints a session, project, owner or holder an answer gave only when it has an id's form and holds none of them; the result line then prints `session=withheld`.
-  Its requests follow no redirect to another origin, refuse a redirect whose `Location` does not parse, and fail a request that got no answer or an answer whose status line, headers or body could not be read with an `answerreason.Failure` of that kind, since net/http's text for these quotes the answer or the network (`presentingTransport`).
-  The daemon's `redact.RequestError` (Dispatch and the listener) and envoy's broker error classifier (`redact.Error`) print such a failure by `answerreason.Request` alone, so each service says it in the same words.
-  Each request closes its connection after the answer, so no byte a service sends later reaches net/http's log of an idle connection, and the command sends Go's standard log nowhere while the probe runs.
-  The broker and Dispatch clients the probe makes log nothing (`clientLog`), since their lines quote answers.
-  Both of the command's streams pass `CredentialProbe.Printed`, which withholds every credential the probe holds in each form a printer gives it (raw, URL-escaped, percent-encoded, `\u`-escaped, and quoted), so an echo that reaches them by another way still prints none.
+  `legion probe-credentials` refuses it, because a proxy can return the same HTTP 500 without checking the credential.
+  The probe (`CredentialProbe`) prints only facts of its own: each line is a `ProbeFault` or a `CredentialProbeReport`, built from fixed sets, numbers, the Go types of its own decoding, and codes that Dispatch's API or an OAuth specification declares.
+  No text of an error, an answer or a library reaches its output, since a service can echo the credential it refuses and a Job's log keeps the output; a new failure in a shared client changes only which kind the probe prints (`faultOf`).
+  The clients it runs log nothing, it installs no TLS-timeout recorder, and Go's process-wide loggers print nothing while it runs.
+  Both of the command's streams pass `CredentialProbe.Printed`, which withholds every credential the probe presented, for a word of the probe's own that equals one.
   Startup's own logs still print the whole error.
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.

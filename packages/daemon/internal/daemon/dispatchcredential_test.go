@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -182,8 +183,8 @@ func TestTheBootRefusesAnUnreadablePodTokenFile(t *testing.T) {
 	defer cancel()
 
 	transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
-	if err == nil || !strings.HasPrefix(err.Error(), "Local identity:") ||
-		!strings.Contains(err.Error(), cipherclient.MachineTokenFileVar) || transport != nil || ctx.Err() != nil {
+	var identity *cipherclient.ProjectedTokenError
+	if !errors.As(err, &identity) || !strings.Contains(err.Error(), cipherclient.MachineTokenFileVar) || transport != nil || ctx.Err() != nil {
 		t.Errorf("boot returned %v, %v (context %v); want a local token-file refusal before the deadline", transport, err, ctx.Err())
 	}
 	if trades := broker.trades.Load(); trades != 0 {

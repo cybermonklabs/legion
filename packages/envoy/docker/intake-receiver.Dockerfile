@@ -20,7 +20,6 @@ COPY packages/envoy/internal/contracts/*.go ./internal/contracts/
 COPY packages/envoy/internal/prtext/*.go ./internal/prtext/
 COPY packages/envoy/internal/nettimeout/*.go ./internal/nettimeout/
 COPY packages/envoy/tlsalert/*.go ./tlsalert/
-COPY packages/envoy/answerreason/*.go ./answerreason/
 COPY packages/envoy/internal/redact/*.go ./internal/redact/
 COPY packages/envoy/natsconn/*.go ./natsconn/
 COPY packages/envoy/cipheraddr/*.go ./cipheraddr/

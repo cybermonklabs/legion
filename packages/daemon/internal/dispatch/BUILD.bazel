@@ -25,7 +25,6 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody",
-        "//packages/envoy/dispatchcode",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],

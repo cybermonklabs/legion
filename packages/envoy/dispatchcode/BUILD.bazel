@@ -13,4 +13,5 @@ go_test(
     size = "small",
     srcs = ["dispatchcode_test.go"],
     embed = [":dispatchcode"],
+    deps = ["//packages/envoy/internal/dispatch/api/apicode"],
 )

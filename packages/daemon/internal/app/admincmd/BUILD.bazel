@@ -108,6 +108,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/dispatchcode",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/listenerwire",
         "//packages/envoy/programfile",

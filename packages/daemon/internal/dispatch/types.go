@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/envoy/dispatchcode"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -883,17 +882,4 @@ func (e *Error) Error() string {
 		return e.Message
 	}
 	return e.Code + ": " + e.Message
-}
-
-// Unquoted is the refusal with no words Dispatch chose for this answer: its code where Dispatch's
-// API declares the code (dispatchcode.Known), and no message. A service may echo a credential in
-// its message or in a code it made up, so output that operators read prints this.
-func (e *Error) Unquoted() string {
-	switch {
-	case dispatchcode.Known(e.Code):
-		return e.Code + " (Dispatch's message is not printed)"
-	case e.Code != "":
-		return "(Dispatch's code and message are not printed)"
-	}
-	return "(Dispatch's message is not printed)"
 }

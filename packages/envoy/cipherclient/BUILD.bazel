@@ -8,5 +8,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/redact",
     ],
 )

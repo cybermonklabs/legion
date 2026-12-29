@@ -19,7 +19,6 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/answerreason"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/tlsalert"
 )
@@ -217,7 +216,7 @@ const clientTimeoutText = "context deadline exceeded (Client.Timeout exceeded wh
 
 func contextEnd(err error) (string, bool) {
 	var worded *classified
-	if _, failed := answerreason.Request(err); failed || errors.As(err, &worded) {
+	if errors.As(err, &worded) {
 		return "", false
 	}
 	for e := err; e != nil; e = errors.Unwrap(e) {
@@ -256,7 +255,7 @@ func printableAt(err error, raw string, accepted func(named string) bool) (ue *u
 		return ue, "", false
 	}
 	var worded *classified
-	if _, failed := answerreason.Request(err); failed || errors.As(err, &worded) {
+	if errors.As(err, &worded) {
 		return ue, "", false
 	}
 	inner := err
@@ -355,16 +354,11 @@ const (
 	ClassRequestFailed  = "the request failed"
 )
 
-// class is err's failure in fixed words: a request failure's own reason (answerreason.Request) where
-// err holds one, which no error the transport wraps in it replaces.
 func class(err error, server string) string {
 	var ue *url.Error
 	var dns *net.DNSError
 	var re *oauth2.RetrieveError
 	var worded *classified
-	if reason, failed := answerreason.Request(err); failed {
-		return reason
-	}
 	switch {
 	case errors.As(err, &worded):
 		return worded.text

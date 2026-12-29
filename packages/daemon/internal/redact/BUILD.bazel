@@ -10,10 +10,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/redact",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = [
-        "//packages/envoy/answerreason",
-        "//packages/envoy/natsurl",
-    ],
+    deps = ["//packages/envoy/natsurl"],
 )
 
 go_test(

@@ -28,7 +28,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipherclient",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/answerreason",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/githubname",

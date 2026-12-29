@@ -18,7 +18,6 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/answerreason"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -130,16 +129,6 @@ func (e *RefusedError) PrintableText() string {
 
 func (e *RefusedError) Unwrap() error { return &e.answer }
 
-// Unquoted is the refusal with no text the broker chose: the identity, the status and a registered
-// error code (withCode), saying that it leaves out an error_description.
-func (e *RefusedError) Unquoted() string {
-	text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", e.Identity, e.Status), e.Code)
-	if e.Description != "" {
-		text += "; its error_description is not printed"
-	}
-	return text
-}
-
 func (e *RefusedError) Permanent() bool {
 	switch {
 	case oauthrefusal.Outage(e.Status), e.Code == "invalid_dpop_proof", e.Code == "use_dpop_nonce", e.PodSessionUnregistered(),
@@ -166,9 +155,6 @@ type UnavailableError struct {
 }
 
 func (e *UnavailableError) Error() string { return e.text }
-
-// Unquoted is the outage with no text the broker chose (withCode).
-func (e *UnavailableError) Unquoted() string { return e.unquoted }
 
 func (e *UnavailableError) IssuerUnavailable() bool { return e.Code == issuerUnavailable }
 
@@ -722,7 +708,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(answer.Error), withCode(sentence, answer.Error)}
+		return nil, shown, &AnswerError{Status: resp.StatusCode, text: sentence + " " + c.brokerURL.Words(answer.Error), unquoted: withCode(sentence, answer.Error)}
 	}
 	return body, shown, nil
 }
@@ -744,22 +730,34 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 	return outage
 }
 
-// quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
-// it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
-// as AirlockPlaceholder answers it (unquotedAnswer).
-type quotingError struct{ text, unquoted string }
+// AnswerError is a broker answer the client could not use: one whose HTTP status is neither a
+// token, a refusal nor an outage (Status), one Go's decoder could not read (the decoder's error,
+// which Unwrap gives), or a token answer whose member is wrong (Member). Its text quotes the answer
+// as the address lets it print (cipheraddr.Address.Words), and unquoted is the same failure with no
+// text the broker chose, as AirlockPlaceholder answers it (unquotedAnswer). Status, Member and the
+// decoder's error are facts of the client's own, which a caller that prints no word of the answer
+// reads in place of the text.
+type AnswerError struct {
+	Status         int
+	Member         string
+	text, unquoted string
+	err            error
+}
 
-func (e *quotingError) Error() string    { return e.text }
-func (e *quotingError) Unquoted() string { return e.unquoted }
+func (e *AnswerError) Error() string { return e.text }
+func (e *AnswerError) Unwrap() error { return e.err }
 
 // notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
-// the value it could not read, which is the answer's own text; unquoted, the decoder's reason
-// alone (answerreason.Decode).
-func (c *Client) notJSON(shown string, err error) *quotingError {
-	return &quotingError{
-		fmt.Sprintf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error())),
-		fmt.Sprintf("the broker at %s: %s", shown, answerreason.Decode(err)),
-	}
+// the value it could not read, which is the answer's own text.
+func (c *Client) notJSON(shown string, err error) *AnswerError {
+	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
+	return &AnswerError{text: sentence + ": " + c.brokerURL.Words(err.Error()), unquoted: sentence + "; the decoder's error, which quotes it, is not printed", err: err}
+}
+
+// wrongMember is a token answer whose member is wrong: text may quote its value, and unquoted
+// says the same without it.
+func wrongMember(member, text, unquoted string) *AnswerError {
+	return &AnswerError{Member: member, text: text, unquoted: unquoted}
 }
 
 // withCode is sentence followed by code, the error member of the broker's answer, where it is a
@@ -805,21 +803,25 @@ func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) 
 }
 
 // unquotedAnswer is err, a failure of AirlockPlaceholder's trade, with no text the broker chose in
-// its own: a refusal (RefusedError), an outage (UnavailableError) and every other failure that
-// quotes the answer (quotingError) print their Unquoted text. Any other failure quotes no answer,
-// and is err itself. It unwraps to err, so errors.As still reads a RefusedError or an
-// UnavailableError beneath.
+// its own: a refusal (RefusedError) names the identity, the status and a registered error code
+// (withCode), and it, an outage (UnavailableError) and every other failure that quotes the answer
+// (AnswerError) say what they leave out. Any other failure quotes no answer, and is err itself.
+// It unwraps to err, so errors.As still reads a RefusedError or an UnavailableError beneath.
 func unquotedAnswer(err error) error {
 	var refused *RefusedError
 	var outage *UnavailableError
-	var quoting *quotingError
+	var quoting *AnswerError
 	switch {
 	case errors.As(err, &refused):
-		return &unquotedError{refused.Unquoted(), err}
+		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.Code)
+		if refused.Description != "" {
+			text += "; its error_description is not printed"
+		}
+		return &unquotedError{text, err}
 	case errors.As(err, &outage):
-		return &unquotedError{outage.Unquoted(), err}
+		return &unquotedError{outage.unquoted, err}
 	case errors.As(err, &quoting):
-		return &unquotedError{quoting.Unquoted(), err}
+		return &unquotedError{quoting.unquoted, err}
 	}
 	return err
 }
@@ -880,27 +882,23 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
 }
 
-// read is the token answer, or a failure whose text names a value the answer gave and whose
-// Unquoted text does not (quotingError).
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
 	switch {
 	case answer.AccessToken == "":
-		return nil, fmt.Errorf("the broker at %s answered no access token", shown)
+		text := fmt.Sprintf("the broker at %s answered no access token", shown)
+		return nil, wrongMember("access_token", text, text)
 	case !strings.EqualFold(answer.TokenType, "DPoP"):
-		return nil, &quotingError{
-			fmt.Sprintf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType)),
-			fmt.Sprintf("the broker at %s answered a token_type other than DPoP, and this grant mints DPoP-bound tokens alone; the value is not printed", shown),
-		}
+		return nil, wrongMember("token_type", fmt.Sprintf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType)),
+			fmt.Sprintf("the broker at %s answered a token_type other than DPoP, and this grant mints DPoP-bound tokens alone; the value is not printed", shown))
 	case answer.RefreshToken != "":
-		return nil, fmt.Errorf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
+		text := fmt.Sprintf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
+		return nil, wrongMember("refresh_token", text, text)
 	}
 	seconds, err := answer.ExpiresIn.Int64()
 	if err != nil || seconds <= 0 {
-		return nil, &quotingError{
-			fmt.Sprintf("the broker at %s answered no usable expires_in (%s)", shown, quoted(answer.ExpiresIn.String())),
-			fmt.Sprintf("the broker at %s answered no usable expires_in; its value is not printed", shown),
-		}
+		return nil, wrongMember("expires_in", fmt.Sprintf("the broker at %s answered no usable expires_in (%s)", shown, quoted(answer.ExpiresIn.String())),
+			fmt.Sprintf("the broker at %s answered no usable expires_in; its value is not printed", shown))
 	}
 	now := c.now()
 	token := &Token{
@@ -914,10 +912,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
 		if err != nil {
-			return nil, &quotingError{
-				fmt.Sprintf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt)),
-				fmt.Sprintf("the broker at %s answered a %s that is no RFC 3339 time; its value is not printed", shown, oauthwire.ExtraCredentialExpiresAt),
-			}
+			return nil, wrongMember(oauthwire.ExtraCredentialExpiresAt, fmt.Sprintf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt)),
+				fmt.Sprintf("the broker at %s answered a %s that is no RFC 3339 time; its value is not printed", shown, oauthwire.ExtraCredentialExpiresAt))
 		}
 		token.CredentialExpiresAt = expires.UTC()
 	}
@@ -926,7 +922,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		case oauthwire.ApproveRequestPending, oauthwire.ApproveRequestApproved,
 			oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired:
 		default:
-			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+			text := fmt.Sprintf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+			return nil, wrongMember(oauthwire.ExtraApproveRequest+".state", text, text)
 		}
 		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
 		if request.ExpiresAt != nil {
@@ -937,7 +934,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 				expires, err = time.Parse(time.RFC3339, value)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+				text := fmt.Sprintf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+				return nil, wrongMember(oauthwire.ExtraApproveRequest+".expires_at", text, text)
 			}
 			parsed.ExpiresAt = expires.UTC()
 		}
