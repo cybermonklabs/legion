@@ -677,6 +677,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 				if !row.away {
 					standIn = rig.attach(t, silent)
 					standIn.receive(t, 1)
+					rig.awaitStartJudged(t)
 				}
 				rig.ageOut(t, lost)
 				next := rig.store(t, rig.inbox())
