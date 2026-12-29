@@ -416,6 +416,9 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	facts := rule.Kind.facts()
+	if route.ProjectOf == projectPathCodegraphOwner {
+		return s.carryViewer(s.refusingGate(route, refusesAllButAnAdmin, next))
+	}
 	if facts.ownSession {
 		if !addressesOneSession(route) {
 			return next
@@ -496,6 +499,10 @@ func (s *server) admittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 }
 
 func (s *server) refuseCaller(w http.ResponseWriter, r *http.Request, rule callerRule) {
+	if route, ok := mountedRoute(r.Context()); ok && route.ProjectOf == projectPathCodegraphOwner {
+		writeError(w, r, apicode.AdminRequired, "this CodeGraph operation requires an administrator and a credential for its owner project or the administrator's own sign-in")
+		return
+	}
 	facts := rule.Kind.facts()
 	if facts.refuse != nil {
 		facts.refuse(s, w, r, rule)

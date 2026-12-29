@@ -39,7 +39,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   It excludes `public` from its search path so a function another login defines there cannot run as the master, and it names `public` as the schema for each extension it creates.
   A server below PostgreSQL 17 fails bootstrap before the service, backup or restore changes.
 
-- `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from a copy of the server's role and pool table, which a test holds equal to the server's; the entry that runs `api` is the one the app Service selects, and its Deployment waits for every other entry's.
+- `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from a copy of the server's role and pool table, which a test holds equal to the server's.
+  The app Service selects the API entry, which waits for the worker Deployments.
+  The scheduler runs separately so an unavailable build manager cannot hold back the API rollout.
+  Its own ServiceAccount holds its build manager identity, separate from the application account that serves the API and runs migrations.
   With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 

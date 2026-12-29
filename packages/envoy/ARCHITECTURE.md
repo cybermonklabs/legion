@@ -31,11 +31,6 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict, review-fix and approval facts that only git answers.
   After a repository's first run, it reads pull request facts from the event store alone.
 
-- `codegraph-bases` installs read-only CodeGraph bases from regional Cloud Storage buckets.
-  It checks a generation's object versions and bytes before exposing it to the engine.
-  A repository lock covers disk reservations across engines so concurrent checkouts share the same disk budget.
-  The CodeGraph engine owns each checkout's overlay and the leases that keep its base readable during collection.
-
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
   The hub keeps no audit event, so an event published while the reader is away is lost.
   From its first whole minute of reading on, a span in which a running reader did not read shows in a gap line, a heartbeat that counts nothing, or an omitted coverage heartbeat whose failed connection fence is logged, within the two limits its README names:
@@ -73,10 +68,16 @@ The three share one module, which pins their dependency versions, and one image;
   Platform owns reusable routing primitives, not the application assembly or its domain dependencies.
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
-  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
+  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet.
+  These three roles take part in room sync and serve health and metrics routes.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `api`, where the latency they pause on is measured.
+
+- The standalone `codegraph-bases` role serves health and metrics and runs the scheduler on a dedicated database pool and lease.
+  The scheduler submits builder Jobs only after every Job kind passes a server-side admission dry run.
+  The workers that process GitHub pushes mark matching chains due in Postgres, and the scheduler repairs missed pushes by reading branch tips and usable bases.
+  It commits an attempt and its Job name before submitting to Kubernetes, so a restart adopts that same Job or reads its stored result.
 
 - An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.

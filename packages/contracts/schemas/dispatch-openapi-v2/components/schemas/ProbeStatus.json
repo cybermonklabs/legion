@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "job": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "result": {
+      "$ref": "#/components/schemas/Result"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "job",
+    "state"
+  ],
+  "type": "object"
+}

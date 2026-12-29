@@ -1925,8 +1925,8 @@ export class DispatchClient {
     return this.#route("GET", path, undefined, read);
   }
 
-  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
-    return this.#route(method, path, body);
+  async sendRoute(method: DispatchApiMethod, path: string, body?: string, key?: string): Promise<RouteAnswer> {
+    return this.#route(method, path, body, undefined, key);
   }
 
   async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
@@ -3330,7 +3330,8 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {}
+    read: CutlessRead = {},
+    key?: string
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
@@ -3366,7 +3367,10 @@ export class DispatchClient {
       encoded,
       undefined,
       undefined,
-      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined,
+      writes ? {
+        Prefer: WRITE_RECIPIENTS_PREFERENCE,
+        ...(key === undefined ? {} : { [IDEMPOTENCY_KEY_HEADER]: key }),
+      } : undefined,
       writes ? undefined : { spent: false }
     );
     if (!response.ok) {

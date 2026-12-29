@@ -42,6 +42,272 @@ func dispatchRoleArgs() *gcp.DispatchArgs {
 	return args
 }
 
+const (
+	dispatchSchedulerName          = "dispatch-codegraph"
+	dispatchSchedulerAccount       = "codegraph-bases"
+	dispatchSchedulerGoogleAccount = "example-scheduler@example-project.iam.gserviceaccount.com"
+)
+
+func withDispatchScheduler(args *gcp.DispatchArgs) {
+	args.Roles = append(args.Roles, gcp.DispatchRoleArgs{
+		Name: dispatchSchedulerName, Roles: []string{"codegraph-bases"}, Replicas: pulumi.IntRef(1),
+		ServiceAccount: &gcp.DispatchRoleServiceAccountArgs{Name: dispatchSchedulerAccount, GoogleServiceAccount: dispatchSchedulerGoogleAccount},
+	})
+}
+
+func TestDispatchRegistersTheAPIWhenTheSchedulerDeploymentFails(t *testing.T) {
+	t.Parallel()
+	m := newMocks()
+	m.RegistrationError = func(r pulumi.MockResourceArgs) error {
+		if r.TypeToken == deploymentType && r.Name == dispatchSchedulerName {
+			return errors.New("scheduler rollout failed")
+		}
+		return nil
+	}
+	args := rolloutArgs()
+	withDispatchScheduler(args)
+	err := runDispatchOnMocks(t, m, roleDispatchName, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+	require.ErrorContains(t, err, "scheduler rollout failed")
+
+	job := m.One(t, dispatchMigrateJobType)
+	scheduler := m.Named(t, deploymentType, dispatchSchedulerName)
+	api := m.Named(t, deploymentType, roleDispatchName)
+	childURN := func(typ, name string) string { return "urn:pulumi:s::p::" + dispatchType + "$" + typ + "::" + name }
+	require.Contains(t, scheduler.RPC.GetDependencies(), childURN(job.Type, job.Name))
+	require.Contains(t, api.RPC.GetDependencies(), childURN(job.Type, job.Name))
+	require.Contains(t, api.RPC.GetDependencies(), childURN(deploymentType, roleDispatchWorker))
+	require.NotContains(t, api.RPC.GetDependencies(), childURN(scheduler.Type, scheduler.Name))
+}
+
+func TestDispatchConstructIsolatesTheSchedulerPod(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	setConstructApp(inputs)
+	inputs["migrateStep"] = property.New(true)
+	inputs["roles"] = property.New(property.NewArray([]property.Value{
+		prodRenderObject(map[string]property.Value{
+			"name": property.New("example-dispatch"), "roles": prodRenderStrings("all"), "replicas": prodRenderInt(2),
+		}),
+		prodRenderObject(map[string]property.Value{
+			"name": property.New(dispatchSchedulerName), "roles": prodRenderStrings("codegraph-bases"), "replicas": prodRenderInt(1),
+			"serviceAccount": prodRenderObject(map[string]property.Value{
+				"name": property.New(dispatchSchedulerAccount), "googleServiceAccount": property.New(dispatchSchedulerGoogleAccount),
+			}),
+			"env": prodRenderObject(map[string]property.Value{
+				"DISPATCH_CODEGRAPH_BROKER_PROFILE": property.New("EXAMPLE_SOURCE_READ"),
+				"DISPATCH_CODEGRAPH_BROKER_URL":     property.New("https://broker.example.invalid"),
+				"DISPATCH_CODEGRAPH_TEST_BUCKETS":   property.New("us-west1=example-test-west,us-central1=example-test-central"),
+			}),
+			"poolSizes": prodRenderObject(map[string]property.Value{"codegraphBases": prodRenderInt(1)}),
+		}),
+	}))
+	inputs["connectionBudget"] = prodRenderObject(map[string]property.Value{
+		"maxConnections": prodRenderInt(6*139 + 4 + 3), "otherDatabases": prodRenderInt(0),
+		"roles": prodRenderObject(map[string]property.Value{"server": prodRenderInt(6 * 139), dispatchSchedulerName: prodRenderInt(4)}),
+	})
+	m, _, err := constructDispatch(t, inputs, true)
+	require.NoError(t, err)
+	require.Empty(t, registrationsOf(m, dispatchAutoscalerType))
+	require.EqualValues(t, 1, deploymentSpec(t, m, dispatchSchedulerName)["replicas"])
+	require.Equal(t, map[string]any{"type": "Recreate"}, deploymentSpec(t, m, dispatchSchedulerName)["strategy"])
+
+	const accountType = "kubernetes:core/v1:ServiceAccount"
+	account := m.Named(t, accountType, "example-dispatch-role-"+dispatchSchedulerName)
+	meta := account.Inputs.Mappable()["metadata"].(map[string]any)
+	require.Equal(t, "codegraph-bases", meta["name"])
+	require.Equal(t, "dispatch", meta["namespace"])
+	require.Equal(t, "example-scheduler@example-project.iam.gserviceaccount.com", meta["annotations"].(map[string]any)["iam.gke.io/gcp-service-account"])
+	apiAccount := m.Named(t, accountType, "example-dispatch").Inputs.Mappable()["metadata"].(map[string]any)
+	require.NotContains(t, apiAccount, "annotations")
+	scheduler := m.Named(t, deploymentType, dispatchSchedulerName)
+	require.Contains(t, scheduler.RPC.GetDependencies(), dispatchConstructChildURN(accountType, account.Name))
+
+	pod := deploymentPodTemplate(t, m, dispatchSchedulerName)
+	spec := pod["spec"].(map[string]any)
+	require.Equal(t, "codegraph-bases", spec["serviceAccountName"])
+	require.Len(t, spec["initContainers"], 1)
+	require.Empty(t, spec["volumes"])
+	require.NotEmpty(t, proxyContainer(t, pod))
+	api := deploymentPodTemplate(t, m, "example-dispatch")
+	require.Equal(t, "example-dispatch", api["spec"].(map[string]any)["serviceAccountName"])
+	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
+	require.Equal(t, "example-dispatch", job["spec"].(map[string]any)["serviceAccountName"])
+
+	container := podContainer(t, pod, "envoy-dispatch")
+	require.Empty(t, container["volumeMounts"])
+	for probe, path := range map[string]string{
+		"startupProbe": "/livez", "livenessProbe": "/livez", "readinessProbe": "/readyz",
+	} {
+		command := container[probe].(map[string]any)["exec"].(map[string]any)["command"]
+		require.Equal(t, []any{"curl", "-fsS", "http://127.0.0.1:8766" + path}, command, probe)
+	}
+	env := containerEnv(t, container)
+	require.Subset(t, env, map[string]any{
+		"DISPATCH_ROLES": "codegraph-bases", "DISPATCH_MIGRATE_STEP": "on",
+		"DISPATCH_CODEGRAPH_BROKER_PROFILE":  "EXAMPLE_SOURCE_READ",
+		"DISPATCH_CODEGRAPH_BROKER_URL":      "https://broker.example.invalid",
+		"DISPATCH_CODEGRAPH_TEST_BUCKETS":    "us-west1=example-test-west,us-central1=example-test-central",
+		"DISPATCH_POOL_SIZE_CODEGRAPH_BASES": "1", "DISPATCH_CONNECTION_BUDGET": "4", "DISPATCH_CONNECTION_PROCESSES": "1",
+		"DATABASE_URL": map[string]any{"name": "example-dispatch-dispatch", "key": "DATABASE_URL"},
+	})
+	require.Subset(t, env, dispatchAppEnv)
+	require.NotContains(t, env, "NATS_URLS")
+	for _, other := range []map[string]any{appEnv(t, m), containerEnv(t, podContainer(t, job, "envoy-dispatch"))} {
+		require.NotContains(t, other, "DISPATCH_CODEGRAPH_BROKER_PROFILE")
+		require.NotContains(t, other, "DISPATCH_CODEGRAPH_BROKER_URL")
+		require.NotContains(t, other, "DISPATCH_CODEGRAPH_TEST_BUCKETS")
+		require.NotContains(t, other, "DISPATCH_POOL_SIZE_CODEGRAPH_BASES")
+	}
+}
+
+func TestDispatchOmitsGitHubCredentialsFromTheTestOnlyScheduler(t *testing.T) {
+	t.Parallel()
+	args := dispatchRoleArgs()
+	setApp(args)
+	withDispatchScheduler(args)
+	const testOnly = "DISPATCH_CODEGRAPH_TEST_ONLY"
+	args.Roles[2].Env = map[string]string{testOnly: "1"}
+	m := renderDispatchRoles(t, args)
+
+	api := dispatchRoleEnv(t, m, roleDispatchName)
+	require.Subset(t, api, dispatchAppEnv)
+	require.NotContains(t, api, testOnly)
+
+	scheduler := dispatchRoleEnv(t, m, dispatchSchedulerName)
+	require.Equal(t, "1", scheduler[testOnly])
+	require.NotContains(t, scheduler, "DISPATCH_CODEGRAPH_BROKER_PROFILE")
+	require.Equal(t, map[string]any{"name": "dispatch-dispatch", "key": "DATABASE_URL"}, scheduler["DATABASE_URL"])
+	require.NotContains(t, scheduler, "NATS_URLS")
+	for name := range dispatchAppEnv {
+		require.NotContains(t, scheduler, name)
+	}
+	pod := deploymentPodTemplate(t, m, dispatchSchedulerName)
+	proxyStartup := proxyContainer(t, pod)["startupProbe"].(map[string]any)["httpGet"].(map[string]any)
+	require.Equal(t, "/startup", proxyStartup["path"])
+	readiness := podContainer(t, pod, "envoy-dispatch")["readinessProbe"].(map[string]any)["exec"].(map[string]any)
+	require.Equal(t, []any{"curl", "-fsS", "http://127.0.0.1:8766/readyz"}, readiness["command"])
+}
+
+func TestDispatchRendersTheCodegraphOwnerProjectOnlyOnAPIWorkloads(t *testing.T) {
+	t.Parallel()
+	const name = "DISPATCH_CODEGRAPH_OWNER_PROJECT"
+	for _, mode := range []string{"legacy", "all", "split"} {
+		t.Run(mode, func(t *testing.T) {
+			args := dispatchRoleArgs()
+			args.CodegraphOwnerProject = "EXAMPLE"
+			args.MigrateStep = true
+			switch mode {
+			case "legacy":
+				args.Roles = nil
+			case "all":
+				args.Roles = args.Roles[:1]
+				args.Roles[0].Roles = []string{"all"}
+			case "split":
+				withDispatchScheduler(args)
+			}
+			m := renderDispatchRoles(t, args)
+			require.Equal(t, "EXAMPLE", dispatchRoleEnv(t, m, roleDispatchName)[name])
+			job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
+			require.NotContains(t, containerEnv(t, podContainer(t, job, "envoy-dispatch")), name)
+			if mode == "split" {
+				require.NotContains(t, dispatchRoleEnv(t, m, roleDispatchWorker), name)
+				require.NotContains(t, dispatchRoleEnv(t, m, dispatchSchedulerName), name)
+			}
+		})
+	}
+}
+
+func TestDispatchRefusesAnInvalidCodegraphOwnerProject(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, row := range []struct{ name, value, want string }{
+		{"malformed key", "example", "must be a Dispatch project key"},
+		{"seed", seed, "codegraphOwnerProject holds an nkey seed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchRoleArgs()
+			args.CodegraphOwnerProject = row.value
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "codegraphOwnerProject")
+			require.ErrorContains(t, err, row.want)
+			require.NotContains(t, err.Error(), seed)
+		})
+	}
+}
+
+func TestDispatchRefusesInvalidSchedulerEntry(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, row := range []struct {
+		name, want string
+		change     func(*gcp.DispatchArgs)
+	}{
+		{"two replicas", "codegraph-bases requires exactly one replica", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Replicas = pulumi.IntRef(2)
+		}},
+		{"autoscaler", "codegraph-bases requires exactly one replica", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Replicas, a.Roles[2].Autoscaler = nil, &gcp.DispatchAutoscalerArgs{MinReplicas: 1, MaxReplicas: 2, TargetCpuUtilization: 70}
+		}},
+		{"no account", "codegraph-bases requires serviceAccount", func(a *gcp.DispatchArgs) { a.Roles[2].ServiceAccount = nil }},
+		{"account override on api", "the api entry uses the application ServiceAccount", func(a *gcp.DispatchArgs) {
+			a.Roles[0].ServiceAccount = a.Roles[2].ServiceAccount
+		}},
+		{"duplicate scheduler", "an earlier entry already runs codegraph-bases", func(a *gcp.DispatchArgs) {
+			second := a.Roles[2]
+			second.Name = "dispatch-codegraph-extra"
+			a.Roles = append(a.Roles, second)
+		}},
+		{"app account name", "serviceAccount.name is reserved", func(a *gcp.DispatchArgs) { a.Roles[2].ServiceAccount.Name = roleDispatchName }},
+		{"bad Google account", "serviceAccount.googleServiceAccount must be", func(a *gcp.DispatchArgs) {
+			a.Roles[2].ServiceAccount.GoogleServiceAccount = "operator@example.com"
+		}},
+		{"scheduler settings on api", "env is only allowed for codegraph-bases", func(a *gcp.DispatchArgs) {
+			a.Roles[0].Env = map[string]string{"DISPATCH_CODEGRAPH_NAMESPACE": "builds"}
+		}},
+		{"scheduler settings cannot override roles", "env key \"DISPATCH_ROLES\" must start with DISPATCH_CODEGRAPH_", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env = map[string]string{"DISPATCH_ROLES": "all"}
+		}},
+		{"scheduler cannot set the API owner project", "DISPATCH_CODEGRAPH_OWNER_PROJECT is set by codegraphOwnerProject on the api workload", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env = map[string]string{"DISPATCH_CODEGRAPH_OWNER_PROJECT": "EXAMPLE"}
+		}},
+		{"seed in account name", "roles[2].serviceAccount.name holds an nkey seed", func(a *gcp.DispatchArgs) { a.Roles[2].ServiceAccount.Name = seed }},
+		{"seed in Google account", "roles[2].serviceAccount.googleServiceAccount holds an nkey seed", func(a *gcp.DispatchArgs) { a.Roles[2].ServiceAccount.GoogleServiceAccount = seed }},
+		{"seed in scheduler env", "roles[2].env.DISPATCH_CODEGRAPH_NAMESPACE holds an nkey seed", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env = map[string]string{"DISPATCH_CODEGRAPH_NAMESPACE": seed}
+		}},
+		{"pool below minimum", "size 0 is below its floor of 1", func(a *gcp.DispatchArgs) {
+			a.Roles[2].PoolSizes = &gcp.DispatchPoolSizesArgs{CodegraphBases: pulumi.IntRef(0)}
+		}},
+		{"lease pool below minimum", "size 0 is below its floor of 1", func(a *gcp.DispatchArgs) {
+			a.Roles[2].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(0)}
+		}},
+		{"scheduler pool on api", "pool codegraph bases (DISPATCH_POOL_SIZE_CODEGRAPH_BASES) is not open", func(a *gcp.DispatchArgs) {
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{CodegraphBases: pulumi.IntRef(2)}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchRoleArgs()
+			withDispatchScheduler(args)
+			row.change(args)
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "roles")
+			require.ErrorContains(t, err, row.want)
+			require.NotContains(t, err.Error(), seed)
+		})
+	}
+}
+
+func TestDispatchCountsOneSchedulerPodWithFiveConnections(t *testing.T) {
+	t.Parallel()
+	args := dispatchRoleArgs()
+	withDispatchScheduler(args)
+	terms, _, err := gcp.DispatchRoleConnections(args)
+	require.NoError(t, err)
+	require.Contains(t, terms, gcp.DispatchRoleConnectionTerm{
+		Name: dispatchSchedulerName, PodsAtOneTime: 1, ConnectionsPerPod: 5,
+	})
+}
+
 func renderDispatchRoles(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
 	t.Helper()
 	m, err := runDispatchNamed(t, args.Hostname, args, true)
@@ -594,10 +860,10 @@ func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	t.Parallel()
 	mask := roles.Of(roles.Worker)
 	settings := gcp.DispatchPoolSettings()
-	require.Len(t, settings, 8)
+	require.Len(t, settings, 9)
 	defaults := make(map[string]int, len(settings))
 	for _, row := range store.PoolTable() {
-		if row.Configurable {
+		if row.Configurable && mask&row.Roles != 0 {
 			defaults[row.Setting] = row.DefaultFor(mask)
 		}
 	}
@@ -642,6 +908,9 @@ func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	allSizes := &gcp.DispatchPoolSizesArgs{}
 	allEnv := make(map[string]string, len(settings))
 	for _, row := range settings {
+		if _, allowed := defaults[row.Setting]; !allowed {
+			continue
+		}
 		size := defaults[row.Setting] + 1
 		if row.Setting == "DISPATCH_POOL_SIZE_SHARED" {
 			size = 16

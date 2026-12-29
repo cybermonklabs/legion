@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { askInputProblem } from "./dispatch-ask-input";
+import { isCodegraphCommand, runCodegraphCommand } from "./dispatch-codegraph-command";
 import {
   commandHelp,
   commandName,
@@ -87,6 +88,7 @@ export interface DispatchCliIo {
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch;
   readonly userAgent?: string;
+  readonly signal?: AbortSignal | undefined;
   readonly resultBound?: ResultBound;
   readonly dryRunDeadlineMs?: number;
   readonly nearestAncestorNamed?: (names: readonly string[]) => string | undefined;
@@ -339,6 +341,10 @@ export async function runDispatchCli(
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
     if (value !== undefined && value !== "") env[name] = value;
+  }
+  const first = argv[0];
+  if (isCodegraphCommand(first)) {
+    return await runCodegraphCommand(first, argv.slice(1), env, io);
   }
   if (argv[0] === LOGIN_COMMAND) {
     return await loginCommand(argv.slice(1), env, {

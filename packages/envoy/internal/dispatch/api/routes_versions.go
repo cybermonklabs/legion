@@ -190,6 +190,7 @@ const (
 	ProjectPathResult
 	ProjectPathSession
 	ProjectPathMarkedDocument
+	projectPathCodegraphOwner
 )
 
 type DocumentOwnerKind int

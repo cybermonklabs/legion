@@ -71,18 +71,19 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // A caller names only the fields it sets, so a dependency one caller adds leaves every other caller,
 // the tests among them, unedited.
 type IntakeDeps struct {
-	Connect      func(name string) (*bus.Client, error)
-	Pool         *store.Pool
-	Leases       IntakeLeases
-	GitHub       *githubapp.Client
-	Broker       *events.Broker
-	SettingsWake <-chan struct{}
-	Pushes       PushImports
-	Attributor   *Attributor
-	WindowRepos  []string
-	WindowCI     CIRecords
-	Cancels      []cancel.Entry
-	Projections  *ProjectionTimer
+	Connect       func(name string) (*bus.Client, error)
+	Pool          *store.Pool
+	Leases        IntakeLeases
+	GitHub        *githubapp.Client
+	Broker        *events.Broker
+	SettingsWake  <-chan struct{}
+	Pushes        PushImports
+	CodegraphPush func(context.Context, string, string) error
+	Attributor    *Attributor
+	WindowRepos   []string
+	WindowCI      CIRecords
+	Cancels       []cancel.Entry
+	Projections   *ProjectionTimer
 }
 
 func (deps IntakeDeps) missing(github bool) []string {
@@ -137,6 +138,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	settings := newSettingsCache(deps.Pool, deps.SettingsWake, tuning)
 	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
 	intake.pushes = deps.Pushes
+	intake.codegraphPush = deps.CodegraphPush
 	intake.windowRepos = deps.WindowRepos
 	intake.windowCI = deps.WindowCI
 	intake.cancels = deps.Cancels

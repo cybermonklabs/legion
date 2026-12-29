@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "entry": {
+      "type": "string"
+    },
+    "result": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "result"
+  ],
+  "type": "object"
+}

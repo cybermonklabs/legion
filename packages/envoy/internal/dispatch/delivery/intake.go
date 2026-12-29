@@ -88,6 +88,7 @@ type Intake struct {
 	windowCI          CIRecords
 	cancels           []cancel.Entry
 	pushes            PushImports
+	codegraphPush     func(context.Context, string, string) error
 	settings          *SettingsCache
 	attributor        *Attributor
 	ciResults         *CIResults
@@ -159,6 +160,8 @@ type PushImports interface {
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
+
+var errCodegraphPushNotMarked = errors.New("the push did not mark a CodeGraph chain due")
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
@@ -290,13 +293,18 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
 			"repo", payload["repo"], "branch", branch, "heads", left)
 	}
-	if in.pushes == nil {
-		return nil
+	var handedOff error
+	if in.pushes != nil {
+		if err := in.pushes.Pushed(ctx, payload["repo"], branch); err != nil {
+			handedOff = fmt.Errorf("%w: %w", errPushNotHandedOver, err)
+		}
 	}
-	if err := in.pushes.Pushed(ctx, payload["repo"], branch); err != nil {
-		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
+	if in.codegraphPush != nil {
+		if err := in.codegraphPush(ctx, payload["repo"], branch); err != nil {
+			handedOff = errors.Join(handedOff, fmt.Errorf("%w: %w", errCodegraphPushNotMarked, err))
+		}
 	}
-	return nil
+	return handedOff
 }
 
 func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
@@ -535,6 +543,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources no push marked: the importer's pass reads each once an hour has passed since its last successful sync, and one whose last sync refused its notes at its next push or a person's sync",
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
+		return
+	case errors.Is(err, errCodegraphPushNotMarked):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a push did not mark a CodeGraph chain due in the deliveries allowed; the repair pass will check its head",
+			"dispatch delivery: a push did not mark a CodeGraph chain due; handing the envelope back")
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
 		notStored = in.notStoredHandBack(msg, err,

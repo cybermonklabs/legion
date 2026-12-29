@@ -3,6 +3,7 @@ package gcp
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net"
@@ -145,6 +146,7 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	CodegraphOwnerProject     string             `pulumi:"codegraphOwnerProject,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -406,6 +408,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
 		{"projectOwnerFallback", args.ProjectOwnerFallback},
+		{"codegraphOwnerProject", args.CodegraphOwnerProject},
 		{"appClientId", args.AppClientId},
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
@@ -594,6 +597,22 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		}
 		if entry.Memory != nil && bus.HoldsSeed(*entry.Memory) {
 			return fmt.Sprintf("roles[%d].memory", i), true
+		}
+		if account := entry.ServiceAccount; account != nil {
+			if bus.HoldsSeed(account.Name) {
+				return fmt.Sprintf("roles[%d].serviceAccount.name", i), true
+			}
+			if bus.HoldsSeed(account.GoogleServiceAccount) {
+				return fmt.Sprintf("roles[%d].serviceAccount.googleServiceAccount", i), true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(entry.Env)) {
+			if bus.HoldsSeed(name) {
+				return fmt.Sprintf("roles[%d].env", i), true
+			}
+			if bus.HoldsSeed(entry.Env[name]) {
+				return fmt.Sprintf("roles[%d].env.%s", i, name), true
+			}
 		}
 	}
 	if b := args.ConnectionBudget; b != nil {
@@ -947,6 +966,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"codegraphOwnerProject", args.CodegraphOwnerProject != ""},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1915,6 +1935,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.issueCreateScope = args.IssueCreateScope
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.CodegraphOwnerProject != "" && !dispatchProjectKey.MatchString(args.CodegraphOwnerProject) {
+		return dispatchSettings{}, core.InputErrorf("codegraphOwnerProject", "codegraphOwnerProject must be a Dispatch project key: %s", contracts.ProjectKeyRule)
 	}
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err

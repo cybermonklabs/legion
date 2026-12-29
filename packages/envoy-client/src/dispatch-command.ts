@@ -2,6 +2,13 @@ import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@l
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
+  CODEGRAPH_ENGINE_COMMAND,
+  CODEGRAPH_ENGINE_SENTENCE,
+  CODEGRAPH_SOURCE_COMMAND,
+  CODEGRAPH_SOURCE_SENTENCE,
+  codegraphHelp,
+} from "./dispatch-codegraph-command";
+import {
   type CommandFlagRow,
   renderCommandHelp,
   renderCommandsHelp,
@@ -38,6 +45,16 @@ export interface CommandOutsideTheSpecs {
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
+  {
+    name: CODEGRAPH_SOURCE_COMMAND,
+    sentence: CODEGRAPH_SOURCE_SENTENCE,
+    help: () => codegraphHelp(CODEGRAPH_SOURCE_COMMAND),
+  },
+  {
+    name: CODEGRAPH_ENGINE_COMMAND,
+    sentence: CODEGRAPH_ENGINE_SENTENCE,
+    help: () => codegraphHelp(CODEGRAPH_ENGINE_COMMAND),
+  },
   {
     name: ENVOY_CREDENTIAL_COMMAND,
     sentence: ENVOY_CREDENTIAL_SENTENCE,

@@ -1,0 +1,164 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+const codegraphLease = "codegraph-bases"
+
+func (state *startupState) runCodegraphRole() {
+	ctx, boot := state.ctx, state.boot
+	var database *store.Store
+	if boot.MigrateStep {
+		database = openStepDatabase(ctx, boot, state.leaseCallers, nil)
+		if database == nil {
+			return
+		}
+	} else {
+		var err error
+		database, err = openServerStore(ctx, boot, state.leaseCallers, nil)
+		if err == nil {
+			err = database.MigrateForServing(ctx)
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "dispatch codegraph bases: open and migrate database", "error", err)
+			os.Exit(1)
+		}
+	}
+	defer database.Pool.Close()
+
+	github, err := githubapp.New(state.appCfg, boot.GitHubAPIBase, githubapp.WithLimits(ratelimit.New(database.Pool)))
+	if err != nil {
+		slog.ErrorContext(ctx, "dispatch codegraph bases: configure GitHub client", "error", err)
+		os.Exit(1)
+	}
+	stats := newCodegraphMetrics(state.met)
+	listener, err := listenDispatch(boot)
+	if err != nil {
+		slog.ErrorContext(ctx, "dispatch codegraph bases: listen", "error", err)
+		os.Exit(1)
+	}
+	server := newHTTPServer(codegraphHTTP(database.Pool, state.met, stats), time.Now, accesslog.NewObserver(state.met, nil))
+	logProcessRoles(ctx, boot, len(state.declaredCallers), strconv.Itoa(os.Getpid()))
+	serveErr := startServing(state.cancel, server, listener)
+	stopped := state.runner.startTrackedJob(jobCodegraphBases, func() {
+		runCodegraphScheduler(ctx, database.Pool, state.leases.jobs[jobCodegraphBases], boot.Codegraph, github, boot.GitHubAPIBase, stats)
+	})
+	slog.InfoContext(ctx, "dispatch: role jobs", "roles", boot.Roles.String(), "jobs", state.runner.started)
+	<-ctx.Done()
+	stats.ready.Store(false)
+	shutdown, cancel := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
+	defer cancel()
+	_ = server.Shutdown(shutdown)
+	waitForJob(stopped)
+	select {
+	case <-serveErr:
+		os.Exit(1)
+	default:
+	}
+}
+
+func codegraphHTTP(database *store.Pool, registry *metrics.Registry, stats *codegraphMetrics) http.Handler {
+	mux := http.NewServeMux()
+	check := func(w http.ResponseWriter, r *http.Request) {
+		version, err := database.Healthy(r.Context())
+		if err != nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			SchemaVersion int `json:"schema_version"`
+		}{version})
+	}
+	healthzPath.HandleFunc(mux, check)
+	readyzPath.HandleFunc(mux, func(w http.ResponseWriter, r *http.Request) {
+		if !stats.ready.Load() {
+			http.Error(w, "builder admission is unverified", http.StatusServiceUnavailable)
+			return
+		}
+		check(w, r)
+	})
+	livezPath.HandleFunc(mux, livez)
+	metricsPath.Handle(mux, registry.Handler())
+	return refuseContentSniffing(mux)
+}
+
+func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases duty.Leases, config codegraphConfig, github *githubapp.Client, githubURL string, stats *codegraphMetrics) {
+	var backend *codegraphBackend
+	var scheduler *codegraphsched.Scheduler
+	defer func() {
+		if backend != nil {
+			_ = backend.store.Client.Close()
+		}
+	}()
+	var repaired time.Time
+	pass := func(caller context.Context) {
+		if backend == nil {
+			var err error
+			backend, err = openCodegraphBackend(ctx, config, github, githubURL, stats)
+			if err != nil {
+				slog.ErrorContext(caller, "dispatch codegraph bases: prepare builder admission", "error", err)
+				return
+			}
+		}
+		if scheduler == nil {
+			if err := backend.checkAdmission(caller); err != nil {
+				return
+			}
+			if config.testOnly {
+				scheduler = codegraphsched.NewTestOnly(database, backend, time.Now)
+			} else {
+				scheduler = codegraphsched.New(database, backend, time.Now)
+			}
+			stats.ready.Store(true)
+		}
+		if err := scheduler.Tick(caller); err != nil && caller.Err() == nil {
+			slog.ErrorContext(caller, "dispatch codegraph bases: reconcile builder Jobs", "error", err)
+		}
+		if now := time.Now(); now.Sub(repaired) >= codegraphsched.RepairInterval && caller.Err() == nil {
+			repaired = now
+			if err := backend.readQueueEligibility(caller); err != nil && caller.Err() == nil {
+				slog.WarnContext(caller, "dispatch codegraph bases: admission eligibility is unknown", "error", err)
+			}
+			if err := scheduler.Repair(caller); err != nil && caller.Err() == nil {
+				slog.ErrorContext(caller, "dispatch codegraph bases: repair due chains", "error", err)
+			}
+		}
+	}
+	ticker := time.NewTicker(codegraphsched.TickInterval)
+	defer ticker.Stop()
+	for due := time.Now(); ctx.Err() == nil; {
+		duty.Exclusive(ctx, nil, leases, codegraphLease, due, codegraphsched.TickInterval, pass)
+		select {
+		case due = <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func codegraphPush(database *store.Pool) func(context.Context, string, string) error {
+	admin := codegraphsched.NewAdmin(database, time.Now)
+	return func(ctx context.Context, repo, branch string) error {
+		chains, err := admin.MarkDue(ctx, repo, branch)
+		if err == nil && chains > 0 {
+			slog.InfoContext(ctx, "dispatch codegraph bases: push marked chains due", "repo", repo, "branch", branch, "chains", chains)
+		}
+		return err
+	}
+}

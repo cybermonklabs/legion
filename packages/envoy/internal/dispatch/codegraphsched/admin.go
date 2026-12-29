@@ -1,0 +1,428 @@
+package codegraphsched
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type Admin struct {
+	db  DB
+	tx  pgx.Tx
+	now func() time.Time
+}
+
+func NewAdmin(db DB, now func() time.Time) *Admin {
+	return &Admin{db: db, now: clockOrWall(now)}
+}
+
+// NewAdminTx joins the caller's transaction so that a keyed write commits with its own receipt.
+func NewAdminTx(tx pgx.Tx, now func() time.Time) *Admin {
+	return &Admin{tx: tx, now: clockOrWall(now)}
+}
+
+func clockOrWall(now func() time.Time) func() time.Time {
+	if now == nil {
+		return time.Now
+	}
+	return now
+}
+
+func (a *Admin) reader() queries {
+	if a.tx != nil {
+		return a.tx
+	}
+	return a.db
+}
+
+func (a *Admin) write(ctx context.Context, test bool, change func(pgx.Tx) error) error {
+	if a.tx != nil {
+		if err := lockTenant(ctx, a.tx, test); err != nil {
+			return err
+		}
+		return change(a.tx)
+	}
+	return writeTenant(ctx, a.db, test, change)
+}
+
+func lockTenant(ctx context.Context, tx pgx.Tx, test bool) error {
+	_, err := tx.Exec(ctx, `select revision from codegraph_lists where test = $1 for update`, test)
+	return err
+}
+
+func writeTenant(ctx context.Context, db DB, test bool, change func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockTenant(ctx, tx, test); err != nil {
+			return err
+		}
+		return change(tx)
+	})
+}
+
+var (
+	repoPattern    = regexp.MustCompile(`^github\.com/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_.-]{1,100}$`)
+	hashPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	commitPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	idPattern      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	releasePattern = regexp.MustCompile(`^v[0-9][A-Za-z0-9._-]{0,127}$`)
+)
+
+func githubRepo(repo string) (string, error) {
+	repo = strings.ToLower(repo)
+	if strings.Count(repo, "/") == 1 {
+		repo = "github.com/" + repo
+	}
+	if !repoPattern.MatchString(repo) || strings.Contains(repo, "/..") || strings.HasSuffix(repo, "/.") {
+		return "", fmt.Errorf("%w: expected a GitHub repository", ErrInvalid)
+	}
+	return repo, nil
+}
+
+func literalBranch(branch string) bool {
+	if branch == "" || len(branch) > 1024 || branch == "@" || strings.HasPrefix(branch, "refs/") || strings.HasPrefix(branch, "-") ||
+		strings.HasSuffix(branch, ".") || strings.Contains(branch, "..") || strings.Contains(branch, "@{") ||
+		strings.ContainsAny(branch, " ~^:?*[\\") || strings.IndexFunc(branch, func(r rune) bool { return r <= 32 || r == 127 }) >= 0 {
+		return false
+	}
+	for part := range strings.SplitSeq(branch, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Admin) AddSource(ctx context.Context, source Source) error {
+	repo, err := githubRepo(source.Repo)
+	if err != nil {
+		return err
+	}
+	if !literalBranch(source.DefaultBranch) {
+		return fmt.Errorf("%w: expected a literal branch name", ErrInvalid)
+	}
+	return a.write(ctx, source.Test, func(tx pgx.Tx) error {
+		changed, err := tx.Exec(ctx, `
+			insert into codegraph_sources (test, repo, default_branch) values ($1, $2, $3)
+			on conflict (test, repo) do update set default_branch = excluded.default_branch, enabled = true
+			where not codegraph_sources.enabled or codegraph_sources.default_branch <> excluded.default_branch`, source.Test, repo, source.DefaultBranch)
+		if err != nil || changed.RowsAffected() == 0 {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update codegraph_chains set due_version = due_version + 1 where test = $1 and repo = $2`, source.Test, repo); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into codegraph_chains (test, repo, engine_hash, next_gc_at)
+			select $1, $2, hash, $3 from codegraph_engines
+			where test = $1 and state <> 'retired' on conflict (test, repo, engine_hash) do nothing`, source.Test, repo, a.now().Add(gcInterval)); err != nil {
+			return err
+		}
+		return enqueueList(ctx, tx, source.Test, a.now())
+	})
+}
+
+func (a *Admin) RemoveSource(ctx context.Context, repo string, test bool) error {
+	repo, err := githubRepo(repo)
+	if err != nil {
+		return err
+	}
+	return a.write(ctx, test, func(tx pgx.Tx) error {
+		changed, err := tx.Exec(ctx, `update codegraph_sources set enabled = false, fault = null where test = $1 and repo = $2 and enabled`, test, repo)
+		if err != nil {
+			return err
+		}
+		if changed.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return enqueueList(ctx, tx, test, a.now())
+	})
+}
+
+func enqueueList(ctx context.Context, tx pgx.Tx, test bool, now time.Time) error {
+	if _, err := tx.Exec(ctx, `update codegraph_lists set revision = revision + 1 where test = $1`, test); err != nil {
+		return err
+	}
+	list, err := sources(ctx, tx, test)
+	if err != nil {
+		return err
+	}
+	request := auxiliaryRequest(KindList, test)
+	request.List = list
+	_, err = insertRun(ctx, tx, request, "list:"+strconv.FormatInt(list.Revision, 10), now)
+	return err
+}
+
+func (a *Admin) ListSources(ctx context.Context, test bool) (SourceList, error) {
+	return sources(ctx, a.reader(), test)
+}
+
+func sources(ctx context.Context, db queries, test bool) (SourceList, error) {
+	rows, err := db.Query(ctx, `
+		select l.revision, s.repo, s.default_branch
+		from codegraph_lists l left join codegraph_sources s on s.test = l.test and s.enabled
+		where l.test = $1 order by s.repo`, test)
+	list := SourceList{Sources: []Source{}}
+	if err != nil {
+		return list, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var repo, branch *string
+		if err := rows.Scan(&list.Revision, &repo, &branch); err != nil {
+			return list, err
+		}
+		if repo != nil {
+			list.Sources = append(list.Sources, Source{Repo: *repo, DefaultBranch: *branch, Test: test, Enabled: true})
+		}
+	}
+	return list, rows.Err()
+}
+
+func (a *Admin) MarkDue(ctx context.Context, repo, branch string) (int64, error) {
+	repo, err := githubRepo(repo)
+	if err != nil || !literalBranch(branch) {
+		return 0, nil
+	}
+	var count int64
+	mark := func(tx pgx.Tx) error {
+		for _, test := range [...]bool{false, true} {
+			if err := lockTenant(ctx, tx, test); err != nil {
+				return err
+			}
+		}
+		result, err := tx.Exec(ctx, `
+			update codegraph_chains c set due_version = c.due_version + 1
+			from codegraph_sources s, codegraph_engines e
+			where (c.test, c.repo) = (s.test, s.repo) and (c.test, c.engine_hash) = (e.test, e.hash)
+			and s.repo = $1 and s.default_branch = $2 and s.enabled and e.state in ('active', 'preparing')`, repo, branch)
+		count = result.RowsAffected()
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if a.tx != nil {
+		err := mark(a.tx)
+		return count, err
+	}
+	err = pgx.BeginTxFunc(ctx, a.db, pgx.TxOptions{}, mark)
+	return count, err
+}
+
+func (a *Admin) SetFault(ctx context.Context, repo string, fault Fault) error {
+	repo, err := githubRepo(repo)
+	if err != nil {
+		return err
+	}
+	if fault.Until != nil || fault.Bucket != "" && fault.Bucket != "us-west1" && fault.Bucket != "us-central1" {
+		return fmt.Errorf("%w: invalid fault bucket or deadline", ErrInvalid)
+	}
+	valid := false
+	switch fault.Kind {
+	case "invariant":
+		valid = fault.Bucket == "" && fault.Seconds == 0
+	case "fail-upload":
+		valid = fault.Bucket != "" && fault.Seconds == 0
+	case "hold-publish":
+		valid = fault.Seconds > 0 && fault.Seconds <= 1800
+	case "hold-publish-until":
+		valid = fault.Bucket == "" && fault.Seconds > 0 && int64(fault.Seconds) <= int64((1<<63-1)/time.Second)
+		if valid {
+			until := a.now().Add(time.Duration(fault.Seconds) * time.Second).UTC()
+			fault.Until = &until
+		}
+	}
+	if !valid {
+		return fmt.Errorf("%w: invalid fault kind, bucket or duration", ErrInvalid)
+	}
+	return a.write(ctx, true, func(tx pgx.Tx) error {
+		changed, err := tx.Exec(ctx, `update codegraph_sources set fault = $2 where test and enabled and repo = $1`, repo, fault)
+		if err == nil && changed.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return err
+	})
+}
+
+func (a *Admin) AddEngine(ctx context.Context, engine Engine) error {
+	if !hashPattern.MatchString(engine.Hash) || !hashPattern.MatchString(engine.ArchiveSHA256) || !releasePattern.MatchString(engine.Release) ||
+		!json.Valid(engine.JSON) || !strings.HasPrefix(strings.TrimSpace(string(engine.JSON)), "{") {
+		return fmt.Errorf("%w: expected engine hash, release, archive digest and JSON object", ErrInvalid)
+	}
+	for name := range engine.Settings {
+		if name != "CODEGRAPH_PARSE_TIMEOUT_MS" && name != "CODEGRAPH_VALUE_REFS" {
+			return fmt.Errorf("%w: unsupported engine setting %q", ErrInvalid, name)
+		}
+	}
+	if engine.Settings == nil {
+		engine.Settings = map[string]string{}
+	}
+	return a.write(ctx, engine.Test, func(tx pgx.Tx) error {
+		changed, err := tx.Exec(ctx, `
+			insert into codegraph_engines (test, hash, release, archive_sha256, engine_json, settings, state)
+			values ($1, $2, $3, $4, $5, $6, 'preparing')
+			on conflict (test, hash) do update set release = excluded.release,
+			archive_sha256 = excluded.archive_sha256, engine_json = excluded.engine_json, settings = excluded.settings
+			where codegraph_engines.state = 'broken'`, engine.Test, engine.Hash, engine.Release, engine.ArchiveSHA256, string(engine.JSON), engine.Settings)
+		if err != nil {
+			return err
+		}
+		if changed.RowsAffected() == 0 {
+			return ErrConflict
+		}
+		_, err = tx.Exec(ctx, `
+			insert into codegraph_chains (test, repo, engine_hash, next_gc_at)
+			select $1, repo, $2, $3 from codegraph_sources where test = $1 and enabled
+			on conflict (test, repo, engine_hash) do nothing`, engine.Test, engine.Hash, a.now().Add(gcInterval))
+		return err
+	})
+}
+
+func (a *Admin) ListEngines(ctx context.Context, test bool) ([]Engine, error) {
+	rows, err := a.reader().Query(ctx, `select hash, release, archive_sha256, engine_json, settings, test, state, version, activated_at, retire_at from codegraph_engines where test = $1 order by hash`, test)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	engines := []Engine{}
+	for rows.Next() {
+		var e Engine
+		var raw string
+		if err := rows.Scan(&e.Hash, &e.Release, &e.ArchiveSHA256, &raw, &e.Settings, &e.Test, &e.State, &e.Version, &e.ActivatedAt, &e.RetireAt); err != nil {
+			return nil, err
+		}
+		e.JSON = json.RawMessage(raw)
+		engines = append(engines, e)
+	}
+	return engines, rows.Err()
+}
+
+func (a *Admin) ActivateEngine(ctx context.Context, hash string, test bool) error {
+	return a.changeEngine(ctx, hash, test, func(tx pgx.Tx, state EngineState) error {
+		if state == Active {
+			return nil
+		}
+		if state != Preparing {
+			return ErrConflict
+		}
+		now := a.now()
+		if _, err := tx.Exec(ctx, `update codegraph_engines set state = 'active', activated_at = $3, retire_at = null where test = $1 and hash = $2`, test, hash, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			update codegraph_engines set retire_at = $3
+			where test = $1 and hash <> $2 and state in ('active','broken') and activated_at is not null and retire_at is null`, test, hash, now.Add(retireAfter))
+		return err
+	})
+}
+
+func (a *Admin) RetryEngine(ctx context.Context, hash string, test bool) error {
+	return a.changeEngine(ctx, hash, test, func(tx pgx.Tx, state EngineState) error {
+		if state != Broken {
+			return ErrConflict
+		}
+		if _, err := tx.Exec(ctx, `
+			update codegraph_engines set state = case when activated_at is null then 'preparing' else 'active' end, version = version + 1
+			where test = $1 and hash = $2`, test, hash); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update codegraph_chains set due_version = due_version + 1 where test = $1 and engine_hash = $2`, test, hash)
+		return err
+	})
+}
+
+func (a *Admin) RetireEngine(ctx context.Context, hash string, test bool) error {
+	return a.changeEngine(ctx, hash, test, func(tx pgx.Tx, _ EngineState) error {
+		_, err := tx.Exec(ctx, `update codegraph_engines set state = 'retired' where test = $1 and hash = $2`, test, hash)
+		return err
+	})
+}
+
+func (a *Admin) changeEngine(ctx context.Context, hash string, test bool, change func(pgx.Tx, EngineState) error) error {
+	if !hashPattern.MatchString(hash) {
+		return fmt.Errorf("%w: expected engine hash", ErrInvalid)
+	}
+	return a.write(ctx, test, func(tx pgx.Tx) error {
+		var state EngineState
+		if err := tx.QueryRow(ctx, `select state from codegraph_engines where test = $1 and hash = $2`, test, hash).Scan(&state); err != nil {
+			return notFound(err)
+		}
+		return change(tx, state)
+	})
+}
+
+func notFound(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (a *Admin) Withdraw(ctx context.Context, generation string, test bool) error {
+	generation = strings.ToLower(generation)
+	if !idPattern.MatchString(generation) {
+		return fmt.Errorf("%w: expected generation UUID", ErrInvalid)
+	}
+	return a.write(ctx, test, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into codegraph_withdrawals (test, generation, requested_at) values ($1, $2, $3) on conflict do nothing`, test, generation, a.now())
+		return err
+	})
+}
+
+func (a *Admin) EnqueueFetchProbe(ctx context.Context, repo, worker string) (string, error) {
+	repo, err := githubRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(worker) == "" || len(worker) > 255 || strings.ContainsRune(worker, 0) {
+		return "", fmt.Errorf("%w: expected a worker name", ErrInvalid)
+	}
+	var name string
+	err = a.write(ctx, true, func(tx pgx.Tx) error {
+		chain, err := readChain(tx.QueryRow(ctx, selectChains+`
+			where c.test and s.enabled and s.repo = $1 and e.state in ('active','preparing')
+			order by (e.state = 'active') desc, e.hash
+			limit 1`, repo))
+		if err != nil {
+			return notFound(err)
+		}
+		request := chain.request(KindFetchProbe)
+		request.Worker = worker
+		key := "fetch-probe:" + repo + ":" + worker
+		err = tx.QueryRow(ctx, `
+			select a.job_name from codegraph_runs r join codegraph_attempts a using (run_id)
+			where r.test and r.work_key = $1 and r.state = 'open'`, key).Scan(&name)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		now := a.now()
+		run, err := insertRun(ctx, tx, request, key, now)
+		if err != nil {
+			return err
+		}
+		attempt, err := insertAttempt(ctx, tx, run, 1, now)
+		name = attempt.request.Name
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// FetchProbe reads the receipt and result for a scheduler-managed test probe.
+func (a *Admin) FetchProbe(ctx context.Context, job string) (ProbeStatus, error) {
+	var status ProbeStatus
+	err := a.reader().QueryRow(ctx, `
+		select a.job_name, r.state, r.outcome, a.result
+		from codegraph_runs r join codegraph_attempts a using (run_id)
+		where r.test and r.kind = 'fetch-probe' and a.job_name = $1`, job).
+		Scan(&status.Job, &status.State, &status.Outcome, &status.Result)
+	return status, notFound(err)
+}

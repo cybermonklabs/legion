@@ -14,7 +14,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 30,
 	Settings: []setting{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
-			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
+			Description: "Run `api`, `rooms` and `worker` in a comma-separated combination, or `all` for all three. Run `codegraph-bases` alone for the CodeGraph scheduler."},
 		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no",
 			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no",
@@ -31,6 +31,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Display tree fill pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_LEASES", Default: "the number of lease callers the process's roles declare", Required: "no",
 			Description: "Lease pool size. The number of lease callers the process's roles declare is both the default and minimum. A size for a pool the process's roles do not open refuses startup."},
+		{Name: "DISPATCH_POOL_SIZE_CODEGRAPH_BASES", Default: "`2`", Required: "no",
+			Description: "CodeGraph scheduler pool size, minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_LISTEN_HOST", Default: "every interface", Required: "no",
 			Description: "Host the server binds; an IPv6 host may be written with or without brackets. With `DISPATCH_LISTEN_FD` set the server binds nothing, and a set host must be the IP address of the socket that names; an empty one is unset."},
 		{Name: "DISPATCH_PORT", Default: "`" + defaultListenPort + "`", Required: "no",

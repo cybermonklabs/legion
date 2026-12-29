@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "generation": {
+      "type": "string"
+    },
+    "test": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "generation"
+  ],
+  "type": "object"
+}

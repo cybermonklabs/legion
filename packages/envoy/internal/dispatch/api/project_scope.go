@@ -72,6 +72,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfCheckResult, true
 	case ProjectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
+	case projectPathCodegraphOwner:
+		return s.projectOfCodegraphOwner, true
 	}
 	return nil, false
 }
@@ -113,6 +115,10 @@ func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {
 
 func addresses(pattern, prefix string) bool {
 	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
+}
+
+func (s *server) projectOfCodegraphOwner(ctx context.Context, q queryer, _ *http.Request) (string, bool, error) {
+	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, s.deps.CodegraphOwnerProject))
 }
 
 func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {

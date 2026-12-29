@@ -1048,7 +1048,7 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // room-sync sender, event relay, delivery hub and outbox LISTEN. The event relay and delivery
 // hub hold their listeners only while subscribed, including while a live view is open.
 // The test hooks' fan-out is not included because production never enables it.
-const ListenerConnections = int(poolKindCount - hubListener)
+const ListenerConnections = int(outboxListener - hubListener + 1)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
 // reads the catalog and vacuums heaps. It is separate from both the lease and request pools,

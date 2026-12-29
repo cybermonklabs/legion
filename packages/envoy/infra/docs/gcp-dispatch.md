@@ -113,27 +113,35 @@ a rule that admits those ranges to port 8766 ([Inputs](gcp-dispatch-inputs.md#in
 ## Dispatch role Deployments
 
 Omit `roles` to keep the single app Deployment and the server's default roles and pool sizes.
-Set `roles` to run one `envoy-dispatch` Deployment per entry, all using ServiceAccount `<hostname>`.
-The Deployment of the entry that runs `api` waits for each other entry's Deployment, so an apply makes the other entries' pods ready before it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the writer hold's `Recreate` strategy and `pulumi.com/skipAwait: "true"`, so the apply still updates the other entries' Deployments first but waits for no pod to become ready, and the operator's check of the running pods shows the replacement ([The consumer-name mode and the writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
-Each entry's pod is the app's pod with the entry's `cpu`, `memory`, `DISPATCH_ROLES` and pool sizes, and each entry's Deployment takes the app Deployment's Create and Update timeouts ([The pods](gcp-dispatch-operations.md#the-pods)).
-With `migrateStep`, the one migrate Job runs the pod of the entry that runs `api`, its `cpu`, `memory`, `DISPATCH_ROLES`, pool sizes and connection budget included, with `envoy-dispatch migrate` as its command; every Deployment of the component depends on the Job, and every entry's `envoy-dispatch` container takes the migrate step's probes and apply wait ([The pods](gcp-dispatch-operations.md#the-pods)).
+Set `roles` to run one `envoy-dispatch` Deployment per entry.
+The API Deployment waits for the worker Deployments.
+The `codegraph-bases` scheduler rolls independently of the API and runs one replica with `Recreate`.
+With `replaceUnderHold`, all role Deployments use the writer hold's `Recreate` strategy and `pulumi.com/skipAwait: "true"` ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+Each role's Deployment takes the app Deployment's Create and Update timeouts ([The pods](gcp-dispatch-operations.md#the-pods)).
+With `migrateStep`, the migrate Job runs the API entry's pod with the `envoy-dispatch migrate` command.
+Every Deployment waits for this Job, including the scheduler.
+The scheduler pod takes its database connection and role settings.
+It also takes the configured GitHub App credentials unless its `env` sets `DISPATCH_CODEGRAPH_TEST_ONLY` to `"1"` for a staging database proof.
+The scheduler mounts no app credential volumes and takes no NATS credentials.
+Its startup and liveness probes use `/livez`, and its readiness probe uses `/readyz`, which includes build manager admission.
 With `eventStore`, each entry receives the [ClickHouse settings for its roles](gcp-dispatch-inputs.md#migration-jobs-and-the-event-store).
-The migrate Job keeps the API entry's environment, validates it and sends ClickHouse no request.
+The migrate Job validates its environment and sends ClickHouse no request.
 Before applying split-role entries with the read login, pin `envoyImage` to a server image that accepts `DISPATCH_CLICKHOUSE_URL` and read credentials without schema credentials on a process without `worker`.
 The component plugin and server image release independently; a server image that requires schema credentials whenever the URL is set refuses the API entry's environment.
 Set neither top-level `replicas` nor `appPdbMinAvailable` with `roles`.
 `clusterOnly` refuses `roles`.
-The first apply that adds `roles` starts the other entries' pods while the old app pods still run every role, and the connection budget counts only the new entries' pods.
+The first apply that adds `roles` starts the other entries' pods while the old app pods still run `api`, `rooms` and `worker`, and the connection budget counts only the new entries' pods.
 Keep room in the instance's `max_connections` for the old pods' demand until they stop.
 
 Each entry takes:
 
 - `name`: a unique DNS label, at most 63 characters, used for the Deployment and its `app` label.
   Do not use the listener, tailnet front door or merge window Deployment's name, or the migrate Job's, `migrate-<hostname>`.
-- `roles`: a nonempty list of distinct words `api`, `rooms` and `worker`, or `all` by itself.
+- `roles` takes `api`, `rooms` and `worker` as distinct words or `all` for those three roles together.
   Run `api` and `rooms` together in exactly one entry, named `<hostname>`.
   At least one entry must run `worker`.
   The component writes the canonical list to `DISPATCH_ROLES`.
+  To enable the scheduler, add one entry with `codegraph-bases` alone, `replicas: 1` and its own `serviceAccount`.
 - Exactly one of `replicas` and `autoscaler`.
   A fixed count must be from one through 2147483647, the most Kubernetes takes.
   An autoscaler takes `minReplicas` of at least one, `maxReplicas` from that minimum through 2147483647, and `targetCpuUtilization` from 1 to 100 percent of the pod's CPU request.
@@ -149,15 +157,26 @@ Each entry takes:
   An entry rolls only above one replica, or above an autoscaler minimum of one, and outside `replaceUnderHold`.
   A recreated entry starts no surge pod, but a `maxSurge` below one is refused on it too.
   The connection budget and `DISPATCH_CONNECTION_PROCESSES` count the same surge pods.
-- Optional `poolSizes`: set any of `shared`, `rooms`, `roomAppends`, `compaction`, `eventHorizon`, `outbox`, `textTrees` and `leases`.
+- Optional `poolSizes` takes `shared`, `rooms`, `roomAppends`, `compaction`, `eventHorizon`, `outbox`, `textTrees`, `leases` and `codegraphBases`.
   The component renders only the `DISPATCH_POOL_SIZE_*` settings that the entry supplies.
   It refuses a size for a pool the entry's roles do not open or a size below that pool's floor.
   The lease pool's floor is the number of lease callers for the entry's roles.
+  `codegraphBases` applies only to the scheduler and sets `DISPATCH_POOL_SIZE_CODEGRAPH_BASES`, with a default of 2 and a minimum of 1.
+  The scheduler needs five connections by default, including one lease caller, one health connection and one retirement allowance for the health check.
+- Optional `serviceAccount` for a non-API entry creates a Kubernetes ServiceAccount with the given `name` and annotates it with `googleServiceAccount`.
+  Entries without this setting use `<hostname>`, including the API and migrate Job.
+  The deployment operator owns the Workload Identity binding and the Google account's grants.
+  A worker given a dedicated account also needs access to the app credentials its pod uses.
+- Optional `env` takes non-secret `DISPATCH_CODEGRAPH_*` settings and adds them to the scheduler container's environment alone.
+  Supply `DISPATCH_CODEGRAPH_BROKER_URL` and `DISPATCH_CODEGRAPH_BROKER_PROFILE` there for private source reads through the broker.
+
+The optional `codegraphOwnerProject` names the Dispatch project that owns scheduler administration.
+It renders as `DISPATCH_CODEGRAPH_OWNER_PROJECT` on the API workload in both the single-app and split-role layouts.
 
 The Service and NetworkPolicy `<hostname>` still select only the API pods.
 Each non-API entry has its own NetworkPolicy with no ingress rules.
 
-The listener, SOCKS5 proxy and merge window admit pods from every role entry whenever those services are enabled.
+The listener, SOCKS5 proxy and merge window admit pods from the API and worker entries whenever those services are enabled.
 
 ## A cluster and a database instance the component does not make
 

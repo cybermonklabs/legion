@@ -29,6 +29,8 @@ type bootConfig struct {
 	DatabaseURL                   string
 	Roles                         dispatchroles.Set
 	PoolSizes                     store.PoolSizes
+	Codegraph                     codegraphConfig
+	CodegraphOwnerProject         string
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
@@ -203,6 +205,11 @@ func collectBootConfig(env settingValues, problems *settingProblems) bootConfig 
 		return boot
 	}
 	boot = collectBootTestSettings(env, boot, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot.CodegraphOwnerProject = codegraphOwnerProject(env, problems)
+	boot.Codegraph = configureCodegraph(env, boot.Roles, problems)
 	if problems.stop() {
 		return boot
 	}

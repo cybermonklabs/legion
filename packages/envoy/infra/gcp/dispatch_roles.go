@@ -3,7 +3,9 @@ package gcp
 import (
 	"fmt"
 	"iter"
+	"maps"
 	"math"
+	"regexp"
 	"slices"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -13,21 +15,34 @@ import (
 )
 
 type DispatchRoleArgs struct {
-	Name            string                  `pulumi:"name"`
-	Roles           []string                `pulumi:"roles"`
-	Replicas        *int                    `pulumi:"replicas,optional"`
-	Autoscaler      *DispatchAutoscalerArgs `pulumi:"autoscaler,optional"`
-	Cpu             *string                 `pulumi:"cpu,optional"`
-	Memory          *string                 `pulumi:"memory,optional"`
-	PdbMinAvailable *int                    `pulumi:"pdbMinAvailable,optional"`
-	MaxSurge        *int                    `pulumi:"maxSurge,optional"`
-	PoolSizes       *DispatchPoolSizesArgs  `pulumi:"poolSizes,optional"`
+	Name            string                          `pulumi:"name"`
+	Roles           []string                        `pulumi:"roles"`
+	Replicas        *int                            `pulumi:"replicas,optional"`
+	Autoscaler      *DispatchAutoscalerArgs         `pulumi:"autoscaler,optional"`
+	Cpu             *string                         `pulumi:"cpu,optional"`
+	Memory          *string                         `pulumi:"memory,optional"`
+	PdbMinAvailable *int                            `pulumi:"pdbMinAvailable,optional"`
+	MaxSurge        *int                            `pulumi:"maxSurge,optional"`
+	PoolSizes       *DispatchPoolSizesArgs          `pulumi:"poolSizes,optional"`
+	ServiceAccount  *DispatchRoleServiceAccountArgs `pulumi:"serviceAccount,optional"`
+	Env             map[string]string               `pulumi:"env,optional"`
 }
 
 func (r *DispatchRoleArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "DispatchRole")
 	a.Describe(&r.Autoscaler, "A HorizontalPodAutoscaler in place of replicas. "+
 		"An update that takes a running entry from replicas to an autoscaler drops it to 1 replica.")
+	a.Describe(&r.ServiceAccount, "A dedicated Kubernetes ServiceAccount for a non-API role. Required for codegraph-bases.")
+	a.Describe(&r.Env, "Non-secret DISPATCH_CODEGRAPH_* settings for the codegraph-bases role.")
+}
+
+type DispatchRoleServiceAccountArgs struct {
+	Name                 string `pulumi:"name"`
+	GoogleServiceAccount string `pulumi:"googleServiceAccount"`
+}
+
+func (*DispatchRoleServiceAccountArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchRoleServiceAccount")
 }
 
 type DispatchAutoscalerArgs struct {
@@ -39,14 +54,15 @@ type DispatchAutoscalerArgs struct {
 func (*DispatchAutoscalerArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchAutoscaler") }
 
 type DispatchPoolSizesArgs struct {
-	Shared       *int `pulumi:"shared,optional"`
-	Rooms        *int `pulumi:"rooms,optional"`
-	RoomAppends  *int `pulumi:"roomAppends,optional"`
-	Compaction   *int `pulumi:"compaction,optional"`
-	EventHorizon *int `pulumi:"eventHorizon,optional"`
-	Outbox       *int `pulumi:"outbox,optional"`
-	TextTrees    *int `pulumi:"textTrees,optional"`
-	Leases       *int `pulumi:"leases,optional"`
+	Shared         *int `pulumi:"shared,optional"`
+	Rooms          *int `pulumi:"rooms,optional"`
+	RoomAppends    *int `pulumi:"roomAppends,optional"`
+	Compaction     *int `pulumi:"compaction,optional"`
+	EventHorizon   *int `pulumi:"eventHorizon,optional"`
+	Outbox         *int `pulumi:"outbox,optional"`
+	TextTrees      *int `pulumi:"textTrees,optional"`
+	Leases         *int `pulumi:"leases,optional"`
+	CodegraphBases *int `pulumi:"codegraphBases,optional"`
 }
 
 func (*DispatchPoolSizesArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchPoolSizes") }
@@ -60,11 +76,19 @@ type dispatchRole struct {
 	pdbMinAvailable  int
 	cpu, memory      string
 	poolSizes        *DispatchPoolSizesArgs
+	serviceAccount   *DispatchRoleServiceAccountArgs
+	env              map[string]string
 }
 
 func (r dispatchRole) hasAPI() bool { return r.roles.Has(roles.API) }
 
 func (r dispatchRole) runsWorker() bool { return r.roles.Has(roles.Worker) }
+
+func (r dispatchRole) runsCodegraphBases() bool { return r.roles.Has(roles.CodegraphBases) }
+
+const dispatchCodegraphOwnerProjectEnv = "DISPATCH_CODEGRAPH_OWNER_PROJECT"
+
+var dispatchCodegraphEnvName = regexp.MustCompile(`^DISPATCH_CODEGRAPH_[A-Z0-9_]+$`)
 
 func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatchRole, error) {
 	if len(entries) == 0 {
@@ -72,6 +96,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	}
 	resolved := make([]dispatchRole, len(entries))
 	seen := make(map[string]struct{}, len(entries))
+	accounts := make(map[string]struct{})
 	var covered roles.Set
 	for i := range entries {
 		entry := &entries[i]
@@ -109,10 +134,44 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			return nil, refuse("an earlier entry already runs api")
 		case r.hasAPI() && entry.Name != s.hostname:
 			return nil, refuse("the api entry must be named %q to match hostname", s.hostname)
+		case r.hasAPI() && entry.ServiceAccount != nil:
+			return nil, refuse("the api entry uses the application ServiceAccount")
+		case r.runsCodegraphBases() && covered.Has(roles.CodegraphBases):
+			return nil, refuse("an earlier entry already runs codegraph-bases")
+		case r.runsCodegraphBases() && (entry.Replicas == nil || *entry.Replicas != 1 || entry.Autoscaler != nil):
+			return nil, refuse("codegraph-bases requires exactly one replica with no autoscaler")
+		case r.runsCodegraphBases() && entry.ServiceAccount == nil:
+			return nil, refuse("codegraph-bases requires serviceAccount")
+		case !r.runsCodegraphBases() && len(entry.Env) != 0:
+			return nil, refuse("env is only allowed for codegraph-bases")
 		case (entry.Replicas == nil) == (entry.Autoscaler == nil):
 			return nil, refuse("set exactly one of replicas or autoscaler")
 		}
 		covered |= mask
+		if account := entry.ServiceAccount; account != nil {
+			if !dnsLabel(account.Name) {
+				return nil, refuse("serviceAccount.name must be a DNS label")
+			}
+			switch account.Name {
+			case "default", s.hostname, s.hostname + "-listener", s.hostname + "-tailnet", dispatchMergeBotRunnerAccount:
+				return nil, refuse("serviceAccount.name is reserved for another account")
+			}
+			if _, duplicate := accounts[account.Name]; duplicate {
+				return nil, refuse("serviceAccount.name repeats an earlier entry's account")
+			}
+			if !googleServiceAccountRule.MatchString(account.GoogleServiceAccount) {
+				return nil, refuse("serviceAccount.googleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
+			}
+			accounts[account.Name] = struct{}{}
+		}
+		for _, name := range slices.Sorted(maps.Keys(entry.Env)) {
+			if name == dispatchCodegraphOwnerProjectEnv {
+				return nil, refuse("%s is set by codegraphOwnerProject on the api workload", name)
+			}
+			if !dispatchCodegraphEnvName.MatchString(name) {
+				return nil, refuse("env key %q must start with DISPATCH_CODEGRAPH_ and have a suffix of uppercase letters, digits, or underscores", name)
+			}
+		}
 		var limit string
 		if a := entry.Autoscaler; a != nil {
 			switch {
@@ -173,6 +232,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			return nil, err
 		}
 		r.poolSizes = entry.PoolSizes
+		r.serviceAccount, r.env = entry.ServiceAccount, entry.Env
 		resolved[i] = r
 	}
 	for _, role := range [...]roles.Role{roles.API, roles.Rooms, roles.Worker} {
@@ -199,14 +259,14 @@ type dispatchPoolRow struct {
 
 var dispatchPoolTable = [...]dispatchPoolRow{
 	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
-	{"health", roles.All, false, "", 1, 0, nil},
-	{"health retirement", roles.All, false, "", 1, 0, nil},
+	{"health", roles.All | roles.Set(roles.CodegraphBases), false, "", 1, 0, nil},
+	{"health retirement", roles.All | roles.Set(roles.CodegraphBases), false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
 	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 47, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All | roles.Set(roles.CodegraphBases), true, dispatchLeasePoolSetting, 47, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"delivery relay", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
@@ -218,6 +278,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
 	{"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, nil},
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
+	{"codegraph bases", roles.Set(roles.CodegraphBases), true, "DISPATCH_POOL_SIZE_CODEGRAPH_BASES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.CodegraphBases }},
 }
 
 func leaseCallersFor(mask roles.Set) int {
@@ -227,6 +288,9 @@ func leaseCallersFor(mask roles.Set) int {
 	}
 	if mask.Has(roles.Worker) {
 		count += 44
+	}
+	if mask.Has(roles.CodegraphBases) {
+		count++
 	}
 	return count
 }

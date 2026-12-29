@@ -19,6 +19,10 @@ const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMI
 
 func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
 	viewer, read := viewerFrom(r.Context())
+	if route, ok := mountedRoute(r.Context()); ok && route.ProjectOf == projectPathCodegraphOwner {
+		owner := s.deps.CodegraphOwnerProject
+		return !read || owner == "" || !s.adminReaches(r, viewer, owner)
+	}
 	return !read || !s.adminReaches(r, viewer, "")
 }
 

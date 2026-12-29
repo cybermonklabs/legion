@@ -128,3 +128,191 @@ describe("the dispatch entry", () => {
     }
   );
 });
+
+const repo = "github.com/example/fixture";
+const hash = "a".repeat(64);
+const generation = "e264ab63-9a6f-4371-a0d5-890ba4d316f8";
+const probeResult = { cluster: "fixture-worker", buckets: { "us-west1": { outcome: "ok" } } };
+
+function codegraphOperatorFixture() {
+  const home = makeDirectory();
+  const requests: { method: string; path: string; key: string | null; body: unknown }[] = [];
+  let probeReads = 0;
+  let probeWorker: string | undefined;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const text = await request.text();
+      requests.push({
+        method: request.method,
+        path: url.pathname + url.search,
+        key: request.headers.get("Idempotency-Key"),
+        body: text ? JSON.parse(text) : null,
+      });
+      if (request.headers.get("Authorization") !== `Bearer ${TOKEN}`) {
+        return Response.json(
+          { code: "ADMIN_REQUIRED", error: "operator sign-in required" },
+          { status: 403 }
+        );
+      }
+      if (url.pathname.endsWith("-faults")) {
+        return Response.json({ code: "NOT_FOUND", error: "no test source" }, { status: 404 });
+      }
+      if (url.pathname.endsWith("-probes")) {
+        probeWorker = JSON.parse(text).worker;
+        return Response.json({ job: "cgb-fixture" }, { status: 202 });
+      }
+      if (url.pathname.endsWith("-probes/cgb-fixture")) {
+        if (probeWorker !== "fixture-worker") {
+          return Response.json({ job: "cgb-fixture", state: "failed", outcome: "refused" });
+        }
+        if (++probeReads === 1) return Response.json({ job: "cgb-fixture", state: "open" });
+        return Response.json({ job: "cgb-fixture", state: "done", outcome: "ok", result: probeResult });
+      }
+      if (request.method === "GET") {
+        return Response.json(
+          url.pathname.endsWith("-sources") ? { revision: 8, sources: [] } : { engines: [] }
+        );
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  const run = async (...args: string[]) => {
+    const child = Bun.spawn([process.execPath, ENTRY, ...args], {
+      cwd: home,
+      env: {
+        ...bunCacheOff,
+        HOME: home,
+        PATH: process.env.PATH ?? "",
+        DISPATCH_TOKEN: TOKEN,
+        DISPATCH_URL: server.url.origin,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [status, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { status, out, err };
+  };
+  return { run, requests, stop: () => server.stop(true) };
+}
+
+test("codegraph operator CLI preserves scope and keys writes", async () => {
+  const { run, requests, stop } = codegraphOperatorFixture();
+  try {
+    const cases = [
+      {
+        args: ["codegraph-source", "add", "--test", repo, "--branch", "test/pin"],
+        method: "POST",
+        path: "codegraph-sources",
+        body: { repo, branch: "test/pin", test: true },
+      },
+      {
+        args: ["codegraph-source", "list", "--test"],
+        method: "GET",
+        path: "codegraph-sources?test=true",
+        body: null,
+      },
+      {
+        args: ["codegraph-source", "remove", "--test", repo],
+        method: "POST",
+        path: "codegraph-source-removals",
+        body: { repo, test: true },
+      },
+      {
+        args: ["codegraph-source", "withdraw", "--test", "--generation", generation],
+        method: "POST",
+        path: "codegraph-withdrawals",
+        body: { generation, test: true },
+      },
+      { args: ["codegraph-engine", "list"], method: "GET", path: "codegraph-engines", body: null },
+      {
+        args: ["codegraph-engine", "activate", "--test", "--hash", hash],
+        method: "POST",
+        path: "codegraph-engine-activations",
+        body: { hash, test: true },
+      },
+      {
+        args: ["codegraph-engine", "retry", "--test", "--hash", hash],
+        method: "POST",
+        path: "codegraph-engine-retries",
+        body: { hash, test: true },
+      },
+      {
+        args: ["codegraph-engine", "retire", "--test", "--hash", hash],
+        method: "POST",
+        path: "codegraph-engine-retirements",
+        body: { hash, test: true },
+      },
+    ];
+    for (const { args, method, path, body } of cases) {
+      const result = await run(...args);
+      expect({ args, status: result.status, err: result.err }).toEqual({ args, status: 0, err: "" });
+      const request = requests.shift();
+      expect(request).toEqual({
+        method,
+        path: `/api/v2/${path}`,
+        key: method === "POST" ? expect.any(String) : null,
+        body,
+      });
+      if (method === "POST") expect(request?.key).toMatch(/^[a-f0-9-]{36}$/);
+    }
+    expect(requests).toEqual([]);
+    const replay = await run(
+      "codegraph-source", "withdraw", "--test", "--generation", generation,
+      "--request-key", "fixture:retry-2"
+    );
+    expect(replay.status).toBe(0);
+    expect(requests[0]?.key).toBe("fixture:retry-2");
+  } finally {
+    stop();
+  }
+});
+
+test("codegraph operator CLI surfaces fault refusal and requires probe test scope", async () => {
+  const { run, requests, stop } = codegraphOperatorFixture();
+  try {
+    const result = await run(
+      "codegraph-source", "fault", "--repo", repo, "--kind", "hold-publish-until", "--seconds", "7200"
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.out + result.err).toContain("no test source");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body).toEqual({ repo, kind: "hold-publish-until", seconds: 7200 });
+    const probe = await run(
+      "codegraph-source", "probe", "--repo", repo, "--worker", "fixture-worker"
+    );
+    expect(probe.status).not.toBe(0);
+    expect(probe.out + probe.err).toContain("--test");
+    expect(requests).toHaveLength(1);
+  } finally {
+    stop();
+  }
+});
+
+test("codegraph operator CLI waits for a probe result and exits nonzero on a worker refusal", async () => {
+  const { run, requests, stop } = codegraphOperatorFixture();
+  try {
+    const probe = await run("codegraph-source", "probe", "--test", "--repo", repo, "--worker", "fixture-worker");
+    expect({ status: probe.status, err: probe.err }).toEqual({ status: 0, err: "" });
+    expect(JSON.parse(probe.out)).toEqual({ job: "cgb-fixture", state: "done", outcome: "ok", result: probeResult });
+    expect(requests.splice(0)).toEqual([
+      {
+        method: "POST", path: "/api/v2/codegraph-fetch-probes", key: expect.any(String),
+        body: { repo, worker: "fixture-worker", test: true },
+      },
+      { method: "GET", path: "/api/v2/codegraph-fetch-probes/cgb-fixture", key: null, body: null },
+      { method: "GET", path: "/api/v2/codegraph-fetch-probes/cgb-fixture", key: null, body: null },
+    ]);
+    const refused = await run("codegraph-source", "probe", "--test", "--repo", repo, "--worker", "unknown");
+    expect(refused.status).not.toBe(0);
+    expect(JSON.parse(refused.out)).toEqual({ job: "cgb-fixture", state: "failed", outcome: "refused" });
+  } finally {
+    stop();
+  }
+});

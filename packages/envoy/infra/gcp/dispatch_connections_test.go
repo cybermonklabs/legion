@@ -33,7 +33,7 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 		require.Equal(t, want.Floor, row.floor, row.name)
 	}
 
-	for _, word := range []string{"api", "rooms", "worker", "api,rooms", "api,worker", "rooms,worker", "all"} {
+	for _, word := range []string{"api", "rooms", "worker", "api,rooms", "api,worker", "rooms,worker", "all", "codegraph-bases"} {
 		mask, err := roles.Parse(word)
 		require.NoError(t, err)
 		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
