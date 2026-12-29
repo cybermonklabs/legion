@@ -446,6 +446,13 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 
 func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, task string) error {
 	s := g.s
+	if source := held.PlanTask(task); source != nil {
+		if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null
+			where issue_key = $1 and task_key = $2 and closed_at is not null`,
+			held.Issue, source.TaskKey()); err != nil {
+			return err
+		}
+	}
 	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, []string{task}); err != nil {
 		return err
 	}
