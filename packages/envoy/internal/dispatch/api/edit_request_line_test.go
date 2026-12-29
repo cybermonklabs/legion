@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,9 +16,11 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,11 +35,32 @@ func (s timedLoadStore) Load(ctx context.Context, room string) (persistence.Load
 	return s.VersionedStore.Load(ctx, room)
 }
 
+func (s timedLoadStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
+	s.loading()
+	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func jsonServerLog() (*logBuffer, *slog.Logger) {
+	logged := &logBuffer{}
+	return logged, slog.New(logging.NewCloudHandler(logged))
+}
+
+func createEditedIssue(t *testing.T, handler http.Handler, project string) (key, artifactID string) {
+	t.Helper()
+	issue := createInteractionIssue(t, handler, project, "Timed edit", "First.\n\nSecond.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n")
+	if response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "First.", "with": "Began."}},
+	}); response.Code != http.StatusOK {
+		t.Fatalf("the edit before the measured one = %d: %s", response.Code, response.Body.String())
+	}
+	return issue.Key, issue.PrimaryArtifactID
+}
+
 func editLineFields(line string) map[string]string {
 	fields := make(map[string]string)
-	for _, field := range strings.Fields(line) {
-		if key, value, found := strings.Cut(field, "="); found && strings.HasPrefix(key, "edit_") {
-			fields[key] = value
+	for _, member := range accesslogtest.Members(line) {
+		if strings.HasPrefix(member[0], "edit_") {
+			fields[member[0]] = member[1]
 		}
 	}
 	return fields
@@ -63,8 +87,8 @@ func storedHistoryBytesOf(t *testing.T, database *store.Store, artifactID string
 	for _, update := range updates {
 		total += len(update)
 	}
-	if total == 0 {
-		t.Fatalf("document %s has no stored history, so nothing here is tested", artifactID)
+	if len(updates) < 2 || total == 0 {
+		t.Fatalf("document %s has %d stored updates, want two or more, so that their sum is no single one's size", artifactID, len(updates))
 	}
 	return strconv.Itoa(total)
 }
@@ -77,7 +101,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 		commit      = 50 * time.Millisecond
 	)
 	requests := clocktest.New(time.Now())
-	logged, logger := serverLog()
+	logged, logger := jsonServerLog()
 	handler, database, deps := newTestServer(t, testServerOptions{
 		clock: requests, documentClock: clocktest.New(time.Now()), logger: logger, noCompactionQueue: true, browserPeers: true,
 		persistence: func(database *store.Store) docs.VersionedStore {
@@ -124,24 +148,24 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issue := createInteractionIssue(t, handler, test.project, "Timed edit", "First.\n\nSecond.\n")
+			key, artifactID := createEditedIssue(t, handler, test.project)
 			if test.open {
-				testcleanup.Add(t, connectBrowserPeer(t, deps.Docs.(*docs.Service), issue.PrimaryArtifactID).close)
+				testcleanup.Add(t, connectBrowserPeer(t, deps.Docs.(*docs.Service), artifactID).close)
 			}
 			before := len(accessLines(t, logged))
 			for _, line := range accessLines(t, logged) {
-				if fields := editLineFields(line); !strings.Contains(line, "route=/api/v1/artifacts/{id}/edits ") && len(fields) != 0 {
+				if fields := editLineFields(line); accesslogtest.Field(line, "route") != "/api/v1/artifacts/{id}/edits" && len(fields) != 0 {
 					t.Errorf("the line of a request that edits no document has the edit fields %v:\n%s", fields, line)
 				}
 			}
-			test.want["edit_history_bytes"] = storedHistoryBytesOf(t, database, issue.PrimaryArtifactID)
+			test.want["edit_history_bytes"] = storedHistoryBytesOf(t, database, artifactID)
 
 			hold, err := database.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatalf("begin the other writer: %v", err)
 			}
 			defer hold.Rollback(context.Background())
-			if err := store.LockOwner(t.Context(), hold, store.IssueOwner(issue.Key)); err != nil {
+			if err := store.LockOwner(t.Context(), hold, store.IssueOwner(key)); err != nil {
 				t.Fatalf("take the issue's lock for the other writer: %v", err)
 			}
 			editHandler, pid := oneConnectionHandler(t, deps)
@@ -150,7 +174,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 				return nil
 			}))
 			defer closeRequest()
-			request := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", test.body, "alice").WithContext(ctx)
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", test.body, "alice").WithContext(ctx)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				response := httptest.NewRecorder()
@@ -162,7 +186,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			}
 			requests.Advance(otherWriter)
 			if test.otherWrites != "" {
-				if _, err := hold.Exec(t.Context(), test.otherWrites, issue.Key); err != nil {
+				if _, err := hold.Exec(t.Context(), test.otherWrites, key); err != nil {
 					t.Fatalf("write under the held lock: %v", err)
 				}
 			}
@@ -179,13 +203,61 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 	}
 }
 
+func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
+	t.Parallel()
+	const load = 200 * time.Millisecond
+	requests := clocktest.New(time.Now())
+	logged, logger := jsonServerLog()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		clock: requests, documentClock: clocktest.New(time.Now()), logger: logger, noCompactionQueue: true,
+		persistence: func(database *store.Store) docs.VersionedStore {
+			return timedLoadStore{VersionedStore: docs.NewPgVersioned(database), loading: func() { requests.Advance(load) }}
+		},
+	})
+	for _, test := range []struct {
+		name        string
+		project     string
+		ops         func(table string) []map[string]any
+		conditional bool
+		want        map[string]string
+	}{
+		{
+			name: "an empty list of operations", project: "NONE", want: map[string]string{"edit_lock_held_ms": "200", "edit_load_ms": "200"},
+			ops: func(string) []map[string]any { return []map[string]any{} },
+		},
+		{
+			name: "a row deleted with a precondition, which is looked up before the document is loaded to change it", project: "ROWS", conditional: true,
+			want: map[string]string{"edit_queue_wait_ms": "0", "edit_lock_held_ms": "400", "edit_load_ms": "400"},
+			ops: func(table string) []map[string]any {
+				return []map[string]any{{"op": "delete_row", "block": table, "index": 1}}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, artifactID := createEditedIssue(t, handler, test.project)
+			blocks := readDocumentPreconditionBlocks(t, handler, artifactID)
+			body := map[string]any{"ops": test.ops(blocks[len(blocks)-1].ID)}
+			if test.conditional {
+				body["precondition"] = uploadBase(t, handler, artifactID)
+			}
+			test.want["edit_lock_wait_ms"], test.want["edit_document_open"] = "0", "false"
+			test.want["edit_history_bytes"] = storedHistoryBytesOf(t, database, artifactID)
+			before := len(accessLines(t, logged))
+			if response := editDocument(t, handler, artifactID, body); response.Code != http.StatusOK {
+				t.Fatalf("edit = %d: %s", response.Code, response.Body.String())
+			}
+			requireEditLineFields(t, oneAccessLogLine(t, logged, before), test.want)
+		})
+	}
+}
+
 func TestAnEditsRequestLineCountsItsWaitForASilentServer(t *testing.T) {
 	t.Parallel()
 	const answerWait = 500 * time.Millisecond
 	requests, documents := clocktest.New(time.Now()), clocktest.New(time.Now())
-	logged, logger := serverLog()
+	logged, logger := jsonServerLog()
 	handler, database, deps := newTestServer(t, testServerOptions{clock: requests, documentClock: documents, logger: logger, noCompactionQueue: true})
-	issue := createInteractionIssue(t, handler, "TEST", "Edit beside a silent server", "First.\n\nSecond.\n")
+	_, artifactID := createEditedIssue(t, handler, "TEST")
 	runDocumentRoomSync(t, database, deps.Docs.(*docs.Service))
 	silent, err := database.Pool.Dedicated(t.Context(), docs.ListenerApplicationPrefix+"silent")
 	if err != nil {
@@ -193,11 +265,11 @@ func TestAnEditsRequestLineCountsItsWaitForASilentServer(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { _ = silent.Close(context.Background()) })
 	before := len(accessLines(t, logged))
-	historyBytes := storedHistoryBytesOf(t, database, issue.PrimaryArtifactID)
+	historyBytes := storedHistoryBytesOf(t, database, artifactID)
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		answered <- editDocument(t, handler, artifactID, map[string]any{
 			"ops": []map[string]any{{"op": "replace", "find": "Second.", "with": "Changed."}},
 		})
 	}()
@@ -226,7 +298,7 @@ func TestAConditionalEditsRequestLineShowsItsWaitForTheOneBeforeIt(t *testing.T)
 	t.Parallel()
 	const otherEdit = 2 * time.Second
 	requests := clocktest.New(time.Now())
-	logged, logger := serverLog()
+	logged, logger := jsonServerLog()
 	handler, database, deps := newTestServer(t, testServerOptions{
 		clock: requests, documentClock: clocktest.New(time.Now()), logger: logger, noCompactionQueue: true,
 	})
@@ -250,17 +322,17 @@ func TestAConditionalEditsRequestLineShowsItsWaitForTheOneBeforeIt(t *testing.T)
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issue := createInteractionIssue(t, handler, test.project, "Edit behind another", "First.\n\nSecond.\n")
+			_, artifactID := createEditedIssue(t, handler, test.project)
 			body := map[string]any{
 				"ops":          []map[string]any{{"op": "replace", "find": "Second.", "with": "Changed."}},
-				"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
+				"precondition": uploadBase(t, handler, artifactID),
 			}
 			if !test.clientLeft {
-				test.want["edit_history_bytes"] = storedHistoryBytesOf(t, database, issue.PrimaryArtifactID)
+				test.want["edit_history_bytes"] = storedHistoryBytesOf(t, database, artifactID)
 			}
 			before := len(accessLines(t, logged))
 
-			release, err := deps.Docs.AcquireConditionalEdit(t.Context(), issue.PrimaryArtifactID)
+			release, err := deps.Docs.AcquireConditionalEdit(t.Context(), artifactID)
 			if err != nil {
 				t.Fatalf("take the document's turn for the other edit: %v", err)
 			}
@@ -268,7 +340,7 @@ func TestAConditionalEditsRequestLineShowsItsWaitForTheOneBeforeIt(t *testing.T)
 			defer otherEditDone()
 			ctx, closeRequest := context.WithCancel(t.Context())
 			defer closeRequest()
-			request := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice").WithContext(ctx)
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, "alice").WithContext(ctx)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				response := httptest.NewRecorder()
@@ -279,7 +351,7 @@ func TestAConditionalEditsRequestLineShowsItsWaitForTheOneBeforeIt(t *testing.T)
 				var queued int
 				if err := database.Pool.QueryRow(t.Context(), `
 					select coalesce(sum(queued), 0)::int from doc_conditional_edit_queue where artifact_id = $1
-				`, issue.PrimaryArtifactID).Scan(&queued); err != nil {
+				`, artifactID).Scan(&queued); err != nil {
 					t.Fatalf("read the document's queued edits: %v", err)
 				}
 				return queued, queued == 2

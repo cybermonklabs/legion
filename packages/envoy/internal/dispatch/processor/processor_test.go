@@ -2,6 +2,7 @@ package processor
 
 import (
 	"errors"
+	"os"
 	"testing"
 )
 
@@ -26,5 +27,12 @@ func TestTheProcessorsNameIsTheFirstModelName(t *testing.T) {
 				t.Errorf("name = %q, want %q", got, row.want)
 			}
 		})
+	}
+}
+
+func TestTheProcessorsNameIsTheOneInProcCpuinfo(t *testing.T) {
+	t.Parallel()
+	if got, want := Name(), nameIn(os.ReadFile("/proc/cpuinfo")); got != want {
+		t.Errorf("name = %q, want %q, which /proc/cpuinfo gives", got, want)
 	}
 }

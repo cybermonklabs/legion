@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -235,11 +236,18 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 		return nil, err
 	}
 	write.deletes = deletes
-	accesslog.EditOf(ctx).FoundDocument(s.srv.GetDoc(write.artifactID) != nil)
+	s.noteDocumentOpen(ctx, write.artifactID)
 	if live := s.roomToForkFrom(ctx, write, head, deletes); live != nil {
 		return s.warmFork(write, live)
 	}
 	return s.coldFork(ctx, write, head, deletes)
+}
+
+// noteDocumentOpen puts on an edit's request line whether this process has the document's room open.
+func (s *Service) noteDocumentOpen(ctx context.Context, artifactID string) (open bool) {
+	open = s.srv.GetDoc(artifactID) != nil
+	accesslog.EditOf(ctx).FoundDocument(open)
+	return open
 }
 
 func (s *Service) roomToForkFrom(ctx context.Context, write *liveWrite, head, deletes int64) *crdt.Doc {
@@ -403,7 +411,13 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	var treeErr error
 	var unstored []byte
 	behind, stale := false, false
+	loaded := func() {}
+	if !s.noteDocumentOpen(ctx, artifactID) {
+		loaded = sync.OnceFunc(accesslog.EditOf(ctx).Load())
+		defer loaded()
+	}
 	err = s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		loaded()
 		if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
 			stale = true
 			return
