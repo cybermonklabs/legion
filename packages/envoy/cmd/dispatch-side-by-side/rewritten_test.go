@@ -61,7 +61,7 @@ func TestARowWrittenAnotherNumberOfTimesIsNoDifferenceWhereEverythingEndsTheSame
 				}
 			}
 			r.log.Requests = []sidebyside.Request{request}
-			if summary := newReport(nil, nil, r.log, scope{}).markdown(); strings.Contains(summary, replacedLater) != tc.passing {
+			if summary := newReport(nil, nil, r.log, scope{}).markdown(); strings.Contains(summary, ", "+replacedLater+": base") != tc.passing {
 				t.Errorf("%s: the report says that a write was %s: %t, want %t:\n%s", tc.name, replacedLater, !tc.passing, tc.passing, summary)
 			}
 			continue
