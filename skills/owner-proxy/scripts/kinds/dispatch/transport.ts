@@ -11,6 +11,16 @@ export const readAsDispatchOwner: DispatchRead = async (config, path) => {
   const url = process.env.DISPATCH_URL?.trim();
   if (!url) throw new Error("DISPATCH_URL is required for owner proxy reads");
 
+  // The broker releases the owner's bearer to dispatch. Ignore ambient
+  // routing settings that would make dispatch select a different credential.
+  const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_URL: url };
+  delete env.DISPATCH_TOKEN_BROKER;
+  delete env.DISPATCH_TOKEN_BROKER_READ;
+  delete env.DISPATCH_TOKEN_BROKER_AS_OF;
+  delete env.DISPATCH_TOKEN_FILE;
+  delete env.DISPATCH_BROKER_TOKEN_FILE;
+  delete env.DISPATCH_BROKER_DPOP_KEY_FILE;
+
   const result = await captureCommand(
     [
       "agent-secrets",
@@ -29,7 +39,7 @@ export const readAsDispatchOwner: DispatchRead = async (config, path) => {
       "--path",
       path,
     ],
-    { timeoutMs: REQUEST_TIMEOUT_MS, env: { ...process.env, DISPATCH_URL: url } }
+    { timeoutMs: REQUEST_TIMEOUT_MS, env }
   );
   if (result.timedOut) throw new Error("Dispatch owner read timed out");
   if (result.code !== 0) {
