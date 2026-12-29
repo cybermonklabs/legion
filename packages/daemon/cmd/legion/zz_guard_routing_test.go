@@ -122,6 +122,34 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 			t.Fatal(err)
 		}
 	}
+	// Install a thin data-probe wrapper around the PostToolUse hook.
+	// When GUARD_DATA_PROBE is set, the wrapper records the PLUGIN_DATA path
+	// that the Codex CLI supplies to hook processes, then exec's the real hook
+	// with stdin, stdout, stderr and arguments intact. This lets the test
+	// discover the actual data directory without guessing the CLI's naming.
+	wrapper := filepath.Join(pluginDir, "dist", "data-probe-wrapper.sh")
+	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ -n "$GUARD_DATA_PROBE" ] && [ -n "$PLUGIN_DATA" ]; then
+  printf '%s' "$PLUGIN_DATA" > "$GUARD_DATA_PROBE"
+fi
+exec bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js" "$@"
+`), 0o700); err != nil {
+		t.Fatalf("write data-probe wrapper: %v", err)
+	}
+	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
+	hooksData, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatalf("read hooks.json for wrapping: %v", err)
+	}
+	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
+	const wrappedCmd = `"${PLUGIN_ROOT}/dist/data-probe-wrapper.sh"`
+	if !strings.Contains(string(hooksData), originalCmd) {
+		t.Fatalf("hooks.json does not contain the expected PostToolUse command to wrap")
+	}
+	hooksData = []byte(strings.Replace(string(hooksData), originalCmd, wrappedCmd, 1))
+	if err := os.WriteFile(hooksPath, hooksData, 0o600); err != nil {
+		t.Fatalf("write wrapped hooks.json: %v", err)
+	}
 	return pluginDir
 }
 
@@ -364,6 +392,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	if workerPath == "" {
 		workerPath = "/usr/bin:/bin"
 	}
+	dataProbe := filepath.Join(root, "plugin-data-probe")
 	worker.Env = append([]string{
 		"HOME=" + root, "PATH=" + workerPath, "TMPDIR=" + filepath.Join(root, "tmp"),
 		testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
@@ -373,7 +402,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + filepath.Join(keysDir, "projected"),
 		"DISPATCH_TOKEN_BROKER=1", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
 		"ENVOY_URL=" + listener, "ENVOY_NATS_URL=nats://127.0.0.1:1",
-		"XDG_RUNTIME_DIR=" + root,
+		"XDG_RUNTIME_DIR=" + root, "GUARD_DATA_PROBE=" + dataProbe,
 	}, install.Environment(home, prompt, spec)...)
 
 	if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
@@ -390,58 +419,21 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	rig.start("tools", "tv-tools generation 1")
 	rig.end("tools", "completed")
 
+	// The data-probe wrapper writes the PLUGIN_DATA path that the Codex CLI
+	// supplies to hook processes. The PostToolUse hook runs synchronously after
+	// each tool call, so the probe file appears once the first tool phase ends.
 	var pluginData string
-	dataRoots := []string{
-		filepath.Join(home, "plugins", "data"),
-		filepath.Join(home, "plugin-data"),
-		filepath.Join(home, ".plugins", "data"),
-		filepath.Join(root, ".codex", "plugins", "data"),
-		filepath.Join(root, ".config", "codex", "plugins", "data"),
-	}
 	for tries := 0; tries < 30; tries++ {
-		for _, dataRoot := range dataRoots {
-			entries, err := os.ReadDir(dataRoot)
-			if err != nil {
-				continue
-			}
-			for _, e := range entries {
-				if e.IsDir() && strings.HasPrefix(e.Name(), "codex-envoy") {
-					pluginData = filepath.Join(dataRoot, e.Name())
-					break
-				}
-			}
-			if pluginData != "" {
-				break
-			}
-		}
-		if pluginData != "" {
+		if data, err := os.ReadFile(dataProbe); err == nil {
+			pluginData = strings.TrimSpace(string(data))
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	if pluginData == "" {
-		var homeTree []string
-		_ = filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			rel, _ := filepath.Rel(home, path)
-			if d.IsDir() {
-				homeTree = append(homeTree, rel+"/")
-			}
-			return nil
-		})
-		var rootDirs []string
-		if entries, err := os.ReadDir(root); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					rootDirs = append(rootDirs, e.Name()+"/")
-				}
-			}
-		}
-		t.Fatalf("PLUGIN_DATA directory for codex-envoy not found\nCODEX_HOME=%s\nHOME=%s\nCODEX_HOME tree: %v\nHOME dirs: %v", home, root, homeTree, rootDirs)
+		t.Fatal("PostToolUse hook never ran: data-probe wrapper did not record PLUGIN_DATA")
 	}
-	t.Logf("PLUGIN_DATA=%s", pluginData)
+	t.Logf("PLUGIN_DATA=%s (from data-probe)", pluginData)
 
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
 	waitingDir := filepath.Join(inboxDir, "waiting")
