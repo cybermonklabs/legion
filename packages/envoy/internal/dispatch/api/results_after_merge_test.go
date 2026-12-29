@@ -123,11 +123,11 @@ func TestAnAfterMergePassStaysOnTheDefaultBranchAfterASideMerge(t *testing.T) {
 	putMerge := func(t *testing.T, number int, base, head, commit string) {
 		t.Helper()
 		mergedAt := mergedHeadsAt.Add(time.Duration(number) * time.Second)
-		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 			Repo: repo, Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("work/%d", number),
 			BaseRef: base, State: "merged", IssueKey: &issue, AttributionSource: "title",
 			AttributionComplete: true, MergedAt: &mergedAt, MergeCommitSHA: commit,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the merge of #%d into %s: %v", number, base, err)
 		}
 	}
@@ -255,11 +255,9 @@ func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *te
 }
 
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
-// `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
-// newest that counts decides; a `default_branch` check of an issue with no merged pull request
-// counts any commit of the default branch. Case 1 records at C1 a fail and then a later pass, and
-// at C2, another commit of main that holds the merge, a pass and then a later fail: in either
-// order, a pass and a fail at one commit read as not known.
+// `after_merge` check counts results only at a commit of the branch that holds the merge.
+// Conflicting verdicts at the newest eligible commit need an explicit supersession.
+// A `default_branch` check of an issue with no merged pull request counts any commit of that branch.
 func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
@@ -336,10 +334,10 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 
 	mergedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	rig.github.setPull(5, afterMergePull("ACME-0", 5, f5, integration, "main", m2, mergedAt.Format(time.RFC3339)), 0)
-	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: "acme/widgets", Number: 5, HeadSHA: f5, HeadRef: integration, BaseRef: "main", State: "merged",
 		Title: "Land the integration branch", URL: "https://github.com/acme/widgets/pull/5", MergedAt: &mergedAt,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("store the merge of #5: %v", err)
 	}
 	wantLandingPass := func(t *testing.T, id, pass string) {
@@ -358,12 +356,12 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 
 	t.Run("a later side merge does not replace the landing", func(t *testing.T) {
 		mergedLater := mergedAt.Add(time.Hour)
-		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 			Repo: "acme/widgets", Number: 71, HeadRef: "work/later",
 			HeadSHA: "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4", BaseRef: integration, State: "merged",
 			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, MergedAt: &mergedLater,
 			MergeCommitSHA: "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the later side merge: %v", err)
 		}
 		wantLandingPass(t, "k5", afterPass)
@@ -373,10 +371,10 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 		const head = "b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6"
 		rig.github.hold(m1, head)
 		mergedLater := mergedAt.Add(2 * time.Hour)
-		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 			Repo: "acme/widgets", Number: 6, HeadSHA: head, HeadRef: integration, BaseRef: "release", State: "merged",
 			MergedAt: &mergedLater, MergeCommitSHA: "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the later landing on release: %v", err)
 		}
 		wantLandingPass(t, "k5", afterPass)
