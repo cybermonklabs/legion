@@ -391,7 +391,17 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 			}
 			code, output = runVerdict(t, "--from-file", record)
 			wantVerdict(t, "replay", code, output, tc.code, tc.wants...)
-			if !tc.person {
+			if tc.person && tc.labelsFrom == "2026-12-06T00:00:00Z" {
+				path := editRecord(t, record, func(r map[string]any) {
+					r["label_writer"] = map[string]any{"pull_request": 4242, "state": "open", "merged_at": nil}
+				})
+				code, output := runVerdict(t, "--from-file", path)
+				wantVerdict(t, "an older record's writer on a day the journal serves", code, output, 3,
+					"though this Dispatch serves label writes from 2026-12-06T00:00:00Z, before 2026-12-07 ended")
+			}
+			// An older record's label writer dates the writer only where the run names no
+			// journal start: with one, the start decides and the writer is not read.
+			if !tc.person || tc.labelsFrom != "" {
 				return
 			}
 			const writer = 4242

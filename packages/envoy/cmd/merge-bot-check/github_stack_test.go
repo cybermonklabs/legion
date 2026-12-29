@@ -299,7 +299,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a ruleset that applies none of the route's rules to main needs no bypass read", func(r map[string]any) {
 			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "deletion", "ruleset_id": 31000002}), "main_rules")
 		}, nil, 0, nil},
-		{"replayed with --layers 3", func(map[string]any) {}, []string{"--layers", "3"}, 1, []string{"record does not match --layers"}},
+		{"replayed with --layers 3", func(map[string]any) {}, []string{"--layers", "3"}, 3, []string{"--layers 3 differs from the recorded 2"}},
 		{"a record that names no repository", func(r map[string]any) { stackSet(r, "", "repo") }, nil, 3, []string{"names no repository"}},
 		{"the App's login unread", func(r map[string]any) { stackSet(r, nil, "app") }, nil, 3, []string{"the App's login is unread"}},
 		{"checks from another App", func(r map[string]any) { stackSet(r, 15368, "app", "id") }, nil, 3, []string{"App 15368, not App 5341240"}},

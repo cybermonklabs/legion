@@ -16,7 +16,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 	// A replay that names no --layers judges the record by its own layer count: the live
 	// default of three must not fail a record of another size.
 	if o.layersGiven && o.layers != r.Layers {
-		out.fail("record does not match --layers")
+		out.unread("--layers %d differs from the recorded %d, so the record's run is not the run this replay names", o.layers, r.Layers)
 		return out
 	}
 	if r.Layers < 2 || r.Layers > 30 {

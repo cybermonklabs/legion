@@ -216,19 +216,27 @@ func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, no
 		return true, "", ""
 	case !r.LabelsAbsent:
 		return false, "label writes unread", ""
-	case r.LabelWriter != nil:
-		// An older record dates the writer itself, which outranks what the day's label writes
-		// imply: the App also writes the held label where no journal serves it.
+	}
+	served, servedErr := r.labelsFrom()
+	// An explicit journal start decides a 404 even for an older record: the operator says the
+	// journal served the day, so its silence is unread whatever the record holds about the
+	// writer's own pull request.
+	if servedErr == nil && !served.IsZero() && end.After(served) {
+		return false, fmt.Sprintf("the labels route answered 404, though this Dispatch serves label writes from %s, before %s ended",
+			served.Format(time.RFC3339), r.Day), ""
+	}
+	if r.LabelWriter != nil {
+		// Without that start, an older record dates the writer itself, which outranks what the
+		// day's label writes imply: the App also writes the held label where no journal serves it.
 		return r.LabelWriter.reading(end)
 	}
 	if number, write, found := r.appHeldLabelWrite(end); found {
 		return false, fmt.Sprintf("the labels route answered 404, though App %d wrote %s on #%d at %s, before the day ended",
 			r.MergeBotAppID, heldLabel, number, write.Format(time.RFC3339Nano)), ""
 	}
-	served, err := r.labelsFrom()
 	switch {
-	case err != nil:
-		return false, err.Error(), ""
+	case servedErr != nil:
+		return false, servedErr.Error(), ""
 	case served.IsZero():
 		return false, fmt.Sprintf("the labels route answered 404, and App %d wrote %s on none of the day's %d pull requests before the day ended, so whether this Dispatch served label writes on %s is not known: --labels-from says from when it does",
 			r.MergeBotAppID, heldLabel, len(r.PullRequests), r.Day), ""
