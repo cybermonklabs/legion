@@ -64,8 +64,10 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
             // What ended has a result, whatever went wrong after it.
             let _ = engine.rescue();
         })?;
-        for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
-            if let Some(did) = before.remove(unit) {
+        for (unit, end) in &mut ends {
+            if let Some(did) = before.remove(unit)
+                && matches!(end, End::Kept(_))
+            {
                 *end = did;
             }
         }
@@ -97,7 +99,8 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                 Some(_) => {}
             }
         }
-        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))).collect();
+        // A pass that ends early has no end for the units that it did not come to: what an earlier one did with them stays.
+        before.extend(ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))));
     };
     Ok(ends)
 }
