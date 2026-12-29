@@ -2,7 +2,7 @@
 
 `@legion/envoy-client` is the TypeScript layer through which every agent host reaches the Envoy listener and Dispatch.
 pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts) build on it, so no host keeps its own envelope parser, delivery protocol or Dispatch client.
-`README.md` says how each part behaves; this package has no `AGENTS.md`.
+This package has no `AGENTS.md`.
 
 ## Parts
 
@@ -34,6 +34,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
+
+- The delivery ledger keeps refused removals apart from ordinary removal debt, so a restart neither follows nor resends a removal the listener refused.
+  A later explicit removal owes the topic again.
+  During session opening, `owed(topics, shortKeys)` records removal debt without replacing unrelated restored follows and reports whether the bound state write succeeded.
+  A host retains its own refusal record until a successful write of the same ledger binding includes it.
 
 - A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
   A place saved before the notice would lose it at a kill, so a host that only holds the notice in memory, or cannot tell, answers nothing, and the place moves with the next message that it writes.
@@ -111,6 +116,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A heartbeat's settlement drops only the extra-tick debt it began with, not a debt created later by a send already in flight.
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
+
+- A process's clients share one interest-call queue per session, and draw `interest_order` when a subscribe, unsubscribe or hand-back leaves that queue.
+  A superseded call is reported once without resending; its `stored_order` raises the next call's number.
+  The stop's hand-back and deregistration bypass the queue.
 
 ## Role mail
 
@@ -311,7 +320,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 ## Build and deploy
 
-It has no release of its own: the plugins inline it in their bundles (`README.md`).
+It has no release of its own: the plugins inline it in their bundles.
 `scripts/build-dispatch-cli.sh` bundles the `dispatch` command for pi-envoy, for pi-dispatch and for Envoy's Dispatch builds (`packages/envoy/scripts/build-dispatch-build.sh`); claude-envoy bundles it in its own build.
 The one Bazel label for the `dispatch` command is pi-dispatch's bundle (`//plugins/pi-dispatch:dispatch_cli_bundle`), so the Dispatch merge bot's targets and the tests under `scripts/` that run the command use the same build.
 Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.
