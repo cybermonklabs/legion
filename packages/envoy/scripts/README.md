@@ -13,7 +13,7 @@ They refuse any raw `?` in the user name, since a URL parser such as Go's `net/u
 
 ## Block text compaction
 
-Deploy the first release that holds the migration `20261229071434` outside the nightly export, which runs from 00:00Z to 07:50Z at the latest.
+Deploy a release that will apply the migration `20261229071434` outside the nightly export, which runs from 00:00Z to 07:50Z at the latest.
 If that migration's column rename commits during the export, that night's export has the old column name with the new list of migrations, and the loader cannot load it.
 
 ### Start and pause the pass
@@ -46,7 +46,7 @@ One server process at a time runs two kinds of pass:
 
 - A pass over the whole table is due about seven days after the last one.
   It finds the past texts that no short pass is told of, such as those that an earlier release wrote, tries skipped versions and texts again, and lets a due short pass go first between two batches.
-  While the list for a short pass fails, that list is asked for again each minute, and the pass over the whole table goes on.
+  While the list for a short pass fails, that list is asked for again a minute after the pause that follows it, and the pass over the whole table goes on.
 
 The same row of `document_block_text_compaction` says when each kind is due (`changed_due_at`, `whole_due_at`).
 It also names the last text that an unfinished pass over the whole table read (`whole_artifact`, `whole_block`, `whole_version`), and the last document that an unfinished short pass finished (`changed_artifact`), with the time when that pass began (`changed_began`).

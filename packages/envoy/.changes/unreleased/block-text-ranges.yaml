@@ -7,9 +7,9 @@ body: |-
   removed. The table column is now `kept_text`. A save or second indexing through
   `document_block_text_store` restores the row to a whole text.
 
-  Deploy the first release that holds the migration `20261229071434` outside the nightly export,
-  which runs from 00:00Z to 07:50Z at the latest: if its column rename commits during the export,
-  that night's export cannot be loaded.
+  Deploy a release that will apply the migration `20261229071434` outside the nightly export, which
+  runs from 00:00Z to 07:50Z at the latest: if its column rename commits during the export, that
+  night's export cannot be loaded.
 
   Start the pass 12 hours or more after that deploy with `UPDATE
   public.document_block_text_compaction SET paused = false WHERE singleton`, and pause it by setting

@@ -469,8 +469,11 @@ func TestASlowlyFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *t
 	loop.c.Advance(8 * 24 * time.Hour)
 	storetest.WaitForLockWaiters(t, holder, 1)
 	loop.c.Advance(2 * time.Minute)
-	compactionExec(t, database, `select pg_cancel_backend(pid) from pg_stat_activity where pg_backend_pid() <> pid
-		and datname = current_database() and wait_event_type = 'Lock' and query like '%texts_written_at%'`)
+	var cancelled bool
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(bool_and(pg_cancel_backend(pid)), false) from pg_stat_activity
+		where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, holder.Conn().PgConn().PID()).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the list that waits behind the lock: cancelled=%t, %v", cancelled, err)
+	}
 	whole := loop.until("the whole-table pass", func() bool { return isShortened(t, database, document, "block-0001") })
 	if failed := strings.Count(loop.logs.String(), "list the documents changed since the last block text compaction"); failed != 1 {
 		t.Fatalf("the whole-table pass ran after %d failed lists, want 1:\n%s", failed, loop.logs.String())
