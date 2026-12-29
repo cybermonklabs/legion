@@ -308,25 +308,7 @@ Check the request after the transcript disappeared.
 		return found && current.Generation == old.saved.ProcessGeneration && !current.ProcessEndedAt().IsZero()
 	})
 	updateTypedPlan(r, artifact, 2, first+"\n"+next, http.StatusOK)
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the fresh worker to receive its recovery notice", func() bool {
-		r.attach()
-		worker := r.claims[old.saved.Claim]
-		if worker == nil || worker.session == old.saved.Session {
-			return false
-		}
-		select {
-		case prompt := <-worker.prompts:
-			if prompt.TaskLaunch != nil || !strings.Contains(prompt.Message, old.saved.Session) ||
-				!strings.Contains(prompt.Message, sessionFile(old.saved.Session)) {
-				t.Fatalf("fresh worker %s received %+v before the original session's recovery notice", worker.session, prompt)
-			}
-			r.passOver(worker, prompt)
-			return true
-		default:
-			return false
-		}
-	})
-	fresh := takeKeyedSessionTask(r, client, "next", claim.RolePlanner)
+	fresh := takeKeyedSessionTask(r, client, "next", claim.RolePlanner, old.saved.Session)
 	starts := keyedSessionStarts(r, claim.RolePlanner)
 	if fresh.saved.Claim != old.saved.Claim || fresh.saved.Session == old.saved.Session ||
 		fresh.saved.ProcessGeneration <= old.saved.ProcessGeneration ||
@@ -396,11 +378,12 @@ func awaitKeyedSessionDefaultPlan(t *testing.T, client *dispatch.HTTPClient, iss
 	return plan
 }
 
-func takeKeyedSessionTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role) attestationTask {
+func takeKeyedSessionTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, lostSession ...string) attestationTask {
 	t := r.t
 	t.Helper()
 	var got attestationTask
 	var received shimwire.Prompt
+	recoverySeen := len(lostSession) == 0
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native prompt for "+id, func() bool {
 		r.attach()
 		for _, worker := range r.claims {
@@ -409,9 +392,20 @@ func takeKeyedSessionTask(r *tasksRig, client *dispatch.HTTPClient, id string, r
 			}
 			select {
 			case prompt := <-worker.prompts:
+				if !recoverySeen && strings.Contains(prompt.Message, sessionFile(lostSession[0])) &&
+					strings.Contains(prompt.Message, "no session store") {
+					recoverySeen = true
+					if prompt.TaskLaunch == nil {
+						r.passOver(worker, prompt)
+						continue
+					}
+				}
 				text, body, ok := strings.Cut(prompt.Message, "\n\nTask report identity: ")
-				if !ok || !strings.HasPrefix(text, "Work on task ") {
+				if !ok || prompt.TaskLaunch == nil {
 					continue
+				}
+				if !recoverySeen {
+					t.Fatalf("the %s launch omitted the missing transcript notice for %s", id, lostSession[0])
 				}
 				var identity reportTaskIdentity
 				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" || identity.Launch == 0 ||
@@ -426,7 +420,7 @@ func takeKeyedSessionTask(r *tasksRig, client *dispatch.HTTPClient, id string, r
 				attempt := attestationAttempt(t, view, identity.Run)
 				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
 				process := lastLaunch(t, r.rt, worker.token)
-				if err != nil || !found || prompt.TaskLaunch == nil || *prompt.TaskLaunch != saved.TaskLaunch ||
+				if err != nil || !found || *prompt.TaskLaunch != saved.TaskLaunch ||
 					saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
 					saved.Claim != worker.token || saved.Session != worker.session || saved.ProcessLocator == nil ||
 					saved.ProcessLocator.Claim != worker.token || saved.ProcessGeneration == 0 ||
