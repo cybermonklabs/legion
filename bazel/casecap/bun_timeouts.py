@@ -29,6 +29,11 @@ _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
     ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv",
 ))
+_FIXTURE_HOOK_BOUNDS = {
+    ("packages/activity/server/process-row.ts", '["","beforeEach",1]'): 30_000,
+    ("packages/activity/server/process-row.ts", '["","afterEach",1]'): 30_000,
+    ("packages/activity/server/surfaces/overview/deploys.test.ts", '["beforeAll",1]'): 20_000,
+}
 
 
 def registration_scope(changed, *, introduced):
@@ -384,6 +389,11 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         key = site(call)
         old = records.get(key)
         bound = call["literal"]
+        fixture_bound = _FIXTURE_HOOK_BOUNDS.get((path, key[1])) if key[0] == "hook" else None
+        if fixture_bound is not None and (bound is None or not 0 < bound < 2**32):
+            operand = call["raw"] if call["raw"] is not None else "no timeout"
+            problems.append(f"{where}: fixture timeout must be a positive integer literal, got {operand}")
+            continue
         certified_table = (
             table_bounds.get(tuple(json.loads(call["key"])))
             if table_bounds and call["table"] and bound is not None else None
@@ -404,6 +414,8 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         for target, before_map, after_map, after in comparisons:
             value = after_map[key]
             previous = certified_table if certified_table is not None else before_map.get(key, after)
+            if fixture_bound is not None:
+                previous = min(before_map.get(key, fixture_bound), fixture_bound)
             allowed = max(caps.get((target, *call["id"]), [0])) if call["kind"] == "row" else 0
             legacy = old and old.get("resolved", old["literal"]) == value
             # A table's template is not a JUnit case ID. Its existing source site
