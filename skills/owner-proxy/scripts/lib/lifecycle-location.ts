@@ -106,9 +106,7 @@ export async function withLedgerLocationLock<T>(
   try {
     if ((await ready.read()).done) {
       if ((await child.exited) === 75)
-        throw new Error(
-          "The ledger has an active writer or switch. Wait for it to finish before retrying"
-        );
+        throw new Error("The ledger has an active writer or switch. Retry after it finishes");
       throw new Error((await error).trim() || "Could not lock the owner proxy ledger location");
     }
     return await action();
