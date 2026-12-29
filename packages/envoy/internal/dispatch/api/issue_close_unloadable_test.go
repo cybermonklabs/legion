@@ -69,7 +69,6 @@ func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningResto
 func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
-	registerTwoBuilds(t, f.database)
 	issue := createInteractionIssue(t, f.handler, "TEST", "Rebuilding a closed issue's document", "Context\n")
 	uploaded := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": sessionActor(), "name": "notes.md",
@@ -83,7 +82,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	}](t, uploaded).Artifact.ID
 	awaitIndexedAskBlock(t, f.handler, notes, "rebuilt-decision", "Ship it?")
 	blockAsk := requireBlockAsk(t, f.handler, issue.Key, notes, "rebuilt-decision")
-	open := `#rebuilt-decision urgency="med" multiple="false" state="open"`
+	open := `#rebuilt-decision urgency="med" multiple="false"}`
 	awaitVersionText(t, f.handler, notes, "the open decision in the latest version", contains(open))
 	awaitSettled(t, f.database, notes)
 
@@ -127,9 +126,6 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newRepairFixture(t)
-			if twoBuilds {
-				registerTwoBuilds(t, f.database)
-			}
 			issue := createInteractionIssue(t, f.handler, "TEST", "Rebuilding a closed issue's answered copy", closeDecision)
 			awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 			source := requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
@@ -155,30 +151,34 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 				t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 			}
 			requireWithdrawn(t, f.handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
+			if twoBuilds {
+				registerTwoBuilds(t, f.database)
+				stored := storedUpdatesOf(t, f, notes)
+				refused := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
+				if refused.Code != http.StatusConflict {
+					t.Fatalf("rebuild beside another build: status=%d body=%s", refused.Code, refused.Body.String())
+				}
+				wantCode(t, refused, "DOCUMENT_LIVE")
+				if after := storedUpdatesOf(t, f, notes); after != stored {
+					t.Fatalf("the refused rebuild left the stored updates %s, want %s", after, stored)
+				}
+				return
+			}
 			if rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
 				t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 			}
 
 			live := liveTree(t, f.documents, notes)
 			ownRow, sourceRow := readBlockAsk(t, f.handler, own), readBlockAsk(t, f.handler, source)
-			if !twoBuilds {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", true)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			}
+			requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "")
+			requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
 			if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 				t.Fatalf("settle the rebuilt notes: %v", err)
 			}
 			awaitSettled(t, f.database, notes)
-			if !twoBuilds {
-				_, version := documentTexts(t, f.handler, notes)
-				requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, liveTree(t, f.documents, notes), "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", true)
-			}
+			_, version := documentTexts(t, f.handler, notes)
+			requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "")
+			requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
 			requireLiveText(t, f.handler, notes,
 				`#rebuilt-decision state="resolved"`,
 				`#close-decision state="answered" answered_by="alice"`,
@@ -187,7 +187,7 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 	}
 }
 
-func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string, words bool) {
+func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -207,12 +207,6 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	if ask.State == "answered" && ask.Answer != nil {
 		want["answered_by"] = ask.Answer.User
 		want["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
-		if words {
-			want["selected"] = ask.Answer.Selected
-			if ask.Answer.Text != nil {
-				want["answer"] = *ask.Answer.Text
-			}
-		}
 	}
 	if copied != "" {
 		want["copied_from"] = ask.ID
@@ -227,6 +221,18 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 			t.Errorf("ask block %s %s = %s (held %t), want %s (held %t), as its ask's row holds it", blockID, name, gotJSON, held, wantJSON, isWanted)
 		}
 	}
+}
+
+func storedUpdatesOf(t *testing.T, f repairFixture, document string) string {
+	t.Helper()
+	var stored string
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(version::text || ':' || encode(update, 'hex'), ',' order by version), '')
+		from doc_updates where artifact_id = $1
+	`, document).Scan(&stored); err != nil {
+		t.Fatalf("read the notes' stored updates: %v", err)
+	}
+	return stored
 }
 
 func makeDocumentUnloadable(t *testing.T, f repairFixture, document string) int64 {

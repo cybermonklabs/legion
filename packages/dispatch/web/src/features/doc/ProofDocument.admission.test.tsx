@@ -64,13 +64,14 @@ beforeAll(async () => {
 const SCHEMA_REFUSAL =
   "document is outside the Proof schema. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document";
 const UNLOADABLE_REFUSAL =
-  "the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document";
+  "the document's stored history cannot load. A rebuild with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store. If not, it restores the latest saved version and discards every edit made after it. A person decides whether to rebuild the document";
 
 const rebuiltReport: ArtifactRebuildReport = {
   head: 1,
   removed_checkpoints: 0,
   removed_snapshots: 0,
   removed_updates: 3,
+  source: "stored_updates",
   source_version: 1,
   validation_error: "decode live document: unexpected end of input",
 };
@@ -1296,12 +1297,12 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
       version: 1,
       unsettled: false,
     });
-    await user.click(screen.getByRole("button", { name: "Rebuild from the latest version" }));
+    await user.click(screen.getByRole("button", { name: "Rebuild this document" }));
     await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
     expect(rebuildArtifact.mock.calls[0]).toEqual([artifact.id, undefined, keyedAttempt]);
     await waitFor(() => expect(connections).toHaveLength(1));
     expect(
-      screen.queryByRole("button", { name: "Rebuild from the latest version" })
+      screen.queryByRole("button", { name: "Rebuild this document" })
     ).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -1313,7 +1314,7 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
 
 for (const inside of [false, true]) {
   describe(inside ? "inside NoTooltips" : "outside NoTooltips", () => {
-    test("Rebuild from the latest version hands the focus on once its write lands", async () => {
+    test("Rebuild this document hands the focus on once its write lands", async () => {
       const user = userEvent.setup();
       const read = Promise.withResolvers<ArtifactText>();
       const writing = Promise.withResolvers<ArtifactRebuildReport>();
@@ -1335,7 +1336,7 @@ for (const inside of [false, true]) {
       });
       try {
         const pressed = await screen.findByRole("button", {
-          name: "Rebuild from the latest version",
+          name: "Rebuild this document",
         });
         act(() => pressed.focus());
         await user.keyboard("{Enter}");
@@ -1395,7 +1396,7 @@ test("Rebuild on an issue page hands the focus on when an earlier read of the te
   });
   try {
     const pressed = await screen.findByRole("button", {
-      name: "Rebuild from the latest version",
+      name: "Rebuild this document",
     });
     act(() => pressed.focus());
     await pauseRead(queryClient, ["artifact", artifact.id, "text"]);
@@ -1436,7 +1437,7 @@ test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async 
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { view } = renderProofDocument();
   try {
-    const name = "Rebuild from the latest version";
+    const name = "Rebuild this document";
     const button = await screen.findByRole("button", { name });
     await pressHeld(user, button, { name, sent: () => rebuildArtifact.mock.calls.length });
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -1465,10 +1466,10 @@ test("a rebuild the reader stopped says it may have been made, not a message's w
   const queryClient = createQueryClient();
   const { view } = renderProofDocument({ queryClient });
   try {
-    await screen.findByRole("button", { name: "Rebuild from the latest version" });
+    await screen.findByRole("button", { name: "Rebuild this document" });
     jest.useFakeTimers();
     await userOnFakeClock().click(
-      screen.getByRole("button", { name: "Rebuild from the latest version" })
+      screen.getByRole("button", { name: "Rebuild this document" })
     );
     await stopTheLateWrite(queryClient);
     expect(
@@ -1504,7 +1505,7 @@ test("ProofDocument offers no rebuild for a document service that is unavailable
     ).not.toBeNull();
     expect(connections).toHaveLength(0);
     expect(
-      screen.queryByRole("button", { name: "Rebuild from the latest version" })
+      screen.queryByRole("button", { name: "Rebuild this document" })
     ).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -1530,7 +1531,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
     expect(connections).toHaveLength(0);
     expect(screen.queryByLabelText("Upload artifact")).toBeNull();
     expect(screen.queryByText("Upload markdown to replace and repair this document.")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Rebuild from the latest version" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rebuild this document" })).toBeNull();
     expect(within(view.container).queryByText(/This document could not load/)).toBeNull();
     await waitFor(() => expect(getArtifactText.mock.calls.length).toBeGreaterThan(1));
 
@@ -1582,7 +1583,7 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
     await waitFor(() => expect(reported).toHaveLength(2));
     expect(reported[1]).toBe(UNLOADABLE_REFUSAL);
     expect(
-      screen.queryByRole("button", { name: "Rebuild from the latest version" })
+      screen.queryByRole("button", { name: "Rebuild this document" })
     ).not.toBeInTheDocument();
     expect(history.connections).toHaveLength(0);
   } finally {

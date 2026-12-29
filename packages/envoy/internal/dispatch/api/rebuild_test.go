@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -99,6 +100,10 @@ func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 		return docs.LoadedDocument{}, fmt.Errorf("%w: decode live document: the history this test stored does not decode", docs.ErrDocumentUnloadable)
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func (s *invalidLoadOnceStore) RebuildSource(context.Context, string) (docs.RebuildSource, error) {
+	return docs.RebuildSource{Refused: errors.New("the history this test stored does not decode")}, nil
 }
 
 func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoadOnceStore) {

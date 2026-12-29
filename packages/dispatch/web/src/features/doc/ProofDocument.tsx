@@ -1306,6 +1306,12 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
+      {rebuild.data?.source === "saved_version" ? (
+        <p role="status">
+          Dispatch rebuilt this document from version {rebuild.data.source_version}, its latest
+          saved version. Any edits made after that version are gone.
+        </p>
+      ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
       <UnsavedInput artifactId={artifact.id} />
       {removedAdmission === undefined ? null : (
@@ -1333,23 +1339,22 @@ export function ProofDocument({
         <div className="space-y-3" role="alert">
           <p className={failedText}>{rebuildError.message}</p>
           <p>
-            Rebuilding discards the unreadable document history and restores its latest saved
-            version.
+            A rebuild gives this document a new history. It keeps every edit that Dispatch could add
+            to its text, if its stored updates still give a document that Dispatch can read and
+            store. If not, it restores the latest saved version, and later edits are gone.
           </p>
           <button
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
             {...heldPress(rebuild.isPending, () => {
               if (
-                window.confirm(
-                  "Rebuild this document from its latest version? This discards its unreadable history."
-                )
+                window.confirm("Rebuild this document? This replaces its stored history.")
               ) {
                 rebuild.mutate();
               }
             })}
             type="button"
           >
-            {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}
+            {rebuild.isPending ? "Rebuilding…" : "Rebuild this document"}
           </button>
           {rebuild.isError ? (
             <p className={failedText}>

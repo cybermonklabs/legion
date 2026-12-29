@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -13,13 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// RebuildFrom is where the text of a rebuilt document came from.
+type RebuildFrom string
+
+const (
+	FromStoredUpdates RebuildFrom = "stored_updates"
+	FromSavedVersion  RebuildFrom = "saved_version"
+	FromMarkdown      RebuildFrom = "markdown"
+)
+
 type RebuildReport struct {
-	Head               int64  `json:"head"`
-	RemovedCheckpoints int64  `json:"removed_checkpoints"`
-	RemovedSnapshots   int64  `json:"removed_snapshots"`
-	RemovedUpdates     int64  `json:"removed_updates"`
-	SourceVersion      int    `json:"source_version"`
-	ValidationError    string `json:"validation_error"`
+	Head               int64       `json:"head"`
+	RemovedCheckpoints int64       `json:"removed_checkpoints"`
+	RemovedSnapshots   int64       `json:"removed_snapshots"`
+	RemovedUpdates     int64       `json:"removed_updates"`
+	Source             RebuildFrom `json:"source" enum:"stored_updates,saved_version,markdown"`
+	SourceVersion      int         `json:"source_version"`
+	ValidationError    string      `json:"validation_error"`
 }
 
 // precondition carries the count of deletes the caller made supplied markdown at
@@ -34,12 +45,16 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
-	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
+	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, true)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if cause != "" {
-		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
+		next := askAfterTwoMinutes
+		if cause == roomOtherBuild {
+			next = askAfterDeploy
+		}
+		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, next)
 	}
 	loadedHead, err := s.persistence.Head(ctx, artifactID)
 	if err != nil {
@@ -63,6 +78,29 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w (document %s, latest saved version %d)", ErrDocumentLoads, artifactID, latest)
 	}
+	source, err := s.persistence.RebuildSource(ctx, artifactID)
+	if errors.Is(err, ErrDocNewerContent) {
+		return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(err)
+	}
+	if err != nil {
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's stored updates before rebuild: %v", ErrServiceUnavailable, err)
+	}
+	held, refused, err := storedText(source, maxUpdateItems)
+	if err != nil {
+		return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(err)
+	}
+	var waiting *crdt.PendingStats
+	if source.Doc != nil {
+		stats := source.Doc.PendingStats()
+		waiting, source.Doc = &stats, nil
+	}
+	from := FromStoredUpdates
+	switch {
+	case markdown != nil:
+		from = FromMarkdown
+	case refused != nil:
+		from = FromSavedVersion
+	}
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
@@ -81,14 +119,17 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	var tree, stored *pmdoc.Node
-	if markdown == nil {
+	switch from {
+	case FromStoredUpdates:
+		tree = held.tree
+	case FromSavedVersion:
 		parsed, parseErr := latest.stored().Tree()
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
-			return RebuildReport{}, VersionResult{}, newer
+			return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(newer)
 		}
 		tree, err = uploadedInput(parsed, parseErr)
 		stored = parsed
-	} else {
+	case FromMarkdown:
 		if !open {
 			return RebuildReport{}, VersionResult{}, ErrIssueClosed
 		}
@@ -97,25 +138,21 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	content := validateWrittenAskBlocks
-	if markdown == nil {
-		content = validateStoredAskBlocks
-	}
-	if err := content(tree); err != nil {
-		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
-	}
-	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
-		return RebuildReport{}, VersionResult{}, err
+	if from != FromStoredUpdates {
+		content := validateWrittenAskBlocks
+		if from == FromSavedVersion {
+			content = validateStoredAskBlocks
+		}
+		if err := content(tree); err != nil {
+			return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
+		}
+		if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
 	}
 	var closedStates *issueAskStateWrites
 	if !open {
-		// kept for one release: roll-window-attributes
-		// kept for one release: stored-ask-state
-		twoBuilds, err := anotherBuildServes(ctx, tx)
-		if err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true, twoBuilds)
+		closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true, false)
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
@@ -123,9 +160,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			closedStates = nil
 		}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
-	if err != nil {
-		return RebuildReport{}, VersionResult{}, err
+	var canonical string
+	var offsets []pmdoc.BlockOffset
+	if from != FromStoredUpdates {
+		if canonical, offsets, err = renderTreeWithOffsets(tree); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
 	}
 	if markdown != nil {
 		if err := weighRendering("", canonical); err != nil {
@@ -133,7 +173,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		latestTree, err := latest.stored().Tree()
 		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
-			return RebuildReport{}, VersionResult{}, newer
+			return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(newer)
 		}
 		var prior *pmdoc.Node
 		if err == nil {
@@ -157,7 +197,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
-	seed, err := encodeDocumentTreeHolding(tree, stored, nil)
+	seed := held.seed
+	switch {
+	case from != FromStoredUpdates:
+		seed, err = encodeDocumentTreeHolding(tree, stored, nil)
+	case closedStates != nil:
+		seed, err = encodeDocumentTreeHolding(tree, tree, held.marks)
+	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
@@ -166,9 +212,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	report.Source = from
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
-	if closedStates != nil {
+	if err := storeRetiredClients(ctx, tx, artifactID, source.Clients); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if from == FromStoredUpdates || closedStates != nil {
 		owed, err := updateOwedStatement(artifactID, owedUpdates{})
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
@@ -176,9 +226,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := owed.exec(ctx, tx); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		// kept for one release: roll-window-attributes
-		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
+	if from == FromStoredUpdates {
+		ledger := ledgerFrom(ctx)
+		ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
+	}
+	s.logRebuild(artifactID, report, len(source.Clients), refused, waiting)
 	if markdown == nil || latest.holds(canonical) {
 		return report, VersionResult{Version: latest.Version}, nil
 	}
@@ -201,6 +254,17 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	report.SourceVersion = written.version.Number
 	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks}, nil
+}
+
+func (s *Service) logRebuild(room string, report RebuildReport, clients int, refused error, waiting *crdt.PendingStats) {
+	fields := []any{"room", room, "source", report.Source, "head", report.Head, "replaced_history_clients", clients}
+	if waiting != nil {
+		fields = append(fields, "waiting_items", waiting.Items+waiting.Guarded, "waiting_delete_ranges", waiting.DeleteRanges)
+	}
+	if report.Source == FromSavedVersion {
+		fields = append(fields, "refused", LoggedError(refused))
+	}
+	s.log().Info("dispatch: rebuilt a document's history", fields...)
 }
 
 func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
@@ -248,6 +312,7 @@ const (
 	roomOtherBuild     = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
 	roomRebuilding     = "is being rebuilt by another request now"
 	askAfterTwoMinutes = "Stop. Ask a person whether to rebuild the document after two minutes"
+	askAfterDeploy     = "Ask again after the deploy, in a few minutes. A person decides whether to rebuild the document"
 	readAgainFirst     = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
 	closeThenUpload    = "Close it in every browser, then upload again after two minutes"
 	uploadAfterAnswer  = "Upload again after two minutes"
@@ -264,7 +329,7 @@ func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next 
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild from the latest saved version, %d, discards every edit made after it. %s",
+	return fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store. If not, it restores the latest saved version, %d, and discards every edit made after it. %s",
 		ErrDocumentLive, artifactID, cause, latest, next)
 }
 

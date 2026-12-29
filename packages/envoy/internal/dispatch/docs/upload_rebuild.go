@@ -44,14 +44,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := write(ctx, op.tx, func(b *store.WriteBatch) error {
-		b.Queue("store the clients of the replaced document history", `
-			insert into doc_retired_clients (artifact_id, client)
-			select $1, unnest($2::bigint[])
-			on conflict do nothing
-		`, artifactID, retiredColumn(retired))
-		return nil
-	}); err != nil {
+	if err := storeRetiredClients(ctx, op.tx, artifactID, retired); err != nil {
 		return nil, 0, err
 	}
 	fork, err := op.write.reseatRebuilt(seed)

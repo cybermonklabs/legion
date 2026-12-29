@@ -95,7 +95,7 @@ for (const target of dispatchProcesses) {
       ).toHaveCount(0);
       await expect(editor.getByLabel("Upload artifact")).toHaveCount(0);
       await expect(
-        editor.getByRole("button", { name: "Rebuild from the latest version" })
+        editor.getByRole("button", { name: "Rebuild this document" })
       ).toHaveCount(0);
       await expect(documentEditor(page)).toBeHidden();
 

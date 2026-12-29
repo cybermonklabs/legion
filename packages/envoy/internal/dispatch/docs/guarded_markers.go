@@ -121,7 +121,7 @@ func (c *guardedCuts) split(version int64, update []byte) (kept, guarded []byte,
 	}
 	kept, guarded, err = cutRanges(update, c.rows[version])
 	if err != nil {
-		return nil, nil, fmt.Errorf("cut the guarded ranges from document update %d: %w", version, err)
+		return nil, nil, fmt.Errorf("%w: cut the guarded ranges from document update %d: %w", ErrDocumentUnloadable, version, err)
 	}
 	return kept, guarded, nil
 }
@@ -171,10 +171,10 @@ func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
 	doc := newCappedDocumentCopy(maxPending)
 	defer doc.Destroy()
 	if err := decodeStoredState(doc, state); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: decode the state its guarded part joins: %w", ErrDocumentUnloadable, err)
 	}
 	if err := restoreGuardedScratch(doc, guarded); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
 	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }

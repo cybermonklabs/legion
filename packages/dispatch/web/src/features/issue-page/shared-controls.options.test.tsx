@@ -2626,6 +2626,7 @@ const rebuiltReport: ArtifactRebuildReport = {
   removed_checkpoints: 0,
   removed_snapshots: 0,
   removed_updates: 3,
+  source: "stored_updates",
   source_version: 1,
   validation_error: "decode live document: unexpected end of input",
 };
@@ -2659,7 +2660,7 @@ test("Rebuild keeps its focus until the rebuilt document is read and hands it on
         try {
           const scope = within(view.container);
           const rebuild = await scope.findByRole("button", {
-            name: "Rebuild from the latest version",
+            name: "Rebuild this document",
           });
           rebuild.focus();
           await user.keyboard("{Enter}");

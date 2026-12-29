@@ -57,13 +57,14 @@ var (
 
 	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict)
 
+	// DocumentLive also covers a document that a process of another build may hold during a deploy.
 	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict)
 
 	DocumentLoads = both("DOCUMENT_LOADS", http.StatusConflict)
 
 	DocumentRetired = both("DOCUMENT_RETIRED", http.StatusConflict)
-	// DocumentUnloadable can often be repaired from the latest saved version, but that discards every
-	// later edit; a person decides whether to rebuild.
+	// DocumentUnloadable can be repaired by a rebuild, which discards every edit after the latest saved
+	// version where the stored updates give no document; a person decides whether to rebuild.
 	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
 )
 

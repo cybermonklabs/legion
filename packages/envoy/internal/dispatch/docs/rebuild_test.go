@@ -278,6 +278,10 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *rebuildCaptureStore) RebuildSource(context.Context, string) (RebuildSource, error) {
+	return RebuildSource{Refused: errors.New("the history this test stored does not decode")}, nil
+}
+
 func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
 	s.rebuilds++
 	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
@@ -367,8 +371,12 @@ func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 	}
 	persist.invalid = true
 	short := headings(62)
-	if _, _, err := rebuildDocument(t, service, artifactID, &short); err != nil {
+	report, _, err := rebuildDocument(t, service, artifactID, &short)
+	if err != nil {
 		t.Fatalf("rebuild from headings whose rendering fits: %v", err)
+	}
+	if report.Source != FromMarkdown {
+		t.Fatalf("the rebuild from supplied markdown says its text came from %q, want %q", report.Source, FromMarkdown)
 	}
 	if persist.rebuilds != 1 {
 		t.Fatalf("the rebuild that fits replaced the history %d times, want once", persist.rebuilds)
@@ -597,7 +605,7 @@ func requireLiveRebuildRefusal(t *testing.T, err error, saved int, cause, next s
 	for _, want := range []string{
 		cause,
 		"so Dispatch refused the rebuild.",
-		fmt.Sprintf("A rebuild from the latest saved version, %d, discards every edit made after it.", saved),
+		fmt.Sprintf("If not, it restores the latest saved version, %d, and discards every edit made after it.", saved),
 		next,
 	} {
 		if !strings.Contains(message, want) {
