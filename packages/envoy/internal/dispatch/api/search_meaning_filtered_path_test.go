@@ -147,7 +147,53 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			}
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
 			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchCauseFilterBudget)
+			running := w.prepare(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
+			running.parameters.text = changed.marker
+			w.launch(t.Context(), running)
+			ran := testwait.Receive(t, "the search for the edited "+kind, running.answered)
+			w.served.detached.Wait()
+			if ran.err != nil {
+				t.Fatal(ran.err)
+			}
+			if len(ran.answer.Results) != 1 || ran.answer.Results[0].ID != changed.id {
+				t.Fatalf("the search for the edited %s answers %+v, want %s alone", kind, ran.answer.Results, changed.id)
+			}
+			if ran.answer.Total != 1 || ran.answer.Reachable != 1 || ran.answer.TotalCapped {
+				t.Errorf("the search for the edited %s answers total %d, reachable %d, capped %t, want 1, 1, false",
+					kind, ran.answer.Total, ran.answer.Reachable, ran.answer.TotalCapped)
+			}
 		})
+	})
+	t.Run("an edited message absent from the written-time count is counted with the arms off", func(t *testing.T) {
+		t.Parallel()
+		w := newFilteredWorld(t)
+		w.served.deps.MeaningVectorArms = false
+		const marker = "qvx04s880"
+		issue := w.issue(t, filteredNear, model.IssueStatusTriage)
+		message := createIssueMessage(t, w.handler, issue, map[string]any{"body": "Filtered message " + marker + "."}, "alice")
+		seedExec(t, w.database, "the message written before the filter",
+			`update messages set created_at = $2 where id = $1`, message.ID, filteredOld)
+		w.settle(t)
+		drainSearchItems(t, t.Context(), w.database)
+		asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/messages/"+message.ID,
+			map[string]any{"body": "Revised. Filtered message " + marker + "."}, "alice")
+		w.settle(t)
+		query := "q=" + marker + "&kind=message&project=" + filteredNear
+		keyword := searchResponse(t, w.handler, query+"&keywords_only=true")
+		if len(keyword.Results) != 1 || keyword.Results[0].ID != message.ID || keyword.Total != 1 {
+			t.Fatalf("the indexed message answers %+v, want %s alone counted once", keyword, message.ID)
+		}
+		answer := searchResponse(t, w.handler, query+"&updated_since=2001-01-01T00:00:00Z")
+		if len(answer.Results) != 1 || answer.Results[0].ID != message.ID || answer.Degraded != "" {
+			t.Fatalf("the search for the edited message answers %+v, want %s alone without degradation", answer, message.ID)
+		}
+		if answer.Total != 1 || answer.Reachable != 1 || answer.TotalCapped {
+			t.Errorf("the search for the edited message answers total %d, reachable %d, capped %t, want 1, 1, false",
+				answer.Total, answer.Reachable, answer.TotalCapped)
+		}
+		if invalid := dispatchRequest(t, w.handler, http.MethodGet, "/api/v1/search?"+query+"&updated_since=invalid", nil, "alice"); invalid.Code != http.StatusBadRequest {
+			t.Errorf("an invalid written time answers status %d: %s, want 400", invalid.Code, invalid.Body.String())
+		}
 	})
 	t.Run("a pass stopped at R proves no count", func(t *testing.T) {
 		t.Parallel()
