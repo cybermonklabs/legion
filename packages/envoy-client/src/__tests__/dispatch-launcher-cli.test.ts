@@ -5102,21 +5102,27 @@ describe("dispatch resend command removed", () => {
     let fetchCalled = false;
     const stdout: string[] = [];
     const stderr: string[] = [];
+    const fetchDouble = Object.assign(
+      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+        fetchCalled = true;
+        return new Response("{}", { status: 200 });
+      },
+      {
+        preconnect(_url: string | URL, _options?: { dns?: boolean; tcp?: boolean }): void {},
+      }
+    );
     const io: DispatchCliIo = {
       stdout: (text) => stdout.push(text),
       stderr: (text) => stderr.push(text),
       readText: () => "",
       cwd: dir,
-      fetchImpl: async (_input: RequestInfo | URL, _init?: RequestInit) => {
-        fetchCalled = true;
-        return new Response("{}", { status: 200 });
-      },
+      fetchImpl: fetchDouble,
     };
     const code = await runDispatchCli(["resend", join(dir, `${key}.json`)], {}, io);
     expect(code).not.toBe(0);
     expect(fetchCalled).toBe(false);
-    const errText = stderr.join("");
-    expect(errText).toContain("resend");
+    const outText = stdout.join("");
+    expect(outText).toContain("resend");
     const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
     expect(answerFiles).toHaveLength(0);
     const lockFiles = readdirSync(dir).filter((f) => f.endsWith(".lock"));
