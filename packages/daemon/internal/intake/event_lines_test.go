@@ -106,7 +106,7 @@ func TestARefusedReadOfTheStreamsDeletedSequencesWritesOneLine(t *testing.T) {
 	if _, err := consumers.taskStreamSequenceMissing(ctx, first, last); !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatalf("the read of a stream that is gone = %v, want %v", err, jetstream.ErrStreamNotFound)
 	}
-	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "Consumers.taskStreamSequenceMissing"}}
+	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "readDeletedSequences"}}
 	if got := lines.APIErrors(t); !slices.Equal(got, want) {
 		t.Fatalf("the refused read wrote the API error lines %+v, want %+v", got, want)
 	}

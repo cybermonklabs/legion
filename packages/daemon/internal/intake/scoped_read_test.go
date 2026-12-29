@@ -153,9 +153,9 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 }
 
-// The daemon's STREAM.INFO reads stay behind two functions, one for the stream and one for the count of a
-// filter's messages, so a later server-derived read replaces one call.
-func TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions(t *testing.T) {
+// Each of the daemon's STREAM.INFO reads stays behind a function of its own, for the stream, its deleted
+// sequences and the count of a filter's messages, so a later server-derived read replaces one call.
+func TestTheIntakeReadsTheStreamsInfoOnlyInItsThreeFunctions(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
 	sites := streamReadSites(t, dir, nil)
@@ -195,7 +195,7 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	}
 }
 
-var streamInfoReaders = []string{"readNotificationStream", "holdsNone"}
+var streamInfoReaders = []string{"readNotificationStream", "readDeletedSequences", "holdsNone"}
 
 type streamReads struct{ inside, outside []string }
 
