@@ -52,6 +52,28 @@ interface SavedReport {
   readonly settled: 0 | 1;
 }
 
+type PendingChange = () => void;
+const pendingListenersKey = Symbol.for("legion.pi-shared.task-report-pending-listeners");
+const shared = globalThis as typeof globalThis & {
+  [pendingListenersKey]?: Map<string, Set<PendingChange>>;
+};
+// pi-envoy and pi-legion bundle separate copies of this module.
+shared[pendingListenersKey] ??= new Map();
+const pendingListeners = shared[pendingListenersKey];
+
+const unsettledReports = `FROM pending_reports
+  WHERE NOT EXISTS (
+    SELECT 1 FROM settled_reports WHERE identity = pending_reports.identity
+  )`;
+
+function readPendingSubmission(saved: string): z.output<typeof pendingSubmission> | undefined {
+  try {
+    return pendingSubmission.parse(JSON.parse(saved));
+  } catch {
+    return undefined;
+  }
+}
+
 function withStore<T>(file: string, use: (store: Database) => T): T {
   const store = new Database(file, { create: false });
   try {
@@ -106,6 +128,38 @@ export class TaskReportStore {
     this.#file = join(sessionDirectory(env, session), "legion-task-reports.sqlite");
   }
 
+  hasReplayablePending(): boolean {
+    if (statSync(this.#file, { throwIfNoEntry: false }) === undefined) return false;
+    return withStore(this.#file, (store) => {
+      const pending = store.query<{ submission: string }, []>(
+        `SELECT submission ${unsettledReports}`
+      );
+      for (const { submission } of pending.iterate()) {
+        if (readPendingSubmission(submission) !== undefined) return true;
+      }
+      return false;
+    });
+  }
+
+  onPendingChange(listener: PendingChange): () => void {
+    const listeners = pendingListeners.get(this.#file) ?? new Set<PendingChange>();
+    listeners.add(listener);
+    pendingListeners.set(this.#file, listeners);
+    return () => {
+      if (listeners.delete(listener) && listeners.size === 0) pendingListeners.delete(this.#file);
+    };
+  }
+
+  #notifyPendingChange(): void {
+    for (const listener of pendingListeners.get(this.#file) ?? []) {
+      try {
+        listener();
+      } catch (error) {
+        console.warn(`Could not update pending task-report work: ${messageFor(error)}`);
+      }
+    }
+  }
+
   find(identity: TaskReportIdentity, callerInput: string): SavedReport | undefined {
     if (statSync(this.#file, { throwIfNoEntry: false }) === undefined) return undefined;
     return withStore(this.#file, (store) =>
@@ -122,7 +176,7 @@ export class TaskReportStore {
     mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
     closeSync(openSync(this.#file, "a", 0o600));
     const key = JSON.stringify(identity);
-    return withStore(this.#file, (store) => {
+    const saved = withStore(this.#file, (store) => {
       const keep = store.transaction(() => {
         const existing = savedReportFor(store, key, callerInput);
         if (existing !== undefined) return existing;
@@ -136,11 +190,16 @@ export class TaskReportStore {
           }),
           settled: 0,
         };
-        store.run("INSERT INTO pending_reports VALUES (?, ?)", [pending.identity, pending.submission]);
+        store.run("INSERT INTO pending_reports VALUES (?, ?)", [
+          pending.identity,
+          pending.submission,
+        ]);
         return pending;
       });
       return keep.immediate();
     });
+    this.#notifyPendingChange();
+    return saved;
   }
 
   async send(
@@ -150,12 +209,8 @@ export class TaskReportStore {
     signal: AbortSignal | undefined
   ): Promise<WorkflowRunReportReceipt | undefined> {
     const { identity, submission: saved, settled } = report;
-    let savedReport: z.output<typeof pendingSubmission>;
-    try {
-      savedReport = pendingSubmission.parse(JSON.parse(saved));
-    } catch {
-      throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
-    }
+    const savedReport = readPendingSubmission(saved);
+    if (savedReport === undefined) throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
     const [session, issue, run, launch, binding, afterReceipt] = reportIdentity.parse(
       JSON.parse(identity)
     );
@@ -237,6 +292,7 @@ export class TaskReportStore {
       });
       settle.immediate();
     });
+    this.#notifyPendingChange();
   }
 
   async replay(options: {
@@ -250,11 +306,7 @@ export class TaskReportStore {
     const pending = withStore(this.#file, (store) =>
       store
         .query<SavedReport, []>(
-          `SELECT identity, submission, 0 AS settled FROM pending_reports
-           WHERE NOT EXISTS (
-             SELECT 1 FROM settled_reports WHERE identity = pending_reports.identity
-           )
-           ORDER BY rowid`
+          `SELECT identity, submission, 0 AS settled ${unsettledReports} ORDER BY rowid`
         )
         .all()
     );

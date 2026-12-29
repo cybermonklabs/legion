@@ -28,7 +28,9 @@ claude-envoy is the same design for Claude Code.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
-  On a host that supports housekeeping, the registration heartbeat is passive and a separate managed timer keeps owed delivery eligible to wake the session (`src/unwritten-frames.ts`).
+  On a host that supports housekeeping, the registration heartbeat counts as work while a saved report can be replayed.
+  It can then discover the role recovery that triggers delivery.
+  A separate managed timer keeps owed message delivery eligible to wake the session (`src/unwritten-frames.ts`).
   The delivery timer stops when the session has no unwritten handbacks or when the host closes it.
 
 - Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.

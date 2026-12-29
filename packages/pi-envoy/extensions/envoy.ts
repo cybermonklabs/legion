@@ -291,6 +291,7 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
+import { TaskReportStore } from "@legion/pi-shared/task-report-store";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import { connect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -7297,9 +7298,21 @@ function installReconcile(
   const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
     later.carriesSession(...args);
   let cancelHeartbeat: (() => void) | undefined;
+  let heartbeatSession: string | undefined;
+  const stopHeartbeat = (): void => {
+    cancelHeartbeat?.();
+    cancelHeartbeat = undefined;
+    heartbeatSession = undefined;
+    vars.extraTick = undefined;
+  };
   const ensureHeartbeat = (context: SessionContext): void => {
-    if (cancelHeartbeat !== undefined) return;
+    if (vars.shuttingDown) return;
+    const session = context.sessionManager.getSessionId();
     const separatesHandBack = typeof context.housekeeping === "function";
+    if (cancelHeartbeat !== undefined && (!separatesHandBack || heartbeatSession === session)) {
+      return;
+    }
+    stopHeartbeat();
     let heartbeatOutageNotified = false;
     let stallNotified = false;
     let registrationFailed = false;
@@ -7408,13 +7421,46 @@ function installReconcile(
           healing = false;
         });
     };
+    const reportStore =
+      separatesHandBack && session !== "" ? new TaskReportStore(process.env, session) : undefined;
+    let cancelTick: (() => void) | undefined;
+    let countsForReport: boolean | undefined;
+    const schedule = (pending: boolean): void => {
+      if (countsForReport === pending) return;
+      const stop = managedInterval(
+        context,
+        () => {
+          if (countsForReport) update();
+          tick(false);
+        },
+        requireEnvoy().settings.heartbeatMs,
+        pending ? undefined : "Maintain the session's listener registration and subscriptions"
+      );
+      cancelTick?.();
+      cancelTick = stop;
+      countsForReport = pending;
+    };
+    const update = (): void => {
+      let pending: boolean;
+      try {
+        pending = reportStore?.hasReplayablePending() ?? false;
+      } catch (error) {
+        logger.warn("envoy: could not read pending task reports", {
+          sessionID: session,
+          error: messageFor(error),
+        });
+        pending = true;
+      }
+      schedule(pending);
+    };
+    update();
+    const unwatch = reportStore?.onPendingChange(update);
+    cancelHeartbeat = () => {
+      unwatch?.();
+      cancelTick?.();
+    };
+    heartbeatSession = session;
     vars.extraTick = () => tick(true);
-    cancelHeartbeat = managedInterval(
-      context,
-      () => tick(false),
-      requireEnvoy().settings.heartbeatMs,
-      "Maintain the session's listener registration and subscriptions"
-    );
   };
   later.ensureHeartbeat = ensureHeartbeat;
 
@@ -8018,7 +8064,7 @@ function installReconcile(
     reconcile,
     reconcileNow,
     registerRoleTopics,
-    stopHeartbeat: () => cancelHeartbeat?.(),
+    stopHeartbeat,
   };
 }
 
@@ -8897,6 +8943,7 @@ function installSessionLifecycle(
     );
     if (!inbound) return;
     try {
+      if (typeof context.housekeeping === "function") later.ensureHeartbeat(context);
       await reconcile(context);
     } catch (error) {
       notify(
