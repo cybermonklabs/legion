@@ -53,6 +53,20 @@ type Cut struct {
 	Err          error
 }
 
+type Inquiry struct {
+	Look     string
+	Question int
+	User     string
+	Servers  []string
+}
+
+type Reply struct {
+	Look     string
+	Question int
+	Server   string
+	Present  bool
+}
+
 // State is what a look found out about one row.
 type State string
 
@@ -79,6 +93,7 @@ type Report struct {
 	Unnamed []string
 	Unheld  []string
 	DialErr error
+	Replies []Reply
 }
 
 // Look asks each named server for its whole list of connections, has it end each one that is a row's,
@@ -90,7 +105,7 @@ type Report struct {
 // every server at once finds those that are not named, for which each look listens for a second.
 //
 // One look has to end before the next begins. The error is ctx's, and then no row is judged.
-func (c *Closer) Look(ctx context.Context, rows []Row) (Report, error) {
+func (c *Closer) Look(ctx context.Context, rows []Row, inquiries ...Inquiry) (Report, error) {
 	if err := ctx.Err(); err != nil || len(rows) == 0 {
 		return Report{}, err
 	}
