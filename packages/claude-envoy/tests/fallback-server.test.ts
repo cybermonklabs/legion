@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -1277,9 +1277,7 @@ describe("FallbackReader", () => {
     const turnsBefore = launcher.requests.filter((r) => r.kind === "turn").length
     expect(turnsBefore).toBe(1)
 
-    await waitUntil("refusal processed", () =>
-      warnings.some((w) => w.includes("not-open")),
-    )
+    await waitUntil("refusal processed", () => warnings.some((w) => w.includes("not-open")))
 
     const turnsAfter = launcher.requests.filter((r) => r.kind === "turn").length
     expect(turnsAfter).toBe(1)
@@ -1315,9 +1313,7 @@ describe("FallbackReader", () => {
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    await waitUntil("refusal processed", () =>
-      warnings.some((w) => w.includes("not-open")),
-    )
+    await waitUntil("refusal processed", () => warnings.some((w) => w.includes("not-open")))
 
     launcher.sendConversationUpdate({ state: "not-open" })
     await waitUntil("close observed", () => reader.state().conversation === undefined)
@@ -1387,9 +1383,7 @@ describe("FallbackReader", () => {
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    await waitUntil("refusal processed", () =>
-      warnings.some((w) => w.includes("not-open")),
-    )
+    await waitUntil("refusal processed", () => warnings.some((w) => w.includes("not-open")))
 
     reader.shutdown()
 
@@ -1476,9 +1470,7 @@ describe("FallbackReader", () => {
 
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    await waitUntil("refusal processed", () =>
-      warnings.some((w) => w.includes("not-open")),
-    )
+    await waitUntil("refusal processed", () => warnings.some((w) => w.includes("not-open")))
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(1)
 
     launcher.sendConversationUpdate({ state: "not-open" })
@@ -2915,39 +2907,25 @@ describe("relay delivery", () => {
     })
     await server.whenReady()
 
-    // Switch to fake timers so progress intervals are deterministic.
-    // Everything up to here used real timers for socket/launcher setup.
     jest.useFakeTimers()
     try {
       relay.deliver("cleanup-msg-1", "agent", "only copy")
-      // turnsUntil yields via setImmediate (unaffected by fake timers),
-      // letting the for-await loop process the message and call ack("received").
-      await turnsUntil("received", () =>
-        relay.published.some((p) => p.body === "received"),
-      )
+      await turnsUntil("received", () => relay.published.some((p) => p.body === "received"))
 
-      // Interval registered but no tick has fired yet.
       expect(relay.published.filter((p) => p.body === "progress")).toHaveLength(0)
 
-      // Advance one interval tick: the setInterval callback fires synchronously
-      // under fake timers and publishes a progress message.
       jest.advanceTimersByTime(50)
       await turn()
       const progressAfterTick = relay.published.filter((p) => p.body === "progress")
       expect(progressAfterTick).toHaveLength(1)
 
-      // Advance a second tick to prove the interval is repeating.
       jest.advanceTimersByTime(50)
       await turn()
       expect(relay.published.filter((p) => p.body === "progress")).toHaveLength(2)
       const countBefore = relay.published.filter((p) => p.body === "progress").length
 
-      // Shutdown calls clearInterval on every progress timer.
       server.shutdown()
 
-      // Negative control: advance 4 more interval periods. If stopAllProgress
-      // did not call clearInterval, 4 additional progress messages would appear
-      // here because the fake-timer queue still holds the pending setInterval.
       jest.advanceTimersByTime(200)
       await turn()
       const countAfter = relay.published.filter((p) => p.body === "progress").length
