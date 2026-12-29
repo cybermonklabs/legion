@@ -1,18 +1,10 @@
 import { expect, test } from "bun:test"
-import { readFile, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
-import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { MOD_MIN_CLAUDE_VERSION } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { attributeModRow } from "../src/envoy-channel-server"
-import { settled } from "./channel-session-harness"
 
-restoreEnvironment(["LEGION_HOST_RECORDS_PROOF_DIR"])
-
-const temporary = temporaryDirectories("mod-record-attribution-")
 const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
 
 function host() {
@@ -210,21 +202,17 @@ const before = {
 
 function attributing(
   attribute: () => Promise<string | undefined>,
-  options: { readonly warned?: string[]; readonly stopping?: boolean } = {},
+  options: { readonly warned?: string[] } = {},
 ) {
   return {
-    sessionId: "session",
     attribute,
-    messageOf: () => "message-1",
     warn: (text: string) => {
       options.warned?.push(text)
     },
-    stopping: () => options.stopping === true,
   }
 }
 
 test("a row is answered saved only when its message was found and its save finished", async () => {
-  delete process.env["LEGION_HOST_RECORDS_PROOF_DIR"]
   const warned: string[] = []
   expect(
     await attributeModRow(
@@ -248,82 +236,4 @@ test("a row is answered saved only when its message was found and its save finis
   }
   expect(await attributeModRow(before, attributing(failing, { warned }))).toEqual({ saved: false })
   expect(warned).toEqual([expect.stringContaining("no space left")])
-})
-
-test("the packaged proof holds the row it names, after logging it and until its control file goes", async () => {
-  const proof = temporary()
-  process.env["LEGION_HOST_RECORDS_PROOF_DIR"] = proof
-  const control = join(proof, "control.json")
-  const hold = (dispatchMessageId: string): Promise<void> =>
-    writeFile(
-      control,
-      JSON.stringify({ operation: "mod-before-next", action: "hold", dispatchMessageId }),
-    )
-  const logged = async (): Promise<readonly string[]> =>
-    (await readFile(join(proof, "events.jsonl"), "utf8")).trimEnd().split("\n")
-  const host = attributing(async () => "message-1")
-
-  await hold("message-2")
-  expect(await attributeModRow(before, host)).toEqual({ saved: true, trace: true })
-  await hold("message-1")
-  expect(await attributeModRow({ ...before, phase: "after-next", wrote: "message" }, host)).toEqual(
-    { saved: true, trace: true },
-  )
-  expect(
-    await attributeModRow(
-      before,
-      attributing(async () => "message-1", { stopping: true }),
-    ),
-  ).toEqual({ saved: true, trace: true })
-
-  let answered = false
-  const held = attributeModRow(before, host).then((answer) => {
-    answered = true
-    return answer
-  })
-  await until("the held row's event", async () => (await logged()).length === 4)
-  await settled()
-  expect(answered).toBe(false)
-  await rm(control)
-  expect(await held).toEqual({ saved: true, trace: true })
-  expect(JSON.parse((await logged())[3] ?? "")).toMatchObject({
-    operation: "mod-before-next",
-    binding: { sessionId: "session", journalId: "session" },
-    uuid: "row-1",
-    door: "prompt",
-    dispatchMessageId: "message-1",
-  })
-})
-
-test("the packaged proof holds a note before its write, and again between its row and the save of its UUID", async () => {
-  const proof = temporary()
-  process.env["LEGION_HOST_RECORDS_PROOF_DIR"] = proof
-  const control = join(proof, "control.json")
-  const operations = async (): Promise<readonly string[]> =>
-    (await readFile(join(proof, "events.jsonl"), "utf8").catch(() => ""))
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => (JSON.parse(line) as { readonly operation: string }).operation)
-  let saves = 0
-  const host = attributing(async () => {
-    saves += 1
-    return "message-1"
-  })
-  const note = { token: "owned", door: "note" } as const
-
-  await writeFile(control, JSON.stringify({ operation: "mod-before-write", action: "hold" }))
-  const writing = attributeModRow({ ...note, phase: "before-write" }, host)
-  await until("the saved attempt's event", async () => (await operations()).length === 1)
-  expect(saves).toBe(1)
-  await writeFile(control, JSON.stringify({ operation: "mod-row-written", action: "hold" }))
-  expect(await writing).toEqual({ saved: true, trace: true })
-
-  const naming = attributeModRow({ ...note, phase: "after-write", uuid: "row-1" }, host)
-  await until("the written row's event", async () => (await operations()).length === 2)
-  await settled()
-  expect(saves).toBe(1)
-  await rm(control)
-  expect(await naming).toEqual({ saved: true, trace: true })
-  expect(saves).toBe(2)
-  expect(await operations()).toEqual(["mod-before-write", "mod-row-written", "mod-after-write"])
 })

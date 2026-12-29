@@ -187,11 +187,8 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const asked: ModRowAttribution[] = []
   const host: Attribute = (row) =>
     attributeModRow(row, {
-      sessionId,
       attribute: (arrived) => session.attributeRow(arrived),
-      messageOf: (token) => session.attributedMessage(token),
       warn: () => undefined,
-      stopping: () => false,
     })
   const attribute = options.attribute?.(host) ?? host
   const ask: Attribute = (row) => {

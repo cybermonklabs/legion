@@ -468,11 +468,8 @@ function terminal(around: Around): Claude {
       await waiting.promise
     }
     const answer = await attributeModRow(row, {
-      sessionId: identity.id,
       attribute: (arrived) => session.attributeRow(arrived),
-      messageOf: (token) => session.attributedMessage(token),
       warn: () => undefined,
-      stopping: () => false,
     })
     if (row.phase === "before-write" && around.harness() === "has not written it") {
       waiting = Promise.withResolvers()
