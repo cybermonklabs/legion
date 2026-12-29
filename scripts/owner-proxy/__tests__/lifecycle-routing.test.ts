@@ -4,7 +4,10 @@ import {
   deliverFailure,
   type ReportDelivery,
 } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
-import { requestGrants } from "../../../skills/owner-proxy/scripts/lib/lifecycle-grants.ts";
+import {
+  requestGrant,
+  requestGrants,
+} from "../../../skills/owner-proxy/scripts/lib/lifecycle-grants.ts";
 
 const baseConfig: ProxyConfig = {
   path: "/example/owner-proxy.yaml",
@@ -213,6 +216,39 @@ test("an excluded review repository requests neither GitHub nor linked Dispatch 
   );
   expect(seen).toEqual([]);
 });
+
+test.each([
+  ["a definitively missing grant", 78, false, ["replace", "ordinary"], "pending"],
+  ["a broker failure", 1, false, ["replace"], "unavailable"],
+  ["a timeout", 78, true, ["replace"], "unavailable"],
+] as const)(
+  "only requests an ordinary grant after %s",
+  async (_, code, timedOut, expected, state) => {
+    const calls: string[] = [];
+    const grant = await requestGrant(
+      baseConfig,
+      "DISPATCH_APPROVER",
+      new Set(["write"]),
+      async (command) => {
+        const replacement = command.includes("--replaces");
+        calls.push(replacement ? "replace" : "ordinary");
+        return replacement
+          ? { code, timedOut, stderr: "", stdout: "" }
+          : {
+              code: 75,
+              timedOut: false,
+              stderr: "",
+              stdout: '{"state":"pending","request_id":"new-request"}',
+            };
+      },
+      "ended-grant"
+    );
+    expect(calls).toEqual([...expected]);
+    expect(grant).toMatchObject([
+      { state, ...(state === "pending" && { request_id: "new-request" }) },
+    ]);
+  }
+);
 
 test("an explicit report issue receives the comment and the saved parent receives the message", async () => {
   const deliveries: ReportDelivery[] = [];

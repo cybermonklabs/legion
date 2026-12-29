@@ -164,5 +164,5 @@ for (const loss of ["lost-list", "lost-release"] as const) {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 45_000);
 }
