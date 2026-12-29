@@ -901,6 +901,11 @@ func composedWorkerProcess(t *testing.T) error {
 		} else if endErr != nil {
 			return endErr
 		}
+		if submission.AwaitNextTask && !submission.ExpectClosedStream {
+			if err := stream.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted}); err != nil {
+				return err
+			}
+		}
 		next = submission.AwaitNextTask
 		if next {
 			previous = &receipt

@@ -189,6 +189,16 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			return
 		}
 		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"id":81,"full_name":"example-org/source","default_branch":"main"},{"id":82,"full_name":"example-org/contributor","default_branch":"main"}]}`)
+		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml",
+		}, req.URL.Path):
+			http.NotFound(w, req)
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/"+composedSourceRepo+"/branches/main":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name": "main", "commit": map[string]string{"sha": homeGit.Head(t, "main")},
