@@ -1,0 +1,12 @@
+# two-id-forms: a take-over that goes back to the old form of the message id for an event that the process before it sent under the new one violates inOrder.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -119,7 +119,7 @@
+     if (p.out.get(d).events != Set() or ready == Set()) p else {
+       ...p,
+       todo: p.todo.setBy(d, s => s.exclude(goes)),
+-      out: p.out.set(d, { ...none(d), batch: batch, events: goes, past: past }),
++      out: p.out.set(d, { ...none(d), batch: batch, old: p.take > 1, events: goes, past: past }),
+       handed: p.handed.union(Set(first(goes))),
+     }
+   }

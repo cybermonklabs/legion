@@ -78,6 +78,10 @@ In `publish_order_handover` only the new build sends the first event to the sess
 
 - `strictOrder`: the earlier build is killed before its record, and the new build sends that session copy after the second event's.
 
+These are open counterexamples to once and in order through a release.
+`sharedOrder` and `nothingLost` do not satisfy that requirement for destinations that only one build chooses.
+The release needs a rollout that makes both builds use the same committed recipients.
+
 ## Instances
 
 | Module | Bounds | Use |
@@ -95,7 +99,7 @@ In `publish_order_handover` only the new build sends the first event to the sess
 | `publish_order_replay` | 5 events, 4 faults, batches of at least 3 | Traces for the replay. |
 | `publish_order_session_replay` | The same, straight to a fast batch for the session and then at random | Traces for the replay. |
 | `publish_order_fault_replay` | 12 faults, through ten of them in a fixed order and then at random | Traces for the replay. |
-| `publish_order_stop_replay` | 4 faults and 3 stops, through two stops in a fixed order and then at random | Traces for the replay. |
+| `publish_order_stop_replay` | 4 faults and 4 stops, through three stops and a failed send in a fixed order, then at random | Traces for the replay. |
 
 Every other instance makes a batch of two events, so that few events reach it.
 In the release's instances no batch is possible, which is the new build with its batches off.
@@ -106,6 +110,24 @@ Three events for the session are the fewest that can make a fast batch of its co
 The faults that random runs seldom reach have scripted runs in the `_test.qnt` files.
 Two of them widen the exception itself: `excuse-without-a-loss` excuses a copy that the leader still has, and `excuse-any-copy` lets one pair excuse everything.
 
+`stream` stores message ids: each id has an event, a destination and one bit for the subject's id form.
+`log` projects the copies from that stream.
+The stream deduplicates by message id, and `inOrder` detects a second stored copy even when its id differs.
+A flight keeps the id form chosen at handoff, including while it is late.
+The baseline uses the old form for every send, alone or in a batch, from either process.
+This represents stable identity; it does not model the process registry or the choice to enable a new wire form.
+
+| Planted fault | Detector |
+| --- | --- |
+| `two-id-forms` | `twoIdFormsTest` stores a head's batch copy, kills that head before its record and retries it alone from the other head. Changing the id form on takeover appends the same copy twice and breaks `inOrder`. |
+| `batch-and-single-id-forms` | `batchAndSingleIdFormsTest` stops a batch after its first copy is stored and retries that copy alone. Different ids for those sends break `inOrder`. |
+| `deferred-event-never-due` | The deep TLC check of `everyEventPublished`, in `publish_order_small_stop`, must find an execution where committed event 1 remains deferred and unmarked. The fault keeps that event out of `comeDue`; it changes neither the fairness assumptions nor the property. |
+
+`deferredEventBecomesDueTest` first asserts `rows.committed.contains(1) and rows.later.contains(1) and not(rows.marked.contains(1)) and not(published)`.
+It then makes that event due and publishes every committed event.
+This checks that the deferred state is reachable and that the baseline can leave it.
+The `published` witness retains its meaning: every transaction ended, and every committed event is marked.
+
 ## The replay
 
 `../publish_order_model_test.go` runs the outbox's own take, read, sends and record on a real Postgres, one outbox for each process.
@@ -114,8 +136,16 @@ After each step it compares what the outbox handed off, what the rows say and wh
 
 For an orderly stop it ends the pass's context, lets the outbox write its record and releases the hold.
 The other process must then take the hold with no wait.
-An event whose send failed before the stop, or that waited for another event, can wait for its next attempt or be due at once.
-The model allows both, so the replay writes the model's choice into the row and checks nothing about that wait.
+A send that failed before the stop must leave a stored `next_attempt_at` between one second after the failure and five minutes after the record, with an attempt and a failure recorded.
+A send cut off by the stop must leave `next_attempt_at` null, so it is due at once.
+The replay reads and asserts these values before any timing override.
+The model does not track which failed send an event waited behind, so it permits either timing for events with no copy left to send or hear of that have not reached every destination.
+After the assertions, the replay writes that abstract choice into such rows so later steps can follow the trace.
+That write supplies the timing for later replay steps; it proves no product behaviour.
+The required stop trace fails if either behaviour is absent.
+Its two stored-row checks also fail directly if the product releases the failed event or backs off the cut-off event.
+The replay does not prove NATS's storage rules or the earlier binary's behaviour.
+It does not check two actual builds against a real stream.
 
 The test names the behaviours that its traces must hold, and the last three modules of the table reach each of them on a fixed path.
 
@@ -131,8 +161,11 @@ Neither the model nor the replay runs one.
   The real stream forgets an id after its duplicate window of 72 hours, and keeps a message no longer than that.
   "Once" rests on this assumption: the model takes it and does not prove it.
 
-- **One message id for each copy.** An event has the same id at one destination in every send, alone or in a batch, from either process.
-  The replay checks that for the outbox.
+- **One message id for each copy.** An event keeps its stored id at one destination in every send, alone or in a batch, from either process.
+  The model represents that identity and the two faults above change it.
+  The replay checks the bus's stored id for each envelope it sees, and requires a copy sent both in a batch and alone.
+  Its session uses the legacy subject, whose forms coincide.
+  It does not exercise a subject whose single publish supplies an explicit old-form id while a batch derives an id from a different subject form.
 
 - **A copy that is not committed yet.** A single publish beside it is refused.
   A fast batch counts it as stored.

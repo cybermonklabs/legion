@@ -15,6 +15,35 @@ module publish_order_test {
 
   run twoEvents = init.then(commit).then(commit)
 
+  // The stream stored the first message of p1's batch, and the batch stopped. That event goes again alone.
+  run batchAndSingleIdFormsTest = twoEvents.then(read("p1"))
+    .expect(process.get("p1").out.get(TOPIC).batch)
+    .then(arrive("p1", TOPIC)).then(replicate).then(stop("p1", TOPIC))
+    .expect(not(process.get("p1").out.get(TOPIC).batch) and process.get("p1").out.get(TOPIC).events == Set(1))
+    .then(arrive("p1", TOPIC)).then(replicates)
+    .expect(inOrder)
+    .expect(log == [topic(1)])
+
+  // p1 is killed after the stream stored the first message of its batch. p2 takes the hold and sends that event alone.
+  run twoIdFormsTest = twoEvents.then(read("p1"))
+    .expect(process.get("p1").out.get(TOPIC).batch)
+    .then(arrive("p1", TOPIC)).then(replicate).then(kill("p1"))
+    .then(expire).then(ask("p2")).then(readHighest("p2")).then(read("p2"))
+    .expect(not(process.get("p2").out.get(TOPIC).batch) and process.get("p2").out.get(TOPIC).events == Set(1))
+    .then(arrive("p2", TOPIC)).then(replicates)
+    .expect(inOrder)
+    .expect(log == [topic(1)])
+
+  // Both events wait after a send with no answer. They come due, and each is published.
+  run deferredEventBecomesDueTest = twoEvents.then(rollBack).then(read("p1"))
+    .then(noAnswer("p1", TOPIC)).then(record("p1"))
+    .expect(rows.committed.contains(1) and rows.later.contains(1) and not(rows.marked.contains(1)) and not(published))
+    .then(comeDue)
+    .expect(not(rows.later.contains(1)))
+    .then(read("p1")).then(arrive("p1", TOPIC)).then(replicate).then(hear("p1", TOPIC))
+    .then(arrive("p1", TOPIC)).then(replicate).then(hear("p1", TOPIC)).then(record("p1"))
+    .expect(published and strictOrder and nothingLost)
+
   // p1's batch counts p2's copy of the second event, which the stream has not committed.
   run countsAfterTheHold = twoEvents.then(read("p1")).then(lapse)
     .then(ask("p2")).then(readHighest("p2")).then(read("p2"))

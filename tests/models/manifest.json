@@ -2536,6 +2536,22 @@
           "violates": "sessionInOrder"
         },
         {
+          "name": "two-id-forms",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/two-id-forms.patch",
+          "violates": "inOrder",
+          "tests": [
+            "twoIdFormsTest"
+          ]
+        },
+        {
+          "name": "batch-and-single-id-forms",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-and-single-id-forms.patch",
+          "violates": "inOrder",
+          "tests": [
+            "batchAndSingleIdFormsTest"
+          ]
+        },
+        {
           "name": "batch-past-a-gap",
           "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-past-a-gap.patch",
           "violates": "inOrder",
@@ -2681,7 +2697,13 @@
           "kind": "witness"
         }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "deferred-event-never-due",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/deferred-event-never-due.patch",
+          "violates": "everyEventPublished"
+        }
+      ],
       "depths": {
         "ci": {
           "limit": "55s",
@@ -2699,6 +2721,7 @@
             "timeouts": {
               "hold": "90m",
               "temporal": "60m",
+              "fault": "60m",
               "witness": "15m",
               "transpile": "5m"
             }

@@ -78,7 +78,7 @@ type orderModelState struct {
 		Live bool
 	}
 	Process map[string]orderModelProcess
-	Log     []orderModelCopy
+	Stream  []struct{ Copy orderModelCopy }
 	Faults  int
 	Stops   int
 }
@@ -248,6 +248,7 @@ type orderModelOutbox struct {
 	records   *orderModelRecords
 	hold      *duty.Hold
 	flights   map[string]*orderModelSend
+	failed    map[int]time.Time
 	pass      chan orderModelPass
 	stop      context.CancelFunc
 	recording bool
@@ -261,6 +262,7 @@ type orderModelReplay struct {
 	ids       map[int]int64
 	messages  map[string]orderModelCopy
 	copies    map[orderModelCopy]string
+	modes     map[orderModelCopy]uint8
 	processes map[string]*orderModelOutbox
 	landing   map[orderModelCopy]bool
 	released  bool
@@ -275,7 +277,7 @@ func newOrderModelReplay(t *testing.T, seen map[string]int) *orderModelReplay {
 	r := &orderModelReplay{
 		t: t, database: storetest.Open(t), broker: events.NewBroker(), seen: seen,
 		ids: map[int]int64{}, messages: map[string]orderModelCopy{}, copies: map[orderModelCopy]string{},
-		processes: map[string]*orderModelOutbox{}, landing: map[orderModelCopy]bool{},
+		processes: map[string]*orderModelOutbox{}, landing: map[orderModelCopy]bool{}, modes: map[orderModelCopy]uint8{},
 	}
 	if _, err := r.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
 		t.Fatalf("create project: %v", err)
@@ -396,7 +398,7 @@ func (r *orderModelReplay) apply(was, now orderModelState) error {
 			return err
 		}
 	}
-	if len(now.Log) > len(was.Log) && reflect.DeepEqual(was.Process, now.Process) && r.landing[now.Log[len(now.Log)-1]] {
+	if len(now.Stream) > len(was.Stream) && reflect.DeepEqual(was.Process, now.Process) && r.landing[now.Stream[len(now.Stream)-1].Copy] {
 		r.seen["a copy that landed after its process stopped"]++
 	}
 	for _, name := range slices.Sorted(maps.Keys(now.Process)) {
@@ -436,7 +438,9 @@ func (r *orderModelReplay) advance(name string, before, after orderModelState) e
 		r.processes[name] = r.newOutbox()
 		return nil
 	case was.Busy && now.Busy:
-		r.answer(p, was, now, faulty)
+		if err := r.answer(p, was, now, faulty); err != nil {
+			return err
+		}
 	case was.Busy:
 		return r.record(p, faulty, holds)
 	case now.Busy:
@@ -553,13 +557,14 @@ func (r *orderModelReplay) read(p *orderModelOutbox) {
 	deps.take = hold.TakeID()
 	pass := make(chan orderModelPass, 1)
 	p.pass, p.stop = pass, stop
+	p.failed = map[int]time.Time{}
 	go func() {
 		result, err := scanBatch(ctx, deps, hold, p.box.instance)
 		pass <- orderModelPass{result: result, err: err}
 	}()
 }
 
-func (r *orderModelReplay) answer(p *orderModelOutbox, was, now orderModelProcess, faulty bool) {
+func (r *orderModelReplay) answer(p *orderModelOutbox, was, now orderModelProcess, faulty bool) error {
 	for to, flight := range was.Out {
 		send := p.flights[to]
 		if send == nil {
@@ -586,18 +591,25 @@ func (r *orderModelReplay) answer(p *orderModelOutbox, was, now orderModelProces
 			sent = 1
 		}
 		first := slices.Min(rest)
+		var failedAt time.Time
+		if err := r.database.Pool.QueryRow(r.t.Context(), `select clock_timestamp()`).Scan(&failedAt); err != nil {
+			return err
+		}
 		switch {
 		case slices.Contains(now.Todo[to], first) || slices.Contains(now.Out[to].Events, first):
 			r.seen["a batch stopped"]++
 			send.end(sent, &bus.BatchStopError{Cause: errors.New("a message of the batch is missing")})
 		case !flight.Batch && flight.Open && !faulty:
 			r.seen["a single publish refused beside an uncommitted copy"]++
+			p.failed[first] = failedAt
 			send.end(sent, errors.New("the stream still has this message id in process"))
 		default:
 			r.seen["a send with no answer"]++
+			p.failed[first] = failedAt
 			send.end(sent, bus.ErrNotAcknowledged)
 		}
 	}
+	return nil
 }
 
 func (r *orderModelReplay) expect(p *orderModelOutbox, now orderModelProcess) error {
@@ -650,6 +662,14 @@ func (r *orderModelReplay) name(send *orderModelSend) (string, []int, error) {
 		if known, ok := r.copies[held]; ok && known != id {
 			return "", nil, fmt.Errorf("copy %+v goes under the message ids %q and %q", held, known, id)
 		}
+		mode := uint8(1)
+		if send.batch {
+			mode = 2
+		}
+		if r.modes[held] != 3 && r.modes[held]|mode == 3 {
+			r.seen["one stored message id across a batch and a single retry"]++
+		}
+		r.modes[held] |= mode
 		r.messages[id], r.copies[held] = held, id
 		if len(sent) != 0 && (held.To != to || held.Event <= sent[len(sent)-1]) {
 			return "", nil, fmt.Errorf("a batch to the %s holds %+v after event %d", to, held, sent[len(sent)-1])
@@ -730,6 +750,34 @@ func (r *orderModelReplay) stopPass(p *orderModelOutbox, was orderModelProcess, 
 		return nil
 	}
 	for _, event := range was.Due {
+		if slices.Contains(after.Rows.Marked, event) {
+			continue
+		}
+		var nextAttempt *time.Time
+		var recordedAt time.Time
+		var attempts int
+		var failure string
+		if err := r.database.Pool.QueryRow(r.t.Context(), `
+			select next_attempt_at, clock_timestamp(), attempt_count, coalesce(publish_error, '') from events where id = $1
+		`, r.ids[event]).Scan(&nextAttempt, &recordedAt, &attempts, &failure); err != nil {
+			return err
+		}
+		if open[event] {
+			if nextAttempt != nil {
+				return fmt.Errorf("event %d, cut off by the stop, has next_attempt_at %v; want it due at once", event, nextAttempt)
+			}
+			r.seen["a send cut off by a stop due at once"]++
+			continue
+		}
+		if failedAt, failed := p.failed[event]; failed {
+			if nextAttempt == nil || nextAttempt.Before(failedAt.Add(time.Second)) || nextAttempt.After(recordedAt.Add(5*time.Minute)) || attempts == 0 || failure == "" {
+				return fmt.Errorf("event %d failed before the stop: next_attempt_at %v, attempts %d, error %q; want a stored backoff from 1 second to 5 minutes and a recorded failure",
+					event, nextAttempt, attempts, failure)
+			}
+			r.seen["a failed send backed off before a stop"]++
+		}
+	}
+	for _, event := range was.Due {
 		if open[event] || slices.Contains(after.Rows.Marked, event) {
 			continue
 		}
@@ -759,7 +807,8 @@ func (r *orderModelReplay) kill(p *orderModelOutbox) {
 }
 
 func (r *orderModelReplay) compare(now orderModelState) error {
-	for _, held := range now.Log {
+	for _, message := range now.Stream {
+		held := message.Copy
 		if _, ok := r.copies[held]; !ok {
 			return fmt.Errorf("the model's stream holds %+v, which the outbox never handed off", held)
 		}
@@ -856,6 +905,8 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 		"a record after the hold was lost", "a record that failed", "a process killed in a pass",
 		"a process killed between two passes", "a transaction rolled back", "a process stopped between two passes",
 		"a process stopped in a pass", "a take at once after a stop", "a copy that landed after its process stopped",
+		"a failed send backed off before a stop", "a send cut off by a stop due at once",
+		"one stored message id across a batch and a single retry",
 	} {
 		if seen[behaviour] == 0 {
 			t.Errorf("no trace held %s, so this run says nothing about it", behaviour)

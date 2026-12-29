@@ -17,6 +17,10 @@ module publish_order {
 
   type Copy = { event: int, to: str }
 
+  /// A message id. The stream knows a message by its id alone, so one copy under two forms of its
+  /// subject's name is two messages.
+  type Id = { copy: Copy, old: bool }
+
   /// later is in the stream, and lost can only come after it.
   type Pair = { later: Copy, lost: Copy }
 
@@ -25,6 +29,7 @@ module publish_order {
   type Flight = {
     to: str,
     batch: bool,
+    old: bool,                // the form of its messages' ids
     events: Set[int],         // the messages with no answer yet
     arrived: Set[int],        // the messages that reached the stream's leader
     skipped: Set[int],        // the part of arrived whose id it already held: a batch counts them as stored
@@ -58,7 +63,7 @@ module publish_order {
   var rows: Rows
   var hold: { take: int, live: bool }
   var process: str -> Process
-  var log: List[Copy]         // the stream leader's log
+  var stream: List[Id]        // the stream leader's log
   var safe: int               // how many of its messages the stream has committed
   var late: Set[Flight]       // messages in the network that no process waits for any more
   var faults: int             // the faults left
@@ -69,7 +74,7 @@ module publish_order {
   var residual: Set[Pair]
 
   pure def none(d: str): Flight =
-    { to: d, batch: false, events: Set(), arrived: Set(), skipped: Set(), open: true, past: Set() }
+    { to: d, batch: false, old: true, events: Set(), arrived: Set(), skipped: Set(), open: true, past: Set() }
 
   pure val IDLE: Process = {
     take: 0, waits: false, through: -1, sent: Set(), busy: false, due: Set(), alone: Set(),
@@ -81,11 +86,18 @@ module publish_order {
   pure def highest(events: Set[int]): int = events.fold(0, (a, b) => if (a > b) a else b)
   pure def copies(events: Set[int], d: str): Set[Copy] = events.map(e => { event: e, to: d })
 
+  pure def idOf(f: Flight, e: int): Id = { copy: { event: e, to: f.to }, old: f.old }
+  pure def idsOf(events: Set[int], f: Flight): Set[Id] = events.map(e => idOf(f, e))
+  pure def idSet(l: List[Id]): Set[Id] = l.indices().map(i => l[i])
+
   /// Whether p sends e to d. The two builds can find different recipients for one event.
   pure def goesTo(p: str, e: int, d: str): bool =
     d == TOPIC or (if (EARLIER.contains(p)) SECOND_EARLIER else SECOND).contains(e)
 
   pure def allOf(l: List[Copy]): Set[Copy] = l.indices().map(i => l[i])
+
+  def log: List[Copy] = stream.foldl([], (entries, m) => entries.append(m.copy))
+  def storedIds: Set[Id] = idSet(stream.slice(0, safe))
 
   def stored: Set[Copy] = allOf(log.slice(0, safe))
   def holds(q: Process): bool = hold.live and q.take == hold.take
@@ -145,7 +157,7 @@ module publish_order {
   }
 
   action same_process = process' = process
-  action same_stream = all { log' = log, safe' = safe, late' = late, residual' = residual }
+  action same_stream = all { stream' = stream, safe' = safe, late' = late, residual' = residual }
   action same_rest = all { rows' = rows, same_stream, faults' = faults, stops' = stops, hold' = hold }
 
   // The hold.
@@ -218,7 +230,7 @@ module publish_order {
   /// The stream said that it stored d's first open send, or a batch that it skipped it.
   def answered(f: Flight): bool = {
     val e = first(f.events)
-    f.skipped.contains(e) or (f.arrived.contains(e) and stored.contains({ event: e, to: f.to }))
+    f.skipped.contains(e) or (f.arrived.contains(e) and storedIds.contains(idOf(f, e)))
   }
 
   /// The pass takes one answer, and hands off at once what it frees.
@@ -247,7 +259,7 @@ module publish_order {
       process' = process.set(p, after.handOffs()),
       late' = late.union(process.get(p).leftOf(d)),
       faults' = if (f.open) faults - 1 else faults, stops' = stops,
-      rows' = rows, hold' = hold, log' = log, safe' = safe, residual' = residual,
+      rows' = rows, hold' = hold, stream' = stream, safe' = safe, residual' = residual,
     }
   }
 
@@ -324,7 +336,7 @@ module publish_order {
     faults > 0, process.get(p).take > 0,
     late' = late.union(DESTS.map(d => process.get(p).leftOf(d)).flatten()),
     process' = process.set(p, IDLE),
-    faults' = faults - 1, stops' = stops, rows' = rows, hold' = hold, log' = log, safe' = safe, residual' = residual,
+    faults' = faults - 1, stops' = stops, rows' = rows, hold' = hold, stream' = stream, safe' = safe, residual' = residual,
   }
 
   /// The events that the record of a stopped pass can put off: each one with no copy left to send or
@@ -356,19 +368,19 @@ module publish_order {
       hold' = if (mine(p)) { ...hold, live: false } else hold,
       late' = late.union(DESTS.map(d => q.leftOf(d)).flatten()),
       process' = process.set(p, IDLE),
-      stops' = stops - 1, faults' = faults, log' = log, safe' = safe, residual' = residual,
+      stops' = stops - 1, faults' = faults, stream' = stream, safe' = safe, residual' = residual,
     }
   }
 
   // The stream.
 
-  pure def appended(l: List[Copy], c: Copy): List[Copy] = if (allOf(l).contains(c)) l else l.append(c)
+  pure def appended(l: List[Id], m: Id): List[Id] = if (idSet(l).contains(m)) l else l.append(m)
 
   def canArrive(f: Flight): bool = f.open and not(f.events.subseteq(f.arrived))
 
   def landed(f: Flight): Flight = {
     val e = Set(first(f.events.exclude(f.arrived)))
-    val known = copies(e, f.to).subseteq(allOf(log))
+    val known = idsOf(e, f).subseteq(idSet(stream))
     { ...f, arrived: f.arrived.union(e), skipped: if (f.batch and known) f.skipped.union(e) else f.skipped }
   }
 
@@ -392,10 +404,11 @@ module publish_order {
     val q = process.get(p)
     val f = q.out.get(d)
     val copy = { event: first(f.events.exclude(f.arrived)), to: d }
-    val refused = not(f.batch) and allOf(log).contains(copy) and not(stored.contains(copy))
+    val id = idOf(f, copy.event)
+    val refused = not(f.batch) and idSet(stream).contains(id) and not(storedIds.contains(id))
     all {
       canArrive(f),
-      log' = log.appended(copy),
+      stream' = stream.appended(id),
       residual' = residual.union(overtaken(f, copy)),
       process' = process.set(p, if (refused) q.failed(d).handOffs() else {
         ...q, out: q.out.set(d, landed(f)), handed: if (f.batch) q.handed.union(f.events) else q.handed,
@@ -404,16 +417,16 @@ module publish_order {
     }
   }
 
-  pure def pending(flights: Set[Flight], committed: Set[Copy]): Set[Flight] =
-    flights.filter(f => not(copies(f.events, f.to).subseteq(committed)))
+  pure def pending(flights: Set[Flight], committed: Set[Id]): Set[Flight] =
+    flights.filter(f => not(idsOf(f.events, f).subseteq(committed)))
 
   action arriveLate(f: Flight): bool = {
     val e = first(f.events)
     val copy = { event: e, to: f.to }
     all {
-      log' = log.appended(copy),
+      stream' = stream.appended(idOf(f, e)),
       residual' = residual.union(overtaken(f, copy)),
-      late' = late.exclude(Set(f)).union(pending(Set({ ...landed(f), events: f.events.exclude(Set(e)) }), stored)),
+      late' = late.exclude(Set(f)).union(pending(Set({ ...landed(f), events: f.events.exclude(Set(e)) }), storedIds)),
       rows' = rows, same_process, safe' = safe, faults' = faults, stops' = stops, hold' = hold,
     }
   }
@@ -422,26 +435,26 @@ module publish_order {
   action replicate = all {
     safe < log.length(),
     safe' = log.length(),
-    late' = late.pending(allOf(log)),
-    rows' = rows, same_process, log' = log, residual' = residual, faults' = faults, stops' = stops, hold' = hold,
+    late' = late.pending(idSet(stream)),
+    rows' = rows, same_process, stream' = stream, residual' = residual, faults' = faults, stops' = stops, hold' = hold,
   }
 
   /// Whether the next leader knows nothing of the last message of f that arrived. It knows of a
   /// batch the last message that it holds for it, and takes only the message after that one.
   def cutOff(f: Flight): bool =
     f.arrived != Set() and (f.skipped.contains(highest(f.arrived))
-      or not(stored.contains({ event: highest(f.arrived), to: f.to })))
+      or not(storedIds.contains(idOf(f, highest(f.arrived)))))
 
   def afterTheLoss(f: Flight): Flight = if (not(cutOff(f))) f else {
     ...f, open: false,
-    arrived: f.arrived.filter(e => f.skipped.contains(e) or stored.contains({ event: e, to: f.to })),
+    arrived: f.arrived.filter(e => f.skipped.contains(e) or storedIds.contains(idOf(f, e))),
   }
 
   /// The stream loses its leader, and with it what was not committed. A pair ends with its later
   /// copy, so it excuses nothing that happens after that.
   action loseLeader = all {
     safe < log.length(), faults > 0,
-    log' = log.slice(0, safe),
+    stream' = stream.slice(0, safe),
     process' = PROCESSES.mapBy(p => {
       ...process.get(p), out: DESTS.mapBy(d => afterTheLoss(process.get(p).out.get(d))),
     }),
@@ -455,7 +468,7 @@ module publish_order {
     rows' = { next: 1, committed: Set(), marked: Set(), got: Set(), later: Set() },
     hold' = { take: 1, live: true },
     process' = PROCESSES.mapBy(p => if (p == "p1") { ...IDLE, take: 1, through: 0 } else IDLE),
-    log' = [], safe' = 0, late' = Set(), faults' = FAULTS, stops' = STOPS, residual' = Set(),
+    stream' = [], safe' = 0, late' = Set(), faults' = FAULTS, stops' = STOPS, residual' = Set(),
   }
 
   action step = {
@@ -526,7 +539,7 @@ module publish_order {
 
   val sessionBatch = PROCESSES.exists(p => process.get(p).out.get(SESSION).batch)
 
-  val vars = (rows, hold, process, log, safe, late, faults, stops, residual)
+  val vars = (rows, hold, process, stream, safe, late, faults, stops, residual)
 
   /// Every committed event is published in the end, if each step that is no fault comes in time.
   temporal everyEventPublished = and {
@@ -743,30 +756,30 @@ module publish_order_fault_replay {
   action step = all { throughTheFaults, at' = at + 1 }
 }
 
-/// Straight through two orderly stops, and then on at random with one more left. p1 stops between two passes, takes the
-/// hold again and stops in a pass that has a batch and a session copy open. p2 takes the hold at once, and then one of
-/// p1's open copies lands.
+/// A stop between passes, a stop with open sends and a failed send before a third stop. The last
+/// pass leaves the failed session copy backed off and the topic copy cut off by the stop due at once.
 module publish_order_stop_replay {
-  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 3, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2, 3, 4, 5)) as M
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 4, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2, 3, 4, 5)) as M
   action init = M::init
 
   action throughTheStops = {
-    val p = if (M::stops > 1) "p1" else "p2"
+    val p = if (M::stops > 2) "p1" else "p2"
+    val e = if (p == "p1") 1 else 2
     val q = M::process.get(p)
     val topic = q.out.get(M::TOPIC)
-    if (M::stops == 3) M::shutDown("p1", Set())
+    if (M::stops == 4) M::shutDown("p1", Set())
     else if (q.take == 0) M::ask(p)
     else if (q.through < 0) M::readHighest(p)
     else if (M::rows.next <= 3) M::commit
     else if (not(q.busy)) M::read(p)
-    else if (p == "p2") { nondet f = M::late.oneOf() M::arriveLate(f) }
-    else if (topic.arrived == Set()) M::arrive("p1", M::TOPIC)
+    else if (p == "p2" and M::log.length() == 1) { nondet f = M::late.oneOf() M::arriveLate(f) }
     else if (M::safe < M::log.length()) M::replicate
-    else if (topic.events.contains(1)) M::hear("p1", M::TOPIC)
-    else M::shutDown("p1", Set())
+    else if (topic.events.contains(e) and topic.arrived == Set()) M::arrive(p, M::TOPIC)
+    else if (topic.events.contains(e)) M::hear(p, M::TOPIC)
+    else if (p == "p1") M::shutDown("p1", Set())
+    else if (M::faults == 4) M::noAnswer("p2", M::SESSION)
+    else M::shutDown("p2", Set(2))
   }
 
-  action step =
-    if (M::faults == 4 and (M::stops > 1 or (M::stops == 1 and M::log.length() == 1))) throughTheStops
-    else M::step
+  action step = if (M::stops > 1) throughTheStops else M::step
 }
