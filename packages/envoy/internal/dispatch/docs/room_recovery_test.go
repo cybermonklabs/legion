@@ -189,7 +189,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	if _, err := service.ReplaceText(joined, artifactID, "after", alice, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("joined write: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	if err := service.Evict(ctx, artifactID); err != nil {
@@ -641,7 +641,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 		returned <- err
 	}()
 	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
-	if err := firstLedger.commit(ctx); err != nil {
+	if err := firstLedger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit first transaction: %v", err)
 	}
 	awaitOwnerLockTaken(t, ctx, database, returned)
