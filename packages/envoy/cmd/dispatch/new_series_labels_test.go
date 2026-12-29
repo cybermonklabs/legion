@@ -23,6 +23,12 @@ import (
 )
 
 var newSeries = map[string]bool{
+	outbox.UnsentMetric:             false,
+	outbox.UnsentAgeMetric:          false,
+	outbox.UnsentReadAtMetric:       false,
+	outbox.UnsentReadFailuresMetric: false,
+	outbox.RoundTripMetric:          true,
+
 	"envoy_dispatch_outbox_oldest_unsent_seconds":  false,
 	"envoy_dispatch_horizon_lag_seconds":           false,
 	"envoy_dispatch_db_xid_next":                   false,
@@ -199,8 +205,8 @@ func awaitOutbox(t *testing.T, ctx context.Context, process *dispatchProcess, da
 			}
 		}
 		sent := int(metricSample(t, text, outbox.EventsPublishedMetric))
-		sampled := strings.Contains(text, "\n"+outbox.OldestUnsentMetric+" ")
-		return fmt.Sprintf("%d events, %d published, %d events and deliveries not tried; /metrics counts %d committed and %d published, the oldest unsent sampled: %t",
+		sampled := strings.Contains(text, "\n"+outbox.OldestUnsentMetric+" ") && strings.Contains(text, "\n"+outbox.UnsentReadAtMetric+" ")
+		return fmt.Sprintf("%d events, %d published, %d events and deliveries not tried; /metrics counts %d committed and %d published, both reads of the unsent events sampled: %t",
 				written, published, untried, committed, sent, sampled),
 			untried == 0 && committed == written && sent == published && sampled
 	})
@@ -235,7 +241,7 @@ func scrapeNewSeries(t *testing.T, ctx context.Context, url string) map[string]m
 		t.Fatalf("GET /metrics: %d %v", response.StatusCode, err)
 	}
 	bounds := map[string]bool{"+Inf": true}
-	for _, bound := range slices.Concat(metrics.DefaultBuckets, metrics.LimitBuckets) {
+	for _, bound := range slices.Concat(metrics.DefaultBuckets, metrics.LimitBuckets, outboxSendBuckets) {
 		bounds[strconv.FormatFloat(bound, 'g', -1, 64)] = true
 	}
 	sets := map[string]map[string]bool{}

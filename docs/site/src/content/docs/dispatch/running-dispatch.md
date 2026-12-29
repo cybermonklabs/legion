@@ -822,8 +822,10 @@ back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expi
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
-Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram of the seconds from each acknowledged send of the outbox to its answer, by the label `destination`: `owner_topic`, `session`, `task_dependency`, `role_forward`, `role_kept` or `delivery_intent`.
+The stream answers every kind but the last by storing the message, a role forward among them, whose answer is not the holder's; a `delivery_intent` is answered by the listener, or by the stream where Dispatch queues the message itself.
+A one-at-a-time send counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so the median of `owner_topic` reads the round trip to NATS.
 `envoy_dispatch_outbox_windows_total` counts each run of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200. While `ENVOY_MACHINE_ID` is unset, every publish goes alone, whatever this setting says.
 `1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.

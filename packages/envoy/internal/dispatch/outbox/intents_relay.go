@@ -154,7 +154,7 @@ func (r *relayingIntents) release(id string) {
 // removed, an attempt another sender finished - fires nothing. A nil holder - a batch a test runs
 // with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
-	var fence model.Fence
+	fence := model.Fence{OnAcknowledged: func(roundTrip time.Duration) { deps.RoundTrips.observe(sendIntent, roundTrip) }}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {
 			switch destination {

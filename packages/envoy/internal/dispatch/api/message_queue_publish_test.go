@@ -664,6 +664,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 
 			var observed []string
+			acknowledged := 0
 			fence := model.Fence{
 				OnDelivered: func(destination string) {
 					wantAnswered := 0
@@ -675,7 +676,8 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					}
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() { answered++ },
+				OnAcknowledged: func(time.Duration) { acknowledged++ },
+				OnAnswered:     func() { answered++ },
 			}
 			if tc.settleErr != nil {
 				fence.Hold = func(context.Context, pgx.Tx) error { return tc.settleErr }
@@ -697,6 +699,9 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 			if len(observed) != tc.wantCount || answered != 1 {
 				t.Fatalf("OnDelivered=%+v OnAnswered=%d, want %d and 1", observed, answered, tc.wantCount)
+			}
+			if acknowledged != tc.wantCount {
+				t.Fatalf("OnAcknowledged fired %d times, want once for each of %d accepted sends", acknowledged, tc.wantCount)
 			}
 			for i, observation := range observed {
 				if observation != "session" {

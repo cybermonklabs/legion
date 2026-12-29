@@ -472,7 +472,7 @@ type Client struct {
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
-	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	acknowledgedSends       atomic.Pointer[func(AcknowledgedSend)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
 	batchVersion            string

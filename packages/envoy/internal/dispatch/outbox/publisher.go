@@ -169,8 +169,9 @@ type Deps struct {
 	// stopped or one_at_a_time.
 	Windows         *metrics.Counter
 	SendTimes       *SendTimes
+	RoundTrips      *RoundTrips
 	EventsPublished *metrics.Counter
-	// Metrics is the registry New registers the oldest-unsent gauge on. Nil registers none.
+	// Metrics is the registry New registers the gauges of what the outbox owes on. Nil registers none.
 	Metrics *metrics.Registry
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event (Outbox.nextRetry), the one the intent
