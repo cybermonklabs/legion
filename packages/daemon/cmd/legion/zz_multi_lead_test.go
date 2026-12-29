@@ -144,7 +144,7 @@ func dirCount(path string) (dirs, files int, state string) {
 	return dirs, files, "present"
 }
 
-func marketplaceProbe(codexHome string) (channelBytes int, channelMarker, hookBytes int, hookMarker bool, state string) {
+func marketplaceProbe(codexHome string) (channelBytes int, channelMarker bool, hookBytes int, hookMarker bool, state string) {
 	entries, err := os.ReadDir(codexHome)
 	if err != nil {
 		return 0, false, 0, false, "home-unreadable"
