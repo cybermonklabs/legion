@@ -985,7 +985,7 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, eng
 	if err != nil {
 		return searchBM25Read{path: read.path}, false, err
 	}
-	rows, err := tx.Query(ctx, text)
+	rows, err := tx.Query(ctx, text, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return searchBM25Read{path: read.path}, true, err
 	}

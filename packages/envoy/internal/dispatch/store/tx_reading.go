@@ -28,14 +28,6 @@ func refuseTextSettings(conn *pgx.Conn) error {
 	return nil
 }
 
-// refuseConn refuses a connection of a pool for a text that the store judges.
-func refuseConn(conn *pgx.Conn) error {
-	if keepsForeignStatement(conn) {
-		return &RefusedMethodError{Method: "a connection that keeps a statement prepared under another text"}
-	}
-	return refuseTextSettings(conn)
-}
-
 func discard(ctx context.Context, conn *pgxpool.Conn) {
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRollbackTimeout)
 	defer cancel()

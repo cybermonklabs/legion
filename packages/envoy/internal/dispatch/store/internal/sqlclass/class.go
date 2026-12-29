@@ -84,6 +84,7 @@ type Result struct {
 	SelectInto               bool
 	ControlStart, ControlEnd int
 	SetsModes                bool
+	SetsUnbound              bool
 	PreparesForPgx           bool
 }
 
@@ -205,13 +206,15 @@ func (r *reader) statement(depth int) {
 	head := r.t
 	r.advance()
 	switch {
-	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"), r.word(head, "reset"):
+	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"):
+	case r.word(head, "reset"):
+		r.result.SetsUnbound = true
 	case r.word(head, "set") && !r.word(r.t, "constraints"):
 		snapshot := r.word(r.t, "transaction") && r.word(r.next, "snapshot")
 		r.rest(depth)
-		if !snapshot && pgmigrate.LeavesReadOnly(r.sql[head.Start:r.t.Start]) != "" {
-			r.result.SetsModes = true
-		}
+		unbound := pgmigrate.LeavesReadOnly(r.sql[head.Start:r.t.Start]) != ""
+		r.result.SetsUnbound = r.result.SetsUnbound || unbound
+		r.result.SetsModes = r.result.SetsModes || !snapshot && unbound
 	case r.word(head, "insert"), r.word(head, "merge"):
 		r.writeTarget(r.take("into"))
 	case r.word(head, "delete"):
@@ -262,6 +265,12 @@ func (r *reader) statement(depth int) {
 		}
 	case r.word(head, "lock"):
 		r.locked = true
+	case r.word(head, "declare"):
+		r.declareCursor(depth)
+	case r.word(head, "fetch"), r.word(head, "move"):
+		r.fetchCursor(depth)
+	case r.word(head, "close"):
+		r.closeCursor(depth)
 	default:
 		r.wrote = true
 	}

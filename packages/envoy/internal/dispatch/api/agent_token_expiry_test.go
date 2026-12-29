@@ -360,6 +360,38 @@ func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *t
 	}
 }
 
+func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	kind := tokenKinds[0]
+	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "counts its round trips", kind.scopes, nil)
+	sent := new(storetest.SentStatements)
+	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	deps.IdentityCache = identity.NewCache(clocktest.New(time.Now()))
+	served := directServer(deps)
+	hash := sha256.Sum256([]byte(minted.Token))
+	look := func() {
+		t.Helper()
+		if token, found, err := served.lookUpPersonalToken(ctx, hash, identity.Read{}); err != nil || !found || token.Owner != tokenExpiryLogin {
+			t.Fatalf("look the token up: %+v, found %t, %v", token, found, err)
+		}
+	}
+	look()
+	backend := singleConnectionBackend(t, ctx, deps.Store)
+	before := sent.RoundTripCount()
+	look()
+	trips := slices.DeleteFunc(sent.RoundTripsSince(before), func(trip storetest.RoundTrip) bool {
+		return len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing
+	})
+	if len(trips) != 1 || len(trips[0].Statements) != 1 {
+		t.Errorf("a lookup whose text its connection prepared made %d round trips, want one of one statement: %+v", len(trips), trips)
+	}
+	if after := singleConnectionBackend(t, ctx, deps.Store); after != backend {
+		t.Errorf("backend %d follows the lookup on %d, want the same connection", after, backend)
+	}
+}
+
 func lookupsWaitingForAConnection() int {
 	return goroutinesParkedIn("select", "semaphore.(*Weighted).Acquire(", "pgxpool.(*Pool).Acquire(", "api.(*server).lookUpPersonalToken(")
 }

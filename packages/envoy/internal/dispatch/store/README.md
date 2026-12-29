@@ -280,7 +280,7 @@ Kubernetes marks a rollout as failed at the Deployment's progress deadline but t
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
@@ -434,7 +434,13 @@ The release of a savepoint hands its record to the level outside, and a rollback
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
 A begin query or a commit query of a caller's own (`pgx.TxOptions`) is refused, and so is an `IsoLevel`, an `AccessMode` or a `DeferrableMode` that is none of `pgx`'s constants, since `pgx` sends each as it stands.
 Begin a transaction that needs a setting before its first statement with `Pool.BeginSet`, which sends the settings in one message behind the begin.
-The transaction of a `ReadSnapshot` is not the type: it is read-only, so Postgres refuses a write in it, and its commit takes no step.
+`Snapshot` opens that type read-only at repeatable read and refuses every non-Read statement and every setting that `asof.Bind` does not admit before sending it.
+Its savepoints keep those refusals.
+`ReadSnapshot` shares its begin and commit round trips with its first and last batches, judging all their items before either batch is sent.
+Its middle batches and rows have the same refusals.
+
+`DECLARE` carries the class of its query, and `WITH HOLD` is a Write because it can run the query during commit; `FETCH`, `MOVE` and `CLOSE` are Read because the declaration already carried the query's effects.
+An unknown cursor form is a Write.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
 So a transaction of bookkeeping alone marks no key.
@@ -465,12 +471,16 @@ In `cache_describe`, `describe_exec` and `exec` Postgres parses a text after it 
 The store refuses such a batch there, and `PoolConfig` and `ConnConfig` refuse a database URL that sets another mode.
 A mode that is an argument of one statement stays allowed, since that statement is a send of its own, but in `simple_protocol` only without other arguments: `pgx` writes those into the text, and its reader of the text can take a string's end for an escape.
 Write a value that has to stand in the text, as the BM25 search's query must, with `WithLiterals`: it finds the parameters with PostgreSQL's lexer, and the text that it gives is judged whole.
+Send such a text in `simple_protocol`: it seldom comes twice, and in the pool's mode `Query` would prepare it, which takes one more round trip and pushes a statement that does come again out of the connection's cache.
 
 `pgx` looks each text up among the names of the connection's prepared statements, its own cache's among them.
-So a statement that a borrower of `Acquire` prepared under another text's name, or while a text setting differed, would run for a later transaction that sends that text.
-A tracer (`preparedWatch`) marks such a connection when the statement is prepared, and the pool replaces it before the next transaction or bare statement.
-A SQL `PREPARE` under a name that `pgx` gives its own statements marks the connection too, and the pool and a transaction refuse it; under any other name it stays allowed.
-The tracer sees what goes through `pgx`: do not prepare such a name with `pgconn`, in a `DO` block or in a function.
+So a borrower that has the connection itself can leave a statement there that runs for a later transaction's text, and one that `pgconn` or a `DO` block prepared shows in nothing that `pgx` keeps.
+Therefore the pool marks each connection that `Acquire`, `AcquireFunc` or `AcquireAllIdle` lends, and closes a marked one where a transaction or a statement of the pool would take it next.
+Another borrower may have it again.
+Such a loan costs the pool up to one new connection, so take none on the path of a request: `AcquireJudged` gives one connection for several statements and judges each, and the pool keeps it.
+A new connection was never lent, so a begin always finds one, even where the whole pool was lent.
+A text setting can be wrong on new connections too, in a pool that was opened without the store's session settings, so there the pool gives up with `TextSettingError` once it has closed as many connections as it may hold.
+The pool and a transaction refuse a SQL `PREPARE` under a name that `pgx` gives its own statements; under any other name it stays allowed.
 
 A one-trip batch at a cut keeps no prepared statement (`SendTxBatchUnnamed`), so Postgres parses it text by text.
 It goes only in a transaction that began read-only, where Postgres refuses a write that a text hides, and such a transaction refuses a `SET` of its modes, which could make it writable before its first read.

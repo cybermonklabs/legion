@@ -120,6 +120,7 @@ type transactionState struct {
 	releaseConn  func()
 	readOnly     bool
 	sending      bool
+	snapshot     bool
 	savepoints   int
 	statements   []RecordedStatement
 }
@@ -134,7 +135,8 @@ type RecordedStatement struct {
 
 var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error
 
-func newClassedTx(inner pgx.Tx, state *transactionState) *classedTx {
+func newClassedTx(ctx context.Context, inner pgx.Tx, state *transactionState) *classedTx {
+	state.attempt = AttemptFrom(ctx)
 	state.root = classedTx{inner: inner, state: state}
 	state.active = &state.root
 	return &state.root
@@ -176,8 +178,6 @@ func (s *transactionState) end() {
 	s.releaseConn()
 }
 
-func (s *transactionState) reads() reader { return reader{attempt: s.attempt, inTransaction: true} }
-
 func (s *transactionState) firstWrite() (sqlstate string) {
 	if s.attempt == nil || s.ordinal != 0 || !s.holdsWrite() {
 		return ""
@@ -187,9 +187,9 @@ func (s *transactionState) firstWrite() (sqlstate string) {
 }
 
 func (s *transactionState) commit(ctx context.Context, wrote bool) error {
-	tx, attempt := s.root.inner, s.attempt
+	tx := s.root.inner
 	if wrote {
-		if sqlstate := attempt.strike(CommitConflict, s.ordinal, ""); sqlstate != "" {
+		if sqlstate := s.attempt.strike(CommitConflict, s.ordinal, ""); sqlstate != "" {
 			if err := refuseCommit(ctx, tx, sqlstate); err != nil {
 				_ = tx.Rollback(ctx)
 				return err
@@ -197,14 +197,18 @@ func (s *transactionState) commit(ctx context.Context, wrote bool) error {
 		}
 	}
 	err := tx.Commit(ctx)
-	attempt.refused(err, AtCommit)
+	s.committed(err, wrote)
+	return err
+}
+
+func (s *transactionState) committed(err error, wrote bool) {
+	s.attempt.refused(err, AtCommit)
 	switch {
 	case err == nil && wrote:
-		attempt.RecordDurable("a transaction that wrote committed")
+		s.attempt.RecordDurable("a transaction that wrote committed")
 	case CommitHadNoAnswer(err):
-		attempt.RecordDurable("a COMMIT had no answer")
+		s.attempt.RecordDurable("a COMMIT had no answer")
 	}
-	return err
 }
 
 // open refuses a call on a transaction that has ended, a savepoint that is still open when its
@@ -380,7 +384,7 @@ func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (*pgx.Batch, err
 		batch = conflictingBatch(batch, slices.IndexFunc(classes, writesRows), sqlstate)
 	}
 	t.state.sending = true
-	return t.state.reads().batch(t.state.attempt.faultedBatch(batch)), nil
+	return t.state.attempt.batch(t.state.attempt.faultedBatch(batch)), nil
 }
 
 func writesRows(class Class) bool { return class == Write || class == Copy }
@@ -395,10 +399,17 @@ func (s *transactionState) record(sql string, class Class) {
 }
 
 func (s *transactionState) admittedClass(sql string, args []any) (Class, error) {
+	class, err := admittedClass(sql, args)
+	if err != nil {
+		return class, err
+	}
+	if s.snapshot {
+		return class, refuseInSnapshot(statementClasses.of(sql))
+	}
 	if s.readOnly && statementClasses.of(sql).setsModes {
 		return Read, &RefusedMethodError{Method: "a text that can set the modes of a transaction that began read-only"}
 	}
-	return admittedClass(sql, args)
+	return class, nil
 }
 
 func admittedClass(sql string, args []any) (Class, error) {
@@ -442,7 +453,7 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	defer t.state.sent()
 	rows, err := t.inner.Query(ctx, sql, args...)
 	t.state.attempt.refused(err, AtStatement)
-	return t.state.reads().rows(rows), err
+	return t.state.attempt.rows(rows), err
 }
 
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -451,7 +462,7 @@ func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 		return errRow{err: err}
 	}
 	defer t.state.sent()
-	return t.state.reads().row(t.inner.QueryRow(ctx, sql, args...))
+	return t.state.attempt.row(t.inner.QueryRow(ctx, sql, args...))
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -460,12 +471,15 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
 	defer t.state.sent()
-	return t.state.reads().results(t.inner.SendBatch(ctx, recorded))
+	return t.state.attempt.results(t.inner.SendBatch(ctx, recorded))
 }
 
 func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
 	if _, err := t.sendsOn(); err != nil {
 		return 0, err
+	}
+	if t.state.snapshot {
+		return 0, &SnapshotError{Class: Copy}
 	}
 	t.state.record("copy", Copy)
 	t.state.sending = true

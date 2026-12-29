@@ -165,25 +165,6 @@ func (c baseConn) hold(ctx context.Context) (*pgxpool.Conn, error) {
 	return checkedConn(ctx, c.p.pgxFor(ctx))
 }
 
-// checkedConn is a connection of pool on which each text runs as ClassOf reads it. It replaces one that an
-// earlier borrower left otherwise, and gives up once a whole pool of connections was refused.
-func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
-	for discarded := int32(0); ; discarded++ {
-		conn, err := pool.Acquire(ctx)
-		if err != nil {
-			return nil, err
-		}
-		refused := refuseConn(conn.Conn())
-		if refused == nil {
-			return conn, nil
-		}
-		discard(ctx, conn)
-		if discarded >= pool.Stat().MaxConns() {
-			return nil, refused
-		}
-	}
-}
-
 func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	conn, err := c.hold(ctx)
 	if err != nil {
@@ -193,15 +174,15 @@ func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 		conn.Release()
 		return failedRows(err), err
 	}
+	attempt := AttemptFrom(ctx)
 	rows, err := conn.Query(ctx, sql, args...)
 	if err != nil {
 		conn.Release()
+		attempt.refused(err, AtStatement)
 		return rows, err
 	}
-	return &heldRows{trackedRows{Rows: rows, release: conn.Release}}, nil
+	return &trackedRows{Rows: attempt.rows(rows), release: conn.Release}, nil
 }
-
-type heldRows struct{ trackedRows }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	conn, err := c.hold(ctx)
@@ -212,7 +193,7 @@ func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 		conn.Release()
 		return errRow{err: err}
 	}
-	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
+	return heldRow{row: AttemptFrom(ctx).row(conn.QueryRow(ctx, sql, args...)), release: conn.Release}
 }
 
 func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -224,7 +205,9 @@ func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return conn.Exec(ctx, sql, args...)
+	tag, err := conn.Exec(ctx, sql, args...)
+	AttemptFrom(ctx).refused(err, AtStatement)
+	return tag, err
 }
 
 func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -236,7 +219,8 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 		conn.Release()
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
-	return heldResults{BatchResults: conn.SendBatch(ctx, batch), release: conn.Release}
+	attempt := AttemptFrom(ctx)
+	return heldResults{BatchResults: attempt.results(conn.SendBatch(ctx, attempt.batch(batch))), release: conn.Release}
 }
 
 type heldRow struct {
@@ -264,6 +248,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 		return nil, err
 	}
 	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: options.AccessMode == pgx.ReadOnly}
+	state.snapshot, _ = ctx.Value(snapshotKey{}).(bool)
 	settings, _ := ctx.Value(beginSettingsKey{}).(string)
 	class, err := state.admittedClass(settings, nil)
 	if err != nil {
@@ -291,15 +276,7 @@ func (c baseConn) acquireToBegin(ctx context.Context) (*pgxpool.Conn, error) {
 	if acquireCtx == nil {
 		return checkedConn(ctx, pool)
 	}
-	conn, err := acquireAtOnce(acquireCtx, pool)
-	if err != nil {
-		return nil, err
-	}
-	if refuseConn(conn.Conn()) != nil {
-		discard(ctx, conn)
-		return nil, ErrAcquireWait
-	}
-	return conn, nil
+	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(acquireCtx, pool) })
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -316,8 +293,8 @@ func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, sta
 		conn.Release()
 		return nil, err
 	}
-	state.attempt, state.releaseConn = AttemptFrom(ctx), conn.Release
-	return newClassedTx(inner, state), nil
+	state.releaseConn = conn.Release
+	return newClassedTx(ctx, inner, state), nil
 }
 
 func beginText(options pgx.TxOptions) string {
@@ -2031,14 +2008,11 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	if _, err := admittedClass(sql, args); err != nil {
 		return nil, err
 	}
-	attempt := AttemptFrom(ctx)
-	sql, args = attempt.bareStatement(sql, args)
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	rows, err := p.conn.Query(ctx, sql, args...)
 	if err != nil {
-		attempt.refused(err, AtStatement)
 		return nil, err
 	}
-	rows = reader{attempt: attempt}.rows(rows)
 	if !poolguard.Tracked(ctx) {
 		return rows, nil
 	}
@@ -2091,9 +2065,8 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if _, err := admittedClass(sql, args); err != nil {
 		return errRow{err: err}
 	}
-	attempt := AttemptFrom(ctx)
-	sql, args = attempt.bareStatement(sql, args)
-	return reader{attempt: attempt}.row(p.conn.QueryRow(ctx, sql, args...))
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
+	return p.conn.QueryRow(ctx, sql, args...)
 }
 
 // Exec runs a statement on a pooled connection.
@@ -2104,14 +2077,13 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	attempt := AttemptFrom(ctx)
-	sql, args = attempt.bareStatement(sql, args)
-	tag, err := p.conn.Exec(ctx, sql, args...)
-	attempt.refused(err, AtStatement)
-	return tag, err
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
+	return p.conn.Exec(ctx, sql, args...)
 }
 
-// Acquire takes a pooled connection the caller holds until it releases it.
+// Acquire takes a pooled connection the caller holds until it releases it. No transaction and no statement
+// of the pool runs on that connection afterwards: the pool closes it and opens another. So on the path of a
+// request, take AcquireJudged or ReadSnapshot.
 func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -2119,10 +2091,14 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.conn.CheckContext(ctx, "Acquire"); err != nil {
 		return nil, err
 	}
-	return p.pgxFor(ctx).Acquire(ctx)
+	conn, err := p.pgxFor(ctx).Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lend(conn), nil
 }
 
-// AcquireFunc runs fn with a pooled connection.
+// AcquireFunc runs fn with a pooled connection, lent as Acquire lends one.
 func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) error {
 	if err := p.guard(ctx); err != nil {
 		return err
@@ -2130,10 +2106,11 @@ func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) er
 	if err := p.conn.CheckContext(ctx, "AcquireFunc"); err != nil {
 		return err
 	}
-	return p.pgxFor(ctx).AcquireFunc(ctx, fn)
+	return p.pgxFor(ctx).AcquireFunc(ctx, func(conn *pgxpool.Conn) error { return fn(lend(conn)) })
 }
 
 // AcquireAllIdle takes every idle connection the pool holds, and none where Acquire refuses one.
+// Each is lent as Acquire lends one.
 func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 	if err := p.guard(ctx); err != nil {
 		return nil
@@ -2141,7 +2118,11 @@ func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 	if err := p.conn.CheckContext(ctx, "AcquireAllIdle"); err != nil {
 		return nil
 	}
-	return p.pool.AcquireAllIdle(ctx)
+	idle := p.pool.AcquireAllIdle(ctx)
+	for _, conn := range idle {
+		lend(conn)
+	}
+	return idle
 }
 
 // CopyFrom streams rows into a table on a pooled connection.
@@ -2179,9 +2160,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := refuseBareBatch(batch); err != nil {
 		return errBatchResults{err: err}
 	}
-	attempt := AttemptFrom(ctx)
-	reads := reader{attempt: attempt}
-	return reads.results(p.conn.SendBatch(ctx, reads.batch(attempt.bareBatch(batch))))
+	return p.conn.SendBatch(ctx, AttemptFrom(ctx).bareBatch(batch))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone

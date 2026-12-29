@@ -73,6 +73,34 @@ func collectNumbers(rows pgx.Rows, err error) error {
 	return err
 }
 
+func batchWith(sql string) *pgx.Batch {
+	batch := &pgx.Batch{}
+	batch.Queue(sql)
+	return batch
+}
+
+func inAReadSnapshot(pool *store.Pool, run func(context.Context, *store.ReadSnapshot) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		snapshot, err := pool.ReadSnapshot(ctx, batchWith(`select 1`))
+		if err != nil {
+			return err
+		}
+		defer snapshot.Rollback(ctx)
+		return run(ctx, snapshot)
+	}
+}
+
+func onAJudgedConn(pool *store.Pool, run func(context.Context, *store.JudgedConn) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		conn, err := pool.AcquireJudged(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Release()
+		return run(ctx, conn)
+	}
+}
+
 func TestAnAttemptHoldsItsConflictWhereverItsCallerReadsIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -204,6 +232,42 @@ func TestAnAttemptHoldsItsConflictWhereverItsCallerReadsIt(t *testing.T) {
 			t.Errorf("a refused commit made the attempt durable: %q", reasons)
 		}
 	})
+	for _, read := range []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"the first batch of a read snapshot", func(ctx context.Context) error {
+			snapshot, err := pool.ReadSnapshot(ctx, batchWith(conflictInTheOnlyRow))
+			if err == nil {
+				snapshot.Rollback(ctx)
+			}
+			return err
+		}},
+		{"a row of a read snapshot", inAReadSnapshot(pool, func(ctx context.Context, snapshot *store.ReadSnapshot) error {
+			return snapshot.QueryRow(ctx, conflictInTheOnlyRow).Scan(new(int32))
+		})},
+		{"the last batch of a read snapshot", inAReadSnapshot(pool, func(ctx context.Context, snapshot *store.ReadSnapshot) error {
+			return snapshot.Commit(ctx, batchWith(conflictInTheOnlyRow))
+		})},
+		{"a statement on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
+			_, err := conn.Exec(ctx, conflictInTheOnlyRow)
+			return err
+		})},
+		{"a row on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
+			return conn.QueryRow(ctx, conflictInTheOnlyRow).Scan(new(int32))
+		})},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			attemptCtx, attempt := store.WithAttempt(ctx)
+			err := read.run(attemptCtx)
+			if held := attempt.Refusals(); !attempt.RefusedWith(err) || len(held) != 1 {
+				t.Errorf("the attempt holds %+v after its caller read %v, want that one refusal", held, err)
+			}
+			if beside := read.run(store.AsideFromRequest(attemptCtx)); beside == nil || attempt.RefusedWith(beside) {
+				t.Errorf("a conflict beside the attempt (%v) is held as the attempt's own", beside)
+			}
+		})
+	}
 }
 
 func TestAnAttemptThatStoredAWriteOrMayHaveIsDurable(t *testing.T) {
@@ -270,6 +334,17 @@ func TestAnAttemptThatStoredAWriteOrMayHaveIsDurable(t *testing.T) {
 		{"a write that outlives the request", func(ctx context.Context) error {
 			return within(pool, execOf(attemptWrite), commit)(store.WithoutAttempt(ctx))
 		}, false},
+		{"a write on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
+			_, err := conn.Exec(ctx, attemptWrite)
+			return err
+		}), true},
+		{"a read on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
+			_, err := conn.Exec(ctx, `select count(*) from attempt_items`)
+			return err
+		}), false},
+		{"a read snapshot that committed", inAReadSnapshot(pool, func(ctx context.Context, snapshot *store.ReadSnapshot) error {
+			return snapshot.Commit(ctx, batchWith(`select 1`))
+		}), false},
 	} {
 		t.Run(work.name, func(t *testing.T) {
 			ctx, attempt := store.WithAttempt(t.Context())

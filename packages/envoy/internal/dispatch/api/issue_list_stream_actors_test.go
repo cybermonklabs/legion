@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -20,22 +19,19 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=ACTR")
-	conn, err := database.Pool.Acquire(t.Context())
+	ctx, read, err := served.takeIssueListRead(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Release()
-	tx, err := conn.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), "declare "+issueStreamCursor+" no scroll cursor for "+statement.sql, statement.arguments...); err != nil {
+	defer read.release(ctx)
+	if err := read.begin(ctx, func(batch *pgx.Batch) {
+		batch.Queue("declare "+issueStreamCursor+" no scroll cursor for "+statement.sql, statement.arguments...)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	setIssueStreamBlocks(served, 2, 2)
 	setIssueStreamRun(served, 4)
-	stream, read := issueStream{s: served, reader: newIssueBlock(false)}, &issueListRead{tx: tx}
+	stream := issueStream{s: served, reader: newIssueBlock(false)}
 	for block := range 3 {
 		items, last, err := stream.next(t.Context(), read)
 		if err != nil {
@@ -64,20 +60,17 @@ func TestAStreamRetainsNoValuesOfTheBlocksItHasRead(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
 	seedLongStreamIssues(t, database, "VALUES", defaultIssueStreamBlockSize+3*issueRunPart)
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=VALUES")
-	conn, err := database.Pool.Acquire(t.Context())
+	ctx, read, err := served.takeIssueListRead(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Release()
-	tx, err := conn.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
+	defer read.release(ctx)
+	if err := read.begin(ctx, func(batch *pgx.Batch) {
+		batch.Queue("declare "+issueStreamCursor+" no scroll cursor for "+statement.sql, statement.arguments...)
+	}); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), "declare "+issueStreamCursor+" no scroll cursor for "+statement.sql, statement.arguments...); err != nil {
-		t.Fatal(err)
-	}
-	stream, read := issueStream{s: served, reader: newIssueBlock(false)}, &issueListRead{tx: tx}
+	stream := issueStream{s: served, reader: newIssueBlock(false)}
 	ended, waiting := 0, 0
 	for last := false; !last; {
 		if _, last, err = stream.next(t.Context(), read); err != nil {

@@ -8,10 +8,11 @@ import (
 )
 
 type statementClass struct {
-	class     Class
-	control   string
-	setsModes bool
-	forPgx    bool
+	class       Class
+	control     string
+	setsModes   bool
+	setsUnbound bool
+	forPgx      bool
 }
 
 const (
@@ -35,7 +36,7 @@ func (c *classCache) of(sql string) statementClass {
 		return class
 	}
 	read := sqlclass.Inspect(sql, MigrationFunctionClass)
-	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd], setsModes: read.SetsModes, forPgx: read.PreparesForPgx}
+	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd], setsModes: read.SetsModes, setsUnbound: read.SetsUnbound, forPgx: read.PreparesForPgx}
 	size := len(sql) + classedTextEntry
 	c.mu.Lock()
 	defer c.mu.Unlock()
