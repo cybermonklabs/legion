@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -581,6 +582,8 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	rig := newPremortemRigOn(t, testServerOptions{metrics: registry})
 	awaitSettledDocuments(t, rig.database)
 	path := "/api/v1/issues/" + rig.issue + "/artifacts/" + rig.slug + "/premortem-convert"
+	rig.deps.Events.Count(registry)
+	beforeRows := eventTypeRows(t, rig.database)
 	before := roomSyncRemovals(t, registry)
 
 	previewed := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"prevented_by": rig.premortemMap(), "dry_run": true}, "alice")
@@ -589,6 +592,9 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	}
 	if rose := roomSyncRemovals(t, registry) - before; rose != 0 {
 		t.Fatalf("the dry run raised the dispatch_doc_removed sends by %d, want 0", rose)
+	}
+	if rows, counted := gainedSince(beforeRows, eventTypeRows(t, rig.database)), committedCounts(t, registry); len(rows) != 0 || len(counted) != 0 {
+		t.Fatalf("the dry run persisted %v and counted %v, want neither after its savepoint rolled back and outer transaction committed", rows, counted)
 	}
 	converted := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"prevented_by": rig.premortemMap()}, "alice")
 	if converted.Code != http.StatusOK {
@@ -599,6 +605,10 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	}
 	if rose := roomSyncRemovals(t, registry) - before; rose != 1 {
 		t.Errorf("the conversion raised the dispatch_doc_removed sends by %d, want 1", rose)
+	}
+	want := map[string]int64{"document.retired": 1}
+	if rows, counted := gainedSince(beforeRows, eventTypeRows(t, rig.database)), committedCounts(t, registry); !maps.Equal(rows, want) || !maps.Equal(counted, want) {
+		t.Fatalf("the conversion persisted %v and counted %v, want %v", rows, counted, want)
 	}
 }
 
