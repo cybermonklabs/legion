@@ -18,6 +18,8 @@ type importedPull struct {
 	stored, hidden, foreign bool
 	// produced makes the prepared task one that produces work, whose first confirmation adds GitHub's ids.
 	produced bool
+	// decided makes the earlier review its attempt's report, which the next review's launch gets with its confirmation.
+	decided bool
 }
 
 const (
@@ -55,7 +57,11 @@ func importPull(t *testing.T, pull importedPull, more ...map[string]any) (prepar
 			"status": report.Historical, "summary": "Reviewed the change", "verdict": "pass", "commit": f.want.Revision,
 			"pull_request": report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}},
 	}
-	if !pull.produced {
+	switch {
+	case pull.decided:
+		review["decision"] = "pass"
+		review["report"].(map[string]any)["status"] = report.Applied
+	case !pull.produced:
 		review["legacy_review_id"] = importedPullReview
 	}
 	attempts[0]["started_at"] = "2026-12-01T09:00:00Z"
@@ -156,12 +162,16 @@ func TestAnImportingDaemonReadsBackTheAddressesItSent(t *testing.T) {
 		{name: "public, of another issue", pull: importedPull{stored: true, foreign: true}, launch: http.StatusConflict},
 		{name: "unknown, of a task that produces work", pull: importedPull{hidden: true, produced: true}, launch: http.StatusOK},
 		{name: "hidden, of a task that produces work", pull: importedPull{stored: true, hidden: true, produced: true}, launch: http.StatusOK},
+		{name: "unknown, after a decided review", pull: importedPull{hidden: true, decided: true}, launch: http.StatusOK},
+		{name: "hidden, after a decided review", pull: importedPull{stored: true, hidden: true, decided: true}, launch: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, earlier := importPull(t, tc.pull)
 			want, launch := f.sentAddresses(), f.want
-			if tc.pull.produced {
+			if tc.pull.produced || tc.pull.decided {
 				want.Review = 0
+			}
+			if tc.pull.produced {
 				launch.RepositoryID, launch.PullID = testPullIDs(preparedFixtureRepo, preparedPlacementNumber)
 			}
 			answer := func(response *httptest.ResponseRecorder) {
@@ -197,6 +207,10 @@ func TestAnImportingDaemonReadsBackTheAddressesItSent(t *testing.T) {
 				if confirmed.Placement == nil || *confirmed.Placement != launch || confirmed.HiddenFromProject != tc.pull.hidden {
 					t.Fatalf("the confirmation = %+v, want %+v marked hidden=%t", confirmed, launch, tc.pull.hidden)
 				}
+				if before := confirmed.PrecedingReview; tc.pull.decided && (before == nil || before.Commit != f.want.Revision || before.PullRequest == nil ||
+					*before.PullRequest != (report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest})) {
+					t.Fatalf("the launch came with the earlier review %+v, want it on %+v", before, f.want)
+				}
 			}
 			launched, read := f.readAddresses(t, f.daemon, earlier)
 			if !reflect.DeepEqual(launched, want) {
@@ -210,14 +224,14 @@ func TestAnImportingDaemonReadsBackTheAddressesItSent(t *testing.T) {
 			}
 		})
 	}
-	for _, task := range []string{"", ", of a task that produces work"} {
-		unknown, hidden := answers["unknown"+task], answers["hidden"+task]
+	for _, kind := range []string{"", ", of a task that produces work", ", after a decided review"} {
+		unknown, hidden := answers["unknown"+kind], answers["hidden"+kind]
 		if len(unknown) != 4 || len(hidden) != len(unknown) {
-			t.Fatalf("compared %d answers on the unknown pull%s with %d on the hidden one, want 4 of each", len(unknown), task, len(hidden))
+			t.Fatalf("compared %d answers on the unknown pull%s with %d on the hidden one, want 4 of each", len(unknown), kind, len(hidden))
 		}
 		for i := range unknown {
 			if unknown[i] != hidden[i] {
-				t.Errorf("answer %d tells the hidden pull%s from an unknown one:\nunknown %s\nhidden  %s", i, task, unknown[i], hidden[i])
+				t.Errorf("answer %d tells the hidden pull%s from an unknown one:\nunknown %s\nhidden  %s", i, kind, unknown[i], hidden[i])
 			}
 		}
 	}
