@@ -340,7 +340,7 @@ func TestASweepsListHoldsTheMailOfEachForm(t *testing.T) {
 			t.Errorf("the list %q leaves out the message on %s", mail.forms[session], form.subject)
 		}
 	}
-	for _, own := range takenSubjects(session) {
+	for _, own := range bus.SessionOwnSubjects(session) {
 		if !slices.ContainsFunc(mail.subjects(session), func(subject string) bool { return bus.SubjectsOverlap(own, subject) }) {
 			t.Errorf("the list %q holds no message of the session's own %s", mail.forms[session], own)
 		}
@@ -646,7 +646,7 @@ func TestAPassTakesNothingFromAFormerLeadersShortStream(t *testing.T) {
 					stored.Record.ClaimedAt = cfg.now().Add(-takeoverRecordLife - time.Minute).UnixMilli()
 				}
 				want = append(want, rig.store(t, form))
-				former.answers(len(takenSubjects(rig.previous)), false)
+				former.answers(len(bus.SessionOwnSubjects(rig.previous)), false)
 			} else {
 				want = append(want, rig.store(t, agent))
 				if row.later {

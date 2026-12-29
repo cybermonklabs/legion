@@ -2209,7 +2209,8 @@ the pass copies nothing, since that holder receives its role messages from its o
 copy would come back to the subject it was taken from as a new frame. The first such pass of a
 record that had moved sets it back to reading that holder's floor anew, so the messages the holder
 reads while it holds the role are not copied when it loses the role again. Otherwise the pass reads
-the previous holder's three-token agent subject and its four per-session forms (`takenSubjects`), in stream order,
+the previous holder's own subjects (`bus.SessionOwnSubjects`: its agent subject, that subject's
+project forms and its four per-session forms), in stream order,
 from the acknowledgement floor of its session consumer on (or the floor the listener recorded when
 it deleted that consumer, or, with neither, from three hours before the claim, on the sweep's next
 pass), and copies each role message of that role stored after the claim, or before it within the
@@ -2267,8 +2268,8 @@ reading the claim. Otherwise it checks the claim and reads through that bound, w
 for a message after it. The role forward fence ensures forwards that resolved the previous
 holder before the claim have already stored if they are eligible for copying.
 A record whose former holder is a wildcard, which no claim writes, gets no pass (`bus.Client.TakeoverRecords`).
-A pass reads a former holder's forms by their full names, so it first needs the subjects that hold a message, each list with the stream's last sequence from the same answer (`bus.Client.StoredSubjects`).
-A scheduled sweep that has an unfinished record lists them once for all its passes, with one `STREAM.INFO` for each of the four forms' lanes (`listFormMail`).
+A pass reads a former holder's forms, the project forms of its agent subject among them, by their full names, so it first needs the subjects that hold a message, each list with the stream's last sequence from the same answer (`bus.Client.StoredSubjects`).
+A scheduled sweep that has an unfinished record lists them once for all its passes, with one `STREAM.INFO` for the project forms of all agent subjects (`notifications.agent.*.*`) and one for each of the four per-session forms' lanes (`listFormMail`).
 A record's last pass, a pass that a claim starts and a pass of a sweep whose list failed list the one former holder's forms, with one `STREAM.INFO` for each form (`listSessionMail`).
 nats-server reads the stream's last sequence before it lists the subjects, so a form that the list leaves out held nothing at or below that sequence, and a scan that finds a message past it lists the former holder's forms again, and reads each empty subject again, before it returns the message.
 A list that fails, that the stream's leader did not answer, or that holds fewer subjects than the server counts, is no list: the sweep logs its own at WARN, and a pass whose own list fails ends with that error and leaves its record unfinished.

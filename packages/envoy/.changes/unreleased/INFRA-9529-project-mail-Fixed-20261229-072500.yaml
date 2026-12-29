@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A role's new holder and a session's successor get the mail that waits for the former session on the
+  project forms of its agent subject, `notifications.agent.<project>.<session>` and
+  `notifications.agent._.<session>`. Before, a takeover pass and a hand-over read its agent subject
+  without a project and its four per-session forms only.
+time: 2026-12-29T07:25:00Z
+custom:
+    Issue: INFRA-9529
