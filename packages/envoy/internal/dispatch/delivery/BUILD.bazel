@@ -470,6 +470,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",  # keep
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",

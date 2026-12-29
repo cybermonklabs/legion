@@ -71,7 +71,7 @@ func TestASecondSpellingWritesTheOneRowOfItsPullRequest(t *testing.T) {
 		{"the upsert alone", func(ctx context.Context, pool *store.Pool) error {
 			head := foldHead(second, number, formerH2)
 			head.EventAt = &later
-			_, _, err := upsertHeadRow(ctx, pool, head)
+			_, _, _, err := upsertHeadRow(ctx, pool, head)
 			return err
 		}, formerH2},
 		{"the insert before an attribution alone", func(ctx context.Context, pool *store.Pool) error {
