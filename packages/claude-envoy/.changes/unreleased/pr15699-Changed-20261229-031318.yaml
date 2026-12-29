@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  When the notification stream has already dropped some messages for a session, Claude Envoy warns
+  that more can be lost until the session takes its next message or restarts.
+time: 2026-12-29T03:13:18Z
+custom:
+  Issue: pr15699
