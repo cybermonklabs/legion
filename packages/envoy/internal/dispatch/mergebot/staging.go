@@ -474,7 +474,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	// A run that failed in its report job alone carries no evidence about the group's own tests.
 	// The cause of such a run is complete and names no member, which lands the staging and records
 	// the failed run as its cause.
-	if state == RunRed && !b.StagingConfig.failedOnlyInReport(jobs, s.SHA) {
+	landsOnReport := state == RunRed && b.StagingConfig.failedOnlyInReport(jobs, s.SHA)
+	if state == RunRed && !landsOnReport {
 		members := make([]QueueEntry, len(s.Members))
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
@@ -496,6 +497,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
+	if landsOnReport {
+		record.ReportJob, record.ReportConclusion = b.StagingConfig.reportFailure(jobs)
+	}
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err

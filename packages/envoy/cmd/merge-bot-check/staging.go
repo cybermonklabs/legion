@@ -116,7 +116,15 @@ func reportOnlyFailure(jobs []job, actions mergebot.StagingConfig) bool {
 	if actions.ReportJob == "" {
 		return false
 	}
-	report := false
+	report, named := false, 0
+	for _, j := range jobs {
+		if j.Name == actions.ReportJob {
+			named++
+		}
+	}
+	if named != 1 {
+		return false
+	}
 	for _, j := range jobs {
 		passed := j.Status == "completed"
 		if passed {
@@ -128,7 +136,7 @@ func reportOnlyFailure(jobs []job, actions mergebot.StagingConfig) bool {
 		}
 		switch {
 		case passed:
-		case j.Name == actions.ReportJob && j.Status == "completed":
+		case j.Name == actions.ReportJob && j.Status == "completed" && j.Conclusion != "":
 			report = true
 		default:
 			return false

@@ -240,6 +240,25 @@ func TestJudgeRunKeepsItsContractForTheReportJob(t *testing.T) {
 	}
 }
 
+// Two jobs of the configured name are no publisher: a cancellation of either runs the group
+// again, as it does where no report job is configured.
+func TestRecoveryReadsTheReportJobOnlyWhereItIsUnique(t *testing.T) {
+	t.Parallel()
+	named := judgeNames
+	named.ReportJob = "report"
+	job := func(name, conclusion string) RunJob {
+		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion, Steps: 1, FailedSteps: 1}
+	}
+	one := []RunJob{job(contracts.CIOKJob, "success"), job("report", "cancelled")}
+	if got := named.recoveryOf(one, nil); got.Restart {
+		t.Fatalf("a cancelled report job ran the group again: %+v", got)
+	}
+	two := []RunJob{job(contracts.CIOKJob, "success"), job("report", "success"), job("report", "cancelled")}
+	if got := named.recoveryOf(two, nil); !got.Restart {
+		t.Fatalf("two jobs named report did not run the group again: %+v", got)
+	}
+}
+
 func TestFailedOnlyInReport(t *testing.T) {
 	t.Parallel()
 	named := judgeNames
@@ -270,6 +289,7 @@ func TestFailedOnlyInReport(t *testing.T) {
 		{"the report job was skipped", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "skipped")}, false},
 		{"no report job is configured", judgeNames, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, false},
 		{"a matrix entry of the report job", named, []RunJob{job(contracts.CIOKJob, "success"), job("report (1)", "failure")}, false},
+		{"two jobs of the report job's name", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "success"), job("report", "failure")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.config.failedOnlyInReport(tc.jobs, "sha"); got != tc.want {

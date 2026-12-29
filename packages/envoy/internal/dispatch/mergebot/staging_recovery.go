@@ -14,6 +14,9 @@ type Recovery struct {
 }
 
 func (c StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
+	// The publisher's job is read this way only where the run lists it once: two jobs of that
+	// name are no publisher, and a cancellation of either must run the group again.
+	publisher := c.reportJobs(jobs) == 1
 	verdictJob := c.VerdictJob
 	if SingleJobRun(c, jobs, func(j RunJob) string { return j.Name }) {
 		verdictJob = ""
@@ -23,7 +26,7 @@ func (c StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery 
 	for _, job := range jobs {
 		// The report job publishes results and runs no test of the group, so neither its
 		// cancellation nor its failure asks for the group to run again.
-		if c.ExemptJob != "" && job.Name == c.ExemptJob || c.reports(job.Name) {
+		if c.ExemptJob != "" && job.Name == c.ExemptJob || publisher && c.reports(job.Name) {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
@@ -68,7 +71,7 @@ func (c StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery 
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if c.ExemptJob != "" && job.Name == c.ExemptJob || c.reports(job.Name) {
+		if c.ExemptJob != "" && job.Name == c.ExemptJob || publisher && c.reports(job.Name) {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||

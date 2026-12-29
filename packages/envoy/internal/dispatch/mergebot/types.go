@@ -235,18 +235,21 @@ type Outcome struct {
 // At is when the run ended. Verdict is lands, leaves, splits, runs_again or unknown.
 // Unexplained failed jobs or unread member changes make it unknown. Named holds members
 // only for leaves or splits; Tests holds the failed targets, and Cancelled marks a
-// cancelled sibling job.
+// cancelled sibling job. ReportJob and ReportConclusion name the configured report job of a run
+// that failed in it alone, and how it ended; they are empty for every other cause.
 type RunCause struct {
-	Repo      string
-	Run       int64
-	Attempt   int
-	GroupSHA  string
-	At        time.Time
-	Verdict   string
-	Named     []int
-	Tests     []string
-	Cancelled bool
-	BaseRuns  []BaseRun
+	Repo             string
+	Run              int64
+	Attempt          int
+	GroupSHA         string
+	At               time.Time
+	Verdict          string
+	Named            []int
+	Tests            []string
+	Cancelled        bool
+	BaseRuns         []BaseRun
+	ReportJob        string
+	ReportConclusion string
 }
 
 // QueueRead is one read of Repo's merge queue that the merge window's reconcile made, begun at

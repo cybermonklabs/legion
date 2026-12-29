@@ -596,15 +596,19 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		timedOut := func(j *job) bool {
 			return j.Annotations != nil && mergebotgithub.JobTimedOut(*j.Annotations, j.StartedAt, j.CompletedAt)
 		}
-		finding := windowVerdict(r, ci, s, actions, ended, timedOut)
+		finding, unread := windowVerdict(r, ci, s, actions, ended, timedOut)
 		if unannotated >= 0 {
-			asTimeout := windowVerdict(r, ci, s, actions, ended, func(j *job) bool { return j.Annotations == nil || timedOut(j) })
+			asTimeout, _ := windowVerdict(r, ci, s, actions, ended, func(j *job) bool { return j.Annotations == nil || timedOut(j) })
 			if (asTimeout == "") != (finding == "") {
 				out.unread("the journal records staging %s's verdict %s, and it depends on whether run %d's cancelled job %s reached its time limit; the record holds no check-run annotations of that job to show it", s.ID, s.Verdict, id, r.Jobs[unannotated].Name)
 				return
 			}
 		}
-		if finding != "" {
+		switch {
+		case finding == "":
+		case unread:
+			out.unread("%s", finding)
+		default:
 			out.fail("%s", finding)
 		}
 	}
@@ -621,7 +625,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 // or the single job failed in its work step alone. A job that is not exempt and did not pass makes
 // the run red, where the single job has a result. A completed run that failed is red, and a run
 // that did not pass is never green.
-func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.StagingConfig, ended bool, timedOut func(*job) bool) string {
+func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.StagingConfig, ended bool, timedOut func(*job) bool) (finding string, unread bool) {
 	id := r.Run.ID
 	conclusion := func(j *job) cievidence.Conclusion {
 		c := cievidence.Conclusion(j.Conclusion)
@@ -634,7 +638,8 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	// The report job publishes the run's results and runs no test of the group, so a run that
 	// failed in that job alone lands the staging (mergebot.StagingConfig.failedOnlyInReport), and
 	// neither its cancellation nor its time limit asks for a new push.
-	var reportRed, otherRed *job
+	var reportRed, otherRed, reportUnread *job
+	reportNamed := 0
 	lost := func(j *job) bool {
 		return cievidence.Conclusion(j.Conclusion).IsExactFailure() && !slices.ContainsFunc(j.Steps, func(step runStep) bool {
 			return step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure()
@@ -645,11 +650,18 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		c := conclusion(j)
 		exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
 		report := actions.ReportJob != "" && j.Name == actions.ReportJob
+		if report {
+			reportNamed++
+		}
 		if c.Class() != cievidence.ClassPass && c.Class() != cievidence.ClassNoResult {
-			if report {
-				reportRed = cmp.Or(reportRed, j)
-			} else {
+			switch {
+			case !report:
 				otherRed = cmp.Or(otherRed, j)
+			case j.Status == "completed" && j.Conclusion != "":
+				reportRed = cmp.Or(reportRed, j)
+			default:
+				// A publisher still running, or with no conclusion read, ends no run.
+				reportUnread = cmp.Or(reportUnread, j)
 			}
 		}
 		switch {
@@ -684,34 +696,42 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	if mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed {
 		switch {
 		case class != cievidence.ClassPass:
-			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded), false
 		case besideRed != nil:
-			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, which makes the run red", s.ID, s.Verdict, id, besideRed.Name, cmp.Or(besideRed.Conclusion, besideRed.Status))
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, which makes the run red", s.ID, s.Verdict, id, besideRed.Name, cmp.Or(besideRed.Conclusion, besideRed.Status)), false
 		case ended && runClass != cievidence.ClassPass:
-			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run)
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run), false
 		case exemptTimeout != nil:
-			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s reached its time limit, which makes the run red", s.ID, s.Verdict, id, exemptTimeout.Name)
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s reached its time limit, which makes the run red", s.ID, s.Verdict, id, exemptTimeout.Name), false
 		}
-		return ""
+		return "", false
 	}
 	// Where ci did not pass, the bot has no verdict to land on and leaves the run incomplete, so
 	// the report job's failure decides nothing.
-	reportAlone := reportRed != nil && otherRed == nil && ended && class == cievidence.ClassPass
+	reportAlone := reportRed != nil && otherRed == nil && reportUnread == nil && reportNamed == 1 &&
+		ended && class == cievidence.ClassPass
+	lands := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingLands
 	switch {
-	case reportAlone && mergebot.StagingVerdict(s.Verdict) != mergebot.StagingLands:
+	case lands && class == cievidence.ClassNoResult:
+		// A run whose ci gave no result gave no verdict either: the bot leaves it incomplete and
+		// lands nothing. A failed ci can still land on a cause that names no member.
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, so the run gave no verdict to land on", s.ID, s.Verdict, id, ci.Name, concluded), false
+	case reportUnread != nil && lands:
+		return fmt.Sprintf("the journal records staging %s's verdict %s, and run %d's report job %s records no conclusion, so whether it failed is unread", s.ID, s.Verdict, id, reportUnread.Name), true
+	case reportAlone && !lands:
 		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d failed in its report job %s alone, which lands the staging on %s's own result",
-			s.ID, s.Verdict, id, reportRed.Name, ci.Name)
+			s.ID, s.Verdict, id, reportRed.Name, ci.Name), false
 	case reportAlone:
-		return ""
+		return "", false
 	case restart && cancelled != nil:
 		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s %s, and the bot restarts such a run", s.ID, s.Verdict, id, cancelled.Name,
-			map[bool]string{true: "lost its runner", false: "was cancelled before its time limit"}[lost(cancelled)])
+			map[bool]string{true: "lost its runner", false: "was cancelled before its time limit"}[lost(cancelled)]), false
 	case restart:
-		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job failed before its work step, and the bot runs the group again", s.ID, s.Verdict, id, ci.Name)
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job failed before its work step, and the bot runs the group again", s.ID, s.Verdict, id, ci.Name), false
 	case !red:
-		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded), false
 	}
-	return ""
+	return "", false
 }
 
 // windowWorkStepFailure reports whether the single job failed exactly in its work step and in no
