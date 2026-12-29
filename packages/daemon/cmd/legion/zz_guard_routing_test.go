@@ -321,11 +321,8 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 				case <-ctx.Done():
 					t.Error("context cancelled waiting for injection in child handler")
 				}
-				item = codexFixtureCall(body, "child_send", "envoy_send", "mcp__envoy__envoy_send", map[string]any{"target_session": "ses_peer", "message": "child-work-done"})
-				if item == nil {
-					item = codexFixtureCall(body, "child_send", "exec_command", "exec_command",
-						map[string]any{"cmd": "echo " + childProbeToken, "workdir": workspace})
-				}
+				item = codexFixtureCall(body, "child_send", "exec_command", "exec_command",
+					map[string]any{"cmd": "echo " + childProbeToken, "workdir": workspace})
 				if item == nil {
 					t.Error("child first request: no callable tool")
 					item = fixtureAssistant(fixtureChildAnswer)
@@ -333,7 +330,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			} else {
 				out := body.output("child_send")
 				mu.Lock()
-				childFollowupHasOutput = out != ""
+				childFollowupHasOutput = strings.Contains(out, childProbeToken)
 				mu.Unlock()
 				item = fixtureAssistant(fixtureChildAnswer)
 			}
@@ -576,7 +573,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		t.Errorf("rootPostToolReqs=%d, want >= 1", gotRootPostReqs)
 	}
 	if !gotChildFollowupOutput {
-		t.Error("child followup request did not contain body.output(\"child_send\")")
+		t.Error("child tool output did not contain the probe token")
 	}
 
 	if expectHelperSees {
