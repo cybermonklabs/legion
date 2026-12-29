@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A pull request's commit settles again after only the failed jobs of its workflow ran again. GitHub gives each job such a re-run keeps a new id and sends no webhook of it, so the listener counted fewer runs than GitHub and published nothing, for good. It now asks Dispatch at once to read the re-run's jobs, and Dispatch records which attempt each of them belongs to.
-time: 2026-12-28T13:24:21Z
-custom:
-  Issue: INFRA-10194

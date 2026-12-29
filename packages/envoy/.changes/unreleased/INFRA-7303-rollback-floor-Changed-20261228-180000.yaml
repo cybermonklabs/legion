@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch's rollback floor rises to legion-envoy-v56.2.3 (d9a8040c67e0), the release every live Dispatch process runs, which finds an issue that a write names before it takes that issue's owner lock (#14683). The pages that say how far back Dispatch may be rolled name it, the two-build tests run it as their rollback-floor build, and the pinned previous release of the two-build tests and the browser cross-build is a release above it.
-time: 2026-12-28T18:00:00Z
-custom:
-  Issue: INFRA-7303

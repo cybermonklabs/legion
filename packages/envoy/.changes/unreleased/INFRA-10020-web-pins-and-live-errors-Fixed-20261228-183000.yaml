@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A live delivery page that got an error now asks for the whole view when it connects again. Before, it stayed on its error until something in the view changed or the page was reloaded.
-  The web app moves the agent pins that an old browser kept also where Dispatch refuses one of them as an id that cannot be marked: it leaves that one out, says nothing of it and moves the others once. Before, the first refused pin stopped the move, and every page load sent all of them again.
-time: 2026-12-28T18:30:00Z
-custom:
-  Issue: INFRA-10020

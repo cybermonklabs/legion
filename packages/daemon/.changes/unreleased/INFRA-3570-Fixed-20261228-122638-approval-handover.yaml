@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  A person's approval of the spec of a parked root handed over to Legion
-  queues that person's hand-over again while the daemon runs, whether they
-  approved at the browser or with their own token: the daemon writes the
-  root's `todo` once.
-time: 2026-12-28T12:26:38Z
-custom:
-    Issue: INFRA-3570

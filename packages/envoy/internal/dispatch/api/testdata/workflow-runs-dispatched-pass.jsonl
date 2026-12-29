@@ -1,5 +1,0 @@
-{"check_suite_id":132299898195,"conclusion":"failure","event":"workflow_dispatch","id":48937854096,"path":".github/workflows/ci.yaml","run_attempt":1,"run_started_at":"2026-12-12T05:44:50Z"}
-{"check_suite_id":132299850675,"conclusion":"success","event":"pull_request","id":48937836910,"path":".github/workflows/ci.yaml","run_attempt":1,"run_started_at":"2026-12-12T05:44:37Z"}
-{"check_suite_id":132299844009,"conclusion":"success","event":"pull_request_target","id":48937834334,"path":".github/workflows/private-names.yaml","run_attempt":1,"run_started_at":"2026-12-12T05:44:35Z"}
-{"check_suite_id":132299823611,"conclusion":"success","event":"push","id":48937827275,"path":".github/workflows/ci-results-push.yaml","run_attempt":1,"run_started_at":"2026-12-12T05:44:31Z"}
-{"check_suite_id":132295753524,"conclusion":"success","event":"push","id":48936328596,"path":".github/workflows/ci-results-push.yaml","run_attempt":1,"run_started_at":"2026-12-12T05:27:52Z"}
