@@ -11,7 +11,11 @@ const APP_FLOOR = `@media (width < 80rem) {
 }`;
 
 const SIZES = [
-  ["small", "text-sm focus-within:bg-surface-hover", "container"],
+  [
+    "small",
+    "text-sm ring-offset-2 ring-offset-bg focus-within:ring-2 focus-within:ring-focus",
+    "container",
+  ],
   ["large", "text-xl font-semibold", "outline"],
 ] as const;
 
