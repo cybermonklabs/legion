@@ -9,7 +9,13 @@ import {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { historyRequest, type Running, running, watchRequest } from "./agent-stream-harness"
+import {
+  historyRequest,
+  type Running,
+  replayRequest,
+  running,
+  watchRequest,
+} from "./agent-stream-harness"
 
 const temp = temporaryDirectories("claude-child-pages-")
 
@@ -373,6 +379,38 @@ test("a row a plugin wrote without a confirmation stays out of a subagent's page
     const cursor = await cursorFor(live)
     expect(JSON.stringify(live.frames(SESSION)).includes(WORDS)).toBe(false)
     expect(drawn(await page(live, cursor, "_INBOX.plugin"))).toEqual([said("first"), said("last")])
+  } finally {
+    live.runner.stop()
+  }
+})
+
+const HOOK_WORDS = "words a hook recorded"
+
+test("a plugin row the session records with an origin still draws on its own page", async () => {
+  const { childFile, options } = await record(lines([childRow("c-0", null, 100, "first")]))
+  const parent = join(childFile, "..", "..", "..", `${SESSION}.jsonl`)
+  await appendFile(
+    parent,
+    lines([
+      {
+        isSidechain: false,
+        message: { content: `<system-reminder>${HOOK_WORDS}</system-reminder>`, role: "user" },
+        origin: { event: "SessionStart", kind: "hook" },
+        parentUuid: "p-3",
+        promptSource: "plugin",
+        sessionId: SESSION,
+        timestamp: at(140),
+        type: "user",
+        uuid: "p-7",
+      },
+    ]),
+  )
+  const live = running(undefined, SESSION, options)
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.own")
+    const answer = await until("the session's own replay", () => live.answered("_INBOX.own"))
+    expect(JSON.stringify(answer).includes(HOOK_WORDS)).toBe(true)
   } finally {
     live.runner.stop()
   }

@@ -763,7 +763,7 @@ function transcriptMessages(
       const shown = identityOf(row.uuid)?.visible
       if (
         append !== undefined &&
-        ((append.requiresVisibility && shown !== true) ||
+        ((options.child !== undefined && append.requiresVisibility && shown !== true) ||
           !options.canShowNativeAppend(row.uuid, append.door, shown))
       ) {
         continue
