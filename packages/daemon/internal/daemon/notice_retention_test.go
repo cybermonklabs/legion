@@ -87,7 +87,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 						run.retained(2)
 						wantStatus := "in_progress"
 						if kind == "notice" {
-							wantStatus = "testing"
+							wantStatus = "todo"
 						}
 						run.status(wantStatus)
 						run.laterPending()
@@ -228,7 +228,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 					testwait.Eventually(t, "the unchanged permanent reason refusal to allow the statuses", func() bool {
 						return !run.exists(run.later.id)
 					})
-					run.status("testing")
+					run.status("todo")
 				}
 				calls = run.transport.forMarker(run.row.marker())
 				refusal := &dispatch.Error{Status: calls[0].status, Code: calls[0].code, Message: calls[0].message}
@@ -266,23 +266,6 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 				run.requestKey(http.StatusCreated)
 			})
 		}
-	})
-	t.Run("set_back_fence", func(t *testing.T) {
-		run := fixture.scenario(t, "set_back", false)
-		run.transport.setFault("router_no_route")
-		run.start()
-		run.retained(1)
-		run.unchangedContent()
-		run.noKey()
-		run.status("in_progress")
-		calls := run.transport.forMarker(run.row.marker())
-		run.answer(calls, 0, http.StatusNotFound, "NO_ROUTE", "")
-		run.body = strings.TrimSuffix(calls[0].body, "\n\n"+run.row.marker())
-		run.escaped = run.body
-		run.transport.setFault("")
-		run.retry()
-		run.finished(false)
-		run.repeatedOnce()
 	})
 }
 
@@ -359,14 +342,7 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 	rowKind := record.OutboxKindDispatchMessage
 	switch {
 	case kind == "status":
-		payload = map[string]any{"kind": "ordinary", "status": "needs_review", "observedStatus": "in_progress", "reason": run.body}
-		rowKind = record.OutboxKindDispatchStatus
-	case kind == "set_back":
-		reading, err := dispatch.New(fixture.scratch.base, api.DaemonAPIVersion(), fixture.signed).IssueRow(context.Background(), run.issue)
-		if err != nil {
-			t.Fatal(err)
-		}
-		payload = map[string]any{"kind": "reassert", "status": "in_progress", "observedStatus": "testing", "observedSeq": reading.LastSeq}
+		payload = map[string]any{"kind": "ordinary", "status": "retro", "observedStatus": "in_progress", "reason": run.body}
 		rowKind = record.OutboxKindDispatchStatus
 	case artifact:
 		payload["artifact"] = map[string]string{"name": "legacy-full-list", "content": "The original supplementary list."}
@@ -374,7 +350,7 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 	run.row = run.seed(run.issue, rowKind, payload)
 	if kind == "status" {
 		run.later = run.seed(run.issue, record.OutboxKindDispatchStatus,
-			map[string]string{"kind": "ordinary", "status": "testing", "observedStatus": "needs_review"})
+			map[string]string{"kind": "ordinary", "status": "todo", "observedStatus": "retro"})
 	}
 	run.transport = &retentionTransport{
 		t: t, base: fixture.signed, key: run.row.key(), marker: run.row.marker(),
@@ -576,9 +552,9 @@ func (run *retentionRun) independentWork() {
 	var statuses []retentionRow
 	if run.kind == "notice" {
 		statuses = append(statuses, run.seed(run.issue, record.OutboxKindDispatchStatus,
-			map[string]string{"kind": "ordinary", "status": "needs_review", "observedStatus": "in_progress"}))
+			map[string]string{"kind": "ordinary", "status": "retro", "observedStatus": "in_progress"}))
 		run.later = run.seed(run.issue, record.OutboxKindDispatchStatus,
-			map[string]string{"kind": "ordinary", "status": "testing", "observedStatus": "needs_review"})
+			map[string]string{"kind": "ordinary", "status": "todo", "observedStatus": "retro"})
 		statuses = append(statuses, run.later)
 	}
 	run.runner.wake(run.issue, record.OutboxKindDispatchMessage)
@@ -598,7 +574,7 @@ func (run *retentionRun) independentWork() {
 		run.status("in_progress")
 		run.laterPending()
 	} else {
-		run.status("testing")
+		run.status("todo")
 	}
 	var body string
 	if err := run.fixture.database.QueryRow(context.Background(), "select body from comments where issue_key = $1", run.issue).Scan(&body); err != nil ||
@@ -629,7 +605,7 @@ func (run *retentionRun) finished(companions bool) {
 	})
 	wantStatus := "in_progress"
 	if run.kind == "status" || companions {
-		wantStatus = "testing"
+		wantStatus = "todo"
 	}
 	run.status(wantStatus)
 	want := run.escaped
@@ -661,13 +637,13 @@ func (run *retentionRun) finished(companions bool) {
 			run.t.Fatalf("retry changed the original key or raw marker-bearing body: key=%q", call.key)
 		}
 	}
-	if wantStatus == "testing" {
+	if wantStatus == "todo" {
 		var statuses []string
 		if err := run.fixture.database.QueryRow(context.Background(), `
 			select coalesce(array_agg(payload->>'status' order by seq), '{}')
 			from events where issue_key = $1 and id > $2 and type = 'issue.updated' and payload->'changed' ? 'status'`,
-			run.issue, run.eventFloor).Scan(&statuses); err != nil || !slices.Equal(statuses, []string{"needs_review", "testing"}) {
-			run.t.Fatalf("status events = %q (%v), want needs_review then testing exactly once", statuses, err)
+			run.issue, run.eventFloor).Scan(&statuses); err != nil || !slices.Equal(statuses, []string{"retro", "todo"}) {
+			run.t.Fatalf("status events = %q (%v), want retro then todo exactly once", statuses, err)
 		}
 	}
 	run.stop()
