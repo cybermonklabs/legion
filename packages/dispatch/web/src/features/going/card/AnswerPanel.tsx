@@ -6,7 +6,7 @@ import {
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts/going";
-import { Button } from "@legion/design/ui";
+import { Button, KindGlyph } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 
@@ -229,7 +229,7 @@ function AnswerBody({
               className={`shrink-0 text-sm ${textMutedOnSurface}`}
               data-testid="going-answer-mark"
             >
-              ✦
+              <KindGlyph kind="agent" />
             </span>
             <div
               className={`line-clamp-3 min-w-0 flex-1 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}
