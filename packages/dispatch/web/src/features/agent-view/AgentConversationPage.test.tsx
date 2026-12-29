@@ -75,7 +75,7 @@ import {
   createApiClient,
   NetworkError,
 } from "../../api/client";
-import { noteDispatchTime } from "../../api/dispatch-clock";
+import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
@@ -3506,6 +3506,47 @@ test("a card naming a Send that stands at its stored place moves the Send to the
   reloadWith(view, [history, later, card, reply]);
   await waitFor(() => expect(drawnTurns()).toEqual(live));
   expect(screen.getAllByText(body)).toHaveLength(1);
+});
+
+test("a Send Dispatch tried again waits below later rows until the accept window of its latest attempt has passed", async () => {
+  const body = "Start an agent on the cache costs";
+  const { later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+    "retried",
+    body
+  );
+  const [first] = read.message.deliveries ?? [];
+  if (first === undefined) throw new Error("The Send has its first attempt");
+  const retry = { ...first, attempt: 2, created_at: new Date(stored + 50_000).toISOString() };
+  const retried = { ...read, message: { ...read.message, deliveries: [first, retry] } };
+  await onFakeClock(async () => {
+    await view.storeThread([retried], stored + 1_000);
+    view.frame(later);
+    view.answerReads(new Promise(() => {}));
+    await jump(DELIVERY_ACCEPT_WINDOW_MS);
+    expect(drawnTurns()).toEqual(waiting);
+    await jump(50_000);
+    expect(drawnTurns()).toEqual(storedPlace);
+  });
+});
+
+test("a reload inside a Send's accept window draws the Send at its stored place at once", async () => {
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, stored, storedPlace, view, waiting } = await steerBeforeLater(
+    "reload-inside",
+    body
+  );
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    view.frame(later);
+    await tick(0);
+    expect(drawnTurns()).toEqual(waiting);
+  });
+
+  view.answerReads([read]);
+  reloadWith(view, [history, later]);
+  await waitFor(() => expect(drawnTurns()).toEqual(storedPlace));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(dispatchNow()).toBeLessThan(stored + DELIVERY_ACCEPT_WINDOW_MS);
 });
 
 const ARCHITECT = {
