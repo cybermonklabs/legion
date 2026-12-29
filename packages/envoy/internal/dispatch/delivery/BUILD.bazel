@@ -302,6 +302,7 @@ go_test(
         "replay_cost_lost_writes_r3_test.go",
         "replay_cost_lost_writes_test.go",
         "replay_cost_ordinary_path_test.go",
+        "replay_cost_reruns_test.go",
         "retry_held_loss_test.go",
         "run_attempt_jobs_test.go",
         "run_jobs_plan_test.go",
