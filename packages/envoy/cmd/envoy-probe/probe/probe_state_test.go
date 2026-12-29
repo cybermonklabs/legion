@@ -238,7 +238,13 @@ type stateRig struct {
 
 func newStateRig(t *testing.T) *stateRig {
 	t.Helper()
-	stub := newStubListener(t)
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return newStateRigOn(t, newStubListener(t), transport)
+}
+
+func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper) *stateRig {
+	t.Helper()
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte("a bearer the stub reads not\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -252,8 +258,6 @@ func newStateRig(t *testing.T) *stateRig {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
 	presenting := p.holderHTTP.Transport.(bearer)
 	presenting.base = transport
 	p.holderHTTP.Transport = presenting
