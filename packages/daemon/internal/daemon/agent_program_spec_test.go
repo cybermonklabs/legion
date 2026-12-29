@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -14,6 +15,10 @@ import (
 func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +38,8 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-				backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
+				commandPrompts: commandComposer,
+				backendFor:     func(claim.Role) runtime.Backend { return tc.backend }}
 			if tc.named {
 				s.agentRole = func(role claim.Role) bool { return role == tc.role }
 			}
@@ -47,6 +53,16 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 			}
 			if spec.AgentProgram != tc.want {
 				t.Errorf("the %s's spec names the agent program %q, want %q", tc.role, spec.AgentProgram, tc.want)
+			}
+			text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if commanded := strings.Contains(text, "run `dispatch start-task` before you act"); commanded != (tc.want != "") {
+				t.Errorf("the start's role text tells it to get its task by command %t, want %t", commanded, tc.want != "")
+			}
+			if tc.want != "" && (strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act")) {
+				t.Error("the command agent's start still carries the old task-delivery instructions")
 			}
 		})
 	}
