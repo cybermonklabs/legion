@@ -490,20 +490,32 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		end = deliverHandBack
 		return
 	}
+	recordFreshness := false
+	defer func() {
+		if !recordFreshness || handling.Err() != nil || end == deliverHandBack {
+			return
+		}
+		if err := RecordEventAt(ctx, in.pool); err != nil {
+			in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
+		}
+	}()
 	defer func() {
 		if handling.Err() != nil || end == deliverHandBack || window == nil {
 			return
 		}
-		applied, parkErr := in.parkPastCap(msg.Subject, window)
+		applied, parkErr := in.parkPastCap(withDeliveryID(ctx, envelope.SourceEventID), msg.Subject, window)
 		if parkErr != nil {
+			recordFreshness = false
+			if errors.Is(parkErr, duty.ErrFenced) {
+				end = deliverHandBack
+				return
+			}
 			if in.windowNotRecorded(msg, parkErr) == deliverHandBack {
 				end = deliverHandBack
 				return
 			}
-			if !errors.Is(parkErr, duty.ErrFenced) {
-				in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
-					"subject", msg.Subject, "error", parkErr)
-			}
+			in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
+				"subject", msg.Subject, "error", parkErr)
 		}
 		if errors.Is(window, errWindowMalformed) || !applied {
 			end = deliverGiveUp
@@ -559,9 +571,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case !handled:
 		return
 	}
-	if err := RecordEventAt(ctx, in.pool); err != nil {
-		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
-	}
+	recordFreshness = true
 }
 
 type deliverEnd int

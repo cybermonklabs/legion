@@ -195,8 +195,8 @@ func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	ended, cancel := context.WithCancel(withDeliveryID(ctx, "delivery-slow"))
 	cancel()
-	if applied, err := in.parkPastCap(contracts.GithubTopicPrefix+"acme.widgets.pr.7", &windowDeliveryError{
-		ctx: ended, source: windowSource{repo: "acme/widgets", number: 7}, err: errWindowNotRecorded,
+	if applied, err := in.parkPastCap(ended, contracts.GithubTopicPrefix+"acme.widgets.pr.7", &windowDeliveryError{
+		source: windowSource{repo: "acme/widgets", number: 7}, err: errWindowNotRecorded,
 	}); err != nil || applied {
 		t.Fatalf("park after the message context ended = applied %t, %v; want parked", applied, err)
 	}

@@ -107,11 +107,6 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	))
 }
 
-// A merge's last delivery ends in one line even where its window record and its timeline row both
-// failed at the cap. The record was stored by the first delivery, which the ended deadline of the
-// delivery at the cap kept it from reading, and the intake keeps the envelope for reconcile, even
-// where it takes a later delivery to keep it: nothing is lost, so the line is ack.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t *testing.T) {
 	for _, row := range []struct {
@@ -346,6 +341,69 @@ func wantNothingParkedAtHandBacks(t *testing.T, ctx context.Context, pool *store
 			(select count(*) from pull_request_window_facts)`, effectMergeWindow).Scan(&claims, &repairs, &gaps, &facts); err != nil || claims+repairs+gaps+facts != 0 {
 			t.Errorf("before hand-back %d: %d merge-window claims, %d repairs, %d gaps and %d window facts, %v; want none", handBack, claims, repairs, gaps, facts, err)
 		}
+	})
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParked(t *testing.T) {
+	const (
+		number  = 42
+		headSHA = "4242424242424242424242424242424242424242"
+	)
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+	pool, ctx := deliveryTestPool(t)
+	key := seedHeadIssue(t, ctx, pool, 60)
+	seedDeliverySettings(t, ctx, pool)
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `update delivery_settings set last_event_at = $1 where singleton`, old); err != nil {
+		t.Fatalf("stamp an old last_event_at: %v", err)
+	}
+	refuseFirstInsert(t, ctx, pool, "merge_window_event_gaps")
+	redeliverHeadWritesSoon(t)
+	natsClient := intakeTestClient(t)
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.windowRepos = []string{deliveryRepo}
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+	handBacks := countHandBacks(t, ctx, pool, intake, func(handBack int32) {
+		var heads int
+		if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`,
+			deliveryRepo, number, headSHA).Scan(&heads); err != nil || heads != 1 {
+			t.Errorf("before hand-back %d: %d open head rows at %s, %v; want the one the event's own work stored", handBack, heads, headSHA, err)
+		}
+		settings, err := GetSettings(ctx, pool)
+		if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.Equal(old) {
+			t.Errorf("before hand-back %d: last_event_at is %v, %v; want it still %v", handBack, settings.LastEventAt, err, old)
+		}
+	})
+	payload, err := json.Marshal(withTestIDs(openedForKey(number, key, headSHA), deliveryRepo, number))
+	if err != nil {
+		t.Fatalf("encode the opened payload: %v", err)
+	}
+	id := testID(t)
+	opened, err := natsClient.PublishAckWithin(testwait.Context(t), contracts.Envelope{
+		EventID: id, Source: "github", SourceEventID: id, Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "42"),
+		Payload: string(payload), GithubEvent: "pull_request", TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+		GithubBody: `{"action":"opened","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":42,"state":"open","labels":"task"}}`,
+	})
+	if err != nil {
+		t.Fatalf("publish the opened envelope: %v", err)
+	}
+	awaitAcknowledged(t, natsClient)
+	if got := handBacks.Load(); got != 1 {
+		t.Errorf("the event was handed back %d times, want once, for its refused gap", got)
+	}
+	settings, err := GetSettings(ctx, pool)
+	if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.After(old) {
+		t.Errorf("after the event was parked: last_event_at is %v, %v; want it past %v", settings.LastEventAt, err, old)
+	}
+	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
+		t.Errorf("after the event was parked: %d gaps recorded, want one", gaps)
+	}
+	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
+		fmt.Sprintf("%d github nak 1", opened.Sequence),
+		fmt.Sprintf("%d github give_up 2", opened.Sequence),
 	})
 }
 

@@ -37,7 +37,6 @@ var errWindowMalformed = errors.New("the event names too little for the merge wi
 
 type windowDeliveryError struct {
 	source windowSource
-	ctx    context.Context
 	err    error
 }
 
@@ -345,7 +344,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	}
 	defer func() {
 		if err != nil {
-			err = &windowDeliveryError{source: source, ctx: ctx, err: err}
+			err = &windowDeliveryError{source: source, err: err}
 		}
 	}()
 	if err != nil {
@@ -547,10 +546,6 @@ func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 }
 
 func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) (alreadyRecorded bool, err error) {
-	if source.repo == "" {
-		in.windowLog().Error("dispatch delivery: a merge window event names no repository of the window; acknowledged with nothing recorded", "error", cause)
-		return false, nil
-	}
 	baseRef := ""
 	var owed *windowBaseMoveOwed
 	if errors.As(cause, &owed) {
@@ -619,8 +614,8 @@ func (in *Intake) windowNotRecorded(msg *natsgo.Msg, err error) deliverEnd {
 	return deliverHandBack
 }
 
-func (in *Intake) parkPastCap(subject string, window *windowDeliveryError) (alreadyRecorded bool, err error) {
-	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(window.ctx), windowParkWait)
+func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windowDeliveryError) (alreadyRecorded bool, err error) {
+	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
 	defer cancel()
 	source := window.source
 	reason := windowRepairNotApplied
