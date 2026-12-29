@@ -264,7 +264,11 @@ func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
 	return s.client.refused(s.client.Connection().PublishMsg(msg), msg)
 }
 
-func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewInbox() }
+func (s *SessionConsumers) NewInbox() string { return s.client.NewInbox() }
+
+func (s *SessionConsumers) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
+	return s.client.RequestCore(ctx, subject, reply, header)
+}
 
 func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHandler) error {
 	if _, err := s.client.SubscribeCore(subject, handler); err != nil {

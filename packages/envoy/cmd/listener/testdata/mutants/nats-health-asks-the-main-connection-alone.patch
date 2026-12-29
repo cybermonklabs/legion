@@ -1,0 +1,16 @@
+# nats-health-asks-the-main-connection-alone: /healthz and /readyz flush the main connection alone, so a listener that lost a store connection reads healthy.
+# package: ./cmd/listener/
+# must fail: TestEachConnectionOfAListenerIsCutAloneAndComesBackByItself/envoy-listener-legacy
+# must fail: TestEachConnectionOfAListenerIsCutAloneAndComesBackByItself/envoy-listener-roleclaims
+# must fail: TestEachConnectionOfAListenerIsCutAloneAndComesBackByItself/envoy-listener-cistate
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -673,7 +673,7 @@
+ const healthzBudget = 3 * time.Second
+ 
+ func busAnswers(ctx context.Context, d *listenerDeps) error {
+-	clients := d.connections()
++	clients := []*bus.Client{d.client}
+ 	answers := make([]error, len(clients))
+ 	var asked sync.WaitGroup
+ 	for i, client := range clients {

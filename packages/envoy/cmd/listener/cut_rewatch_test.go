@@ -26,16 +26,18 @@ const cutRewatchTimerReplies = 3
 func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	t.Parallel()
 	const instance = "cut-rewatch-pod"
-	const mainClient = "envoy-listener " + instance
+	connections := listenerConnections(instance)
 	server, uri := testnats.StartConfig(t, "", []string{"-DV", "-js"}, true)
 	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
-	if line := disconnectLine(listener.Output.String(), mainClient); line != "" {
-		t.Fatalf("the listener's main NATS client reported a disconnect before the freeze: %s", line)
+	for _, name := range connections {
+		if line := disconnectLine(listener.Output.String(), name); line != "" {
+			t.Fatalf("the listener's NATS connection %s reported a disconnect before the freeze: %s", name, line)
+		}
 	}
 
-	thaw, output, _ := freezeUntilTheClientReportsTheCut(t, server, listener, instance)
+	thaw, output, _ := freezeUntilTheConnectionsReportTheCut(t, server, listener, connections)
 	beforeThaw := len(output())
 	beforeThawTrace := len(server.Log())
 	thaw()
@@ -98,15 +100,17 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 		return fmt.Sprintf("%+v", listed), false
 	})
 
-	testwait.Until(t, "the hub to answer three timer PINGs on the reconnected main client", func() (int, bool) {
-		if disconnectLine(output()[beforeThaw:], mainClient) != "" {
-			return 0, true
+	for _, name := range connections {
+		testwait.Until(t, "the hub to answer three timer PINGs on the reconnected "+name, func() (int, bool) {
+			if disconnectLine(output()[beforeThaw:], name) != "" {
+				return 0, true
+			}
+			replies := cutRewatchAnsweredTimerPings(server.Log()[beforeThawTrace:], name)
+			return replies, replies >= cutRewatchTimerReplies
+		})
+		if line := disconnectLine(output()[beforeThaw:], name); line != "" {
+			t.Fatalf("the listener's NATS connection %s reported a disconnect while the hub was answering: %s", name, line)
 		}
-		replies := cutRewatchAnsweredTimerPings(server.Log()[beforeThawTrace:], mainClient)
-		return replies, replies >= cutRewatchTimerReplies
-	})
-	if line := disconnectLine(output()[beforeThaw:], mainClient); line != "" {
-		t.Fatalf("the listener's main NATS client reported a disconnect while the hub was answering: %s", line)
 	}
 
 	for line := range strings.SplitSeq(output(), "\n") {
@@ -117,7 +121,7 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 }
 
 func cutRewatchAnsweredTimerPings(trace, name string) int {
-	var mainCID string
+	var connectionID string
 	var pending, replies int
 	for line := range strings.SplitSeq(trace, "\n") {
 		if !strings.HasPrefix(line, "[TRC] ") {
@@ -136,10 +140,10 @@ func cutRewatchAnsweredTimerPings(trace, name string) int {
 				Name string `json:"name"`
 			}
 			if json.Unmarshal([]byte(strings.TrimSuffix(connect, "]")), &info) == nil && info.Name == name {
-				mainCID, pending, replies = cid, 0, 0
+				connectionID, pending, replies = cid, 0, 0
 			}
 		}
-		if mainCID == "" || cid != mainCID {
+		if connectionID == "" || cid != connectionID {
 			continue
 		}
 		_, op, _ = strings.Cut(op, " - ")

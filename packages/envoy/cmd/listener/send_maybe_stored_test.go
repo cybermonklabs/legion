@@ -42,6 +42,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		t.Parallel()
 		uri := testnats.URL(t)
 		state, relay, fake := open(t, uri)
+		state.consumers = setupSessionConsumers(t, state.client)
 		const target = "ses_maybe_stored_target"
 		if err := state.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Delivery: session.DeliveryConsumer}); err != nil {
 			t.Fatalf("register %s: %v", target, err)

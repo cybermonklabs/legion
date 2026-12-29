@@ -90,6 +90,37 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 		requireRevisions(t, result.registry.restoredRoleRevisions, server.revisions, "the bucket's")
 	})
 
+	t.Run("a forced reconnect of the connection of the role claims mid-scan", func(t *testing.T) {
+		t.Parallel()
+		server := startRoleScanServer(t, roleBucket(roleScanEntries))
+		interests, claims := connectForScan(t, server.uri), connectForScan(t, server.uri)
+		gate := &scanGate{held: heldAt, heldRuns: 1}
+		scan := newScanCase()
+		scan.roleConn = claims
+		scan.open(t, interests, gate.watch)
+		gate.awaitHeld(t, scan, 1)
+		before := claims.Stats().Reconnects
+		forceReconnect(t, claims)
+		scan.awaitReconnected(t, claims, before)
+		gate.stall(1)
+		scan.endRunOnIdle(t)
+		scan.pollUntilRun(t, 2)
+		result := scan.pollUntilReturned(t)
+		if result.err != nil {
+			t.Fatalf("Open over a reconnect of the role claims' connection mid-scan failed after %d runs: %v", scan.probe.count(), result.err)
+		}
+		if runs := scan.probe.count(); runs != 2 {
+			t.Fatalf("Open returned after %d runs of the scan; want 2: the one that spanned the reconnect and the one after it", runs)
+		}
+		requireRevisions(t, result.registry.restoredRoleRevisions, server.revisions, "the bucket's")
+		if conn := result.registry.roles().Conn(); conn != claims {
+			t.Fatal("the registry holds the role claims on another connection than the one it was given for them")
+		}
+		if conn := result.registry.interests().Conn(); conn != interests {
+			t.Fatal("the registry holds the interests on another connection than the one it was opened over")
+		}
+	})
+
 	t.Run("the forwarder's port is closed for 15 s mid-scan", func(t *testing.T) {
 		t.Parallel()
 		server := startRoleScanServer(t, roleBucket(roleScanEntries))
@@ -591,6 +622,7 @@ type scanCase struct {
 	seamClock clock.Clock
 	probe     *scanProbe
 	log       *slog.Logger
+	roleConn  *natsgo.Conn
 	done      chan struct{}
 	outcome   openResult
 }
@@ -607,6 +639,9 @@ func (c *scanCase) open(t *testing.T, conn *natsgo.Conn, watch func(bus.KeyValue
 	options := []OpenOption{WithReplicas(1), WithRequestWait(untilGiveUp(t)), withRoleScanSeams(seams)}
 	if c.log != nil {
 		options = append(options, WithLogger(c.log))
+	}
+	if c.roleConn != nil {
+		options = append(options, WithRoleClaimConnection(c.roleConn))
 	}
 	go func() {
 		registry, err := Open(ctx, conn, options...)

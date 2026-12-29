@@ -250,9 +250,11 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 	if err != nil {
 		return "", err
 	}
-	if corrected, changed := bus.CorrectedConfig(info.Config, create); changed {
+	corrected, changed := bus.CorrectedConfig(info.Config, create)
+	corrected.DeliverSubject = client.OwnInbox(corrected.DeliverSubject)
+	if changed || corrected.DeliverSubject != info.Config.DeliverSubject {
 		if err := client.UpdateConsumer(ctx, corrected); err != nil {
-			return "", err
+			return "", durableUpdateErr(err, info.Config.DeliverSubject, corrected.DeliverSubject)
 		}
 	}
 	return current, nil

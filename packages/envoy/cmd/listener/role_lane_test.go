@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOutcomes(t *testing.T) {
@@ -501,6 +502,9 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	allow := []string{"_INBOX.>", contracts.AgentTopicPrefix + ">"}
 	for _, machine := range machines {
 		allow = append(allow, contracts.RoleTopicPrefix+"> "+bus.ListenerQueue(machine))
+		for _, word := range storeWords {
+			allow = append(allow, natsgrant.ListenerAccountReplyPrefix(machine, word)+".>")
+		}
 	}
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, allow...), []string{"-js"}, false)
 	listeners := startRoleLaneListeners(t, uri, []string{"NATS_NKEY_SEED=" + seed}, machines...)

@@ -42,7 +42,7 @@ func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 		t.Fatalf("control: missing = %v, want [%s] alone", names, bus.RoleClaimBucket)
 	}
 
-	caches := listenerCaches(registry, nil, nil, missing)
+	caches := listenerCaches(oneConnection(client), registry, nil, nil, missing)
 	caches = caches[:len(caches)-1]
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, consumer: consumer, caches: caches})

@@ -1,0 +1,17 @@
+# nats-watch-keys-over-any-prefix: WatchKeys watches a stream over a connection of any reply prefix, so a reader on the wrong connection hears nothing, with no error, once each store has an account of its own.
+# package: ./internal/bus/
+# must fail: TestAWatchIsRefusedOverAConnectionOfAnotherPrefixThanItsStreams/WatchKeys/another-prefix
+# must fail: TestAWatchIsRefusedOverAConnectionOfAnotherPrefixThanItsStreams/WatchKeys/the-default-prefix
+# must fail: TestAWatchIsRefusedOverAConnectionOfAnotherPrefixThanItsStreams/WatchKeys/a-stream-without-a-prefix
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -169,9 +169,6 @@
+ 	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
+ 		return nil, err
+ 	}
+-	if err := kv.refusesWatch(); err != nil {
+-		return nil, err
+-	}
+ 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
+ 		return kv.watch.Watch(ctx, keys, opts...)
+ 	})

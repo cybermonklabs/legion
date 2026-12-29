@@ -83,8 +83,8 @@ var ListenerLogSignals = []LogSignal{
 			{"reconnect-hooks-stalled-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]`},
 		},
 		description: "An Envoy listener's KV watch rebuild has not succeeded for a minute after a NATS " +
-			"reconnect (`envoy nats reconnect hooks have not succeeded`): its interest, role-claim, " +
-			"session and CI caches no longer follow their buckets and serve what they last held, and " +
+			"reconnect (`envoy nats reconnect hooks have not succeeded`): the caches of the connection " +
+			"in its `name` no longer follow their buckets and serve what they last held, and " +
 			"`/healthz` reports this as 200 `degraded` naming `KV watch rebuild` — deliberately not a " +
 			"503, which would replace the only task into the same failing rebuild with empty caches. " +
 			"The bus keeps retrying the rebuild with backoff. Read the line's `error` in %s for the " +

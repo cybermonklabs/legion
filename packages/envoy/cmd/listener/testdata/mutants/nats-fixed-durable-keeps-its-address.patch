@@ -1,0 +1,14 @@
+# nats-fixed-durable-keeps-its-address: in the fixed naming mode the listener binds a durable of the release before at that release's address, where it hears nothing once the notification stream has an account of its own.
+# package: ./cmd/listener/
+# must fail: TestADurableOfTheReleaseBeforeMovesToTheListenersAddressAndLosesNoMessage/fixed/the-listener-before-gone
+# must fail: TestADurableOfTheReleaseBeforeMovesToTheListenersAddressAndLosesNoMessage/fixed/the-listener-before-still-running
+--- a/packages/envoy/cmd/listener/durable.go
++++ b/packages/envoy/cmd/listener/durable.go
+@@ -171,7 +171,6 @@
+ 	}
+ 	corrected := info.Config
+ 	applyListenerConsumerPolicy(&corrected, subjects)
+-	corrected.DeliverSubject = client.OwnInbox(corrected.DeliverSubject)
+ 	if reflect.DeepEqual(corrected, info.Config) {
+ 		return nil
+ 	}

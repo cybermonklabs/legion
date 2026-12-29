@@ -201,6 +201,20 @@ func TestNotificationsIsJETSTREAMInEveryStep(t *testing.T) {
 	}
 }
 
+func TestEachStreamHasTheAccountThatHoldsItAtTheContainmentCut(t *testing.T) {
+	t.Parallel()
+	for stream, want := range containmentHolders {
+		account, err := AccountOfStream(stream)
+		require.NoError(t, err, "the account of %s", stream)
+		require.Equal(t, want, account, "the account of %s", stream)
+	}
+	for _, unknown := range []string{"KV_envoy_no_such_bucket", "envoy_roles", ""} {
+		account, err := AccountOfStream(unknown)
+		require.ErrorContains(t, err, fmt.Sprintf("%q", unknown))
+		require.Empty(t, account, "the account of %q", unknown)
+	}
+}
+
 // Only the store accounts hold JetStream: JETSTREAM alone at the first hold, holding every store,
 // and at the containment cut the ten accounts of the containment table, each holding its stores.
 // Every other account holds none.
