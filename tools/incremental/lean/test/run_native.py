@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Builds the project in `native/`, whose library Lake compiles to native code, with `leanplug run` and with `lake build` at
-one path, from nothing and after each of a few changes, and holds every file of the one build against that of the other.
+"""Builds the project in `native/`, whose library Lake compiles to native code, and those in `loads/`, with `leanplug run`
+and with `lake build` at one path, from nothing and after each of a few changes, and holds every file of the one build
+against that of the other.
 
     run_native.py --work DIR --toolchain DIR --bin DIR (--control PROGRAM | --build-control DIR) [--jobs N]
 
@@ -22,13 +23,27 @@ the C compiler and the linker that Lake uses, as `lake build` of the project doe
    any module, so a change of the Lean code of the library reaches `Use` without the native code. `--build-control` makes
    it in DIR from the sources of the commit in `--bin`, without the line that says it; `--control` names one that is made.
 
+From case 9 on, the projects of `loads/` change what native code the compile of a module `X` loads, while no Lean code
+that `X` imports changes. Each project is built from nothing first (cases 9 and 12): every file is the same. Each change
+starts from trees built from nothing, one by `leanplug` and one by Lake. After
+it `X` has to compile again, and the tree is held against a build from nothing of the same sources at the same path: the
+same modules fail, and each file and message of that build is the same. A file that only `leanplug`'s tree has is wrong
+unless Lake's tree has it too: Lake leaves some files of an earlier build.
+- `import`: `Ext` declares a function whose native code is `d_impl` of library `D`, and `X` runs it. The compile of `X`
+  loads the native code of `D` only while `M`, which `X` imports, imports `D`. Without it `lean` ends: from nothing, `X`
+  fails. Then `M` imports `D` again.
+- `switch`: `X` runs a function of library `D` and gets 0 where the interpreter has no code for it, and 4 where the compile
+  loads the native code of `D`. `D` gets `precompileModules`, then its library becomes a plain shared library (two roots)
+  and a plug-in again (one root), then it loses `precompileModules`.
+
 In cases 3, 4, 5 and 7 nothing takes a file away, so no unit may be restored there. The modules of `Fast/Deep/` and of
 `Fast/Deep/More/`, some with the `module` header, make native steps that write into a directory and the one above it while
 others run there.
 
 The script empties the work directory first. All builds are at its `tree`: the tree of each program waits beside it while
-another one builds. The files compared are those of the build directory with an ending in `COMPARED`, and the messages of
-each module. A case that compares no file or no message is unknown, and fails. The logs are in `logs` there. Exit status 0:
+another one builds. Each tree has a cache of its own, so no build takes outputs that Lake stored for another (its usage
+store). The files compared are those of the build directory with an ending in `COMPARED`, and the messages of each module.
+A case that compares no file, or no message where nothing failed, is unknown, and fails. The logs are in `logs` there. Exit status 0:
 every case holds, and the control fails.
 """
 
@@ -52,6 +67,8 @@ COMPARED = ("olean", "olean.server", "olean.private", "ilean", "ir", "ir.sig", "
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+(\S+?)(?::\s| \(|:$)")
 # a job that Lake ran, in `lake build -v`
 BUILT = re.compile(r"\] Built (\S+)")
+# a job of Lake that failed
+FAILED = re.compile(r"^✖ \[\d+/\d+\](?: \(Optional\))? \w+ (\S+)", re.MULTILINE)
 # the changes, each in one file, as the text that is there and the text that takes its place
 SUM = ("Fast/A.lean", "    s := s + i % 7\n", "    s := s + i % 5\n")
 COMMENT = ("Fast/A.lean", "namespace Fast\n", "namespace Fast\n\n-- A comment that moves all below it by two lines.\n")
@@ -61,7 +78,7 @@ FLAG = ("lakefile.toml", "precompileModules = true\n", 'precompileModules = true
 # the native files that case 6 takes away, in the build directory, by the unit that makes each
 TAKEN = {"Fast.A:c.o": "ir/Fast/A.c.o.export", "Fast.B:dynlib": "lib/lean/native_Fast_B.so", "Fast:shared": "lib/libnative_Fast.so"}
 # the line of `plug.rs` that the control leaves out: a module compile asks for the native code that it loads
-CONTROL_LINE = '        ran.asked.extend(loads.map(|load| Asked::Alone(Question::Output(load.step.clone(), "so".to_owned()))));\n'
+CONTROL_LINE = "        ran.asked.extend(loads.into_iter().map(Input::asked));\n"
 
 
 def kind(name):
@@ -73,14 +90,19 @@ def build_files(tree):
     return {str(path.relative_to(root)): path for path in root.rglob("*") if path.is_file() and kind(path.name)}
 
 
-def compare(lake_tree, our_tree):
-    """How many files and messages of each kind were compared, and what differs."""
+def compare(lake_tree, our_tree, only_theirs=False):
+    """How many files and messages of each kind were compared, and what differs. With `only_theirs`, after a build that
+    failed, only what the other build has: the modules that failed there keep older outputs in ours."""
     theirs, ours = build_files(lake_tree), build_files(our_tree)
+    if only_theirs:
+        ours = {name: path for name, path in ours.items() if name in theirs}
     counts = collections.Counter(kind(name) for name in theirs)
     wrong = [f"{name} is not in ours" for name in sorted(theirs.keys() - ours.keys())]
     wrong += [f"{name} differs" for name in sorted(theirs.keys() & ours.keys()) if theirs[name].read_bytes() != ours[name].read_bytes()]
     wrong += [f"{name} is only in ours" for name in sorted(ours.keys() - theirs.keys())]
     their_log, our_log = run_edits.messages(lake_tree), run_edits.messages(our_tree)
+    if only_theirs:
+        our_log = {name: log for name, log in our_log.items() if name in their_log}
     counts["messages"] = sum(len(log) for log in their_log.values())
     wrong += [f"the messages of {name} differ" for name in sorted(their_log.keys() | our_log.keys()) if their_log.get(name) != our_log.get(name)]
     return counts, wrong
@@ -129,9 +151,8 @@ class Builds:
         # the last line of `leanplug` about each unit
         self.said = {}
         toolchain = pathlib.Path(options.toolchain).resolve()
-        self.env = os.environ | {
+        self.env = {name: value for name, value in os.environ.items() if name != "LAKE_CACHE_DIR"} | {
             "PATH": f"{toolchain}/bin:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            "XDG_CACHE_HOME": str(self.work / "cache"),
             "LAKE_ARTIFACT_CACHE": "false",
             "LAKESIDE": str(self.bin / "lakeside"),
         }
@@ -150,32 +171,41 @@ class Builds:
         finally:
             self.tree.rename(self.work / who)
 
-    def run(self, command, log, tree):
+    def cache(self, who):
+        """The cache of the tree of `who`: Lake keeps outputs there by what made them (its usage store), so no build may
+        take another's."""
+        return self.work / f"cache-{who}"
+
+    def run(self, command, log, tree, who, check=True):
+        """The output and how long it took. A command that fails ends the test where `check` says so."""
         began = time.monotonic()
+        env = self.env | {"XDG_CACHE_HOME": str(self.cache(who))}
         with log.open("w") as out:
-            done = subprocess.run(command, cwd=tree, env=self.env, stdout=out, stderr=subprocess.STDOUT, check=False)
+            done = subprocess.run(command, cwd=tree, env=env, stdout=out, stderr=subprocess.STDOUT, check=False)
         took = time.monotonic() - began
-        if done.returncode != 0:
+        if check and done.returncode != 0:
             sys.exit(f"{command[0]} ended with {done.returncode}: see {log}")
         return log.read_text(), took
 
-    def lake(self, case):
-        """The jobs that Lake built, and how long it took."""
+    def lake(self, case, who="lake", check=True):
+        """The jobs that Lake built, how long it took, and the jobs that failed."""
 
         def act(tree):
-            text, took = self.run(["lake", "build", "-v"], self.logs / f"{case}-lake.log", tree)
-            return sorted({found[1] for found in BUILT.finditer(text)}), took
+            text, took = self.run(["lake", "build", "-v"], self.logs / f"{case}-{who}.log", tree, who, check)
+            failed = sorted({found[1] for found in FAILED.finditer(text)})
+            return sorted({found[1] for found in BUILT.finditer(text)}), took, failed
 
-        return self.at("lake", act)
+        built, took, failed = self.at(who, act)
+        return (built, took, failed) if not check else (built, took)
 
-    def leanplug(self, case, who="ours"):
+    def leanplug(self, case, who="ours", check=True):
         """What became of each unit, as `leanplug` says, and how long it took."""
         program = self.control if who == "control" else self.bin / "leanplug"
 
         def act(tree):
             store = self.work / f"{who}-store"
             command = [str(program), "run", "--store", str(store), "--root", str(tree), "--jobs", self.jobs]
-            text, took = self.run(command, self.logs / f"{case}-{who}.log", tree)
+            text, took = self.run(command, self.logs / f"{case}-{who}.log", tree, who, check)
             self.said = {found[2]: found.string for found in map(UNIT.match, text.splitlines()) if found}
             return {found[2]: found[1] for found in map(UNIT.match, text.splitlines()) if found}, took
 
@@ -189,6 +219,12 @@ class Builds:
             assert text.count(old) == 1, f"{path} does not hold {old!r} once"
             path.write_text(text.replace(old, new))
 
+    def drop(self, *whose):
+        """Removes the trees of `whose`, with their stores and caches."""
+        for who in whose:
+            for path in (self.work / who, self.work / f"{who}-store", self.cache(who)):
+                shutil.rmtree(path, ignore_errors=True)
+
     def keep(self, who, name):
         """A copy of the tree of `who` as it is now, to compare with later."""
         shutil.copytree(self.work / who, self.work / name, symlinks=True)
@@ -199,14 +235,15 @@ class Cases:
     def __init__(self):
         self.verdicts = {}
 
-    def files(self, case, lake_tree, our_tree):
-        """The comparison of the files: none wrong, or unknown where nothing was compared."""
-        counts, wrong = compare(lake_tree, our_tree)
+    def files(self, case, lake_tree, our_tree, only_theirs=False, messages=True):
+        """The comparison of the files: none wrong, or unknown where nothing was compared. `messages` says that there are
+        messages to compare."""
+        counts, wrong = compare(lake_tree, our_tree, only_theirs)
         files = sum(count for name, count in counts.items() if name != "messages")
         print(f"   compared {files} files and {counts['messages']} messages {dict(sorted(counts.items()))}, {len(wrong)} wrong")
         for one in wrong:
             print(f"     {one}")
-        if files == 0 or counts["messages"] == 0:
+        if files == 0 or (messages and counts["messages"] == 0):
             print(f"   UNKNOWN: no file or no message was compared in case {case}")
             return None
         return not wrong
@@ -224,6 +261,104 @@ def lists(ends, built):
     only_ours, only_lake = sorted(set(units) - set(built)), sorted(set(built) - set(units))
     print(f"   only leanplug: {', '.join(only_ours) or 'none'}; only Lake: {', '.join(only_lake) or 'none'}")
     return units
+
+
+# Projects whose changes change what native code a compile loads, each with the module that has to compile again after each
+# change. Each change is held against a build from nothing of the sources as they are then.
+LOADS = {
+    "import": [
+        ("M drops `import D`, so the compile of X does not load D", "X", ("M.lean", "import D\n", "-- no import of D\n")),
+        ("M imports D again", "X", ("M.lean", "-- no import of D\n", "import D\n")),
+    ],
+    "switch": [
+        ("D gets `precompileModules`", "X", ("lakefile.toml", 'name = "D"\n', 'name = "D"\nprecompileModules = true\n')),
+        ("D has two roots, so its library is a plain shared library", "X", ("lakefile.toml", 'roots = ["D"]\n', 'roots = ["D", "D.More"]\n')),
+        ("D has one root again, so its library is a plug-in", "X", ("lakefile.toml", 'roots = ["D", "D.More"]\n', 'roots = ["D"]\n')),
+        ("D loses `precompileModules`", "X", ("lakefile.toml", 'name = "D"\nprecompileModules = true\n', 'name = "D"\n')),
+    ],
+}
+
+
+def failed(ends):
+    return sorted(unit for unit, end in ends.items() if end == "failed")
+
+
+def modules(units):
+    """The module compiles among units or jobs: Lake names the others `Module:facet` or `package/library:facet`."""
+    return [unit for unit in units if ":" not in unit and "/" not in unit]
+
+
+def against_nothing(builds, cases, case, ours, lake, ends):
+    """Holds the tree of `ours` against a build from nothing of the same sources, at the same path and with a cache of its
+    own: the same modules fail, and each file and message of that build is the same in it. A file that only ours has is
+    wrong unless Lake's own tree `lake`, built the same way, has it too: a file that an earlier build left."""
+    fresh = f"fresh-{case}"
+    shutil.copytree(builds.work / ours, builds.work / fresh, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+    _, _, their_failed = builds.lake(case, fresh, check=False)
+    our_failed = failed(ends)
+    print(f"   failed from nothing: {', '.join(their_failed) or 'none'}; in leanplug: {', '.join(our_failed) or 'none'}")
+    for line in (builds.logs / f"{case}-{fresh}.log").read_text().splitlines():
+        if "undefined symbol" in line or "native implementation" in line:
+            print(f"     from nothing: {line.strip()[:200]}")
+    tree, only = builds.work / fresh, bool(their_failed)
+    _, lakes = compare(tree, builds.work / lake, only)
+    print(f"   Lake's own tree: {len(lakes)} unlike the build from nothing")
+    for one in lakes:
+        print(f"     {one}")
+    left = {one for one in lakes if one.endswith(" is only in ours")}
+    counts, wrong = compare(tree, builds.work / ours, only)
+    print(f"   compared {sum(n for name, n in counts.items() if name != 'messages')} files and {counts['messages']} messages "
+          f"{dict(sorted(counts.items()))}, {len(wrong)} unlike")
+    for one in wrong:
+        also = " (so is Lake's own tree)" if one in left else ""
+        print(f"     {one}{also}")
+    builds.drop(fresh)
+    compared = sum(n for name, n in counts.items() if name != "messages") > 0 and (their_failed or counts["messages"] > 0)
+    if not compared:
+        print(f"   UNKNOWN: no file or no message was compared in case {case}")
+        return None
+    return not [one for one in wrong if one not in left] and modules(their_failed) == modules(our_failed)
+
+
+def loads(builds, cases, number):
+    """The projects of `LOADS`: from nothing, and each change on its own, from a build from nothing of the sources before
+    it. Each tree has a store and a cache of its own."""
+    for project, steps in LOADS.items():
+        source = f"source-{project}"
+        shutil.copytree(HERE / "loads" / project, builds.work / source, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+        ours, lake = f"ours-{number}", f"lake-{number}"
+        for who in (ours, lake):
+            shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+        _, _, lake_failed = builds.lake(f"{number}", lake, check=False)
+        ends, _ = builds.leanplug(f"{number}", ours, check=False)
+        print(f"   Lake failed: {', '.join(lake_failed) or 'none'}; leanplug: {', '.join(failed(ends)) or 'none'}")
+        same = cases.files(number, builds.work / lake, builds.work / ours, messages=not lake_failed)
+        same = same and modules(lake_failed) == modules(failed(ends))
+        cases.say(number, f"{project}: from nothing, every file is the same", same)
+        builds.drop(ours, lake)
+        number += 1
+        for title, must, change in steps:
+            ours, lake = f"ours-{number}", f"lake-{number}"
+            for who in (ours, lake):
+                shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+            builds.lake(f"{number}-before", lake, check=False)
+            builds.leanplug(f"{number}-before", ours, check=False)
+            builds.edit(change, source, ours, lake)
+            built, _, lake_failed = builds.lake(f"{number}", lake, check=False)
+            ends, _ = builds.leanplug(f"{number}", ours, check=False)
+            units = lists(ends, built)
+            lake_ran = must in built or must in lake_failed
+            print(f"   Lake failed: {', '.join(lake_failed) or 'none'}; Lake ran {must}: {'yes' if lake_ran else 'no'}")
+            print(f"   {builds.said.get(must, f'nothing about {must}')[:300]}")
+            again = must in units
+            if not again:
+                print(f"   {must} did not compile again")
+            same = against_nothing(builds, cases, number, ours, lake, ends)
+            holds = None if same is None else same and again
+            cases.say(number, f"{project}: {title}: {must} compiles again, and all is as from nothing", holds)
+            builds.drop(ours, lake)
+            number += 1
+    return number
 
 
 def make_control(repo, rev, out):
@@ -375,7 +510,8 @@ def main():
     title = "the control, which does not say that its compiles load the library, keeps something wrongly"
     cases.say(8, title, bool(caught) if from_nothing else None)
 
-    good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == 8
+    last = loads(builds, cases, 9)
+    good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1
 
