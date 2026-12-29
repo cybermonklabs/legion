@@ -115,10 +115,11 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('notice', 'LEGION-2',
 			'{"kind":"catch-up",%s"catch_up":{"generation":%d,"launch":1,"kept":{"step":"criteria","approved":%d,"latest":%d}}}', 0, now(), '')`, more, generation, approved, approved+1)
 	}
-	execAll(t, st, catchUp(4, 3, ""), catchUp(3, 4, ""), `insert into processed_events (source, event_id) values ('kept-approval-decided', 'LEGION-2 criteria 4')`)
+	execAll(t, st, catchUp(4, 3, ""), catchUp(3, 4, ""), `insert into processed_events (source, event_id) values ('kept-approval-decided', 'LEGION-2 criteria 4')`,
+		`update issues set phase = 'done', status = 'done' where key = 'LEGION-2'`)
 	for name, more := range map[string]string{"a queued message of an earlier run": "", "a queued copy of one": `"resend_of":7,`} {
 		refuses(name, catchUp(3, 3, more), `delete from outbox where payload #>> '{catch_up,generation}' = '3' and payload #>> '{catch_up,kept,approved}' = '3'`,
-			"criteria of LEGION-2", "until the daemon has finished the message")
+			"criteria of LEGION-2", "until the daemon has finished the message. Where no admission has decided on the step since, the way back can refuse once more")
 	}
 	execAll(t, st, `insert into processed_events (source, event_id) values ('kept-unread', 'legion-outbox:41'), ('kept-approval-decided', 'LEGION-1 criteria 5')`)
 	before := owed()
