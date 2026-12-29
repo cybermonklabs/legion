@@ -546,7 +546,8 @@ func TestTheBuildCacheIsAnInputOnlyOfWhatIsNotTheGoCommand(t *testing.T) {
 	w := watch(t, map[string]string{
 		"p.go":         "package project\n",
 		"lib/lib.go":   "package lib\n\nconst Name = \"lib\"\n",
-		"tool/main.go": "package main\n\nfunc main() { println(\"one\") }\n",
+		"part/part.go": "package part\n\nfunc Name() string { return \"part\" }\n",
+		"tool/main.go": "package main\n\nimport \"example.com/project/part\"\n\nfunc main() { println(\"one\", part.Name()) }\n",
 		"p_test.go": `package project
 
 import (
@@ -594,15 +595,17 @@ func TestHasItsOwnCache(t *testing.T) {
 	}
 	w.unset = append(w.unset, "GOCACHE")
 	w.env = append(w.env, "OWN_CACHE="+own, "GOCACHE="+link)
+	links := func() { w.goes("build", "-o", filepath.Join(t.TempDir(), "tool"), "./tool") }
+	// So the test finds each entry there.
+	links()
 	w.settled()
-	w.goes("build", "-o", filepath.Join(t.TempDir(), "tool"), "./tool")
+	links()
 	w.expect("somebody else linked the same program")
-	// The compiler wrote this one, and the linker read it.
-	if err := os.Remove(w.goes("list", "-export", "-f", "{{.Export}}", "./tool")); err != nil {
+	if err := os.Remove(w.goes("list", "-export", "-f", "{{.Export}}", "./part")); err != nil {
 		t.Fatal(err)
 	}
-	w.expect("an entry is gone that only the go command and its tools used")
-	w.write("tool/main.go", "package main\n\nfunc main() { println(\"two\") }\n")
+	w.expect("an entry is gone that the linker read")
+	w.edit("tool/main.go", `"one"`, `"two"`)
 	w.expect("an edit to the program", "TestLinks")
 
 	entry := w.goes("list", "-export", "-f", "{{.Export}}", "./lib")
@@ -621,6 +624,7 @@ func TestHasItsOwnCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	w.settled()
 	if err := filepath.WalkDir(own, func(name string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -638,8 +642,22 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := cachesOf(settings)[0].By
-	real := command[len(command)-1]
+	known := func() (commands, tools []string) {
+		for _, one := range cachesOf(settings) {
+			for _, program := range one.By {
+				if filepath.Dir(program) == filepath.Join(settings["GOROOT"], "bin") {
+					commands = append(commands, program)
+				} else {
+					tools = append(tools, filepath.Base(program))
+				}
+			}
+		}
+		return commands, tools
+	}
+	here, tools := known()
+	if len(here) != 1 || !slices.Contains(tools, "link") || !slices.Contains(tools, "compile") {
+		t.Fatalf("of this Go the commands %v and the tools %v are known", here, tools)
+	}
 	goroot := t.TempDir()
 	bin := filepath.Join(goroot, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
@@ -649,16 +667,14 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Somebody can install a program of his own there.
-	for name, from := range map[string]string{"go.real": real, "installed": os.Args[0]} {
+	for name, from := range map[string]string{"go.real": here[0], "installed": os.Args[0]} {
 		if err := os.Symlink(from, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	settings["GOROOT"] = goroot
-	by := cachesOf(settings)[0].By
-	in := slices.DeleteFunc(slices.Clone(by), func(name string) bool { return filepath.Dir(name) != bin })
-	if want := []string{filepath.Join(bin, "go.real")}; !slices.Equal(in, want) || !slices.Contains(by, filepath.Join(settings["GOTOOLDIR"], "link")) {
-		t.Errorf("the programs of the cache are %v, want %v and the tools", by, want)
+	if there, _ := known(); !slices.Equal(there, []string{filepath.Join(bin, "go.real")}) {
+		t.Errorf("beside a script and another program these are known as the go command: %v", there)
 	}
 }
 
