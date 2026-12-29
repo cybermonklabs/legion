@@ -28,6 +28,8 @@ const (
 	RowSecurityBeside RowSecurityClass = "beside"
 	// RowSecurityNone is a relation none of whose rows names or quotes a project's row.
 	RowSecurityNone RowSecurityClass = "none"
+	// RowSecurityOpen is a relation that nobody has judged yet. It gets no policy.
+	RowSecurityOpen RowSecurityClass = "open"
 )
 
 // EveryProjectTarget and NobodyTarget are reserved targets, which no project's key can be (projects_key_check) and no
@@ -1038,13 +1040,11 @@ var RowSecurityClasses = RowSecurityList{
 	"word_records_cursor":                  {Class: RowSecurityServer, Holds: "the event that a pass reached"},
 	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true},
 
-	"access_events_scrubbed":                   {Class: RowSecurityNone},
 	"access_group_members":                     {Class: RowSecurityNone},
 	"access_groups":                            {Class: RowSecurityNone},
 	"agent_read_tokens":                        {Class: RowSecurityNone},
 	"applied_deliveries":                       {Class: RowSecurityNone},
 	"block_index_event_cursors":                {Class: RowSecurityNone, Surface: "content"},
-	"broker_revocations":                       {Class: RowSecurityNone},
 	"browser_principals":                       {Class: RowSecurityNone},
 	"ci_event_gaps":                            {Class: RowSecurityNone},
 	"ci_event_held":                            {Class: RowSecurityNone},
@@ -1075,7 +1075,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_file_bootstrap_budget":       {Class: RowSecurityNone},
 	"outbox_kept_expiry_cursor":                {Class: RowSecurityNone},
 	"owner_lock_legacy_mark":                   {Class: RowSecurityNone},
-	"parent_status_fix":                        {Class: RowSecurityNone},
 	"people":                                   {Class: RowSecurityNone},
 	"podview_metric_refreshes":                 {Class: RowSecurityNone},
 	"release_pass_receipts":                    {Class: RowSecurityNone},
@@ -1093,17 +1092,6 @@ var RowSecurityClasses = RowSecurityList{
 	"text_tree_builds":                         {Class: RowSecurityNone, Surface: "content"},
 	"user_sessions":                            {Class: RowSecurityNone},
 
-	"document_search_backfill":        {Class: RowSecurityNone},
-	"embeddings_project_key_backfill": {Class: RowSecurityNone},
-	"issue_resolved_fill":             {Class: RowSecurityNone},
-	"issue_sessions_fill":             {Class: RowSecurityNone},
-	"priority_members_fields_fill":    {Class: RowSecurityNone},
-	"priority_members_fill":           {Class: RowSecurityNone},
-	"priority_members_order_fill":     {Class: RowSecurityNone},
-	"search_coverage_filled":          {Class: RowSecurityNone},
-	"search_items_fill":               {Class: RowSecurityNone},
-	"session_titles_backfill":         {Class: RowSecurityNone},
-
 	"ci_lane_serving":                    {Class: RowSecurityNone, View: true},
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},
 	"ci_repair_needs":                    {Class: RowSecurityOwned, View: true},
@@ -1111,4 +1099,39 @@ var RowSecurityClasses = RowSecurityList{
 	"graph_edges":                        {Class: RowSecurityLink, View: true},
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
+
+	// Whose rows these hold has to be decided before a project can be private.
+	"check_result_supersessions":             {Class: RowSecurityOpen},
+	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
+	"doc_room_state":                         {Class: RowSecurityOpen},
+	"issue_close_requests":                   {Class: RowSecurityOpen},
+	"project_repository_ids":                 {Class: RowSecurityOpen},
+	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
+	"repository_default_branches":            {Class: RowSecurityOpen},
+	"workflow_merge_inclusions":              {Class: RowSecurityOpen},
+	"workflow_people_waits":                  {Class: RowSecurityOpen},
+	"workflow_plan_cancellation_answers":     {Class: RowSecurityOpen},
+	"workflow_review_checks_owed":            {Class: RowSecurityOpen, View: true},
+	"workflow_run_report_acceptances":        {Class: RowSecurityOpen},
+	"workflow_run_report_refusals":           {Class: RowSecurityOpen},
+	"workflow_task_attempt_inputs":           {Class: RowSecurityOpen},
+	"workflow_task_attempts":                 {Class: RowSecurityOpen},
+	"workflow_task_carried_heads":            {Class: RowSecurityOpen},
+	"workflow_task_ci_failures":              {Class: RowSecurityOpen},
+	"workflow_task_defects":                  {Class: RowSecurityOpen},
+	"workflow_task_failure_rounds":           {Class: RowSecurityOpen},
+	"workflow_task_github_readiness_owed":    {Class: RowSecurityOpen},
+	"workflow_task_import_continuations":     {Class: RowSecurityOpen},
+	"workflow_task_imports":                  {Class: RowSecurityOpen},
+	"workflow_task_issue_lifecycle":          {Class: RowSecurityOpen, View: true},
+	"workflow_task_pull_requests":            {Class: RowSecurityOpen},
+	"workflow_task_readiness_base_tips":      {Class: RowSecurityOpen},
+	"workflow_task_readiness_repositories":   {Class: RowSecurityOpen},
+	"workflow_task_slots":                    {Class: RowSecurityOpen},
+	"workflow_task_take_requests":            {Class: RowSecurityOpen},
+	"workflow_task_waits":                    {Class: RowSecurityOpen},
+
+	"check_state_pull_scope_owed":     {Class: RowSecurityServer, Holds: "the issue whose check states are to be read again"},
+	"qualified_need_activation":       {Class: RowSecurityNone},
+	"qualified_need_legacy_instances": {Class: RowSecurityNone},
 }

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The merge bot's drain mode requires `drain:<id>` in `DISPATCH_MERGE_BOT_MODES` and the
+  infrastructure component's `mergeBotModes`. Choose a fresh ID for each drain. The journal
+  records a named drain once per repository, after pending calls settle and the bot clears
+  standing successes on heads that did not merge. The rollback reads the newest journal row
+  with `drain_ids=true` and checks its ID and write time against the current drain.
+
+  A stack merge whose request ID was lost stays in doubt until every layer merged at its
+  tested head or a recorded push proves that the top moved after the possible send window.
+  The bot records each merge it observes before reading the next layer and saves the intended
+  failure posts before sending them. When the outcome of a failure post is unknown, the bot
+  looks up the writer App's matching check and logs the head and retry time while it waits.
+time: 2026-12-25T11:59:26Z
+custom:
+  Issue: INFRA-7964

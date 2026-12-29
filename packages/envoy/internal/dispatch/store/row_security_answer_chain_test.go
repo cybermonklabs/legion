@@ -55,7 +55,8 @@ func chainKeys(t *testing.T, database *Store, table string) (filled, copying int
 }
 
 // TestAnEditOfAnOldMessageStampsNoneOfItsAnswers: while the fill is paused, a person's request writes the row that it
-// changes and not the conversation below it. The control removes the condition from the installed propagation.
+// changes and not the conversation below it. The control removes the condition, and the return at
+// first keys, from the installed propagation.
 func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 	t.Parallel()
 	const length = 30
@@ -77,6 +78,7 @@ func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 					t.Fatal("the installed propagation of messages holds no condition to remove")
 				}
 				changeRow(t, database, unguarded)
+				passFirstKeysOnAtOnce(t, database, "messages")
 			}
 			changeRow(t, database, `update messages set body = 'edited' where id = `+chainRow(1))
 			if filled, _ := chainKeys(t, database, "messages"); filled != want {
