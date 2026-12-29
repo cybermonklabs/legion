@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
@@ -414,14 +414,16 @@ export function ReferencedBy({
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
           {}
-          <button
-            className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
-            ref={retryRef}
-            type="button"
-          >
-            {query.isFetching ? "Retrying…" : "Retry"}
-          </button>
+          <PaletteScope name={page ? "page" : null}>
+            <Button
+              onClick={heldPress(query.isFetching, retry).onClick}
+              pending={query.isFetching}
+              ref={retryRef}
+              variant="link"
+            >
+              {query.isFetching ? "Retrying…" : "Retry"}
+            </Button>
+          </PaletteScope>
         </p>
       ) : null}
       {edges?.length === 0 ? (

@@ -225,6 +225,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
   try {
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
+    expect(retry).toHaveAttribute("data-palette", "page");
     restoreFocus = emulateChromiumFocusFixup();
     const again = Promise.withResolvers<GraphReferences>();
     getReferences.mockImplementation(() => again.promise);

@@ -3,12 +3,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressHeld } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
@@ -59,7 +62,10 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference={reference} />
+        <main>
+          <button type="button">Back</button>
+          <ReferencedBy reference={reference} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -756,6 +762,7 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   );
   await act(() => client.refetchQueries());
   const retry = await within(panel).findByRole("button", { name: "Retry" });
+  expect(retry).not.toHaveAttribute("data-palette");
   const held = Promise.withResolvers<GraphReferences>();
   getReferences.mockImplementationOnce(() => held.promise);
   const before = getReferences.mock.calls.length;
@@ -768,6 +775,48 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   await waitFor(() =>
     expect(within(panel).queryByText("Referenced by unavailable.")).not.toBeInTheDocument()
   );
+});
+
+test("Retry hands the focus on as the read it sent lands and takes it away", async () => {
+  const edge = blockEdge(
+    "dispatch://CORE-1/artifact/plan-md",
+    "CORE-1",
+    "b1",
+    "b1",
+    "See the plan."
+  );
+  const read: GraphReferences = {
+    edges: [edge],
+    node: {
+      ...graphNodeFields(),
+      id: "CORE-1",
+      issue_key: "CORE-1",
+      kind: "issue",
+      ref: "dispatch://CORE-1",
+    },
+  };
+  const { client, getReferences, view } = renderPanel(read);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  restore = () => {
+    disarm();
+    stopFocusFixup();
+    getReferences.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  await within(panel).findByText("See the plan.");
+  getReferences.mockRejectedValueOnce(
+    new ApiError(500, { code: "INTERNAL", error: "The read failed." })
+  );
+  await act(() => client.refetchQueries());
+  const retry = await within(panel).findByRole("button", { name: "Retry" });
+  act(() => retry.focus());
+  await userEvent.setup().keyboard("{Enter}");
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
 });
 
 test("a graph excerpt whose tree holds a task-shaped comment draws it as the server sent it", async () => {
