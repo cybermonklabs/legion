@@ -311,6 +311,8 @@
 -- new work, its root todo with the legion label, once its branch holds what you kept.
 --
 -- It carries no way back.
+--
+-- CONTROL: this paragraph is last and is neither statements nor the no-way-back sentence.
 create table tree_lifecycles (
     project text not null,
     tree text not null,
