@@ -411,10 +411,10 @@ func TestAPaneTakesNoNameAPodOfItsPersonHolds(t *testing.T) {
 // holds is refused 409, naming the session and no person, and writes nothing: a name a pod holds
 // through its own trade. A binding that has lapsed refuses nothing: the machine it refused then
 // registers the name for its own person, and a machine of the pod's person is refused 409 too,
-// naming no person, while the registration keeps that machine and person. The name the
-// configuration fixes for another person's machine, which that machine holds, is refused 400
-// SESSION_INVALID instead, as every fixed name is, before its holder is read, and also writes
-// nothing.
+// naming no person, while the name's registration keeps the other person's machine and person.
+// The name the configuration fixes for another person's machine, which that machine holds, is
+// refused 400 SESSION_INVALID instead, as every fixed name is, before its holder is read, and
+// also writes nothing.
 func TestAPaneRegistrationOfANameAnotherPersonHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(otherPersonPaneAccount, otherPerson, otherPersonSession))

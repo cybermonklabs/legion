@@ -2158,7 +2158,7 @@ on a retry of a valid registration. It refuses other identities' trades under th
 when registration takes the name from a live holder. Tokens already issued to that holder keep
 their expiry (`BROKER_ACCESS_TOKEN_SECONDS`).
 The reservation pass of a broker whose settings do not name the pilot, as a replica's do during a
-rollout that adds or changes `BROKER_ACTOR_PILOT`, leaves that hold with no expiry while the
+rollout that adds or changes `BROKER_ACTOR_PILOT`, does not give that hold an expiry while the
 binding is live: the pass, which it runs once before its first token exchange or delegation,
 gives each name held with no expiry that its own settings do not fix a 90-day expiry, but never
 the session of a live actor binding. When such a broker
