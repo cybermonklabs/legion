@@ -269,6 +269,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_visibility_bootstrap_test": [
         "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
+        "TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow",
     ],
     "telemetry_containers_4_test": [
         "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
@@ -744,6 +745,7 @@ go_test(
     ],  # keep
     embed = [":telemetry"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",

@@ -104,8 +104,9 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 type Snapshot struct{ client *Client }
 
 // Update stores a snapshot row for each project that read answers otherwise than the store holds
-// it, and returns how many it stored. It compares with the store, not with what this process stored
-// before, since several processes write these rows and ClickHouse keeps the later insert, which can
+// it, or that has no snapshot row yet, and returns how many it stored. It compares with the store,
+// not with what this process stored before, since several processes write these rows and ClickHouse
+// keeps the later insert, which can
 // be of an earlier read: any process that runs then corrects such a row, whether or not its writer
 // still does. It reads the store first, so read is later than the read behind every row it saw.
 func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Visibility, error)) (int, error) {
@@ -120,7 +121,7 @@ func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Vis
 	var changed []Visibility
 	for _, project := range current {
 		row, known := held[project.Project]
-		if known && project.EventID <= row.EventID && project.Visibility == row.Visibility && slices.Equal(project.Repositories, row.Repositories) {
+		if known && row.HasSnapshot != 0 && project.EventID <= row.EventID && project.Visibility == row.Visibility && slices.Equal(project.Repositories, row.Repositories) {
 			continue
 		}
 		project.EventID = max(project.EventID, row.EventID)
@@ -133,28 +134,32 @@ const heldVisibilitiesStatement = `SELECT
     project_key AS project,
     if(project_key IN (SELECT project_key FROM events.public_projects), 'public', 'private') AS held_visibility,
     max(event_id) AS newest_event_id,
-    argMaxIf(repositories, (event_id, written_at), is_snapshot = 1) AS held_repositories
+    argMaxIf(repositories, (event_id, written_at), is_snapshot = 1) AS held_repositories,
+    max(is_snapshot = 1) AS has_snapshot
 FROM events.project_visibility
 GROUP BY project_key
 FORMAT JSONEachRow`
 
-func heldVisibilities(ctx context.Context, client *Client) (map[string]Visibility, error) {
+type heldVisibility struct {
+	Project      string   `json:"project"`
+	Visibility   string   `json:"held_visibility"`
+	EventID      uint64   `json:"newest_event_id"`
+	Repositories []string `json:"held_repositories"`
+	HasSnapshot  uint8    `json:"has_snapshot"`
+}
+
+func heldVisibilities(ctx context.Context, client *Client) (map[string]heldVisibility, error) {
 	answer, err := client.Query(ctx, heldVisibilitiesStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read each project's visibility the event store holds: %w", err)
 	}
-	held := map[string]Visibility{}
+	held := map[string]heldVisibility{}
 	for line := range strings.Lines(answer) {
-		var row struct {
-			Project      string   `json:"project"`
-			Visibility   string   `json:"held_visibility"`
-			EventID      uint64   `json:"newest_event_id"`
-			Repositories []string `json:"held_repositories"`
-		}
+		var row heldVisibility
 		if err := json.Unmarshal([]byte(line), &row); err != nil {
 			return nil, fmt.Errorf("read each project's visibility the event store holds: a row that is not JSON: %w", err)
 		}
-		held[row.Project] = Visibility{Project: row.Project, Visibility: row.Visibility, EventID: row.EventID, Repositories: row.Repositories}
+		held[row.Project] = row
 	}
 	return held, nil
 }

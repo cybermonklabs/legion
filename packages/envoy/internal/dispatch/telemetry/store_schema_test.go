@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -248,9 +249,8 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	}
 }
 
-// A runner whose key's session ended after its first version sends no further statement, so it puts
-// back no view that the runner that took the key after it has replaced: the two insert each version
-// once between them.
+// A runner asks its key's session before each statement and sends none once it finds that the
+// session ended after its first version: the two insert each version once between them.
 //
 //nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
 func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
@@ -917,6 +917,66 @@ func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
 	store.Settle(t)
 	if seen := knownRowsSeen(t, store); seen != 0 {
 		t.Errorf("legion_reader reads %d rows of NV after a change newer than the snapshot (9500 > 9400) made it private, want none", seen)
+	}
+}
+
+//nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
+func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	ctx := t.Context()
+	stored := telemetry.Run(ctx, telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked,
+		func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, clock.Real(), time.Hour)
+	if stored == nil {
+		t.Fatal("empty boot Run returned no snapshot")
+	}
+	store.StartReader(t)
+	store.GrantReaders(t)
+
+	if err := store.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+
+		githubLaneRows(t, pullRequestOf("acme/loose", "loose-pr"))); err != nil {
+		t.Fatalf("insert a GitHub delivery row: %v", err)
+	}
+	if storedDeliveries := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries"); storedDeliveries != "['loose-pr']" {
+		t.Fatalf("events.github_deliveries holds %s, want ['loose-pr']", storedDeliveries)
+	}
+	seen := func() string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
+	}
+	if got := seen(); got != "[]" {
+		t.Fatalf("before any snapshot, events.github_deliveries_public shows %s, want []", got)
+	}
+
+	telemetrytest.Direct(t, store, dispatchEvent(t, 1, "FS", "", "project.created", model.ProjectCreatedPayload{
+		Project:    model.Project{Key: "FS", Name: "First"},
+		Visibility: model.ProjectPublic,
+	}))
+	store.Settle(t)
+	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM events.project_visibility WHERE project_key = 'FS'"); rows != "[(1,0,'public')]" {
+		t.Fatalf("after project.created, events.project_visibility holds %s for FS, want [(1,0,'public')]", rows)
+	}
+	if got := seen(); got != "[]" {
+		t.Fatalf("with only a stream row and no snapshot, events.github_deliveries_public shows %s, want []", got)
+	}
+
+	read := func(context.Context) ([]telemetry.Visibility, error) {
+		return []telemetry.Visibility{{Project: "FS", Visibility: model.ProjectPublic, EventID: 1}}, nil
+	}
+	if changed, err := stored.Update(ctx, read); err != nil || changed != 1 {
+		t.Fatalf("first refresh after project.created stored %d projects, %v; want 1", changed, err)
+	}
+	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1 AND event_id = 1"); snapshots != 1 {
+		t.Fatalf("events.project_visibility holds %d snapshot rows for FS at event 1, want 1", snapshots)
+	}
+	if got := seen(); got != "['loose-pr']" {
+		t.Errorf("after the first snapshot, events.github_deliveries_public shows %s, want ['loose-pr']", got)
+	}
+
+	if changed, err := stored.Update(ctx, read); err != nil || changed != 0 {
+		t.Errorf("second unchanged refresh stored %d projects, %v; want 0", changed, err)
+	}
+	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1"); snapshots != 1 {
+		t.Errorf("after the second unchanged refresh, events.project_visibility holds %d snapshot rows for FS, want 1", snapshots)
 	}
 }
 
