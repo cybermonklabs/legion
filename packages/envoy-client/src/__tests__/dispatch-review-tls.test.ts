@@ -259,15 +259,14 @@ test.each([
       expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
       expect(writeOutcomeUnknown(ended)).toBe(true);
       const message = (ended as Error).message;
-      expect(message).toContain("check whether it did before retrying it.");
+      expect(message).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
       expect(message).not.toContain("nothing was sent");
       if (drop === "reset") {
         expect((ended as DispatchWriteUnsettledError).last).toBeInstanceOf(
           AirlockTunnelRefusedError
         );
-        expect(message).toContain(
-          "the airlock proxy refused the connection for it (407 Proxy Authentication Required)"
-        );
+        expect(ended).toMatchObject({ last: { status: 407 } });
+        expect(message).toContain("407 Proxy Authentication Required");
       } else {
         expect((ended as DispatchWriteUnsettledError).last).toBeInstanceOf(
           DispatchUnreachableError

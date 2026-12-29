@@ -155,7 +155,7 @@ describe("reachedNothing", () => {
       expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       expect(writeOutcomeUnknown(error)).toBe(true);
       expect((error as Error).message).toContain("ECONNREFUSED");
-      expect((error as Error).message).toContain("check whether it did before retrying it");
+      expect((error as Error).message).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
     } finally {
       server.stop();
     }
@@ -206,7 +206,7 @@ describe("reachedNothing", () => {
       .sendRoute("POST", "/api/v2/session-moves", '{"sandbox_uid":"sandbox-1"}')
       .catch((caught: unknown) => caught);
     const message = (error as Error).message;
-    expect(message).toStartWith("Dispatch session move reservation was not made: ");
+    expect(message).toMatch(/\breservation\b.*\bnot made\b/i);
     expect(message).toContain("407 Proxy Authentication Required");
     expect(message).not.toContain("may have taken effect");
     expect(message).not.toContain("sandbox-1");
@@ -424,9 +424,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     expect(error).toBeInstanceOf(DispatchGatewayError);
     expect(error).toMatchObject({ mayHaveReachedDispatch: true });
     expect(writeOutcomeUnknown(error)).toBe(true);
-    expect((error as Error).message).toContain(
-      "the write may or may not have reached Dispatch: check whether it took effect before retrying it"
-    );
+    expect((error as DispatchGatewayError).advice).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
   });
 
   test("a no-route answer to a delete is its refusal, since a server without the route gives it to every copy", async () => {

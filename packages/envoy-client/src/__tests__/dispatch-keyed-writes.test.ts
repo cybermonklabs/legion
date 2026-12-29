@@ -1239,15 +1239,11 @@ describe("DispatchClient's writes", () => {
     const tunnel = await follow(scripted([tunnelRefused]).fetchImpl);
     expect(tunnel).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((tunnel as DispatchWriteUnsettledError).last).toBeInstanceOf(AirlockTunnelRefusedError);
+    expect(tunnel).toMatchObject({ attempts: 1, last: { status: 407 } });
     const said = (tunnel as Error).message;
     expect(said).toContain(put);
-    expect(said).toContain(
-      "the airlock proxy refused the connection for it (407 Proxy Authentication Required)"
-    );
-    expect(said).toContain("(its only attempt)");
-    expect(said).toContain(
-      "may or may not have taken effect: check whether it did before retrying it."
-    );
+    expect(said).toContain("407 Proxy Authentication Required");
+    expect(said).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
     expect(said).not.toContain("nothing was sent");
     const unchecked = await follow(
       scripted([refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")])
@@ -1737,7 +1733,7 @@ describe("DispatchClient's writes", () => {
   test("a credential that keeps failing with TradeRetryingError ends the write with it once its pacing is spent", async () => {
     const [, make] = goingOn[0];
     const { credential, writes } = failing(make);
-    const { retry, clock } = pacing();
+    const { retry, pauses } = pacing({ ...DISPATCH_WRITE_RETRY, pausesMs: [17, 41] });
     const { fetchImpl, sent } = scripted([]);
 
     const error = await failure(
@@ -1748,8 +1744,8 @@ describe("DispatchClient's writes", () => {
 
     expect(error).toBeInstanceOf(TradeRetryingError);
     expect(sent).toHaveLength(0);
-    expect(writes().length).toBe(5);
-    expect(clock()).toBeLessThanOrEqual(DISPATCH_WRITE_RETRY.withinMs);
+    expect(writes()).toHaveLength(3);
+    expect(pauses).toEqual([17, 41]);
   });
 
   test.each(goingOn.slice(1))(
@@ -1817,15 +1813,17 @@ describe("DispatchClient's writes", () => {
         status: 201,
         headers: { "Content-Type": "application/json" },
       });
-    const { fetchImpl, sent } = scripted(Array.from({ length: 20 }, cut));
+    const { fetchImpl, sent } = scripted([cut, cut, cut, cut]);
 
-    const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
+    const { retry, pauses } = pacing({ ...DISPATCH_WRITE_RETRY, pausesMs: [23, 37] });
+    const error = await failure(client(fetchImpl, retry).comment("DSP-1", comment));
 
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((error as DispatchWriteUnsettledError).key).toBe(
       sent[0]?.headers["Idempotency-Key"] as string
     );
-    expect(sent.length).toBe(5);
+    expect(sent).toHaveLength(3);
+    expect(pauses).toEqual([23, 37]);
     expect(new Set(sent.map((request) => request.headers["Idempotency-Key"])).size).toBe(1);
   });
 
