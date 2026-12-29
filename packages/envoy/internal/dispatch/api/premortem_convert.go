@@ -514,12 +514,16 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func checksOf(entries []PremortemEntry) []string {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	err := lockReasoningOwners(ctx, tx, key, checks)
+	return checks
+}
+
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+	err := lockReasoningOwners(ctx, tx, key, checksOf(entries))
 	if err == nil {
 		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
 	}
@@ -738,13 +742,14 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	key := r.PathValue("key")
+	tx, err := s.beginReasoningWrite(ctx, key, checksOf(entries)...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, caller.reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, caller.reader, key, r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *artifactDeletedRefusal
@@ -780,7 +785,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	s.deps.Docs.CountRoomSyncSends(report.sends)
 	shapeBuilt(wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
-		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)
+		s.storeDisplayTrees(ctx, key, walkedTexts(report.texts)...)
 	}
 	WriteJSON(w, http.StatusOK, report)
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const projectControllerChanged = "project.controller_changed"
@@ -236,14 +235,11 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session, statusSession *string, revision *int64) (projectControllerRecord, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginProjectWrite(ctx, key)
 	if err != nil {
 		return projectControllerRecord{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		return projectControllerRecord{}, err
-	}
 	before, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		return projectControllerRecord{}, err
