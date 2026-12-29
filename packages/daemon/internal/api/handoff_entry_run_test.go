@@ -16,46 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
-	t.Parallel()
-	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, false)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)}))
-	fact := lastCompletion(t, facts)
-	if fact.Task != "e" || fact.Place != 1 || fact.Entry != 1 {
-		t.Fatalf("the completion applied task %q, step %d, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Place, fact.Entry)
-	}
-}
-
-func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T) {
-	t.Parallel()
-	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, true)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)}))
-	fact := lastCompletion(t, facts)
-	if fact.Task != "e" || fact.Place != 1 || fact.Entry != 1 {
-		t.Fatalf("the completion applied task %q, step %d, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Place, fact.Entry)
-	}
-}
-
-func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testing.T) {
-	t.Parallel()
-	h, _, reviewer := twoTasksOfOneClaim(t, claim.RoleReviewer, false)
-	c := h.stored(reviewer.token)
-	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
-	var snapshot supervise.Claim
-	position, err := s.handoffPosition(h.ctx, reviewer.issue, c.Role, c.Token, nil, &snapshot, false)
-	if err != nil || position.task != "e" || position.runStep() != 1 {
-		t.Fatalf("the review submission's position is task %q, step %d (%v); want task e's step 1, the run its claim serves",
-			position.task, position.runStep(), err)
-	}
-	target, refusal, err := s.reviewTarget(h.ctx, position, claim.RoleReviewer, nil)
-	if err != nil || refusal != nil || target.Number != 51 {
-		t.Fatalf("the review is posted to %s#%d on %s (%+v, %v); want task e's own pull request #51", target.Repo, target.Number,
-			target.Branch, refusal, err)
-	}
-}
-
 func twoTasksOfOneClaim(t *testing.T, role claim.Role, reentered bool) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

@@ -42,12 +42,18 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if cause != "" {
 		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
 	}
-	judged, err := s.persistence.historyHead(ctx, artifactID)
+	var judged historyHead
+	err = whileLoading(ctx, func() error {
+		return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "a stored document's head", func(ctx context.Context) (err error) {
+			judged, err = s.persistence.historyHead(ctx, artifactID)
+			return err
+		}))
+	})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
 	}
 	var validationErr error
-	loaded, err := s.persistence.LoadRoom(ctx, artifactID)
+	loaded, err := s.loadForWrite(ctx, artifactID)
 	switch {
 	case errors.Is(err, ErrDocumentUnloadable):
 		validationErr = err

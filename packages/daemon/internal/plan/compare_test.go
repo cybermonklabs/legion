@@ -126,7 +126,7 @@ func TestAChangedRoleChangesTheTasksThatNameIt(t *testing.T) {
 	}
 }
 
-func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
+func TestARunningTaskCanChangeItsTextAndMergeChoiceButNotItsWork(t *testing.T) {
 	attributes := func(changes ...string) map[string]string {
 		held := map[string]string{"steps": "implementer reviewer", "serves": "dispatch://ACME-1/spec#b-r1"}
 		for i := 0; i < len(changes); i += 2 {
@@ -159,7 +159,7 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 		{name: "owner", next: planOf(t, 2, task(attributes("owner", "sub-architect"), "Text one.")), refused: true},
 		{name: "the task it is a part of", next: planOf(t, 2, Block{ID: "f", Type: TaskBlockType, Attributes: map[string]string{"owner": "sub-architect"}, Text: "Text of f."},
 			withParent(Block{ID: "a", Type: TaskBlockType, Attributes: attributes(), Text: "Text one."}, "f")), refused: true},
-		{name: "merges", next: planOf(t, 2, task(attributes("merges", "true"), "Text one.")), refused: true},
+		{name: "stop this task merging separately", next: planOf(t, 2, task(attributes("merges", "false"), "Text one."))},
 		{name: "the task removed", next: planOf(t, 2, Block{ID: "b", Type: TaskBlockType, Attributes: attributes(), Text: "Text one."}), refused: true},
 		{name: "from r1 to r2", held: underR1, next: planOf(t, 2, task(attributes("parent", r2), "Text one.")), refused: true},
 		{name: "a parent added", next: planOf(t, 2, task(attributes("parent", r1), "Text one.")), refused: true},

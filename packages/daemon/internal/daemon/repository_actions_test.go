@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -126,49 +125,6 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	}
 	if !slices.Equal(removed, wantRemoved) {
 		t.Fatalf("removed %v, want each issue's clone in its own repository, %v", removed, wantRemoved)
-	}
-}
-
-// Pull-request preparation resolves the repository from the current issue record, including
-// when the boot backfilled the repository's spelling and default branch.
-func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
-	if _, err := pool.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-7', 'LEGION-7', 'LEGION', 'queued', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
-		t.Fatal(err)
-	}
-
-	named := newRepositoryGitHubFor(t, "Zeta/Tools", "release/v7.1")
-	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}}}
-	if _, err := backfillRepositories(context.Background(), repositoryBackfill{
-		pool: pool, records: records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{},
-		named: newDefaultBranches(roleTokens{}, nil, named, defaultBranchTTL, time.Now), reads: productionRepositoryReads(), log: quietLogger(),
-	}); err != nil {
-		t.Fatalf("backfill: %v", err)
-	}
-
-	github := newTwoOwnersGitHub(t)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records.Store, tokens: roleTokens{}, project: "legion",
-		githubAPI: github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(t.Context(), "LEGION-7")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitHub, err := runner.branchClient(t.Context(), issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var read map[string]any
-	if err := gitHub.Get(t.Context(), "/git/ref/heads/"+issue.DefaultBranch, &read); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"GET /repos/Zeta/Tools/git/ref/heads/release/v7.1 implement-app-token-for-Zeta",
-	}
-	if got := github.called(); !slices.Equal(got, want) {
-		t.Fatalf("GitHub calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

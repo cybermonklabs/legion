@@ -5,6 +5,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -337,7 +338,7 @@ func rewrittenState(t *testing.T, state []byte) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-type editPlace struct{ block, phrase, text string }
+type editPlace struct{ block, unlistedToken, phrase, text string }
 
 type editPlaces struct {
 	table                string
@@ -383,7 +384,7 @@ func fromTheMiddle(blocks []*pmdoc.Node) func(yield func(int, *pmdoc.Node) bool)
 	}
 }
 
-func appendPlace(places []editPlace, wanted int, markdown string, block, paragraph *pmdoc.Node, suits bool) []editPlace {
+func appendPlace(places []editPlace, wanted int, markdown string, paragraph *pmdoc.Node, suits bool) []editPlace {
 	if !suits || len(places) == wanted || paragraph.Type != "paragraph" {
 		return places
 	}
@@ -392,7 +393,7 @@ func appendPlace(places []editPlace, wanted int, markdown string, block, paragra
 	if phrase == "" {
 		return places
 	}
-	return append(places, editPlace{block: block.ID(), phrase: phrase, text: text})
+	return append(places, editPlace{block: paragraph.ID(), phrase: phrase, text: text})
 }
 
 func placesOf(t *testing.T, state []byte) editPlaces {
@@ -409,9 +410,9 @@ func placesOf(t *testing.T, state []byte) editPlaces {
 		return at >= 0 && at < len(tree.Children) && strings.HasSuffix(tree.Children[at].Type, "_list")
 	}
 	for at, block := range fromTheMiddle(tree.Children) {
-		places.change = appendPlace(places.change, editPlacesWanted, markdown, block, block, !isList(at-1) && !isList(at+1))
+		places.change = appendPlace(places.change, editPlacesWanted, markdown, block, !isList(at-1) && !isList(at+1))
 		if isList(at) && len(block.Children[0].Children) == 1 {
-			places.inAList = appendPlace(places.inAList, editsInACell, markdown, block, block.Children[0].Children[0], true)
+			places.inAList = appendPlace(places.inAList, editsInACell, markdown, block.Children[0].Children[0], true)
 		}
 	}
 	places.own = places.change[:min(editsInACell, len(places.change))]
@@ -422,17 +423,23 @@ func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
 	t.Helper()
 	places := editPlaces{table: table.ID(), columns: len(table.Children[0].Children)}
 	for _, row := range fromTheMiddle(table.Children[1:]) {
+		var paragraph *pmdoc.Node
 		longest := ""
 		for _, cell := range row.Children {
 			pmdoc.Walk(cell, func(node *pmdoc.Node) bool {
 				if text := plainTextOf(node); node.Type == "paragraph" && len(text) > len(longest) {
-					longest = text
+					paragraph, longest = node, text
 				}
 				return true
 			})
 		}
 		if phrase := uniquePhrase(markdown, longest); phrase != "" {
-			places.change = append(places.change, editPlace{block: table.ID(), phrase: phrase})
+			encoded, err := paragraph.TokenJSON()
+			if err != nil {
+				t.Fatalf("encode the paragraph of a cell: %v", err)
+			}
+			token := fmt.Sprintf("sha256:%x", sha256.Sum256(encoded))
+			places.change = append(places.change, editPlace{block: paragraph.ID(), unlistedToken: token, phrase: phrase})
 		}
 		if len(places.change) == editPlacesWanted {
 			break
@@ -450,7 +457,7 @@ func partsOf(text string, count int) []string {
 	return parts
 }
 
-func (p editPlaces) operation(operation string, number int) (op model.EditOp, block string, ok bool) {
+func (p editPlaces) operation(operation string, number int) (op model.EditOp, place editPlace, ok bool) {
 	places, ofATable := p.change, p.table != ""
 	switch operation {
 	case editRow:
@@ -467,9 +474,9 @@ func (p editPlaces) operation(operation string, number int) (op model.EditOp, bl
 		places = p.inAList
 	}
 	if number > len(places) {
-		return model.EditOp{}, "", false
+		return model.EditOp{}, editPlace{}, false
 	}
-	place := places[number-1]
+	place = places[number-1]
 	halves, thirds := partsOf(place.text, 2), partsOf(place.text, 3)
 	switch operation {
 	case editChange, editChangeUnguarded:
@@ -491,7 +498,7 @@ func (p editPlaces) operation(operation string, number int) (op model.EditOp, bl
 	case editListBeside:
 		op = model.EditOp{Op: "replace", Find: place.text, With: thirds[0] + "\n\nThen " + thirds[1] + "\n\n- Then " + thirds[2]}
 	}
-	return op, place.block, true
+	return op, place, true
 }
 
 func (p editPlaces) between(number int) model.EditOp {
@@ -619,7 +626,7 @@ func warmUp(t *testing.T, rig *editRig, document editedDocument) timedEdit {
 	t.Helper()
 	return rig.edit(t, document, editRequest{
 		ops:   []model.EditOp{{Op: "replace", Find: warmUpPhrase, With: warmUpPhrase + " again"}},
-		guard: rig.guard(t, document, rig.blockWith(t, document, warmUpPhrase)),
+		guard: rig.guard(t, document, editPlace{block: rig.blockWith(t, document, warmUpPhrase)}),
 	})
 }
 
@@ -641,16 +648,16 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	}
 	m.profiled(t, cell, run, func() {
 		for number := 1; number <= last; number++ {
-			op, block, ok := places.operation(cell.operation, number)
+			op, place, ok := places.operation(cell.operation, number)
 			if cell.operation == editOften {
-				op, block, ok = oftenOperation(t, rig, document)
+				op, place, ok = oftenOperation(t, rig, document)
 			}
 			if !ok {
 				shape.lacks(t, "the document has no place number %d for the operation %s", number, cell.operation)
 			}
 			edit := editRequest{ops: []model.EditOp{op}}
 			if cell.guarded() {
-				edit.guard = rig.guard(t, document, block)
+				edit.guard = rig.guard(t, document, place)
 			}
 			more := ""
 			if cell.situation == situationWrite {
@@ -667,15 +674,15 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	})
 }
 
-func oftenOperation(t *testing.T, rig *editRig, document editedDocument) (op model.EditOp, block string, ok bool) {
+func oftenOperation(t *testing.T, rig *editRig, document editedDocument) (op model.EditOp, place editPlace, ok bool) {
 	t.Helper()
 	for _, node := range treeOf(t, decodedState(t, rig.stored(t, document))).Children {
 		if text := pmdoc.TextContent(node); strings.HasPrefix(text, oftenLine) {
 			next := fmt.Sprintf("%s %04d the work goes on.", oftenLine, oftenRewrites+1)
-			return model.EditOp{Op: "replace", Find: text, With: next}, node.ID(), true
+			return model.EditOp{Op: "replace", Find: text, With: next}, editPlace{block: node.ID()}, true
 		}
 	}
-	return model.EditOp{}, "", false
+	return model.EditOp{}, editPlace{}, false
 }
 
 var indexStatement = regexp.MustCompile(
@@ -689,11 +696,11 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 	rig.index(t)
 	warmUp(t, rig, small)
 	document := rig.upload(t, measuredDocument, shape.markdown(t))
-	op, block, ok := placesOf(t, rig.stored(t, document)).operation(editChange, 1)
+	op, place, ok := placesOf(t, rig.stored(t, document)).operation(editChange, 1)
 	if !ok {
 		t.Fatal("the uploaded document has no place to change")
 	}
-	edit := editRequest{ops: []model.EditOp{op}, guard: rig.guard(t, document, block)}
+	edit := editRequest{ops: []model.EditOp{op}, guard: rig.guard(t, document, place)}
 	stored := rig.storedBytes(t, document)
 	if !rig.indexOwed(t, document) {
 		t.Fatal("the block index of the uploaded document is not owed any more when the edit starts")

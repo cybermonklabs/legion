@@ -165,11 +165,11 @@ func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 }
 
 func coverByASecondRun(start *batchTree, ops []model.EditOp, guard model.EditPrecondition, before string) (editBatch, []model.EditBlockPrecondition, error) {
-	batch, err := applyBatch(start, ops, nil, before)
+	batch, err := applyBatch(start, ops, nil, before, notInTransaction)
 	if err != nil {
 		return editBatch{}, nil, err
 	}
-	unguarded, err := requirePreconditionCoverage(start, ops, guard, before)
+	unguarded, err := requirePreconditionCoverage(start, ops, guard, before, notInTransaction)
 	if err != nil {
 		return editBatch{}, nil, err
 	}
@@ -231,13 +231,13 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	for seed := range uint64(edits) {
 		edit := generateGuardedEdit(t, seed)
 		want := answerWithNumberedBlocks(coverByASecondRun(edit.start(t), edit.ops, edit.guard, before))
-		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, before))
+		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, before, notInTransaction))
 		if !got.equal(want) {
 			t.Fatalf("seed %d: %+v under the guard %+v on %q without the id of block %d answers\n%v\nwant, as two runs answer,\n%v",
 				seed, edit.ops, edit.guard.Blocks, edit.document, edit.bare, got, want)
 		}
-		_, ran := applyBatch(edit.start(t), edit.ops, nil, before)
-		_, covered := requirePreconditionCoverage(edit.start(t), edit.ops, edit.guard, before)
+		_, ran := applyBatch(edit.start(t), edit.ops, nil, before, notInTransaction)
+		_, covered := requirePreconditionCoverage(edit.start(t), edit.ops, edit.guard, before, notInTransaction)
 		switch {
 		case ran == nil && covered == nil:
 			stored++

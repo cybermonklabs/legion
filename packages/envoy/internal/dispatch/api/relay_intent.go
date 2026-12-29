@@ -120,15 +120,46 @@ func (s *server) tryIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
-	if intent.FirstTriedAt == nil {
+	stampFirstTry := func(ctx context.Context) error {
+		if intent.FirstTriedAt != nil {
+			return nil
+		}
 		if _, err := s.deps.Store.Pool.Exec(ctx, stampFirstTrySQL, intent.ID); err != nil {
 			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
-				return model.IntentOutcome{}, undoErr
+				return undoErr
 			}
-			return model.IntentOutcome{}, err
+			return err
 		}
+		return nil
 	}
+	message, taskFinding := attempt.(*messageRelay)
+	if taskFinding && strings.HasPrefix(intent.DedupeID, taskFixFindingIntentPrefix) {
+		send.beforeSend = func(ctx context.Context, target ResolvedMention) error {
+			if err := message.validateFixFinding(ctx, target); err != nil {
+				return err
+			}
+			return stampFirstTry(ctx)
+		}
+	} else if err := stampFirstTry(ctx); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	send.deadline = fence.Deadline
 	outcome := s.sendResolvedDelivery(ctx, send)
+	if outcome.leftUnsent() {
+		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
+		}
+		return model.IntentOutcome{}, model.ErrFencePassed
+	}
+	if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
+		return settle(relaySettle{
+			claim: message.pending.attemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+			failure: new(errStaleFixFinding.Error()), updateAttempt: true,
+		})
+	}
+	if outcome.beforeSendErr != nil {
+		return model.IntentOutcome{}, outcome.beforeSendErr
+	}
 	outcome.observeDelivered(fence)
 	fence.Answered()
 
@@ -457,6 +488,9 @@ func waitsForItsLimit(outcome sendOutcome) bool {
 }
 
 func intentMayRetry(outcome sendOutcome) bool {
+	if outcome.answer != nil {
+		return rolesend.DecidePost(*outcome.answer) == rolesend.TryAgain
+	}
 	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
@@ -547,7 +581,7 @@ func (s *server) recordIntentRetry(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	return model.IntentOutcome{Retry: true, Error: outcome.failure}, nil
+	return model.IntentOutcome{Retry: true, Error: outcome.failure, AwaitsRoleService: outcome.answer != nil}, nil
 }
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
