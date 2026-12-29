@@ -15,7 +15,7 @@ use incremental::hidden::Key;
 use incremental::message::{
     Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, watched};
+use incremental::plugin::{Event, Plugin, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -128,6 +128,8 @@ struct Inside {
     clock: Times,
     /// Whether the host says which units no other run in this project works on.
     claims: bool,
+    /// Whether the host wants to hear of a unit that ends without a run before `settle` returns.
+    hears_ends: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -324,6 +326,27 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        if !self.hears_ends {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        let units: Vec<(Told, u64)> = units
+            .into_iter()
+            .map(|one| {
+                let took_ms = one.took.as_millis().try_into().unwrap_or(u64::MAX);
+                (ended(one.unit, one.end, one.restored), took_ms)
+            })
+            .collect();
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("ended_without_run", (pythonize(py, &units)?,))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -402,6 +425,8 @@ fn whole(
         .hiding(asked.key.clone(), asked.plain.clone());
     // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
+    let hears_ends =
+        Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
     let put_back = || store.put_back(world.root());
@@ -458,6 +483,7 @@ fn whole(
         process: None,
         clock,
         claims,
+        hears_ends,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;

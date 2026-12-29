@@ -9,7 +9,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Use,
     Why,
 };
-use incremental::plugin::{Event, Plugin};
+use incremental::plugin::{Event, Plugin, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
@@ -122,6 +122,8 @@ pub struct Closures<'a> {
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
+    /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
+    pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     events: VecDeque<Event>,
@@ -150,6 +152,7 @@ impl<'a> Closures<'a> {
             loaded: None,
             claim: None,
             claims: RefCell::default(),
+            without_run: RefCell::default(),
             clock: None,
             events: VecDeque::new(),
         }
@@ -267,6 +270,12 @@ impl Plugin for Closures<'_> {
         if self.claim.is_some() {
             self.claims.borrow_mut().extend(units.iter().map(|unit| format!("{unit} let go")));
         }
+        Ok(())
+    }
+
+    fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        let started = self.started.borrow().len();
+        self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
         Ok(())
     }
 
