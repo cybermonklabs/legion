@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The command bar can change a document. Ask it, from an issue, a document or any page, to change a passage,
+  add a section or remove one, and it plans one suggestion for each run of changed blocks. Nothing changes
+  until a person with the right to edit accepts the suggestion; Undo withdraws a suggestion nobody accepted
+  and says why it kept one that was accepted. The bar says plainly that it cannot write a new document yet.
+time: 2026-12-29T02:08:27Z
+custom:
+  Issue: INFRA-1588

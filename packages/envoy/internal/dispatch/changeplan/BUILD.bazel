@@ -6,6 +6,7 @@ go_library(
         "decisions.go",
         "documents.go",
         "held.go",
+        "new_documents.go",
         "operations.go",
         "planner.go",
         "words.go",

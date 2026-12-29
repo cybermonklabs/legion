@@ -3,9 +3,12 @@ package changeplan
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 func (s scripted) Documents(context.Context, string) ([]Document, error) { return nil, nil }
@@ -23,6 +26,8 @@ type papers struct {
 	blocks  map[string][]DocumentBlock
 	written string
 	asked   *string
+	byText  string
+	read    *int
 }
 
 func (s papers) Documents(_ context.Context, owner string) ([]Document, error) {
@@ -34,11 +39,22 @@ func (s papers) FindDocuments(context.Context, string, string) ([]Document, erro
 }
 
 func (s papers) DocumentBlocks(_ context.Context, document string) ([]DocumentBlock, error) {
+	if s.read != nil {
+		*s.read++
+	}
 	return slices.Clone(s.blocks[document]), nil
 }
 
+func (s papers) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	found, err := s.scripted.Decide(ctx, state, questions)
+	if _, asked := questions["document"]; asked && s.byText != "" && strings.Contains(string(state), `"document_texts"`) {
+		found["document"] = agentloop.Decision{Choice: s.byText, Confidence: 1}
+	}
+	return found, err
+}
+
 func (s papers) Write(ctx context.Context, system, input string) (string, error) {
-	if system != documentRules && system != newDocumentRules {
+	if system != documentRules {
 		return s.scripted.Write(ctx, system, input)
 	}
 	if s.asked != nil {
@@ -59,8 +75,9 @@ var exportSpec = []DocumentBlock{
 func exportPapers() papers {
 	return papers{
 		scripted: scripted{
-			issues: map[string]Issue{"DEMO-16": {Key: "DEMO-16", Project: "DEMO", Title: "CSV export: times out"}},
-			yes:    map[string]bool{"op:document": true, "doc:spec-16": true},
+			issues:  map[string]Issue{"DEMO-16": {Key: "DEMO-16", Project: "DEMO", Title: "CSV export: times out"}},
+			yes:     map[string]bool{"op:document": true},
+			choices: map[string]string{"document": "spec-16"},
 		},
 		owned: map[string][]Document{
 			"DEMO-16": {{ID: "spec-16", Name: "spec", Slug: "spec", Issue: "DEMO-16", Primary: true}},
@@ -94,7 +111,7 @@ func suggested(t *testing.T, source Source, request Request) []map[string]any {
 func TestADocumentChangeIsASuggestionOfTheChosenBlocksOnly(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()
-	source.choices = map[string]string{"do:1": "change"}
+	maps.Copy(source.choices, map[string]string{"do:1": "change"})
 	var input string
 	source.asked = &input
 	source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."},{"id":"b3","markdown":"A file holds 5 rows."}]}]}`
@@ -114,12 +131,12 @@ func TestADocumentChangeIsASuggestionOfTheChosenBlocksOnly(t *testing.T) {
 func TestADocumentRequestWithTwoLikelyDocumentsAsksWhichOne(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()
-	source.yes["doc:runbook"] = true
+	maps.Copy(source.choices, map[string]string{"document": unclear})
 	outcome, err := Plan(t.Context(), source, Request{Words: "fix the typo in the doc", Issue: "DEMO-16", Project: "DEMO"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Proposal != nil || !strings.Contains(outcome.Question, "spec on DEMO-16 or Export runbook") {
+	if outcome.Proposal != nil || !strings.Contains(outcome.Question, "spec on DEMO-16 and Export runbook") {
 		t.Fatalf("want a question naming both documents, got %+v", outcome)
 	}
 }
@@ -128,8 +145,8 @@ func TestANewSectionGoesAfterTheBlockItFollows(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()
 	source.yes["adds"] = true
-	source.choices = map[string]string{"where": "3"}
-	source.written = `{"parts":[{"id":"1","summary":"Add a rollback section.","insert":"## Rollback\n\nTurn the export off."}]}`
+	maps.Copy(source.choices, map[string]string{"where": "3"})
+	source.written = `{"parts":[{"id":"1","summary":"Add a rollback section.","blocks":[{"id":"b3","markdown":"A file holds 5 rows."}],"insert":"## Rollback\n\nTurn the export off."}]}`
 	rows := suggested(t, source, Request{Words: "add a section on rollback after the limits", Issue: "DEMO-16", Project: "DEMO"})
 	edits, _ := json.Marshal(rows[0]["edits"])
 	if want := `[{"after":"A file holds at most 10,000 rows.\n\n## Rollback\n\nTurn the export off.","before":"A file holds at most 10,000 rows.","block":"b3"}]`; len(rows) != 1 || string(edits) != want {
@@ -140,7 +157,7 @@ func TestANewSectionGoesAfterTheBlockItFollows(t *testing.T) {
 func TestBlocksApartAreSeparateSuggestions(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()
-	source.choices = map[string]string{"do:1": "change", "do:4": "remove", "do:5": "remove"}
+	maps.Copy(source.choices, map[string]string{"do:1": "change", "do:4": "remove", "do:5": "remove"})
 	source.written = `{"parts":[{"id":"1","summary":"Keep exports 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]},{"id":"2","summary":"Drop the rollout."}]}`
 	rows := suggested(t, source, Request{Words: "say 30 days and drop the rollout section", Issue: "DEMO-16", Project: "DEMO"})
 	if len(rows) != 2 {
@@ -171,15 +188,82 @@ func TestTheDocumentOnThePageIsShownAsThisPage(t *testing.T) {
 	}
 }
 
-func TestANewDocumentGoesOnTheIssueThePersonNames(t *testing.T) {
+func TestANewDocumentIsNotPlannedYet(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()
 	source.yes = map[string]bool{"op:new_document": true}
-	source.choices = map[string]string{"owner": "DEMO-16"}
-	source.written = `{"name":"CSV fix plan","summary":"A plan for the fix.","body":"# CSV fix plan\n\nSplit the export."}`
-	rows := suggested(t, source, Request{Words: "write a one-page plan for the CSV fix", Issue: "DEMO-16", Project: "DEMO"})
-	if len(rows) != 1 || rows[0]["tool"] != "dispatch_artifact" || rows[0]["issue"] != "DEMO-16" || rows[0]["name"] != "csv-fix-plan" ||
-		rows[0]["content"] != "# CSV fix plan\n\nSplit the export.\n" {
-		t.Fatalf("want one new document on DEMO-16, got %+v", rows)
+	outcome, err := Plan(t.Context(), source, Request{Words: "write a one-page plan for the CSV fix", Issue: "DEMO-16", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal != nil || outcome.Question != "I cannot write a new document yet. I can suggest changes to a document that exists." {
+		t.Fatalf("want the plain answer that no document is written yet, got %+v", outcome)
+	}
+}
+
+var restoreRunbook = []DocumentBlock{
+	{ID: "r0", Type: "heading", Markdown: "# Restore runbook"},
+	{ID: "r1", Type: "list", Markdown: "1. Pick the snapshot.\n2. Restore it from the internal store."},
+}
+
+func runbooks() papers {
+	source := exportPapers()
+	source.near = []Document{
+		{ID: "runbook", Name: "Export runbook", Slug: "export-runbook", Project: "DEMO"},
+		{ID: "restore", Name: "Restore runbook", Slug: "restore-runbook", Project: "DEMO"},
+	}
+	source.blocks["runbook"] = exportSpec
+	source.blocks["restore"] = restoreRunbook
+	source.choices = map[string]string{"document": unclear}
+	source.read = new(int)
+	return source
+}
+
+func TestAKindOfDocumentIsToldApartByWhatTheDocumentsSay(t *testing.T) {
+	t.Parallel()
+	source := runbooks()
+	source.byText = "restore"
+	source.choices["do:1"] = "change"
+	source.written = `{"parts":[{"id":"1","summary":"Restore from the external store.","blocks":[{"id":"r1","markdown":"1. Pick the snapshot.\n2. Restore it from the external store."}]}]}`
+	rows := suggested(t, source, Request{Words: "in the runbook, step 2 restores from the external store", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["artifact"] != "restore" {
+		t.Fatalf("want the suggestion on the runbook whose step 2 restores, got %+v", rows)
+	}
+}
+
+func TestTheSpecWithNoIssueToTellItIsAskedAbout(t *testing.T) {
+	t.Parallel()
+	source := runbooks()
+	source.byText = "restore"
+	outcome, err := Plan(t.Context(), source, Request{Words: "in the spec, set the limit to 5,000 rows", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal != nil || !strings.HasPrefix(outcome.Question, "Which document do you mean?") || *source.read != 0 {
+		t.Fatalf("want a question and no document read, got %+v after %d reads", outcome, *source.read)
+	}
+}
+
+func TestAChosenBlockTheWriterLeavesAloneIsLeftOut(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	maps.Copy(source.choices, map[string]string{"do:0": "change", "do:1": "change"})
+	source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b0","markdown":"# CSV export"},{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
+	rows := suggested(t, source, Request{Words: "in the spec, say exports keep 30 days, not 7", Issue: "DEMO-16", Project: "DEMO"})
+	edits, _ := json.Marshal(rows[0]["edits"])
+	if want := `[{"after":"Exports keep 30 days.","before":"Exports keep 7 days.","block":"b1"}]`; len(rows) != 1 || string(edits) != want {
+		t.Fatalf("edits = %s, want %s", edits, want)
+	}
+}
+
+func TestADoubtedBlockIsAskedAboutAgain(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.shares = map[string]float64{"do:1": 0.3}
+	source.yes["holds:1"] = true
+	source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
+	rows := suggested(t, source, Request{Words: "the retention should say 30 days", Issue: "DEMO-16", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["edits"].([]any)[0].(map[string]any)["block"] != "b1" {
+		t.Fatalf("want the doubted block changed, got %+v", rows)
 	}
 }

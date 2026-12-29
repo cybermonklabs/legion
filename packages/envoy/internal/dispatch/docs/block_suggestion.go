@@ -98,6 +98,9 @@ func (s *Service) SuggestBlocks(ctx context.Context, artifactID string, edits []
 	if err != nil {
 		return found, err
 	}
+	if !strings.HasPrefix(expected, head) || !strings.HasSuffix(expected, tail) || len(expected) < len(head)+len(tail) {
+		return found, &ErrInvalidOp{Field: "edits", Reason: "the edits would also change the blocks beside them"}
+	}
 	var tries []blockSuggestionTry
 	if inner, ok := innerReplacement(tree.Children[first].Type, run); ok && first == last {
 		tries = append(tries, blockSuggestionTry{first, last, inner})

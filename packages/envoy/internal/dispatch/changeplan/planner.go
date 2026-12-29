@@ -217,7 +217,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() {
-		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, message the agents that work on them, suggest changes to documents and write new ones. What should change, and on which issue?")
+		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, message the agents that work on them, and suggest changes to documents. What should change, and on which issue?")
 	}
 	if asked.beyond {
 		if err := p.source.Note(p.ctx, "Left out: I cannot ask people questions or delete anything, yet"); err != nil {
@@ -321,6 +321,7 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 	} else if p.request.Project != "" {
 		state["this_project"] = p.request.Project
 	}
+	p.openDocument(state)
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return nil, err
@@ -385,7 +386,7 @@ func (p *planner) summary() string {
 		}
 		_ = json.Unmarshal(change.Arguments, &arguments)
 		switch {
-		case change.Tool == "dispatch_suggest" || change.Tool == "dispatch_artifact":
+		case change.Tool == "dispatch_suggest":
 		case change.Tool == "dispatch_comment":
 			commented[arguments.Issue] = true
 		case change.Tool == "dispatch_send_to_agent":

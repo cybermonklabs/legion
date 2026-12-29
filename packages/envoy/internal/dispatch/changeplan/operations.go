@@ -38,7 +38,7 @@ type action struct {
 var actions = []action{
 	{
 		id: "comment", tool: "dispatch_comment", group: "comment_on", item: "a comment on the issue, for everyone who reads it",
-		question: "Does `request` ask to post a comment or a note on an issue, for everyone who reads the issue, such as: comment on A-1 that ..., leave a note here, say on this issue ...? Answer no when the words only go to an agent or a person as a message or a question, or into a spec or another document.",
+		question: "Does `request` ask to post a comment or a note on an issue, for everyone who reads the issue, such as: comment on A-1 that ..., leave a note here, say on this issue ...? Answer no when the words only go to an agent or a person as a message or a question, or only into a spec or another document. Answer yes when it asks for a comment beside other changes, such as: change the spec and comment that it changed.",
 		missing:  "I found no issue to comment on",
 		targets:  (*planner).commentTargets,
 		name:     func(t target) string { return "the comment on " + t.id },
