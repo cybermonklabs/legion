@@ -68,6 +68,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
+		insert into project_repository_ids (project, repo, repository_id) values ('CALL', 'acme/deploy', 4242);
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -433,6 +434,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
 				"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
+				"pull_repository_id": "4242", "pull_request_id": "77",
 				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
 			})
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
