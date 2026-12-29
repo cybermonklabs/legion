@@ -319,7 +319,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
+			if (route.HidesRow != nil || namesDocumentByID && private) && !viewerReads(viewer, belongsTo) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
@@ -329,7 +329,8 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					s.writeHandlerError(w, r, err)
 					return
 				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
+					route.HidesRow != nil && !viewerReads(viewer, checkProject) {
 					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 					return
 				}

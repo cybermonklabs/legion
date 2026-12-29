@@ -176,6 +176,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	if forward := send.dest.forward; forward != nil && forward.keptFor != "" {
 		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, forward.keptFor, send.dest.postIntentTargets)
 		switch {
+		case errors.Is(err, errIntentCopyWaits):
+			return waiting, nil
 		case err != nil:
 			return unsent, err
 		case skip:
@@ -216,6 +218,9 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
 //     keep for that role) delivered the comment to the role's next holder already, so the copy is
 //     skipped;
+//   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
+//     its key is known once it has settled: without that key its session would see the comment twice
+//     if it claims the role later;
 //   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
 //     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
 //     roleForward.keep): a delivered mention beats a failed one, and of two of one kind the lowest
@@ -227,11 +232,13 @@ func decideKeptIntentCopy(
 	type keptCopyAttempt struct {
 		target, mode, state string
 		sessionID           *string
+		abandoned           bool
 	}
 	var attempts []keptCopyAttempt
 	if err := deps.lanes.statement(func() error {
 		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id
+			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id,
+			       `+model.MentionAbandonedSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			where d.comment_id = $1 and d.target = any($2)
@@ -242,7 +249,7 @@ func decideKeptIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCopyAttempt, error) {
 			var read keptCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID)
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID, &read.abandoned)
 		})
 		return qErr
 	}); err != nil {
@@ -250,11 +257,13 @@ func decideKeptIntentCopy(
 	}
 	settledKeys = map[string]string{}
 	chosen := map[string]settledMention{}
+	pending := false
 	for _, read := range attempts {
 		taken := model.DeliveryTaken(read.state)
 		if taken && read.target == "role:"+role {
 			return true, nil, nil
 		}
+		pending = pending || read.state == model.DeliveryStatePending && !read.abandoned
 		if read.sessionID == nil || (!taken && read.state != model.DeliveryStateFailed) {
 			continue
 		}
@@ -265,6 +274,9 @@ func decideKeptIntentCopy(
 		chosen[*read.sessionID] = settled
 		settledKeys[*read.sessionID] = contracts.AgentSendDedupeKey(
 			*read.sessionID, model.CommentMentionIdempotencyKey(commentID, read.target, read.mode))
+	}
+	if pending {
+		return false, nil, errIntentCopyWaits
 	}
 	return false, settledKeys, nil
 }

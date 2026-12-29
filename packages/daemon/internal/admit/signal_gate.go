@@ -39,8 +39,3 @@ func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKin
 	gate.snapshot.At = at
 	return gate, nil
 }
-
-func (g passGate) asEvent() passGate {
-	g.kind = signals.PassEvent
-	return g
-}
