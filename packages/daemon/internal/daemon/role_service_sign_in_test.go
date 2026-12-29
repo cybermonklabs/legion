@@ -250,7 +250,7 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{Project: r.project, EnvoyURL: r.listener.url, Runtime: config.Runtime{Name: "kubernetes",
-		Kubernetes: &config.KubernetesConfig{AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "https://broker.example"}}}}
+		Kubernetes: &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "https://broker.example"}}}}
 	getenv := getenvOf(map[string]string{cipherclient.BrokerURLVar: broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: tokenFile(t, broker.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "the-daemons-pod"))})
 	settled, err := settleCredentials(t.Context(), cfg, "", "", contractDeclarationEvery, getenv, quietLogger())
