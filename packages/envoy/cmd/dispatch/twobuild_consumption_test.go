@@ -189,7 +189,9 @@ var twoBuildLaunches sync.Map
 
 func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	digestBegan := time.Now()
 	file, err := twoBuildDigests.open(binary.path)
+	testwait.ProbeSince(t, "boot", "twoBuildDigests.open launch", digestBegan)
 	if err != nil {
 		t.Fatalf("measure launch executable: %v", err)
 	}

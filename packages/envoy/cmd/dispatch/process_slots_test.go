@@ -112,6 +112,7 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
+	defer testwait.ProbeSince(t, "slot", "dispatchSlots.reserve", time.Now())
 	name := t.Name()
 	s.mu.Lock()
 	line := s.lineOf(name)

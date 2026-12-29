@@ -25,6 +25,7 @@ const eventuallySpare = time.Second
 func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
 	began := time.Now()
+	defer ProbeSince(t, "wait", what, began)
 	end, when, description := eventuallyEnd(t, began)
 	if !askedBy(end, holds) {
 		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: description})
@@ -80,6 +81,7 @@ func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-cha
 
 func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
 	t.Helper()
+	defer ProbeSince(t, "wait", what, time.Now())
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	var expired <-chan time.Time
@@ -106,6 +108,7 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 
 func Receive[T any](t testing.TB, what string, ch <-chan T) T {
 	t.Helper()
+	defer ProbeSince(t, "wait", what, time.Now())
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
@@ -178,6 +181,7 @@ func (s *Stream[T]) passed(index int) {
 
 func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T {
 	t.Helper()
+	defer ProbeSince(t, "wait", what, time.Now())
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
@@ -267,6 +271,7 @@ func MainReadingContext() (context.Context, context.CancelFunc) {
 
 func Span(t testing.TB, d time.Duration, why string) {
 	t.Helper()
+	defer ProbeSince(t, "span", fmt.Sprintf("span %s: %s", d, why), time.Now())
 	requireWhy(t, "Span", why, whyNoProofReaches)
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
@@ -283,6 +288,7 @@ func Span(t testing.TB, d time.Duration, why string) {
 
 func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why string) {
 	t.Helper()
+	defer ProbeSince(t, "span", fmt.Sprintf("quiet %s: %s", d, what), time.Now())
 	requireWhy(t, "Quiet", why, whyNoProofReaches)
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
@@ -347,6 +353,7 @@ func requireWhy(t testing.TB, function, why, says string) {
 
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
+	defer ProbeSince(t, "wait", what, time.Now())
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	if !asked(end, bounded, holds) {
