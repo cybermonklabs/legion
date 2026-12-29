@@ -704,7 +704,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                         }),
                     },
               own: live.own,
-              text: failure.text,
+              text:
+                shown.lostPlan && failure.text === STOPPED_BEFORE_CHANGES
+                  ? PLAN_GONE_WITH_THE_STOP
+                  : failure.text,
             };
   const shownPhase: RunPhase =
     shown.stopped || startFailed !== undefined || gone ? "failure" : phase;

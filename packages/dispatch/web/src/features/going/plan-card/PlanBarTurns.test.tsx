@@ -358,7 +358,29 @@ test("a person's own Stop before any change is drawn as a stop, not a failure, a
     expect(end.getAttribute("data-plan-end")).toBe("stopped");
     expect(end.className).not.toContain("bg-callout-danger");
     expect(end.textContent).toContain("Stopped · nothing was changed");
+    expect(end.textContent).not.toContain("The plan you were reading is gone");
     expect(within(end).getByRole("button", { name: "Continue" })).toBeDefined();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a correction stopped after the server named its run says the plan is gone too", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    await typeWords(bar, "and set DEMO-16 to P2");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    await tick(300, 50);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped correction says nothing");
+    expect(end.textContent).toContain(
+      "Stopped · nothing was changed. The plan you were reading is gone: Continue asks for it again."
+    );
   } finally {
     bar.restore();
   }
