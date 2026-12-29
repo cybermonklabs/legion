@@ -61,13 +61,21 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 
 func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	return sync.OnceValue(func() *Node {
-		held, _ := readDocument(frag, readTextInTransaction, false)
+		held, _ := readDocument(frag, newStrictTexts().read, false)
 		return held
 	})
 }
 
 type writeBuffers struct {
 	attrs []attrEntry
+	texts *strictTexts
+}
+
+func (b *writeBuffers) strict() *strictTexts {
+	if b.texts == nil {
+		b.texts = newStrictTexts()
+	}
+	return b.texts
 }
 
 func (b *writeBuffers) attributes(node *Node) []attrEntry {
@@ -129,7 +137,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightP := pchildren[len(pchildren)-right-1]
 
 		if ytext, ok := leftY.(*crdt.YXmlText); ok && leftP.isText() {
-			if err := updateYText(txn, ytext, leftP.text); err != nil {
+			if err := updateYText(txn, ytext, leftP.text, buffers.strict()); err != nil {
 				return err
 			}
 			left++
@@ -522,8 +530,8 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	return left + right
 }
 
-func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(ytext)
+func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node, texts *strictTexts) error {
+	operations, err := texts.deltaOf(ytext)
 	if err != nil {
 		return err
 	}
@@ -558,7 +566,7 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 		updateWork.Add(uint64(len(insert)))
 	}
 
-	actual, err := yTextDeltaInTransaction(ytext)
+	actual, err := texts.deltaOf(ytext)
 	if err != nil {
 		return err
 	}
@@ -688,44 +696,69 @@ func TextInTransaction(text *crdt.YXmlText) string {
 }
 
 func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
-	var delta []crdt.Delta
-	var first string
-	var joined strings.Builder
-	chunks := 0
-	walk := liveWalk{
-		strict: true,
-		openTextNode: func(_ int, attrs crdt.Attributes) error {
-			delta = append(delta, crdt.Delta{Op: crdt.DeltaOpInsert, Attributes: cloneYAttributes(attrs)})
-			chunks = 0
-			return nil
-		},
-		textChunk: func(chunk string) error {
-			switch chunks {
-			case 0:
-				first = chunk
-			case 1:
-				joined.Reset()
-				joined.WriteString(first)
-				joined.WriteString(chunk)
-			default:
-				joined.WriteString(chunk)
-			}
-			chunks++
-			return nil
-		},
-		closeTextNode: func(int, int) error {
-			if chunks == 1 {
-				delta[len(delta)-1].Insert = first
-			} else {
-				delta[len(delta)-1].Insert = joined.String()
-			}
-			return nil
-		},
-	}
-	if err := walk.text(text); err != nil {
+	return newStrictTexts().deltaOf(text)
+}
+
+type strictTexts struct {
+	walk   liveWalk
+	delta  []crdt.Delta
+	first  string
+	joined strings.Builder
+	chunks int
+}
+
+func newStrictTexts() *strictTexts {
+	r := &strictTexts{walk: liveWalk{strict: true}}
+	r.walk.openTextNode = r.open
+	r.walk.textChunk = r.chunk
+	r.walk.closeTextNode = r.close
+	return r
+}
+
+func (r *strictTexts) deltaOf(text *crdt.YXmlText) ([]crdt.Delta, error) {
+	r.delta = nil
+	if err := r.walk.text(text); err != nil {
 		return nil, err
 	}
-	return delta, nil
+	return r.delta, nil
+}
+
+func (r *strictTexts) read(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+	delta, err := r.deltaOf(text)
+	if err != nil {
+		return nil, err
+	}
+	return textNodesOfDelta(delta, copyAttrs)
+}
+
+func (r *strictTexts) open(_ int, attrs crdt.Attributes) error {
+	r.delta = append(r.delta, crdt.Delta{Op: crdt.DeltaOpInsert, Attributes: cloneYAttributes(attrs)})
+	r.chunks = 0
+	return nil
+}
+
+func (r *strictTexts) chunk(chunk string) error {
+	switch r.chunks {
+	case 0:
+		r.first = chunk
+	case 1:
+		r.joined.Reset()
+		r.joined.WriteString(r.first)
+		r.joined.WriteString(chunk)
+	default:
+		r.joined.WriteString(chunk)
+	}
+	r.chunks++
+	return nil
+}
+
+func (r *strictTexts) close(int, int) error {
+	if r.chunks == 1 {
+		r.delta[len(r.delta)-1].Insert = r.first
+	} else {
+		r.delta[len(r.delta)-1].Insert = r.joined.String()
+	}
+	return nil
 }
 
 func cloneYAttributes(attrs crdt.Attributes) crdt.Attributes {

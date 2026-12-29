@@ -439,3 +439,45 @@ func TestStrictAndSharedReadersRefuseTheSameDepth(t *testing.T) {
 		}
 	})
 }
+
+func TestStrictReaderKeepsEachDeltaAcrossReuse(t *testing.T) {
+	t.Parallel()
+	first := firstParagraphText(itemsDoc(stringItem("first"), formatItem("strong", map[string]any{}), stringItem(" run")))
+	second := firstParagraphText(itemsDoc(stringItem("second")))
+	reader := newStrictTexts()
+	kept, err := reader.deltaOf(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.deltaOf(second); err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 2 || kept[0].Insert != "first" || kept[1].Insert != " run" || len(kept[1].Attributes) != 1 {
+		t.Fatalf("the first text's delta changed when the reader read another text: %#v", kept)
+	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun refuses a parallel test.
+func TestStrictReaderAllocatesNoWalkPerText(t *testing.T) {
+	allocations := func(paragraphs int, reader func() textReader) float64 {
+		tree := &Node{Type: "doc"}
+		for index := range paragraphs {
+			tree.Children = append(tree.Children, paragraph(fmt.Sprintf("paragraph %d", index)))
+		}
+		fragment := updatedDoc(t, tree).GetXmlFragment("prosemirror")
+		return testing.AllocsPerRun(5, func() {
+			if _, err := readDocumentTree(fragment, reader(), true); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	perText := func(reader func() textReader) float64 {
+		return (allocations(200, reader) - allocations(20, reader)) / 180
+	}
+	shared := perText(func() textReader { return newStrictTexts().read })
+	frozen := perText(func() textReader { return frozenStrictTextReader })
+	t.Logf("allocations per text: shared strict reader %.2f, frozen strict reader %.2f", shared, frozen)
+	if shared > frozen+0.01 {
+		t.Fatalf("the shared strict reader allocates %.2f times per text, more than the old reader's %.2f", shared, frozen)
+	}
+}

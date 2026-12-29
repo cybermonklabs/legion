@@ -716,7 +716,7 @@ func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 			return
 		}
 		var liveErr, frozenErr error
-		liveDoc.Transact(func(txn *crdt.Transaction) { liveErr = updateYText(txn, liveText, want) })
+		liveDoc.Transact(func(txn *crdt.Transaction) { liveErr = updateYText(txn, liveText, want, newStrictTexts()) })
 		frozenDoc.Transact(func(txn *crdt.Transaction) { frozenErr = frozenUpdateYText(txn, frozenText, want) })
 		if fmt.Sprint(liveErr) != fmt.Sprint(frozenErr) {
 			t.Fatalf("updateYText(%q -> %q, salt %d) = %v, frozen %v", before, after, salt, liveErr, frozenErr)

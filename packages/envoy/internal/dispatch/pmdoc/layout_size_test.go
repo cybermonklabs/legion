@@ -22,6 +22,8 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 		}, 1000 + int(unsafe.Sizeof(blockLabels{})) + int(unsafe.Sizeof(""))},
 		{"marked blocks", func() *Layout { return &Layout{marked: make([]int32, 100)} }, 100 * int(unsafe.Sizeof(int32(0)))},
 		{"span charges", func() *Layout { return &Layout{charges: make([]blockCharge, 100)} }, 100 * int(unsafe.Sizeof(blockCharge{}))},
+		{"reader refused capacity", func() *Layout { return &Layout{readerRefused: make([]int, 0, 100)} }, 100 * int(unsafe.Sizeof(0))},
+		{"reader errors capacity", func() *Layout { return &Layout{readerErrors: make([]error, 0, 100)} }, 100 * int(unsafe.Sizeof(error(nil)))},
 		{"label escape maps", func() *Layout {
 			return &Layout{footnotes: layoutFootnotes{set: footnoteLabelsOf([]string{strings.Repeat("m", 1000)})}}
 		}, 2000},
