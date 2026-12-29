@@ -113,6 +113,10 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     if number > 0 && random.below(2) == 0 {
         needs.insert(random.below(number));
     }
+    let lists = goes_on() && random.below(4) == 0;
+    if lists {
+        words.push("q:names".to_owned());
+    }
     for _ in 0..1 + random.below(3) {
         let name = random.pick(&NAMES);
         let source = match random.below(18) {
@@ -157,7 +161,8 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     if random.below(4) == 0 {
         words.push("free".to_owned());
     }
-    if random.below(3) == 0 {
+    // Of a directory in which it makes something itself, nobody could tell whether others did while it ran.
+    if random.below(3) == 0 && !lists {
         words.push("writes".to_owned());
     }
     if maker {
@@ -314,9 +319,20 @@ impl State {
             if spec.words.iter().filter_map(|word| word.split_once(":out:")).any(|(_, of)| !needs.contains(&of)) {
                 return true;
             }
+            if self.lists_unneeded(&name).next().is_some() {
+                return true;
+            }
             todo.extend(needs.into_iter().map(str::to_owned));
         }
         false
+    }
+
+    /// The units that write into the directory that this one lists, and that it does not need.
+    fn lists_unneeded<'a>(&'a self, unit: &'a str) -> impl Iterator<Item = String> + 'a {
+        (0..self.units.len()).map(|other| format!("u{other}")).filter(move |other| {
+            let is_needed = self.has(unit, &format!("needs:{other}"));
+            self.has(unit, "q:names") && other != unit && !is_needed && self.has(other, "writes")
+        })
     }
 
     /// What each unit of the project at this root writes if it runs now (`loadgen-plugin expect`), with the variables
@@ -572,6 +588,12 @@ struct Counts {
     said_then: usize,
     said_restores: usize,
     said_waits: usize,
+    /// Units that need no other and ran twice in a run that decided each unit once, and in one that decided all again.
+    started_twice: usize,
+    started_twice_as_decided_again: usize,
+    /// Where each unit starts once in a run: the runs after a run until nothing ran, and how often that did not come.
+    next_runs: usize,
+    unsettled: usize,
 }
 
 impl Counts {
@@ -609,6 +631,10 @@ impl Counts {
         self.said_then += other.said_then;
         self.said_restores += other.said_restores;
         self.said_waits += other.said_waits;
+        self.started_twice += other.started_twice;
+        self.started_twice_as_decided_again += other.started_twice_as_decided_again;
+        self.next_runs += other.next_runs;
+        self.unsettled += other.unsettled;
     }
 
     fn text(&self) -> String {
@@ -628,7 +654,8 @@ impl Counts {
              nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
              a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
              start {}; runs that ended with the error that a unit made anew what the load had read {}; units of a status \
-             held against the next run {}, of them it said restore {}, wait or unknown {}; steps: {}",
+             held against the next run {}, of them it said restore {}, wait or unknown {}; units that need no other and \
+             ran twice in one pass {}, where all were decided again {}; next runs until nothing ran {}, without an end {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
@@ -661,6 +688,10 @@ impl Counts {
             self.said_then,
             self.said_restores,
             self.said_waits,
+            self.started_twice,
+            self.started_twice_as_decided_again,
+            self.next_runs,
+            self.unsettled,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -692,6 +723,8 @@ struct Search {
     counts: Counts,
     /// The units that ran on an early read, until a run settles them again.
     early: BTreeMap<String, Early>,
+    /// The first second start that may not be, of any run: also of one that was killed, or in which the project changed.
+    again: Option<String>,
 }
 
 impl Search {
@@ -720,7 +753,16 @@ impl Search {
     }
 
     fn start(&self, verb: &str, words: &[String], jobs: usize) -> Child {
-        spawn(self.state.command(&self.root(), &self.store(), verb, words, jobs))
+        spawn(self.command(verb, words, jobs))
+    }
+
+    /// Each run that [`Self::said`] judges is this one: with [`starts_once`] the engine has to be told so.
+    fn command(&self, verb: &str, words: &[String], jobs: usize) -> Command {
+        let mut words = words.to_vec();
+        if starts_once() && verb == "run" {
+            words.insert(0, "--starts-once".to_owned());
+        }
+        self.state.command(&self.root(), &self.store(), verb, &words, jobs)
     }
 
     /// What the run said, once the plug-in and the load program ended.
@@ -752,6 +794,21 @@ impl Search {
         let failed = "load: nothing that rests on it is kept: ";
         let second = errors.matches(failed).count() - errors.matches("kept: it did not start").count();
         self.counts.second_passes += second;
+        let needs =
+            |unit: &str| self.state.spec(unit).is_none_or(|one| one.words.iter().any(|w| w.starts_with("needs:")));
+        let again = wrote.iter().filter(|(unit, wrote)| wrote.len() > 1 && !needs(unit)).map(|(unit, _)| unit);
+        let again: Vec<&String> = again.collect();
+        // Where all units are decided again, one that ran can run again, also where each starts once.
+        if second > 0 || errors.contains("load: the units are decided again: ") {
+            self.counts.started_twice_as_decided_again += again.len();
+        } else {
+            self.counts.started_twice += again.len();
+            if let Some(unit) = again.first().filter(|_| starts_once()) {
+                self.again.get_or_insert(format!(
+                    "{unit}: it ran twice in a run in which each unit starts once\nthe run said on standard error:\n{errors}"
+                ));
+            }
+        }
         let mut named: BTreeMap<String, usize> = BTreeMap::new();
         for unit in printed.lines().filter_map(unit_of) {
             *named.entry(unit).or_default() += 1;
@@ -914,6 +971,10 @@ impl Search {
         let free = self.state.is_free(unit);
         let words = self.state.spec(unit).map_or(&[][..], |spec| &spec.words[..]);
         let needs = |of: &str| words.iter().any(|word| word.strip_prefix("needs:") == Some(of));
+        // A name in the directory that it listed can come or go with each unit that was not kept.
+        if self.state.lists_unneeded(unit).any(|of| said.units.get(&of).is_some_and(|word| word != "kept")) {
+            return true;
+        }
         words.iter().filter_map(|word| word.split_once(":out:")).any(|(when, of)| {
             let ordered = (when == "q" || free) && needs(of) || when == "e" && !free;
             (ran || free) && !ordered && !stable(of)
@@ -1047,13 +1108,51 @@ impl Search {
     fn run_said(&mut self, words: &[String], jobs: usize) -> Result<Option<Said>, String> {
         self.counts.runs += 1;
         let said = self.engine("run", words, jobs);
+        self.judge(&said)?;
+        if said.code == Some(2) {
+            return Ok(None);
+        }
+        if goes_on() {
+            self.settles(words, jobs)?;
+        }
+        Ok(Some(said))
+    }
+
+    /// Where each unit starts once in a run, a run may leave a unit on what it read too early. The next ones start it, each
+    /// is judged as any run, and the last keeps all.
+    fn settles(&mut self, words: &[String], jobs: usize) -> Result<(), String> {
+        let words: Vec<String> = words.iter().filter(|word| *word != "--force").cloned().collect();
+        let mut same = 0;
+        for _ in 0..2 * MOST {
+            self.counts.next_runs += 1;
+            let before = self.outs();
+            let said = self.engine("run", &words, jobs);
+            self.judge(&said)?;
+            let ran = |(unit, word): (&String, &String)| word == "ran" && !self.state.is_random(unit);
+            if said.code == Some(2) || !said.units.iter().any(ran) {
+                return Ok(());
+            }
+            // The param of a random unit is another text in each load, so what rests on the load runs in each run. Where that
+            // unit ends well its output shows it, and where it fails no output does.
+            let fails_anew = said.units.iter().any(|(unit, word)| word == "failed" && self.state.is_random(unit));
+            same = if self.outs() == before && !fails_anew { same + 1 } else { 0 };
+            if same == 3 {
+                return Err(format!("units run in each run, and no output changes: {:?}\n{}", said.units, said.errors));
+            }
+        }
+        self.counts.unsettled += 1;
+        Ok(())
+    }
+
+    /// The check of a run that has to end with each unit settled.
+    fn judge(&mut self, said: &Said) -> Result<(), String> {
         match said.code {
-            Some(0 | 1) => self.check(&said, Check::Run).map(|()| Some(said)),
+            Some(0 | 1) => self.check(said, Check::Run),
             // It says itself that a result can come from an old output, so there is nothing to compare. Only a unit that
             // makes another thing each time brings that about.
             Some(2) if said.errors.contains(TOO_EARLY) && self.state.makes_another_thing_each_time() => {
                 self.counts.too_early += 1;
-                Ok(None)
+                Ok(())
             }
             code => Err(format!("the engine did not end well ({code:?}):\n{}", said.errors)),
         }
@@ -1472,7 +1571,7 @@ impl Search {
         fs::write(root.join("mute.txt"), "").unwrap();
         let _ = fs::remove_file(root.join("state/greeted"));
         let (logs, outs) = (self.logs(), self.outs());
-        let mut command = self.state.command(&root, &self.store(), "run", &some, jobs);
+        let mut command = self.command("run", &some, jobs);
         command.env("INCREMENTAL_GREETING_S", "5");
         let done = finish(spawn(command));
         let said = self.said(done, logs, outs);
@@ -1542,13 +1641,14 @@ fn sequence(seed: u64, steps: usize) -> (Counts, Result<(), String>) {
         steps: Vec::new(),
         counts: Counts::default(),
         early: BTreeMap::new(),
+        again: None,
     };
     fs::create_dir_all(search.root()).unwrap();
     search.state.put(&search.root());
     let pipeline = search.state.pipeline();
     let mut result = Ok(());
     for _ in 0..steps {
-        if let Err(why) = search.step() {
+        if let Err(why) = search.step().and_then(|()| search.again.take().map_or(Ok(()), Err)) {
             let steps = search.steps.join("\n");
             result = Err(format!(
                 "seed {seed}: {why}\nthe project at its start:\n{pipeline}the steps:\n{steps}\nleft in {}",
@@ -1605,6 +1705,18 @@ fn search(
     let (counts, mut found) = all.into_inner().unwrap();
     found.sort();
     (counts, found)
+}
+
+/// Whether the engine under test starts each unit once in a run (`LOAD_SEARCH_STARTS_ONCE`). The build from nothing, which
+/// judges it, does not.
+fn starts_once() -> bool {
+    std::env::var_os("LOAD_SEARCH_STARTS_ONCE").is_some()
+}
+
+/// Whether each run is followed by others until one keeps all: with [`starts_once`], and with `LOAD_SEARCH_GOES_ON` for the
+/// same judge without it.
+fn goes_on() -> bool {
+    starts_once() || std::env::var_os("LOAD_SEARCH_GOES_ON").is_some()
 }
 
 fn number<T: FromStr>(name: &str, default: T) -> T {
@@ -1936,7 +2048,8 @@ fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
 
 /// Seeds from `LOAD_SEARCH_SEED` (1) on, until `LOAD_SEARCH_SECONDS` (3600) are over, or `LOAD_SEARCH_SEQUENCES` ran, in
 /// `LOAD_SEARCH_THREADS` (4) threads, with `LOAD_SEARCH_STEPS` (20) steps each. It stops at the first fault, and with
-/// `LOAD_SEARCH_GO_ON` set it goes on. One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.
+/// `LOAD_SEARCH_GO_ON` set it goes on. With `LOAD_SEARCH_STARTS_ONCE` set each unit starts once in a run (`--starts-once`), and each
+/// run is followed by others until one keeps all, as with `LOAD_SEARCH_GOES_ON` alone. One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.
 #[test]
 #[ignore = "it searches until LOAD_SEARCH_SECONDS are over: runs in a build Job"]
 fn a_search_for_a_keep_that_a_run_from_nothing_gives_otherwise() {

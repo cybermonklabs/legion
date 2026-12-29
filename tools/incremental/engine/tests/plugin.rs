@@ -1492,7 +1492,7 @@ fn units_whose_records_no_one_can_use_do_not_run_once_for_each_level() {
 fn a_unit_that_only_read_does_not_start_twice_in_a_run_where_the_host_says_so() {
     let new_name = |scratch: &Scratch, name: &str| scratch.write(&format!("new-{name}"), "");
     for (starts_once, first_run, next_run) in
-        [(false, &["lists", "makes", "lists"][..], &[][..]), (true, &["lists", "makes"][..], &["lists"][..])]
+        [(true, &["lists", "makes"][..], &["lists"][..]), (false, &["lists", "makes", "lists"][..], &[][..])]
     {
         let scratch = Scratch::new();
         scratch.write("data/first", "");
@@ -1526,6 +1526,101 @@ fn a_unit_that_only_read_does_not_start_twice_in_a_run_where_the_host_says_so() 
         assert_eq!(started(&mut plugin), ["makes", "lists"], "once: {starts_once}");
         assert!(started(&mut plugin).is_empty(), "nothing changed");
     }
+}
+
+/// The units that a run starts where each starts once, in their order.
+fn started_once(scratch: &Scratch, plugin: &mut Closures) -> Vec<String> {
+    plugin.started.borrow_mut().clear();
+    let mut engine = scratch.engine(plugin);
+    engine.start_once();
+    drive(&mut engine, &[], 1).unwrap();
+    drop(engine);
+    plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect()
+}
+
+#[test]
+fn a_unit_that_starts_once_runs_again_for_what_it_needs() {
+    let scratch = Scratch::new();
+    for name in ["data/first", "in-x", "in-m"] {
+        scratch.write(name, "1");
+    }
+    let run = |name: &str| {
+        let path = format!("data/{name}");
+        let asked = match name {
+            "k" => {
+                scratch.write(&path, &fs::read_dir(scratch.path("")).unwrap().count().to_string());
+                vec![Question::Dir(String::new())]
+            }
+            "x" => {
+                scratch.write(&path, &fs::read_to_string(scratch.path("data/k")).unwrap());
+                vec![file("in-x"), file("data/k")]
+            }
+            _ => {
+                scratch.write(&path, "m");
+                scratch.write(&format!("new-{}", fs::read_to_string(scratch.path("in-m")).unwrap()), "");
+                vec![file("in-m")]
+            }
+        };
+        with_path(done(name, asked.into_iter().map(Asked::Alone).collect()), "text", &path)
+    };
+    let units = vec![unit("k"), needs("x", &["k"]), needs("m", &["x"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    assert_eq!(started_once(&scratch, &mut plugin), ["k", "x", "m"]);
+    assert_eq!(started_once(&scratch, &mut plugin), ["k", "x"], "k saw another listing, and x another output of k");
+    assert!(started_once(&scratch, &mut plugin).is_empty(), "nothing changed");
+    scratch.write("in-x", "2");
+    scratch.write("in-m", "2");
+    let started = started_once(&scratch, &mut plugin);
+    assert_eq!(started, ["x", "m", "k", "x"], "k was kept and starts once; x needs it, and ran on its old output");
+    assert!(started_once(&scratch, &mut plugin).is_empty(), "nothing changed");
+}
+
+#[test]
+fn a_unit_that_failed_starts_once_in_a_run_and_again_in_the_next() {
+    let scratch = Scratch::new();
+    scratch.write("data/first", "");
+    let run = |name: &str| {
+        let path = format!("data/{name}");
+        scratch.write(&path, "always the same");
+        if name == "makes" {
+            scratch.write("new", "");
+            return with_path(done(name, Vec::new()), "text", &path);
+        }
+        let mut ran = with_path(done(name, vec![Asked::Alone(Question::Dir(String::new()))]), "text", &path);
+        if !scratch.path("new").exists() {
+            ran.ended = Ended::Failed;
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("lists"), unit("makes")], |_, asked| yes(asked), run);
+    assert_eq!(started_once(&scratch, &mut plugin), ["lists", "makes"]);
+    assert_eq!(started_once(&scratch, &mut plugin), ["lists"]);
+    assert!(started_once(&scratch, &mut plugin).is_empty(), "nothing changed");
+}
+
+/// The limit of [`Engine::start_once`]: where all units are decided again in the same run, a unit that only read can start
+/// a second time. Here one asked for a path up out of a directory that a later one made.
+#[test]
+fn a_unit_that_starts_once_starts_again_where_all_units_are_decided_again() {
+    let scratch = Scratch::new();
+    scratch.write("data/first", "");
+    let run = |name: &str| {
+        let path = format!("data/{name}");
+        scratch.write(&path, "always the same");
+        let asked = match name {
+            "lists" => vec![Asked::Alone(Question::Dir(String::new()))],
+            "up" => vec![Asked::Alone(file("gone/../data/first"))],
+            _ => {
+                scratch.write("gone/name", "");
+                Vec::new()
+            }
+        };
+        with_path(done(name, asked), "text", &path)
+    };
+    let units = vec![unit("lists"), needs("up", &["lists"]), needs("makes", &["up"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    assert_eq!(started_once(&scratch, &mut plugin), ["lists", "up", "makes", "lists", "up"]);
+    assert!(started_once(&scratch, &mut plugin).is_empty(), "nothing changed");
 }
 
 #[test]

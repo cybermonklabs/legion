@@ -23,7 +23,7 @@
 //! - each source of its param, read at the load (`e:`) or when the question comes (`q:`), as a load reads what a question
 //!   needs: `lazy` (`params/<unit>.txt`), `out:<unit>` (the output of another unit, needed or not), `opt:<name>`
 //!   (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`), `q:gen` (the names in `gen`, of
-//!   those that the units that this one needs write there), `var` (the variable `V`), `varfile` (`vars/v-<V>.txt`), `hid`
+//!   those that the units that this one needs write there), `names` (the names there of all other units, needed or not; as `q:names`), `var` (the variable `V`), `varfile` (`vars/v-<V>.txt`), `hid`
 //!   (`state/hidden.txt`, which the load leaves out: the client hands it), `hidfile` (the file
 //!   `vars/<what state/hidden.txt says>.txt`: what the client hands names what the load reads, as a tool loads the file
 //!   that its input names), `stdin:file:<name>` and `stdin:pipe:<name>` (what `/bin/sh -c cat` prints with
@@ -186,6 +186,11 @@ fn source(units: &[Unit], word: &str, unit: &str, keep: bool) -> String {
         "out" => text(&format!("out/{of}.txt")),
         "opt" => text(&format!("opt/{of}.txt")),
         "dir" => names(&format!("dirs/{of}")).join(","),
+        "names" => {
+            let writes = |name: &str| units.iter().any(|one| one.name == name && name != unit && one.has("writes"));
+            let of_others = |name: &String| name.strip_suffix(".txt").is_some_and(writes);
+            names("gen").into_iter().filter(of_others).collect::<Vec<_>>().join(",")
+        }
         "gen" => {
             let writes = |name: &str| units.iter().any(|one| one.name == name && one.has("writes"));
             let needs: Vec<&str> = units.iter().filter(|one| one.name == unit).flat_map(Unit::needs).collect();
@@ -224,6 +229,7 @@ fn grounds(word: &str, unit: &str) -> Option<Vec<Value>> {
         "opt" => vec![file(format!("opt/{of}.txt"))],
         "dir" => vec![json!({"dir": format!("dirs/{of}")})],
         "gen" => vec![json!({"dir": "gen"})],
+        "names" => vec![json!({"dir": "gen"})],
         "var" => vec![json!({"variable": "V"})],
         "varfile" => vec![json!({"variable": "V"}), file(format!("vars/v-{variable}.txt"))],
         "hid" => vec![file("state/hidden.txt".to_owned())],
@@ -501,6 +507,9 @@ fn run(loaded: &Loaded, name: &str) -> Value {
     let param = loaded.param(name).unwrap_or_default();
     let input = format!("in/{name}.txt");
     let mut asked = vec![json!([{"own": ["param", name]}, param]), json!({"file": input})];
+    // The run lists that directory itself, so for the engine it reads from each unit that writes there.
+    let lists = loaded.unit(name).is_some_and(|unit| unit.has("q:names"));
+    asked.extend(lists.then(|| json!({"dir": "gen"})));
     let fails = loaded.fails(name);
     let failed = fails.as_ref().is_some_and(|path| Path::new(path).exists());
     asked.extend(fails.map(|path| json!({"file": path})));

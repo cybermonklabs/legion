@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--starts-once] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -46,6 +46,8 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           the directories sets and loads that older engines kept
 
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
+--starts-once
+          no unit starts again in this run because a later one changed what it only read: the next run decides that
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
@@ -79,6 +81,7 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
+    starts_once: bool,
     key: Option<PathBuf>,
     plain: Vec<String>,
 }
@@ -104,6 +107,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
+            Some("--starts-once") => options.starts_once = true,
             Some("--watch") => options.is_watched = true,
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
@@ -232,6 +236,9 @@ fn run(options: &Options) -> Result<bool> {
     }
     let (load, root) = (plugin.load().cloned(), world.place(""));
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    if options.starts_once {
+        engine.start_once();
+    }
     if options.is_forced {
         engine.force_all();
     }
