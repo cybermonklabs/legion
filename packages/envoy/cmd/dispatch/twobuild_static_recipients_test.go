@@ -125,8 +125,57 @@ func missingItems(p *dispatchProcess, items []staticItem) string {
 	return strings.Join(lines, "; ")
 }
 
+func writeStaticItems(t *testing.T, builds *twoBuilds, writer *dispatchProcess, project, build string) (recipients []staticRecipient, items []staticItem) {
+	t.Helper()
+	issue, _ := writer.createIssueIn(t, project, "What "+build+" writes", "Each static recipient gets one copy.")
+	comments := "/api/v1/issues/" + issue + "/comments"
+	root := postedID(t, writer, "the writer's comment on "+build, comments, map[string]any{
+		"body": "The pool needs a resize.", "actor": map[string]string{"kind": "session", "id": staticWriter},
+	}, agentBearer())
+	reply := postedID(t, writer, "the person's reply on "+build, comments, map[string]any{
+		"body": "Resize it after the release.", "reply_to": root,
+	}, asUser(dispatchTestLogin))
+	ask := postedID(t, writer, "the follower's ask on "+build, "/api/v1/issues/"+issue+"/asks", map[string]any{
+		"question": "Should the pool keep its drafts for a week?",
+		"options": []map[string]string{
+			{"label": "Keep them", "description": "A week."}, {"label": "Drop them", "description": "At once."},
+		},
+		"actor": map[string]string{"kind": "session", "id": staticFollower},
+	}, agentBearer())
+	if answer := writer.send(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer", jsonBody(t, map[string]any{
+		"selected": []string{"Keep them"}, "text": "Keep them. [@Party](dispatch://agent/" + staticParty + ") takes it from here.",
+		"expected_edited_at": nil,
+	}), asUser(dispatchTestLogin)); answer.status != http.StatusOK {
+		t.Fatalf("the person's answer on %s: %s", build, answer)
+	}
+	eventOf := func(eventType, id string) string {
+		t.Helper()
+		var event string
+		if err := builds.database.Pool.QueryRow(t.Context(), `
+			select id::text from events where type = $1 and payload->>'id' = $2
+		`, eventType, id).Scan(&event); err != nil {
+			t.Fatalf("read the %s event of %s: %v", eventType, id, err)
+		}
+		return event
+	}
+	replyEvent, answerEvent := eventOf("comment.created", reply), eventOf("ask.answered", ask)
+	recipients = []staticRecipient{
+		{"the person's reply on " + build + " in the thread " + staticWriter + " wrote", staticCopy{replyEvent, staticWriter}},
+		{"the person's answer on " + build + " to the ask " + staticFollower + " follows", staticCopy{answerEvent, staticFollower}},
+		{"the person's answer on " + build + ", which names " + staticParty, staticCopy{answerEvent, staticParty}},
+	}
+	items = []staticItem{
+		{staticWriter, "comment", reply, "the person's reply on " + build + " in its thread"},
+		{staticFollower, "answer", ask, "the answer on " + build + " to the ask it follows"},
+		{staticParty, "answer", ask, "the answer on " + build + " that names it"},
+	}
+	return recipients, items
+}
+
+// Both builds serve one database through a roll, and this build's outbox sends what either writes.
 // A column default or trigger marking the previous release's events would leave
-// this build's outbox with no recipients for them.
+// this build's outbox with no recipients for them, and the previous release lists only what
+// published_destinations names.
 func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -159,44 +208,9 @@ func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.
 
 	project := uniqueProjectKey(t, "TWS")
 	previous.createProject(t, project, "Static recipients across a release")
-	issue, _ := previous.createIssueIn(t, project, "What the previous release writes", "Each static recipient gets one copy.")
-	comments := "/api/v1/issues/" + issue + "/comments"
-	root := postedID(t, previous, "the writer's comment on the previous release", comments, map[string]any{
-		"body": "The pool needs a resize.", "actor": map[string]string{"kind": "session", "id": staticWriter},
-	}, agentBearer())
-	reply := postedID(t, previous, "the person's reply on the previous release", comments, map[string]any{
-		"body": "Resize it after the release.", "reply_to": root,
-	}, asUser(dispatchTestLogin))
-	ask := postedID(t, previous, "the follower's ask on the previous release", "/api/v1/issues/"+issue+"/asks", map[string]any{
-		"question": "Should the pool keep its drafts for a week?",
-		"options": []map[string]string{
-			{"label": "Keep them", "description": "A week."}, {"label": "Drop them", "description": "At once."},
-		},
-		"actor": map[string]string{"kind": "session", "id": staticFollower},
-	}, agentBearer())
-	if answer := previous.send(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer", jsonBody(t, map[string]any{
-		"selected": []string{"Keep them"}, "text": "Keep them. [@Party](dispatch://agent/" + staticParty + ") takes it from here.",
-		"expected_edited_at": nil,
-	}), asUser(dispatchTestLogin)); answer.status != http.StatusOK {
-		t.Fatalf("the person's answer on the previous release: %s", answer)
-	}
-	eventOf := func(eventType, id string) string {
-		t.Helper()
-		var event string
-		if err := builds.database.Pool.QueryRow(t.Context(), `
-			select id::text from events where type = $1 and payload->>'id' = $2
-		`, eventType, id).Scan(&event); err != nil {
-			t.Fatalf("read the %s event of %s: %v", eventType, id, err)
-		}
-		return event
-	}
-	replyEvent, answerEvent := eventOf("comment.created", reply), eventOf("ask.answered", ask)
-
-	recipients := []staticRecipient{
-		{"the person's reply in the thread " + staticWriter + " wrote", staticCopy{replyEvent, staticWriter}},
-		{"the person's answer to the ask " + staticFollower + " follows", staticCopy{answerEvent, staticFollower}},
-		{"the person's answer, which names " + staticParty, staticCopy{answerEvent, staticParty}},
-	}
+	recipients, items := writeStaticItems(t, builds, previous, project, "the previous release")
+	ours, oursListed := writeStaticItems(t, builds, current, project, "this build")
+	recipients, items = append(recipients, ours...), append(items, oursListed...)
 	copiesBy := time.Now().Add(staticCopyWait)
 	if missing := testwait.Until(t, "each static recipient's copy of each event", func() (string, bool) {
 		missing := copies.missing(recipients)
@@ -206,17 +220,17 @@ func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.
 	}
 	arrived := time.Now()
 
-	items := []staticItem{
-		{staticWriter, "comment", reply, "the person's reply in its thread"},
-		{staticFollower, "answer", ask, "the answer to the ask it follows"},
-		{staticParty, "answer", ask, "the answer that names it"},
-	}
 	itemsBy := arrived.Add(staticAnswersWait)
-	if missing := testwait.Until(t, "this build's answers view to list each item", func() (string, bool) {
-		missing := missingItems(current, items)
-		return missing, missing == "" || !time.Now().Before(itemsBy)
-	}); missing != "" {
-		t.Fatalf("within %v of the copies, %s", staticAnswersWait, missing)
+	for _, reader := range []struct {
+		name    string
+		process *dispatchProcess
+	}{{"this build", current}, {"the previous release", previous}} {
+		if missing := testwait.Until(t, "the answers view of "+reader.name+" to list each item", func() (string, bool) {
+			missing := missingItems(reader.process, items)
+			return missing, missing == "" || !time.Now().Before(itemsBy)
+		}); missing != "" {
+			t.Errorf("within %v of the copies, on %s, %s", staticAnswersWait, reader.name, missing)
+		}
 	}
 
 	testwait.Span(t, 3*intentSweep, "No test state can show that no second copy follows: a second publish of "+
