@@ -126,7 +126,7 @@ func (stale *userStateStale) Error() string { return "user state was updated by 
 func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (userIssueState, error) {
 	var value userIssueState
 	var event model.Event
-	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		value, event, err = s.writeUserIssueStateIn(ctx, tx, actor, key, input)
 		return err
 	})
@@ -328,14 +328,13 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (userAgentState, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksAlone)
+	})
 	if err != nil {
 		return userAgentState{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksAlone); err != nil {
-		return userAgentState{}, err
-	}
 	announce, err := s.writeUserAgentStateIn(ctx, tx, actor, sessionID, write)
 	if err != nil {
 		return userAgentState{}, err
@@ -487,11 +486,12 @@ const (
 const personMarksLockNamespace int32 = 0x4D41524B
 
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
+	lock := store.AdvisoryLock{Key: `$1::integer, hashtext($2::text)`, Arg: fmt.Sprint(personMarksLockNamespace), Second: login}
 	var err error
 	if mode == marksBesideTheInbox {
-		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		err = store.LockAdvisoryShared(ctx, tx, lock)
 	} else {
-		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		err = store.LockAdvisory(ctx, tx, lock)
 	}
 	if err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
