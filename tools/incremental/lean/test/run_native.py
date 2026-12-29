@@ -638,7 +638,10 @@ BESIDE = {
     "beside-args": {"files": {"foo.c": FOO}, "after": "sh setup.sh", "runs": SHARED, "runs_anyway": True},
     "beside-system": {"files": {"sys/shim.h": SHIM}, "runs": C_O, "runs_anyway": True},
     "beside-first": {"files": {"first/shim.h": SHIM}, "runs": C_O, "planted": True},
-    "beside-whole": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@"},
+    # a whole path that the lakefile makes from the project's own directory holds the place of the checkout once its
+    # `..` is taken back, and the two checkouts then name two directories, so each keeps its own identity and runs
+    "beside-whole": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@",
+                     "runs_anyway": True},
     "beside-elsewhere": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@", "one": True},
 }
 
