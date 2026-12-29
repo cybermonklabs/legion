@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The `/api/v1` Dispatch OpenAPI document (`schemas/dispatch-openapi.json`) describes
   `GET /api/v1/agents/{session_id}/answers` as listing a mention or a message to the session from its
-  write's commit, by its pending delivery intent, and any other item by the row that records the
+  write's commit, by its pending delivery intent, and a routed item by the row that records the
   session as a recipient: from the write's commit on a server with
   `DISPATCH_RECIPIENTS_AT_COMMIT=on`, and otherwise once a copy reached the session. Its `after` read
   rests on the same sources, and the document no longer says that the route leaves out `items`
