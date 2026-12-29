@@ -66,7 +66,7 @@ func listedFirstPlanDrives(tour *routeTour) []compatibilityDrive {
 }
 
 const (
-	listedWriteParts  = 6
+	listedWriteParts  = 12
 	listedWritePrefix = "TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart"
 )
 
@@ -116,6 +116,30 @@ func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart5(t *testing
 
 func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart6(t *testing.T) {
 	requireListedWrites(t, 5)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart7(t *testing.T) {
+	requireListedWrites(t, 6)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart8(t *testing.T) {
+	requireListedWrites(t, 7)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart9(t *testing.T) {
+	requireListedWrites(t, 8)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart10(t *testing.T) {
+	requireListedWrites(t, 9)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart11(t *testing.T) {
+	requireListedWrites(t, 10)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart12(t *testing.T) {
+	requireListedWrites(t, 11)
 }
 
 func requireListedWrites(t *testing.T, part int) {
@@ -206,6 +230,12 @@ func listedDrives(t *testing.T, tour *routeTour) []compatibilityDrive {
 	return drives
 }
 
+func (world *compatibilityWorld) awaitQuiet(t *testing.T) {
+	t.Helper()
+	world.server.awaitWork(t)
+	awaitNoSettlementPending(t, world.tour.database)
+}
+
 func writingSession(t *testing.T, sent tourRequest) string {
 	t.Helper()
 	var actor model.Actor
@@ -241,7 +271,7 @@ func sendListedWrite(t *testing.T, worlds []*compatibilityWorld, drive compatibi
 				sent.As = listedCallers[kind](world, t, targets, writingSession(t, sent))
 			}
 		}
-		world.server.awaitWork(t)
+		world.awaitQuiet(t)
 		for _, project := range targets {
 			makeProjectPrivateTo(t, world.tour.database, world.tour.served.deps.Events, project, listedWritesOwner)
 		}
@@ -251,7 +281,7 @@ func sendListedWrite(t *testing.T, worlds []*compatibilityWorld, drive compatibi
 				seedExec(t, world.tour.database, "let the request's key expire", `delete from request_keys`)
 			}
 			answers[index][attempt] = world.server.serve(t, world.tour.request(t, drive.route, sent, key))
-			world.server.awaitWork(t)
+			world.awaitQuiet(t)
 		}
 		for _, project := range targets {
 			giveProjectBackToTheReader(t, world.tour.database, world.tour.served.deps.Events, project)
