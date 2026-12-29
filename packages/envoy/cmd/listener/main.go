@@ -1532,6 +1532,7 @@ func main() {
 			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
 			private.absent)
 	}
+	_, _ = client.StreamInfoTime("KV_envoy_audit_control")
 	parts := listenerParts{
 		server:      server,
 		profile:     profileServer,
