@@ -199,13 +199,9 @@ go_test(
             "@platforms//cpu:x86_64",
             "@platforms//os:linux",
         ],
-        tools = [
-            "lean_machcsl_r24",
-            "lean_machcsl_r26",
-        ] if is_reader else [
-            "git",
-            "lean_machcsl_r24",
-        ],
+        tools = ["lean_machcsl_r24"] +
+                (["lean_machcsl_r26"] if "TestLeanReaderToolchainImport" in cases else []) +
+                (["git"] if not is_reader else []),
     )
     for name, cases in LEAN_TEST_PARTS.items()
     for is_reader in [name.startswith("leanreader_")]
