@@ -385,7 +385,7 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows(t *testing
 	requireWriteLimits(t)
 }
 
-func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse(t *testing.T) {
+func requireProseWriteLimits(t *testing.T) {
 	t.Parallel()
 	requireWriteLimits(t)
 }
@@ -430,7 +430,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreak
 	requireFullMarginMemoryBound(t, fullMarginHardBreaks, 1)
 }
 
-func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages(t *testing.T) {
+func fullMarginImagesPart(t *testing.T) {
 	t.Parallel()
 	requireFullMarginMemoryBound(t, fullMarginImages, 1)
 }
@@ -672,7 +672,7 @@ func writeLimitParts() []shapePart {
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings, []string{"a thousand headings"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores, []string{"42 KB of )_"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows, []string{"a thousand table rows"}},
-		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse, []string{"900 KB of prose"}},
+		{requireProseWriteLimits, []string{"900 KB of prose"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems, []string{"three thousand list items"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode, []string{"two thousand hard breaks", "900 KB of a code block's text"}},
 	}
@@ -1092,7 +1092,7 @@ func fullMarginParts() map[fullMarginPart]shapePart {
 		fullMarginTwoColumnTables:    {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables, []string{"a two-column table"}},
 		fullMarginHTMLSpans:          {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans"}},
 		fullMarginHardBreaks:         {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks, []string{"hard breaks of two spaces"}},
-		fullMarginImages:             {TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages, []string{"images"}},
+		fullMarginImages:             {fullMarginImagesPart, []string{"images"}},
 		fullMarginOther:              {TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
 		fullMarginLast:               {TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"empty quotes"}},
 		fullMarginDelimiters:         {TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound, []string{"a_b*"}},

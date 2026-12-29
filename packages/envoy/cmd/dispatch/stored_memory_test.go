@@ -216,7 +216,7 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForDelimiterRunsAndFo
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEscapedShapes(t *testing.T) {
+func requireEscapedStoredShapes(t *testing.T) {
 	requireStoredMemoryBound(t)
 }
 
@@ -230,7 +230,7 @@ func storedMemoryParts() []shapePart {
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForTablesAndAutolinks, []string{"a two-column table", "a four-column table", "autolinks"}},
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans, []string{"hard breaks of two spaces", "hard breaks of a backslash", "images", "HTML spans"}},
 		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences, []string{")_", "a_b*", "footnote references"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEscapedShapes, []string{`\~a`, `)\_`, `\)\_`, `\[a`, "&#95;a"}},
+		{requireEscapedStoredShapes, []string{`\~a`, `)\_`, `\)\_`, `\[a`, "&#95;a"}},
 	}
 }
 
