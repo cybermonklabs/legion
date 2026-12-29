@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -23,21 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A POST row needs a request the route takes. postCalls holds one for every row. A route that can
-// create an issue, a document, an ask or a message gets a body that makes one, which the test
-// holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
-// a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
-// load - writes a new ask block, whose ask the document's settlement opens (docs'
-// createAskBlock). The rig's own document service never settles a document of itself inside the
-// test, so the test settles every document the calls left owing a settlement at once, and
-// requires each new block's ask before it reads the census. A named version writes no text and
-// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
-// gets the empty body, whose answer the test does not read, since it can create nothing of these
-// kinds.
-//
-// The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
-// node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
-// ask the create left without a node.
 func everyCreateStoresItsNode(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewStoreWriterRig(t)
 	ctx := context.Background()
@@ -260,7 +246,9 @@ func settledAskBlocks(t *testing.T, rig *testserver.StoreWriterRig, blocks []str
 	return opened
 }
 
-var postCalls = map[string]postCall{
+var postCalls = maps.Clone(v1PostCalls)
+
+var v1PostCalls = map[string]postCall{
 	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
 	"POST /api/v1/projects/{key}/artifacts":     {succeeds: true, body: map[string]any{"name": "Playbook.md", "content": "# Playbook\n"}},
@@ -337,4 +325,12 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/signins/{id}/revoke":                                     noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
+}
+
+func v1PostCall(route string) postCall {
+	call, held := v1PostCalls[route]
+	if !held {
+		panic("a row of v2CreateCalls copies the call of " + route + ", and v1PostCalls has no row of it")
+	}
+	return call
 }

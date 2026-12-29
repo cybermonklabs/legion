@@ -24,7 +24,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/asks/{id}": {Target: "/api/v2/asks/$ask?include=thread", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
 })
 
-var _ = apitest.AddRows(unreadableRowWritesByModule, "unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
+var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
 	"asks": func(s *UnreadableRowSeeds) []UnreadableRowWrite {
 		return []UnreadableRowWrite{
 			{Route: "PATCH /api/v2/asks/{id} question", Method: http.MethodPatch, Path: "/api/v2/asks/{id}",
@@ -50,7 +50,7 @@ var _ = apitest.AddRows(unreadableRowWritesByModule, "unreadableRowWritesByModul
 	},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/me/answers":                        {From: "GET /api/v1/me/answers"},
 	"GET /api/v2/me/asks/by-session":                {From: "GET /api/v1/me/asks/by-session"},
 	"GET /api/v2/me/asks/waiting-count":             {From: "GET /api/v1/me/asks/waiting-count"},

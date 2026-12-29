@@ -1,7 +1,16 @@
 ---
 title: Dispatch reference graph
 parent: dispatch-server
-depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-store: build, clock: build, contracts: build, pgmigrate: build, dispatch-broadcast: runtime, dispatch-versions: build}
+depends_on:
+  clock: build
+  contracts: build
+  dispatch-broadcast: runtime
+  dispatch-lib: build
+  dispatch-platform: build
+  dispatch-projects: build
+  dispatch-store: build
+  dispatch-versions: build
+  pgmigrate: build
 paths:
   - packages/envoy/internal/dispatch/graphstore
   - packages/envoy/internal/dispatch/graphcensus
@@ -17,8 +26,11 @@ paths:
   - packages/envoy/internal/dispatch/api/server_questions_state.go
   - packages/envoy/internal/dispatch/api/core/server_questions_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_graph.go
+  - packages/envoy/internal/dispatch/api/apitest/module_graph.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_graph.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/graph.txt
   - packages/envoy/internal/dispatch/api/tests/documents/module_graph_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_graph_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_graph_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_graph_test.go
 ---

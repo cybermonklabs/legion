@@ -148,7 +148,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 	}
 	storedBody := func(t *testing.T, query, id string) string {
 		t.Helper()
-		return storedText(t, database, "the stored body of "+id, query, id)
+		return apitest.StoredText(t, database, "the stored body of "+id, query, id)
 	}
 	for _, routes := range []struct{ prefix, replies string }{{"/api/v1", "reply"}, {"/api/v2", "replies"}} {
 		t.Run("a free-standing ask through "+routes.prefix, func(t *testing.T) {
@@ -228,7 +228,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		return storedText(t, database, what, query, args...)
+		return apitest.StoredText(t, database, what, query, args...)
 	}
 	attribute := func(t *testing.T, kind, id, name string) string {
 		t.Helper()
@@ -377,7 +377,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		}
 		reasonRead := func() string {
 			t.Helper()
-			return storedText(t, database, "the reason of ask "+askID+"'s resolution",
+			return apitest.StoredText(t, database, "the reason of ask "+askID+"'s resolution",
 				`select (`+asks.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID)
 		}
 		put("close the ask " + state)

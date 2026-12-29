@@ -7,27 +7,22 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
-
-var _ = apitest.AddRows(routesNoSeedAnswers, "routesNoSeedAnswers", map[string]string{
-	"GET /api/v2/projects/{key}/exclusion-roster": "a configured read-only broker service, which the probe's person is not",
-	"GET /api/v1/members":                         "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v2/members":                         "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v1/access/person":                   "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/access/person":                   "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v1/projects/{key}/membership":       "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/projects/{key}/membership":       "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v1/projects/{key}/privacy-state":    "a listed privacy store, which the probe's person is not",
-	"GET /api/v2/projects/{key}/privacy-state":    "a listed privacy store, which the probe's person is not",
-})
 
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
 })
 
-var _ = apitest.AddRows(controllerSettingsWritesByModule, "controllerSettingsWritesByModule", map[string]func(project string) []controllerSettingsWrite{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+	"POST /api/v2/projects": {
+		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
+	},
+})
+
+var _ = controllerSettingsWritesByModule.Add("controllerSettingsWritesByModule", map[string]func(project string) []controllerSettingsWrite{
 	"projects": func(project string) []controllerSettingsWrite {
 		v1 := "/api/v1/projects/" + project
 		v2 := "/api/v2/projects/" + project
@@ -40,7 +35,20 @@ var _ = apitest.AddRows(controllerSettingsWritesByModule, "controllerSettingsWri
 	},
 })
 
-var _ = apitest.AddRows(callerRequestChanges, "callerRequestChanges", map[string]func(callerRequest) callerRequest{
+var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
+	"projects": func(project string) []settingsWrite {
+		actor := settingsActor()
+		v2 := "/api/v2/projects/" + project
+		return []settingsWrite{
+			{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": apitest.BrokerTestPerson, "actor": actor}, http.StatusOK},
+			{"v2 default repository", http.MethodPatch, v2, map[string]any{"default_repository": "acme/gadgets", "actor": actor}, http.StatusOK},
+			{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true, "actor": actor}, http.StatusOK},
+			{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false, "actor": actor}, http.StatusOK},
+		}
+	},
+})
+
+var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{
 	http.MethodPut + " /api/v1" + core.ProjectPrivacyAckPatternForTest: callerPrivacyReopened,
 	http.MethodPut + " /api/v2" + core.ProjectPrivacyAckPatternForTest: callerPrivacyReopened,
 })

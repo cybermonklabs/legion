@@ -40,14 +40,8 @@ func settingsActor() map[string]any {
 func everySettingsWrite(project string) []settingsWrite {
 	actor := settingsActor()
 	v1 := "/api/v1/projects/" + project
-	v2 := "/api/v2/projects/" + project
 	session := "?session=" + settingsTokenSession
-	delivery := map[string]any{
-		"deploy_repo": "legion/arch", "deploy_workflow_path": ".github/workflows/deploy.yaml",
-		"production_job_names": []string{"deploy"}, "pr_checks_workflow_path": ".github/workflows/ci.yaml",
-		"population_authors": []string{apitest.BrokerTestPerson}, "actor": actor,
-	}
-	return []settingsWrite{
+	return apitest.JoinRows("everySettingsWrite", func(write settingsWrite) string { return write.name }, []settingsWrite{
 		{"v1 default assignee", http.MethodPut, v1 + "/default-assignee" + session, map[string]any{"assignee": apitest.BrokerTestPerson}, http.StatusOK},
 		{"v1 default repository", http.MethodPut, v1 + "/default-repository", map[string]any{"repo": "acme/widgets", "actor": actor}, http.StatusOK},
 		{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", map[string]any{"actor": actor}, http.StatusOK},
@@ -56,24 +50,10 @@ func everySettingsWrite(project string) []settingsWrite {
 		{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", map[string]any{"actor": actor}, http.StatusNoContent},
 		{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
 		{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch" + session, nil, http.StatusNoContent},
-		{"v1 legion daemon", http.MethodPut, v1 + "/legion/daemon", map[string]any{"state_url": "http://daemon.example:8080", "actor": actor}, http.StatusOK},
-		{"v1 legion daemon removal", http.MethodDelete, v1 + "/legion/daemon", map[string]any{"actor": actor}, http.StatusNoContent},
-		{"v1 new-issue defaults", http.MethodPut, "/api/v1/settings/new-issue", map[string]any{"label": "", "session": "", "actor": actor}, http.StatusOK},
-		{"v1 new-issue defaults removal", http.MethodDelete, "/api/v1/settings/new-issue", map[string]any{"actor": actor}, http.StatusNoContent},
-		{"v1 delivery settings", http.MethodPut, "/api/v1/settings/delivery", delivery, http.StatusOK},
-		{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": apitest.BrokerTestPerson, "actor": actor}, http.StatusOK},
-		{"v2 default repository", http.MethodPatch, v2, map[string]any{"default_repository": "acme/gadgets", "actor": actor}, http.StatusOK},
-		{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true, "actor": actor}, http.StatusOK},
-		{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false, "actor": actor}, http.StatusOK},
-		{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
-		{"v2 architecture source removal", http.MethodDelete, v2 + "/architecture-sources/legion/arch", map[string]any{"actor": actor}, http.StatusNoContent},
-		{"v2 legion daemon", http.MethodPut, v2 + "/legion/daemon", map[string]any{"state_url": "http://daemon.example:8081", "actor": actor}, http.StatusOK},
-		{"v2 legion daemon removal", http.MethodDelete, v2 + "/legion/daemon", map[string]any{"actor": actor}, http.StatusNoContent},
-		{"v2 new-issue defaults", http.MethodPut, "/api/v2/settings/new-issue", map[string]any{"label": "", "session": "", "actor": actor}, http.StatusOK},
-		{"v2 new-issue defaults removal", http.MethodDelete, "/api/v2/settings/new-issue", map[string]any{"actor": actor}, http.StatusNoContent},
-		{"v2 delivery settings", http.MethodPut, "/api/v2/settings/delivery", delivery, http.StatusOK},
-	}
+	}, apitest.RowsFor(&everySettingsWriteByModule, project)...)
 }
+
+var everySettingsWriteByModule apitest.ModuleRows[func(project string) []settingsWrite]
 
 func requireSettingsRefusal(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
@@ -131,7 +111,7 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		put          = "PUT "
 		del          = "DELETE "
 	)
-	writes := []controllerSettingsWrite{
+	return apitest.JoinRows("controllerSettingsWrites", func(write controllerSettingsWrite) string { return write.name }, []controllerSettingsWrite{
 		{settingsWrite{"v1 default assignee", http.MethodPut, v1 + "/default-assignee", map[string]any{"assignee": apitest.BrokerTestPerson}, http.StatusOK}, controllerNoSetup, "PUT /api/v1/projects/{key}/default-assignee"},
 		{settingsWrite{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", nil, http.StatusOK}, controllerPersonSetup(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK), "PUT /api/v1/projects/{key}/proven-sessions"},
 		{settingsWrite{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions", nil, http.StatusOK}, controllerPersonSetup(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK), "DELETE /api/v1/projects/{key}/proven-sessions"},
@@ -139,11 +119,7 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		{settingsWrite{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v1Source},
 		{settingsWrite{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", branch, http.StatusOK}, controllerNoSetup, put + v1SpecSource},
 		{settingsWrite{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v1+"/spec-sources/legion/arch", branch, http.StatusOK), del + v1SpecSource},
-	}
-	for moduleRows := range apitest.InModuleOrder(controllerSettingsWritesByModule) {
-		writes = append(writes, moduleRows(project)...)
-	}
-	return writes
+	}, apitest.RowsFor(&controllerSettingsWritesByModule, project)...)
 }
 
 func controllerPersonSetup(method, path string, body any, status int) func(*testing.T, *testserver.ControllerAPIRig) {
@@ -155,7 +131,7 @@ func controllerPersonSetup(method, path string, body any, status int) func(*test
 
 func controllerNoSetup(*testing.T, *testserver.ControllerAPIRig) {}
 
-var controllerSettingsWritesByModule = map[string]func(project string) []controllerSettingsWrite{}
+var controllerSettingsWritesByModule apitest.ModuleRows[func(project string) []controllerSettingsWrite]
 
 func controllerRuleRoutes(routes []core.ApiRouteForTest) []string {
 	var named []string

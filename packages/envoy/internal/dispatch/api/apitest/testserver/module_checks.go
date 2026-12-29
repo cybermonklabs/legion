@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-var _ = apitest.AddRows(unreadableRowWritesByModule, "unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
+var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
 	"checks": func(s *UnreadableRowSeeds) []UnreadableRowWrite {
 		return []UnreadableRowWrite{
 			{Route: "PUT /api/v2/results/{id}/state retracted", Method: http.MethodPut, Path: "/api/v2/results/{id}/state",
@@ -23,7 +23,7 @@ var _ = apitest.AddRows(unreadableRowWritesByModule, "unreadableRowWritesByModul
 	},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/ci-reconcile-passes": {From: "GET /api/v1/ci-reconcile/passes", Target: "/api/v2/ci-reconcile-passes"},
 	"GET /api/v2/issues/{key}/checks": {
 		From: "GET /api/v1/issues/{key}/results", Target: "/api/v2/issues/$issue/checks",

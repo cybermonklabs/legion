@@ -1,7 +1,13 @@
 ---
 title: Dispatch documents
 parent: dispatch-server
-depends_on: {dispatch-issues: build, dispatch-graph: build, dispatch-projects: build, dispatch-lib: build, dispatch-platform: build, dispatch-versions: build}
+depends_on:
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-lib: build
+  dispatch-platform: build
+  dispatch-projects: build
+  dispatch-versions: build
 paths:
   - packages/envoy/internal/dispatch/texttrees
   - packages/envoy/internal/dispatch/texttreefill
@@ -17,8 +23,11 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_documents_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_documents.go
+  - packages/envoy/internal/dispatch/api/apitest/module_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_documents.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/documents.txt
   - packages/envoy/internal/dispatch/api/tests/documents/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/legion/module_documents_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_documents_test.go
 ---

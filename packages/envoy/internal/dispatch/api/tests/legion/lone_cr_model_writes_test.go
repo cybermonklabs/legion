@@ -109,13 +109,13 @@ func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
 	askID := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(askID)
 	rig.WaitRewrite(askID, model.RewriteRewritten)
-	requireCalls(t, "the rewrite's calls", storedText(t, rig.Database, "the rewrite's calls",
+	requireCalls(t, "the rewrite's calls", apitest.StoredText(t, rig.Database, "the rewrite's calls",
 		`select calls::text from ask_rewrites where ask_id = $1::uuid`, askID))
 
 	defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
-	requireCalls(t, "the definition's calls", storedText(t, rig.Database, "the definition's calls",
+	requireCalls(t, "the definition's calls", apitest.StoredText(t, rig.Database, "the definition's calls",
 		`select calls::text from definitions where id = $1::uuid`, defined.ID))
-	requireLineFeeds(t, "the Define use's model", storedText(t, rig.Database, "the Define use's model", `
+	requireLineFeeds(t, "the Define use's model", apitest.StoredText(t, rig.Database, "the Define use's model", `
 		select coalesce(model, '') from word_questions where source = 'define' and text_key = 'define:' || $1`, defined.ID), served)
 }
 
@@ -142,7 +142,7 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 	if requests := len(rig.Stand.Requests()); requests != 0 {
 		t.Fatalf("the stand-in got %d requests, want none", requests)
 	}
-	encoded := storedText(t, rig.Database, "the definition's calls", `select calls::text from definitions where id = $1::uuid`, defined.ID)
+	encoded := apitest.StoredText(t, rig.Database, "the definition's calls", `select calls::text from definitions where id = $1::uuid`, defined.ID)
 	var calls []core.ReviewerCallForTest
 	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
 		t.Fatalf("decode the definition's calls %s: %v", encoded, err)
@@ -150,6 +150,6 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 	if len(calls) != 1 || calls[0].Purpose != reviewer.PurposeDefine || calls[0].Deployment != deployment || calls[0].Served != "" {
 		t.Fatalf("the definition's calls are %+v, want the one define call, naming the deployment %q and no served model", calls, deployment)
 	}
-	requireLineFeeds(t, "the Define use's model", storedText(t, rig.Database, "the Define use's model", `
+	requireLineFeeds(t, "the Define use's model", apitest.StoredText(t, rig.Database, "the Define use's model", `
 		select coalesce(model, '') from word_questions where source = 'define' and text_key = 'define:' || $1`, defined.ID), deployment)
 }

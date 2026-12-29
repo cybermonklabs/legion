@@ -134,7 +134,7 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 				on conflict (post_kind, post_id, target, attempt)
 				do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at
 				returning id::text
-			`, r.mentioned, "issue:"+r.Issue, mode, model.CommentMentionIdempotencyKey(r.mentioned, "session:s1", mode), claimed).Scan(&intentID); err != nil {
+			`, r.mentioned, "issue:"+r.Issue, mode, model.CommentMentionIdempotencyKey(r.mentioned, "session:s1", mode, 1), claimed).Scan(&intentID); err != nil {
 				t.Fatalf("leave the mention's delivery intent pending: %v", err)
 			}
 			comment, err := api.ServerLoadCommentForTest(r.Direct, ctx, r.Database.Pool, r.mentioned)

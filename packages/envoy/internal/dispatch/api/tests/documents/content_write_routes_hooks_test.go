@@ -167,7 +167,33 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}
 	snoozedUntil := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 
-	probes := []contentWriteProbe{
+	f := &contentProbeFixture{
+		tour:              tour,
+		handler:           handler,
+		issueKey:          issue.Key,
+		askID:             askID,
+		spec:              spec,
+		notes:             notes,
+		projectNotes:      projectNotes,
+		rebuiltV2:         rebuiltV2,
+		removedV2:         removedV2,
+		reviewed:          reviewed,
+		plan:              plan,
+		questions:         questions,
+		rewrites:          rewrites,
+		threads:           threads,
+		question:          question,
+		rewritten:         rewritten,
+		followedV2:        followedV2,
+		request:           request,
+		instructedRewrite: instructedRewrite,
+		insert:            insert,
+		suggest:           suggest,
+		remark:            remark,
+		mentioned:         mentioned,
+		reply:             reply,
+	}
+	probes := apitest.JoinRows("contentWriteProbes", func(probe contentWriteProbe) string { return probe.route }, []contentWriteProbe{
 		{"POST /api/v1/issues/{key}/artifacts", notes.ID, http.StatusCreated,
 			request(http.MethodPost, owner+"/artifacts", map[string]string{"name": "notes.md", "content": "Notes, uploaded at v1.\n"})},
 		{"POST /api/v1/projects/{key}/artifacts", projectNotes.ID, http.StatusCreated,
@@ -278,41 +304,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"POST /api/v1/comments/{id}/reply", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned(t)+"/reply", reply)
 		}},
-	}
-	for _, probe := range probes {
-		testserver.RequireFrozenRows(t, "contentWriteProbes", probe.route)
-	}
-	f := &contentProbeFixture{
-		tour:              tour,
-		handler:           handler,
-		issueKey:          issue.Key,
-		askID:             askID,
-		spec:              spec,
-		notes:             notes,
-		projectNotes:      projectNotes,
-		rebuiltV2:         rebuiltV2,
-		removedV2:         removedV2,
-		reviewed:          reviewed,
-		plan:              plan,
-		questions:         questions,
-		rewrites:          rewrites,
-		threads:           threads,
-		question:          question,
-		rewritten:         rewritten,
-		followedV2:        followedV2,
-		request:           request,
-		instructedRewrite: instructedRewrite,
-		insert:            insert,
-		suggest:           suggest,
-		remark:            remark,
-		mentioned:         mentioned,
-		reply:             reply,
-	}
-	// The probes share documents, so their order counts: the frozen routes' accept writes the words
-	// that a module's suggestion quotes.
-	for moduleRows := range apitest.InModuleOrder(contentWriteProbesByModule) {
-		probes = append(probes, moduleRows(f)...)
-	}
+	}, apitest.RowsFor(&contentWriteProbesByModule, f)...)
 
 	table := map[string]bool{}
 	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
@@ -366,7 +358,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		reached, len(declared), len(undeclared))
 }
 
-// contentProbeFixture is what the test makes before its first probe.
 type contentProbeFixture struct {
 	tour              *testserver.RouteTour
 	handler           http.Handler
@@ -394,7 +385,7 @@ type contentProbeFixture struct {
 	reply             map[string]any
 }
 
-var contentWriteProbesByModule = map[string]func(f *contentProbeFixture) []contentWriteProbe{}
+var contentWriteProbesByModule apitest.ModuleRows[func(f *contentProbeFixture) []contentWriteProbe]
 
 func contentWritesUnder(route, document string) int {
 	apitest.RecordedContentWrites.Lock()

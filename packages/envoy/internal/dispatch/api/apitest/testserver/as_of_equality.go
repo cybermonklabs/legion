@@ -348,6 +348,8 @@ var AsOfEqualityRows = []AsOfRow{
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
 
+func asOfRoute(row AsOfRow) string { return row.Route }
+
 type AsOfRig struct {
 	*BrokerTokenRig
 	key        *BrokerCaller

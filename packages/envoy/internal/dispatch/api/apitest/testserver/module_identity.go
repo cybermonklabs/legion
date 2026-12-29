@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/credential-requests": {
 		From: "GET /api/v1/credential-requests", Target: "/api/v2/credential-requests",
 		Change: func(drive *apitest.RowDrive) { drive.Status = http.StatusNotFound },

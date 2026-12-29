@@ -28,7 +28,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
 				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: sent}, "alice")
 				apitest.WantStatus(t, "interrupt", response, http.StatusOK)
-				if got := storedText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
+				if got := apitest.StoredText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
 					t.Errorf("turn = %q, want %q", got, sent)
 				}
 			}
@@ -46,7 +46,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					response = apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+created.Key, map[string]any{"design_gates": gates}, "alice")
 				}
 				apitest.WantStatus(t, "publish gate", response, http.StatusOK)
-				if got := storedText(t, database, "the gate's document", `select artifact_id from design_gates where issue = $1 and step = $2`, created.Key, model.GatedStepSpec); got != sent {
+				if got := apitest.StoredText(t, database, "the gate's document", `select artifact_id from design_gates where issue = $1 and step = $2`, created.Key, model.GatedStepSpec); got != sent {
 					t.Errorf("artifact_id = %q, want %q", got, sent)
 				}
 				if apitest.EventCount(t, database, created.Key) != before {
@@ -57,7 +57,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 		t.Run(prefix+" controller session", func(t *testing.T) {
 			project := map[string]string{"/api/v1": apitest.BrokerTestProject, "/api/v2": apitest.OtherControllerProject}[prefix]
 			for index, sent := range identifierForms("controller-plain") {
-				before := storedText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project)
+				before := apitest.StoredText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project)
 				events := rig.ControllerChanges(t, project)
 				response := rig.Send(t, "daemon-"+project, http.MethodPut, prefix+"/projects/"+project+"/controller", map[string]any{"session": sent, "revision": index + 1})
 				want := sent + "|" + sent
@@ -69,11 +69,11 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				} else {
 					apitest.WantStatus(t, "controller", response, http.StatusOK)
-					if got := storedText(t, database, "the controller event", `select payload->>'session' from events where project_key = $1 and type = 'project.controller_changed' order by id desc limit 1`, project); got != sent {
+					if got := apitest.StoredText(t, database, "the controller event", `select payload->>'session' from events where project_key = $1 and type = 'project.controller_changed' order by id desc limit 1`, project); got != sent {
 						t.Errorf("event session = %q, want %q", got, sent)
 					}
 				}
-				if got := storedText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project); got != want {
+				if got := apitest.StoredText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project); got != want {
 					t.Errorf("controller = %q, want %q", got, want)
 				}
 			}

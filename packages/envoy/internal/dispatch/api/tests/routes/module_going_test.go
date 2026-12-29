@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -21,17 +24,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = apitest.AddRows(routesNoSeedAnswers, "routesNoSeedAnswers", map[string]string{
-	"GET /api/v2/going-requests/{id}/stream": "a going request's answer run",
-})
-
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
 	"POST /api/v2/going-runs": {postCall: postCall{succeeds: true, body: map[string]any{
 		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},
 	}}},
 })
 
-var _ = apitest.AddRows(callerRequestRows, "callerRequestRows", map[string]callerRequest{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+	"POST /api/v2/going-runs": {
+		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
+	},
+	"PUT /api/v2/going-runs/{id}/plan-review": {
+		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+	},
+	"PUT /api/v2/going-runs/{id}/reversal": {
+		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
+	},
+	"POST /api/v2/going-requests": {
+		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
+	},
+})
+
+var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
 	"PUT /api/v2/going-runs/{id}/plan-review": callerGoingPlanWrite(false),
 	"PUT /api/v2/going-runs/{id}/reversal":    callerGoingPlanWrite(true),
 })
@@ -98,4 +113,36 @@ func callerGoingPlanWrite(reversal bool) callerRequest {
 			return send
 		})
 	}
+}
+
+func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Body = map[string]any{}
+	request.Key = "tour-reversal-with-body"
+	return request
+}
+
+func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	session := "session-tour-of-another-person-" + uuid.NewString()
+	if err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+		t.Fatalf("tie %s to another person: %v", session, err)
+	}
+	request.Query = apitest.WithQueryValue(request.Query, "session", session)
+	return request
+}
+
+func refusalGoingInAPrivateProject(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	private := tour.Project(t)
+	testserver.MadePrivateUntilHeld(t, tour, private)
+	body := maps.Clone(request.Body.(map[string]any))
+	body["project"] = private
+	request.Body = body
+	caller := testserver.NewBrokerCaller(t)
+	token := "a-tour-token-naming-another-project-" + uuid.NewString()
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Projects = []string{tour.Project(t)}
+	tour.BrokerSays(token, answer)
+	request.As = testserver.TourCaller{Token: token, Broker: caller}
+	return request
 }

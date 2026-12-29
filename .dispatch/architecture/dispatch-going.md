@@ -1,7 +1,13 @@
 ---
 title: Dispatch Going answers
 parent: dispatch-server
-depends_on: {dispatch-issues: build, dispatch-documents: build, dispatch-search: build, dispatch-graph: build, dispatch-store: build, dispatch-lib: build}
+depends_on:
+  dispatch-documents: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-lib: build
+  dispatch-search: build
+  dispatch-store: build
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/goingplan
@@ -20,6 +26,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_going.go
   - packages/envoy/internal/dispatch/api/apitest/module_going.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_going.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/going.txt
   - packages/envoy/internal/dispatch/api/tests/issues/module_going_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_going_test.go
 ---

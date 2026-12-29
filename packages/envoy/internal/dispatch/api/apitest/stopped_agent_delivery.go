@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -211,4 +212,24 @@ func AssertAnswered(t *testing.T, name string, response *httptest.ResponseRecord
 	if reply := DecodeBody[model.Message](t, response); reply.InReplyTo == nil || *reply.InReplyTo != messageID {
 		t.Fatalf("%s: reply = %#v, want it in %s's thread", name, reply, messageID)
 	}
+}
+
+func AnswerWhileClockHeld(t *testing.T, what string, request func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	testwait.Returns(t, what, func() { response = request() })
+	return response
+}
+
+func CreateIssueMessageWhileClockHeld(
+	t *testing.T, handler http.Handler, issueKey string, input map[string]any, login string,
+) model.Message {
+	t.Helper()
+	response := AnswerWhileClockHeld(t, "the message's create on "+issueKey+" to answer", func() *httptest.ResponseRecorder {
+		return DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", input, login)
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return DecodeBody[model.Message](t, response)
 }

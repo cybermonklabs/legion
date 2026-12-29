@@ -1,0 +1,9 @@
+core.RelatedRequest exclude_issue issue
+core.RelatedRequest exclude_issues[] issue
+core.RelatedRequest keywords_only none
+core.RelatedRequest text none
+core.RelatedRequest title none
+api.searchOpenedHitInput id issue
+api.searchOpenedHitInput kind none
+api.searchOpenedHitInput rank none
+path search-records/{id} none

@@ -7,14 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
-
-var _ = apitest.AddRows(routesNoSeedAnswers, "routesNoSeedAnswers", map[string]string{
-	"GET /api/v1/request-keys/{key}/received": "a keyed request whose body this process is still reading",
-	"GET /api/v2/request-keys/{key}/received": "a keyed request whose body this process is still reading",
-})
 
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{
 	"GET /api/v2/request-keys/{key}/received": "private, no-store",
@@ -27,7 +23,13 @@ var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 	"POST /api/v1/writes/_test/slow":         noObject,
 })
 
-var _ = apitest.AddRows(callerWriteRows, "callerWriteRows",
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+	"GET /api/v2/source-maps/{file}": {
+		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
+	},
+})
+
+var _ = callerWriteRows.Add("callerWriteRows",
 	callerHook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}
@@ -37,7 +39,7 @@ var _ = apitest.AddRows(callerWriteRows, "callerWriteRows",
 	callerPlainHook("POST /api/v1/writes/_test/slow", map[string]any{"method": "POST", "path": "/api/v1/issues", "delay_ms": 0}),
 )
 
-var _ = apitest.AddRows(callerRequestChanges, "callerRequestChanges", map[string]func(callerRequest) callerRequest{
+var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{
 	"GET /api/v1/request-keys/{key}/received": func(callerRequest) callerRequest { return callerReceived("/api/v1") },
 	"GET /api/v2/request-keys/{key}/received": func(callerRequest) callerRequest { return callerReceived("/api/v2") },
 })

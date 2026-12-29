@@ -19,7 +19,7 @@ var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidato
 	"GET /api/v2/me/inbox": true,
 })
 
-var _ = apitest.AddRows(callerRequestRows, "callerRequestRows", map[string]callerRequest{
+var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
 	http.MethodGet + " " + core.LiveSocketPatternForTest: func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(m, func(*testing.T) callerSend {
 			return callerSend{method: http.MethodGet, target: core.LiveSocketPatternForTest + "?" + contracts.LiveSocketWebBuildParam + "=dev"}

@@ -39,15 +39,17 @@ type ForwardMergesResponseForTest = forwardMergesResponse
 
 var HasLiveResumeForTest = hasLiveResume
 
-var IntentPastBoundTextForTest = intentPastBoundText
+const IntentPastBoundFormatForTest = intentPastBoundFormat
+
+var LeftUnsentForTest = sendOutcome.leftUnsent
 
 var LiveAgentFrameForTest = liveAgentFrame
 
 var LiveEndedForTest = liveEnded
 
-const MaxCommentMentionsForTest = maxCommentMentions
+var LoadCommentDeliveryForTest = loadCommentDelivery
 
-const MentionSupersededErrorForTest = mentionSupersededError
+const MaxCommentMentionsForTest = maxCommentMentions
 
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
@@ -118,19 +120,27 @@ func NewMergeBotShadowRunV2ForTest(f MergeBotShadowRunV2FieldsForTest) *mergeBot
 	return &mergeBotShadowRunV2{BotVerdict: f.BotVerdict, Cause: f.Cause, Members: f.Members, mergeBotRunV2: f.MergeBotRunV2}
 }
 
-var ReadUndeliveredEventForTest = readUndeliveredEvent
-
-func ResolvedDeliveryBeforeSendForTest(v *resolvedDelivery) *func(context.Context, ResolvedMention) error {
-	return &v.beforeSend
+func NewPreparedDeliveryForTest(resolved resolvedDelivery) *preparedDelivery {
+	return &preparedDelivery{resolvedDelivery: resolved}
 }
+
+const PossiblySentSupersededTextForTest = possiblySentSupersededText
+
+func PreparedDeliveryDeadlineForTest(v *preparedDelivery) *func() time.Time { return &v.deadline }
+
+type PreparedDeliveryForTest = preparedDelivery
+
+func PreparedDeliveryResolvedForTest(v *preparedDelivery) *resolvedDelivery {
+	return &v.resolvedDelivery
+}
+
+var ReadUndeliveredEventForTest = readUndeliveredEvent
 
 var ResponderEventForTest = responderEvent
 
 var RoleOfAnotherProjectForTest = roleOfAnotherProject
 
 var RunDeliveryResumeOnForTest = runDeliveryResumeOn
-
-func SendOutcomeBeforeSendErrForTest(v *sendOutcome) error { return v.beforeSendErr }
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
@@ -145,6 +155,10 @@ var ServerReadPipelinePopulationForTest = (*server).ReadPipelinePopulation
 func ServerSettleOwedDeliveriesFuncForTest(v *server) func(ctx context.Context) error {
 	return v.settleOwedDeliveries
 }
+
+var ServerSettleSupersededMentionsForTest = (*server).settleSupersededMentions
+
+var ServerSettleUndeliverableForTest = (*server).settleUndeliverable
 
 var ServerSettleUndeliverableMentionForTest = (*server).settleUndeliverableMention
 
@@ -187,3 +201,5 @@ func UndeliverableAttemptCauseForTest(v *undeliverableAttempt) string { return v
 const UndeliverableDocumentGoneForTest = undeliverableDocumentGone
 
 const UndeliverableMentionGoneForTest = undeliverableMentionGone
+
+const UntriedSupersededTextForTest = untriedSupersededText

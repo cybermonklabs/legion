@@ -2,9 +2,7 @@
 
 package access_test
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/projects/{key}/outside-task-grants": "the path project's own proven daemon's alone: every person, the control viewer among them, " +

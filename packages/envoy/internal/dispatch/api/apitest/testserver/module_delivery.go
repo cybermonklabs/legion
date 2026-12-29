@@ -44,6 +44,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/settings/delivery": {From: "GET /api/v1/settings/delivery"},
 })

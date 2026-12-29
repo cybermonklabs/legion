@@ -2,9 +2,7 @@
 
 package access_test
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": "a repository's forward-merge state, read from GitHub, no project's row",

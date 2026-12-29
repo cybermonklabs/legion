@@ -25,7 +25,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/dashboard-builds": {From: "GET /api/v1/dashboard/builds", Target: "/api/v2/dashboard-builds"},
 	"GET /api/v2/events":           {From: "GET /api/v1/events/log", Target: "/api/v2/events?after=0"},
 	"GET /api/v2/limit-set":        {From: "GET /api/v1/limits", Target: "/api/v2/limit-set"},

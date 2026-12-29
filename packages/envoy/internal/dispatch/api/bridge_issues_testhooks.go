@@ -134,7 +134,7 @@ type IssuePullRequestV2ForTest = issuePullRequestV2
 
 var IssueRowsQueryForTest = issueRowsQuery
 
-func IssueRunPartsForTest(v *issueRun) [][11]core.IssueFactRows { return v.parts }
+func IssueRunPartsForTest(v *issueRun) [][issueFactCount]core.IssueFactRows { return v.parts }
 
 var IssueRunQueueForTest = (*issueRun).queue
 

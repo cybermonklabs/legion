@@ -1,7 +1,10 @@
 ---
 title: Dispatch projects and access
 parent: dispatch-server
-depends_on: {dispatch-lib: build, dispatch-platform: build, envoy: build}
+depends_on:
+  dispatch-lib: build
+  dispatch-platform: build
+  envoy: build
 paths:
   - packages/envoy/internal/dispatch/access
   - packages/envoy/internal/dispatch/privateprojects
@@ -14,6 +17,7 @@ paths:
   - packages/envoy/internal/dispatch/api/core/deps_projects.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_projects.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_projects.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/projects.txt
   - packages/envoy/internal/dispatch/api/tests/access/module_projects_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_projects_test.go
 ---

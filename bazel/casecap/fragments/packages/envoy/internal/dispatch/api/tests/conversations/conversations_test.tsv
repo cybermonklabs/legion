@@ -328,7 +328,6 @@
 ["TestCommentHistoryListsEachReplacedBodyNewestFirst"]	300
 ["TestCommentMentionExpectsReplyFollowsTheComment"]	300
 ["TestCommentMentionReadProjectionIncludesReplyChain"]	300
-["TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry"]	300
 ["TestCommentMentionsArrayStillServed"]	300
 ["TestCommentPartySetRefusals"]	300
 ["TestCommentProjectionFailureNeverReachesTheRoom"]	300
@@ -491,10 +490,6 @@
 ["TestOverlappingCommitsEachAddToTheWatermark"]	300
 ["TestOverlappingRepliesReadByIDInOppositeOrdersBothLand"]	300
 ["TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit"]	300
-["TestPendingMentionRetryKeepsItsOriginalDeliveryMode"]	300
-["TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration"]	300
-["TestPendingRoleMentionRetryKeepsTheCreateTimeHolder"]	300
-["TestPendingUnresolvedMentionRetryKeepsTheOriginalError"]	300
 ["TestPingsKeepAnIdleSocketOpen"]	300
 ["TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter"]	300
 ["TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError"]	300
@@ -541,9 +536,7 @@
 ["TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon"]	300
 ["TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart"]	300
 ["TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked"]	300
-["TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheReply"]	300
 ["TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice"]	300
-["TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply"]	300
 ["TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt"]	300
 ["TestSuggestionAcceptAppliesLiveDocument"]	300
 ["TestSuggestionAcceptChecksClosureBeforeApplyingReplacement"]	300

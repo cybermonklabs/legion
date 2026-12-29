@@ -204,4 +204,6 @@ var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
+var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
+
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,6 +158,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 		body        string
 		wantReached string
 		wantQueued  bool
+		limitPassed bool
 	}{
 		{name: "handed to the role's stopped agent", status: http.StatusOK,
 			body: `{"event_id":"handed-off-1","recipient":"stopped-2"}`, wantReached: "stopped-2"},
@@ -166,10 +168,14 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 		{name: "control: kept for a lapsed holder it names", status: http.StatusAccepted,
 			body:       `{"event_id":"kept-1","holder":"s9","holder_state":"unresponsive","kept":true,"kept_reason":"holder_lapsed"}`,
 			wantQueued: true},
+		{name: "limit passed before publish", status: http.StatusOK,
+			body: `{"event_id":"too-late","holder":"s2","holder_state":"live"}`, limitPassed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var requests atomic.Int32
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
 					t.Errorf("unexpected request %s %s, want the role publish", r.Method, r.URL.Path)
 				}
@@ -178,7 +184,18 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 			}))
 			testcleanup.Add(t, listener.Close)
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
-			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), testserver.TestDelivery(keptForPlanner(), "role:planner"))
+			delivery := testserver.TestDelivery(keptForPlanner(), "role:planner")
+			if tc.limitPassed {
+				limit := time.Now().Add(-time.Second)
+				(*api.PreparedDeliveryDeadlineForTest(&delivery)) = func() time.Time { return limit }
+			}
+			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), delivery)
+			if tc.limitPassed {
+				if requests.Load() != 0 || !api.LeftUnsentForTest(outcome) || api.SendOutcomeFailureForTest(&outcome) != "" || api.SendOutcomeEnvelopeIDForTest(&outcome) != nil || api.SendOutcomeQueuedForTest(&outcome) || api.SendOutcomeReachedForTest(&outcome) != "" {
+					t.Fatalf("expired publish made %d requests and answered %+v, want no request and an unsent outcome", requests.Load(), outcome)
+				}
+				return
+			}
 			if api.SendOutcomeFailureForTest(&outcome) != "" || api.SendOutcomeEnvelopeIDForTest(&outcome) == nil || api.SendOutcomeQueuedForTest(&outcome) != tc.wantQueued || api.SendOutcomeReachedForTest(&outcome) != tc.wantReached {
 				t.Fatalf("sendResolvedDelivery = %+v, want an envelope, queued %v and the session %q reached", outcome, tc.wantQueued, tc.wantReached)
 			}
@@ -240,7 +257,7 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL)}})
 	kept := keptForPlanner()
 	delivery := testserver.TestDelivery(kept, "role:planner")
-	(*api.ResolvedDeliveryConnectedOnlyForTest(&delivery)) = true
+	(*api.ResolvedDeliveryConnectedOnlyForTest(api.PreparedDeliveryResolvedForTest(&delivery))) = true
 	outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), delivery)
 	if api.SendOutcomeFailureForTest(&outcome) != "no holder for role planner" || api.SendOutcomeRefusedForTest(&outcome) != &(*api.HandoffRedirectListenerAnswerForTest(api.ResolvedMentionRedirectForTest(&kept))) ||
 		api.SendOutcomeEnvelopeIDForTest(&outcome) != nil || api.SendOutcomeQueuedForTest(&outcome) {

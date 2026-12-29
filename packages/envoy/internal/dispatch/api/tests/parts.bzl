@@ -179,8 +179,8 @@ _PARTS = {
         ["dispatch_cli"],
         limit = _limit("small", "moderate", 60),
         check = _SKIPS_CHECK,
-        data = ["//packages/envoy-client:dispatch_cli_bundle"],
-        env = {"DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)"},
+        data = ["//packages/dispatch-client:dispatch_cli_bundle"],
+        env = {"DISPATCH_TEST_CLI": "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)"},
         tools = [
             "bun",
             "git",
@@ -255,7 +255,7 @@ _PARTS = {
     ),
     "alone_test": _part(
         ["alone"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         plain = True,
         tags = _ALONE,
     ),
@@ -300,7 +300,7 @@ _PARTS = {
     ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
@@ -312,36 +312,36 @@ _PARTS = {
     ),
     "issue_list_filters_test": _part(
         ["issue_list_filters"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         plain = True,
     ),
     "issue_list_in_one_project_test": _part(
         ["issue_list_gathering_in_one_project"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
     "issue_list_key_sets_test": _part(
         ["issue_list_key_sets"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
     "issue_list_reads_test": _part(
         ["issue_list_reads"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
     "issue_list_statements_test": _part(
         ["issue_list_statements"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
     "issue_list_stream_test": _part(
         ["issue_list_stream"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "scale",
             "DISPATCH_ISSUE_LIST_LARGE_SCALE": "30000",
@@ -352,7 +352,7 @@ _PARTS = {
     ),
     "issue_list_totals_test": _part(
         ["issue_list_totals"],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
@@ -361,7 +361,7 @@ _PARTS = {
             "norace",
             "issue_list_scale",
         ],
-        check = _CASES_CHECK,
+        check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",

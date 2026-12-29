@@ -139,7 +139,7 @@ func (s *UnreadableRowSeeds) AcceptedSuggestion(word string) apitest.UnreadableR
 }
 
 func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
-	writes := []UnreadableRowWrite{
+	writes := apitest.JoinRows("RouteWrites", func(write UnreadableRowWrite) string { return write.Route }, []UnreadableRowWrite{
 		{Route: "PATCH /api/v1/comments/{id}", Method: http.MethodPatch, Path: "/api/v1/comments/{id}",
 			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
 			Missing: apicode.NotFound, Seed: s.Comment("A remark the v1 edit names.")},
@@ -184,10 +184,7 @@ func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 		{Route: "POST /api/v1/asks/{id}/decline", Method: http.MethodPost, Path: "/api/v1/asks/{id}/decline",
 			Body: map[string]any{"note": apitest.UnreadableRowDecline}, RefusedBody: map[string]any{"note": 7}, PersonScope: true, PodDecision: true,
 			Missing: apicode.NotFound, Seed: s.Question("Which way does the v1 decline take?")},
-	}
-	for moduleRows := range apitest.InModuleOrder(unreadableRowWritesByModule) {
-		writes = append(writes, moduleRows(s)...)
-	}
+	}, apitest.RowsFor(&unreadableRowWritesByModule, s)...)
 	s.byRoute = make(map[string]UnreadableRowWrite, len(writes))
 	for _, write := range writes {
 		s.byRoute[write.Route] = write
@@ -195,7 +192,7 @@ func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 	return writes
 }
 
-var unreadableRowWritesByModule = map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{}
+var unreadableRowWritesByModule apitest.ModuleRows[func(s *UnreadableRowSeeds) []UnreadableRowWrite]
 
 func (s *UnreadableRowSeeds) As(route, row string, seed apitest.UnreadableRowSeed) UnreadableRowWrite {
 	write, found := s.byRoute[route]

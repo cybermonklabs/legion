@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/going-actions":       {From: "GET /api/v1/going/catalogue", Target: "/api/v2/going-actions"},
 	"GET /api/v2/settings/text-model": {From: "GET /api/v1/going/capability", Target: "/api/v2/settings/text-model"},
 })

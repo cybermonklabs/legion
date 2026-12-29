@@ -14,7 +14,7 @@ var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 	"POST /api/v1/issues/{key}/result-carries/dry-run": noObject,
 })
 
-var _ = apitest.AddRows(routeProbeQueriesByModule, "routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
+var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
 	"checks": func(owned crossProject) map[string]string {
 		stampQuery := url.Values{
 			"issue": {owned.issue}, "owner": {"acme"}, "repo": {"widgets"},

@@ -254,6 +254,11 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 			return nil, err
 		}
 	}
+	if route, mounted := mountedRoute(ctx); mounted && route.Version == ApiV1 {
+		if err := dropIssueEligibility(events); err != nil {
+			return nil, err
+		}
+	}
 	return events, nil
 }
 

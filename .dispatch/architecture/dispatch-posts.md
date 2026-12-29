@@ -1,7 +1,13 @@
 ---
 title: Dispatch posts
 parent: dispatch-server
-depends_on: {contracts: build, dispatch-asks: build, dispatch-lib: build, dispatch-pmdoc: build, dispatch-text: build, release-engineering: build}
+depends_on:
+  contracts: build
+  dispatch-asks: build
+  dispatch-lib: build
+  dispatch-pmdoc: build
+  dispatch-text: build
+  release-engineering: build
 paths:
   - packages/envoy/internal/dispatch/outbox/copyrule
   - packages/envoy/internal/dispatch/model/posts_model.go
@@ -13,7 +19,9 @@ paths:
   - packages/envoy/internal/dispatch/api/server_comments_state.go
   - packages/envoy/internal/dispatch/api/core/server_comments_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_posts.go
+  - packages/envoy/internal/dispatch/api/apitest/module_posts.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_posts.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/posts.txt
   - packages/envoy/internal/dispatch/api/tests/delivery/module_posts_test.go
   - packages/envoy/internal/dispatch/api/tests/documents/module_posts_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_posts_test.go

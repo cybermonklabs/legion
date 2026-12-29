@@ -2,9 +2,7 @@
 
 package testserver
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/legion/admission-blocks": {Target: "/api/v2/legion/admission-blocks",
@@ -62,7 +60,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/handoffs/{id}":                      {From: "GET /api/v1/handoffs/{id}"},
 	"GET /api/v2/issues/{key}/steps":                 {From: "GET /api/v1/issues/{key}/steps"},
 	"GET /api/v2/projects/{key}/legion/board":        {From: "GET /api/v1/projects/{key}/legion/board"},

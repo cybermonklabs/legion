@@ -2,9 +2,7 @@
 
 package testserver
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/projects/{key}/labels": {Target: "/api/v2/projects/$project/labels",
@@ -21,7 +19,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/issues/{key}/role-holder-session-set": {Target: "/api/v2/issues/$issue/role-holder-session-set", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/issues": {
 		From: "GET /api/v1/issues",
 		Change: func(drive *apitest.RowDrive) {

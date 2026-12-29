@@ -46,7 +46,7 @@ var AnswerReplyForTest = answerReply
 
 func AttemptClaimClaimedAtForTest(v *attemptClaim) *time.Time { return &v.claimedAt }
 
-var CommentAttemptsReadForTest = commentAttemptsRead
+var CommentPostAttemptsReadForTest = commentPostAttempts.read
 
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
@@ -98,7 +98,7 @@ type LiveUpgradeResolvedKeyForTest = liveUpgradeResolvedKey
 
 const MaxLiveReplayBytesForTest = maxLiveReplayBytes
 
-var MessageAttemptsReadForTest = messageAttemptsRead
+var MessagePostAttemptsReadForTest = messagePostAttempts.read
 
 var MyAgentCountedInboxRowsQueryForTest = myAgentCountedInboxRowsQuery
 

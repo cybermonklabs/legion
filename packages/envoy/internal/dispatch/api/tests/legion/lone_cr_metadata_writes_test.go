@@ -52,7 +52,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		return storedText(t, database, what, query, args...)
+		return apitest.StoredText(t, database, what, query, args...)
 	}
 	origin := map[string]string{
 		"host": "host " + sent, "machine": "machine " + sent, "cwd": "/work " + sent,

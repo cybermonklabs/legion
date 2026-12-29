@@ -13,10 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
@@ -232,6 +234,68 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry(false), EventID: id},
 				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was written at TIME, and Dispatch stopped at TIME: "+
 					"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
+		})
+	}
+}
+
+func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
+	t.Parallel()
+	const pair = `
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+		select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`
+	carriedAndRetried := []string{
+		`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages where id = $1`,
+		`insert into comment_mentions (comment_id, target, delivery) select id, target, 'steer' from messages where id = $1`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, state) select id, target, 2, 'steer', 'pending' from messages where id = $1`,
+		`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'steer', '', 'pending')`,
+		`insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+			select 'comment', post_id, target, 2, addressee, reason, delivery, dedupe_id || ':2' from delivery_intents where post_id = $1`,
+	}
+	const comment, message = listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage
+	for _, row := range []struct {
+		name, kind string
+		arrange    []string
+		comments   int
+	}{
+		{"no later release sends the mention", comment, nil, 1},
+		{"a later release sends the mention", comment, []string{pair}, 0},
+		{"the later release's attempt failed", comment, []string{pair, `update comment_deliveries set state = 'failed' where comment_id = $1`}, 1},
+		{"no later release sends the message", message, nil, 1},
+		{"a later release sends the message that it carried", message, carriedAndRetried, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPostRig(t)
+			post := rig.Seed(t, row.kind)
+			for _, statement := range row.arrange {
+				rig.Exec(t, statement, post.ID)
+			}
+			tx, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the end of the event's copy: %v", err)
+			}
+			defer tx.Rollback(t.Context())
+			event, err := (*api.ServerDepsForTest(rig.server)).Events.Append(t.Context(), tx,
+				core.OwnerEventForTest(core.IssueOwnerForTest(rig.issue), row.kind+".created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"id": post.ID}))
+			if err != nil {
+				t.Fatalf("append the event of the %s: %v", row.kind, err)
+			}
+			commit, err := api.ServerQueueUndeliveredForTest(rig.server, t.Context(), tx,
+				rolesend.End{Role: servedRole, Known: rolesend.TellExpiry(false), EventID: event.ID})
+			if err != nil {
+				t.Fatalf("end the copy of the event: %v", err)
+			}
+			if commit == nil {
+				err = tx.Commit(t.Context())
+			} else {
+				err = commit(t.Context(), func(context.Context, pgx.Tx) error { return nil })
+			}
+			if err != nil {
+				t.Fatalf("commit the end of the copy: %v", err)
+			}
+			if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != row.comments {
+				t.Errorf("the end left the undelivered comments %q, want %d", comments, row.comments)
+			}
 		})
 	}
 }

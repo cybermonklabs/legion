@@ -2,9 +2,7 @@
 
 package testserver
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v1/reference-reads": {
@@ -18,7 +16,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/lens-kinds": {Target: "/api/v2/lens-kinds", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+catalogued\b`)},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/block-links":               {From: "GET /api/v1/block-links"},
 	"GET /api/v2/issues/{key}/coverage":     {From: "GET /api/v1/issues/{key}/coverage"},
 	"GET /api/v2/reference-reads":           {From: "GET /api/v1/reference-reads"},

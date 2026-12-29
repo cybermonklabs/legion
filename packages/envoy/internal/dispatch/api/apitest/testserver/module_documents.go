@@ -42,7 +42,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v1/words":                         {Target: "/api/v1/words?reader=$person", Statement: apitest.StatementOf(`\bfrom\s+word_questions\s+q\b`)},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/artifacts/{id}/blocks/{block_id}":               {From: "GET /api/v1/artifacts/{id}/blocks/{block_id}"},
 	"GET /api/v2/artifacts/{id}/events":                          {From: "GET /api/v1/artifacts/{id}/events"},
 	"GET /api/v2/artifacts/{id}/reviews":                         {From: "GET /api/v1/artifacts/{id}/reviews"},

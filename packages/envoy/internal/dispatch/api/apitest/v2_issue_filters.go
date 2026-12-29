@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type V2IssueListTestItem struct {
 	displaymodel.IssueSummary
+	model.IssueEligibility
 	LastEventID *int64 `json:"last_event_id"`
 }
 

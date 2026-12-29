@@ -45,7 +45,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, request := range written {
 		add(name, request)
 	}
-	for name, request := range callerRequestRows {
+	for name, request := range callerRequestRows.All() {
 		add(name, request)
 		written[name] = nil
 	}
@@ -54,10 +54,12 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			add(name, callerTourWrite(step, name))
 		}
 	}
-	for name, change := range callerRequestChanges {
-		if build, ok := requests[name]; ok {
-			requests[name] = change(build)
+	for name, change := range callerRequestChanges.All() {
+		build, ok := requests[name]
+		if !ok {
+			t.Fatalf("callerRequestChanges changes the request of %s, which has none", name)
 		}
+		requests[name] = change(build)
 	}
 	for _, name := range callerIssueCreateMounts {
 		if build, ok := requests[name]; ok {
@@ -94,11 +96,9 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	return requests
 }
 
-// callerRequestRows holds the requests of the module files that no write of the tour makes, by mount.
-var callerRequestRows = map[string]callerRequest{}
+var callerRequestRows apitest.ModuleRows[callerRequest]
 
-// callerRequestChanges holds what a module adds to the request that a mount has already.
-var callerRequestChanges = map[string]func(callerRequest) callerRequest{}
+var callerRequestChanges apitest.ModuleRows[func(callerRequest) callerRequest]
 
 func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
 	t.Helper()
@@ -148,7 +148,6 @@ func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, se
 	}
 	switch kind.id {
 	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
-		// A person must attest the team's stop even when the held task never launched.
 		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
 	default:
 		return send

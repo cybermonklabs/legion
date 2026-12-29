@@ -1,10 +1,11 @@
 /** @stack real
  *  Which threads an issue holds, their order by last activity, where a comment's link lands and
- *  what a reply stores are the server's: its paged thread reads (`order=activity`), its single
- *  reads of a comment and a message, and the comment a reply writes. */
+ *  what a reply stores are the server's: its paged thread reads (`order=activity`, narrowed by
+ *  `author` and `person`), the viewer's unread replies, its single reads of a comment and a
+ *  message, and the comment a reply writes. */
 
 import type { Locator, Page, TestInfo } from "@playwright/test";
-
+import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import {
@@ -14,8 +15,18 @@ import {
   createMessage,
   createProject,
   getComment,
+  resolveAsk,
+  resolveComment,
 } from "./api";
-import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import {
+  control,
+  displayChoice,
+  openDisplayMenu,
+  openFilterPanel,
+  rowControls,
+  shutDisplayMenu,
+} from "./filters";
+import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -99,8 +110,12 @@ function list(page: Page): Locator {
   return page.getByRole("list", { name: "Threads" });
 }
 
-function row(page: Page, threadId: string): Locator {
-  return list(page).locator(`[data-inbox-row="${replyRowId(threadId)}"]`);
+function rowKey(threadId: string, seeded?: { readonly ask: string }): string {
+  return threadId === seeded?.ask ? threadId : replyRowId(threadId);
+}
+
+function row(page: Page, threadId: string, seeded?: { readonly ask: string }): Locator {
+  return list(page).locator(`[data-inbox-row="${rowKey(threadId, seeded)}"]`);
 }
 
 function pane(page: Page): Locator {
@@ -205,19 +220,22 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await expectAt(page, threadsAt(seeded.key));
     await expect(threadsTab(page)).toHaveAttribute("aria-selected", "true");
     for (const id of [seeded.ask, seeded.message, seeded.comment, seeded.long]) {
-      await expect(row(page, id), `the row of thread ${id}`).toBeVisible();
+      await expect(row(page, id, seeded), `the row of thread ${id}`).toBeVisible();
     }
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(4);
     const order = await list(page)
       .locator("[data-inbox-row]")
       .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row")));
     expect(order).toEqual(
-      [seeded.ask, seeded.message, seeded.comment, seeded.long].map((id) => replyRowId(id))
+      [seeded.ask, seeded.message, seeded.comment, seeded.long].map((id) => rowKey(id, seeded))
     );
     await expect(list(page).locator("input[type='checkbox']")).toHaveCount(0);
     await expect(list(page).locator("[data-inbox-row-context]")).toHaveCount(0);
     await expect(list(page)).not.toContainText(ISSUE_TITLE);
-    await expect(list(page).locator("[data-inbox-row-head] [data-copy-ref]")).toHaveCount(4);
+    await expect(list(page).locator("[data-inbox-row-head] [data-copy-ref]")).toHaveCount(3);
+    await expect(row(page, seeded.ask, seeded).locator("[data-inbox-row-head]")).toContainText(
+      "Ship the atomic checkpoint writer today, after the nightly build?"
+    );
 
     await row(page, seeded.comment).locator("time").first().click();
     await expectAt(page, threadsAt(seeded.key, seeded.comment));
@@ -513,6 +531,360 @@ test("on a phone Back returns to the list's place and to the row that was opened
     await page.getByRole("button", { name: "Back to the issue's threads" }).click();
     await expectAt(page, threadsAt(issue.key));
     await expect(list(page), "the list takes the focus when the row is not drawn").toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+interface ViewSeed {
+  readonly agents: string;
+  readonly asks: readonly string[];
+  readonly blocking: string;
+  readonly bobs: string;
+  readonly key: string;
+  readonly low: string;
+  readonly mine: string;
+  readonly note: string;
+}
+
+async function seedViews(): Promise<ViewSeed> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const note = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  const agentsComment = await createComment(
+    issue.key,
+    { body: "The checkpoint writer is ready for review." },
+    asSession()
+  );
+  await createComment(
+    issue.key,
+    { body: "Reviewed; it holds.", reply_to: agentsComment.id },
+    asSession(OTHER_SESSION)
+  );
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  await createComment(
+    issue.key,
+    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    asSession()
+  );
+  await createComment(
+    issue.key,
+    { body: "And the checkpoint stores it.", reply_to: mine.id },
+    asSession(OTHER_SESSION)
+  );
+  const daemon = {
+    actor: { id: "legion-daemon:CORE", kind: "session" as const },
+    as: "agent" as const,
+  };
+  const daemonComment = await createComment(
+    issue.key,
+    { body: "The nightly sweep reopened the mirror's checkpoint." },
+    daemon
+  );
+  await createComment(issue.key, { body: "Why did it reopen?", reply_to: daemonComment.id });
+  await createComment(
+    issue.key,
+    { body: "Its digest did not match.", reply_to: daemonComment.id },
+    asSession()
+  );
+  const daemonMessage = await createMessage(
+    issue.key,
+    { body: "The nightly sweep found two stale checkpoints." },
+    daemon
+  );
+  await createMessage(issue.key, {
+    body: "Keep them until the restart test ends.",
+    in_reply_to: daemonMessage.id,
+  });
+  const bobs = await createComment(
+    issue.key,
+    { body: "The retry budget for the mirror is too small." },
+    { login: "bob" }
+  );
+  await resolveComment(bobs.id);
+  const agents = await createMessage(
+    issue.key,
+    {
+      body: "Which window does the replay read?",
+      delivery: "aside",
+      target: `session:${THREAD_SESSION.session_id}`,
+    },
+    asSession(OTHER_SESSION)
+  );
+  await createMessage(
+    issue.key,
+    { body: "From the last checkpoint.", in_reply_to: agents.id },
+    asSession()
+  );
+  const blocking = await createAsk(
+    issue.key,
+    { question: "Ship the retry budget change today?", urgency: "blocking" },
+    asSession()
+  );
+  const low = await createAsk(
+    issue.key,
+    { question: "Rename the clock setting before the release?", urgency: "low" },
+    asSession()
+  );
+  await resolveAsk(low.id, { kind: "retracted", reason: "Superseded." }, asSession());
+  return {
+    agents: agents.id,
+    asks: [blocking.id, low.id],
+    blocking: blocking.id,
+    bobs: bobs.id,
+    key: issue.key,
+    low: low.id,
+    mine: mine.id,
+    note: note.id,
+  };
+}
+
+function viewKey(seeded: ViewSeed, id: string): string {
+  return seeded.asks.includes(id) ? id : replyRowId(id);
+}
+
+function viewRow(page: Page, seeded: ViewSeed, id: string): Locator {
+  return list(page).locator(`[data-inbox-row="${viewKey(seeded, id)}"]`);
+}
+
+async function expectRows(
+  page: Page,
+  seeded: ViewSeed,
+  ids: readonly string[],
+  what: string
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        list(page)
+          .locator("[data-inbox-row]")
+          .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row"))),
+      `the rows under ${what}`
+    )
+    .toEqual(ids.map((id) => viewKey(seeded, id)));
+}
+
+function viewParam(page: Page, name: string): string | null {
+  return new URL(page.url()).searchParams.get(name);
+}
+
+async function rowGaps(page: Page): Promise<number[]> {
+  return list(page)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) =>
+      rows
+        .slice(1)
+        .map((element, index) =>
+          Math.round(
+            element.getBoundingClientRect().top - (rows[index]?.getBoundingClientRect().bottom ?? 0)
+          )
+        )
+    );
+}
+
+async function chipNames(page: Page, head: Locator): Promise<string[]> {
+  const more = head.getByRole("button", { name: /^\d+ more filters?$/ });
+  if ((await more.count()) > 0 && (await more.getAttribute("aria-expanded")) !== "true") {
+    await more.click();
+  }
+  const names = await page
+    .getByRole("button", { name: /^Remove .+ filter$/ })
+    .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label") ?? ""));
+  return names.sort();
+}
+
+async function turnOrder(page: Page): Promise<string[]> {
+  return pane(page)
+    .locator("[data-inbox-thread-turn]")
+    .evaluateAll((turns) =>
+      turns.flatMap((turn) => {
+        const text = turn.textContent ?? "";
+        return ["Its own clock, one per mirror.", "And the checkpoint stores it."].filter((said) =>
+          text.includes(said)
+        );
+      })
+    );
+}
+
+// SLOW(>=2s): it seeds six threads and drives every control of the row, each change a read of the server.
+test("the Threads tab narrows the issue's threads with the Inbox's controls, draws them 12 px apart, and keeps its view in the address across opening a thread, a reload and Back", async ({
+  browser,
+}, testInfo) => {
+  const seeded = await seedViews();
+  const every = [seeded.low, seeded.blocking, seeded.bobs, seeded.mine, seeded.note];
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(seeded.key));
+    await expectRows(page, seeded, every, "All");
+    expect(await rowGaps(page), "the space between rows").toEqual([12, 12, 12, 12]);
+    await picture(page, testInfo, "threads-view-1440.png");
+
+    const head = page.locator("[data-issue-threads-head]");
+    const search = head.getByRole("searchbox", { name: "Search threads" });
+    await search.fill("retry budget");
+    await expectRows(page, seeded, [seeded.blocking, seeded.bobs], "the search");
+    await expect.poll(() => viewParam(page, "q")).toBe("retry budget");
+    await search.fill("no thread says this");
+    await expect(page.locator("[data-issue-threads-empty]")).toHaveText(
+      "Nothing matches this text"
+    );
+    await search.fill("");
+    await expectRows(page, seeded, every, "All after the search");
+
+    const sections = head.getByRole("group", { name: "Threads section" });
+    await expect(sections.getByRole("button", { name: "Waiting on me 2" })).toBeVisible();
+    await sections.getByRole("button", { exact: true, name: "Mine" }).click();
+    await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine");
+    await sections.getByRole("button", { name: /^Waiting on me/ }).click();
+    await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on me");
+    await sections.getByRole("button", { exact: true, name: "Agents" }).click();
+    await expectRows(page, seeded, [seeded.agents], "Agents");
+    await expect.poll(() => viewParam(page, "section")).toBe("agents");
+    await sections.getByRole("button", { exact: true, name: "All" }).click();
+    await expectRows(page, seeded, every, "All again");
+    expect(viewParam(page, "section")).toBeNull();
+
+    const panel = await openFilterPanel(page, head);
+    await panel.getByRole("button", { name: "Filter by state" }).click();
+    const states = page.getByRole("listbox", { name: "State options" });
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await expectRows(page, seeded, [seeded.low, seeded.bobs], "State: Closed");
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await expectRows(page, seeded, [seeded.blocking, seeded.mine, seeded.note], "State: Open");
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await expectRows(page, seeded, every, "no State");
+    await page.keyboard.press("Escape");
+    await expect(states).toHaveCount(0);
+    await panel.getByRole("button", { name: "Filter by type" }).click();
+    const types = page.getByRole("listbox", { name: "Type options" });
+    await types.getByRole("option", { name: /^Question,/ }).click();
+    await expectRows(page, seeded, [seeded.low, seeded.blocking], "Type: Question");
+    await page.keyboard.press("Escape");
+    await expect(types).toHaveCount(0);
+    await panel.getByRole("button", { name: "Filter by urgency" }).click();
+    const urgencies = page.getByRole("listbox", { name: "Urgency options" });
+    await urgencies.getByRole("option", { name: /^Blocking,/ }).click();
+    await expectRows(page, seeded, [seeded.blocking], "Type: Question and Urgency: Blocking");
+    await page.keyboard.press("Escape");
+    await expect(urgencies).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    expect([viewParam(page, "type"), viewParam(page, "urgency")]).toEqual(["question", "blocking"]);
+    expect(await chipNames(page, head)).toEqual([
+      "Remove Type: Question filter",
+      "Remove Urgency: Blocking filter",
+    ]);
+    await page.getByRole("button", { name: "Remove Urgency: Blocking filter" }).click();
+    await expectRows(page, seeded, [seeded.low, seeded.blocking], "the Type chip alone");
+    await head.getByRole("button", { name: "Clear filters" }).click();
+    await expectRows(page, seeded, every, "All after Clear filters");
+
+    let menu = await openDisplayMenu(page, "View", head);
+    await displayChoice(menu, "Sort by", "urgency").click();
+    await expect
+      .poll(async () =>
+        (
+          await list(page)
+            .locator("[data-inbox-row]")
+            .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row")))
+        ).slice(0, 2)
+      )
+      .toEqual([seeded.blocking, seeded.low]);
+    expect(viewParam(page, "sort")).toBe("urgency");
+    await displayChoice(menu, "Sort by", "newest").click();
+    await expectRows(page, seeded, every, "Newest first");
+    await shutDisplayMenu(page, head);
+
+    await viewRow(page, seeded, seeded.mine).locator("time").first().click();
+    await expect(pane(page).getByText("And the checkpoint stores it.")).toBeVisible();
+    expect(await turnOrder(page)).toEqual([
+      "Its own clock, one per mirror.",
+      "And the checkpoint stores it.",
+    ]);
+    menu = await openDisplayMenu(page, "View", head);
+    await displayChoice(menu, "Thread order", "newest").click();
+    await shutDisplayMenu(page, head);
+    await expect
+      .poll(() => turnOrder(page), "the turns after Newest first")
+      .toEqual(["And the checkpoint stores it.", "Its own clock, one per mirror."]);
+
+    await search.fill("clock");
+    await sections.getByRole("button", { exact: true, name: "Mine" }).click();
+    await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine with clock");
+    await viewRow(page, seeded, seeded.note).locator("time").first().click();
+    await expect
+      .poll(
+        () => [
+          new URL(page.url()).pathname,
+          viewParam(page, "threads"),
+          viewParam(page, "q"),
+          viewParam(page, "section"),
+        ],
+        "the address of the opened thread"
+      )
+      .toEqual([
+        buildIssuePath({ key: seeded.key, kind: "threads", record: seeded.note }),
+        "1",
+        "clock",
+        "mine",
+      ]);
+    await expect(
+      pane(page).getByText("The mirror's clock setting needs a better name.").first()
+    ).toBeVisible();
+    await page.reload();
+    await expect(search).toHaveValue("clock");
+    await expect(sections.getByRole("button", { exact: true, name: "Mine" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine with clock after a reload");
+
+    for (const width of [800, 390]) {
+      await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+      await page.goto(`${threadsAt(seeded.key)}&q=clock&section=mine`);
+      await expectRows(page, seeded, [seeded.mine, seeded.note], `Mine with clock at ${width} px`);
+      await picture(page, testInfo, `threads-view-${width}.png`);
+      await viewRow(page, seeded, seeded.note).locator("time").first().click();
+      await expect(
+        pane(page).getByText("The mirror's clock setting needs a better name.").first()
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+      await expect
+        .poll(() => new URL(page.url()).pathname)
+        .toBe(buildIssuePath({ key: seeded.key, kind: "threads" }));
+      expect([viewParam(page, "q"), viewParam(page, "section")]).toEqual(["clock", "mine"]);
+      await expectRows(
+        page,
+        seeded,
+        [seeded.mine, seeded.note],
+        `Mine with clock after Back at ${width} px`
+      );
+      for (const shown of await head.locator("button:visible, input:visible").all()) {
+        await expect(shown, `a control of the row at ${width} px`).toBeInViewport({ ratio: 1 });
+      }
+      await expect(sections, `the row's own section switch at ${width} px`).toHaveCount(0);
+      const filter = control(rowControls(head), CONTROL.panelTrigger);
+      await expect(filter).toHaveAccessibleName("Filter · 1");
+      const narrowPanel = await openFilterPanel(page, head);
+      const panelSections = narrowPanel.getByRole("group", { name: "Threads section" });
+      await panelSections.getByRole("button", { exact: true, name: "All" }).click();
+      await expectRows(
+        page,
+        seeded,
+        [seeded.low, seeded.mine, seeded.note],
+        `All with clock from the Filter panel at ${width} px`
+      );
+      expect(viewParam(page, "section")).toBeNull();
+      await page.keyboard.press("Escape");
+      await expect(narrowPanel).toHaveCount(0);
+      await expect(filter).toHaveAccessibleName("Filter");
+    }
   } finally {
     await alice.close();
   }

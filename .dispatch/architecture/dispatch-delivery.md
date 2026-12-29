@@ -1,7 +1,28 @@
 ---
 title: Delivery timeline intake and reconcile
 parent: dispatch-deploys
-depends_on: {contracts: build, envoy: build, clock: build, envoy-listener: build, envoy-ci-evidence: build, daemon-api: runtime, dispatch-architecture: build, dispatch-checks: build, dispatch-github: build, dispatch-duty: build, dispatch-events: build, dispatch-graph: build, dispatch-issues: build, dispatch-legion: build, dispatch-lib: build, dispatch-model: build, dispatch-platform: build, dispatch-refs: build, dispatch-store: build, dispatch-text: build}
+depends_on:
+  clock: build
+  contracts: build
+  daemon-api: runtime
+  dispatch-architecture: build
+  dispatch-checks: build
+  dispatch-duty: build
+  dispatch-events: build
+  dispatch-github: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-legion: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
+  envoy: build
+  envoy-ci-evidence: build
+  envoy-eventline: build
+  envoy-listener: build
 paths:
   - packages/envoy/cmd/merge-window
   - packages/envoy/cmd/merge-groups
@@ -36,6 +57,8 @@ paths:
   - packages/envoy/cmd/dispatch/merge_bot_stacks_test.go
   - packages/envoy/cmd/dispatch/merge_group_cancel_settings_test.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_delivery.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/delivery.txt
   - packages/envoy/internal/dispatch/api/tests/access/module_delivery_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_delivery_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
 ---

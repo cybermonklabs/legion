@@ -5,6 +5,7 @@ package routes_test
 import (
 	"net/url"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -13,7 +14,16 @@ var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidato
 	"GET /api/v2/reference-targets":       true,
 })
 
-var _ = apitest.AddRows(routeProbeQueriesByModule, "routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+	"GET /api/v2/nodes": {
+		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
+	},
+	"GET /api/v2/reference-targets": {
+		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
+	},
+})
+
+var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
 	"graph": func(owned crossProject) map[string]string {
 		referenceReads := url.Values{"read": {
 			"/api/v1/issues/" + owned.issue + "/summary",

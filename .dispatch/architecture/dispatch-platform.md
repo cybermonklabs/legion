@@ -1,7 +1,20 @@
 ---
 title: Dispatch platform
 parent: dispatch-server
-depends_on: {dispatch-lib: build, clock: build, contracts: build, dispatch-web: runtime, envoy-client: runtime, envoy-listener: build, weborigin: build, dispatch-auth: build, pgmigrate: build, dispatch-versions: build, dispatch-duty: build, dispatch-events: build, dispatch-store: build}
+depends_on:
+  clock: build
+  contracts: build
+  dispatch-auth: build
+  dispatch-duty: build
+  dispatch-events: build
+  dispatch-lib: build
+  dispatch-store: build
+  dispatch-versions: build
+  dispatch-web: runtime
+  envoy-client: runtime
+  envoy-listener: build
+  pgmigrate: build
+  weborigin: build
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/processes
@@ -21,6 +34,7 @@ paths:
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
+  - packages/envoy/internal/dispatch/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/internal/dispatch/routefile
@@ -29,7 +43,8 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_events_state.go
   - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_platform.go
-  - packages/envoy/internal/dispatch/api/tests/documents/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/platform.txt
   - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_platform_test.go
 ---

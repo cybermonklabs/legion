@@ -20127,7 +20127,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	undelivered_event.go	undeliveredE
 github.com/sjawhar/envoy/internal/dispatch/api	undelivered_event.go	undeliveredEvent.owner	github.com/sjawhar/envoy/internal/dispatch/api/core	UndeliveredEvent	Owner	method
 github.com/sjawhar/envoy/internal/dispatch/api	undelivered_event.go	undeliveredEvent.name	github.com/sjawhar/envoy/internal/dispatch/api/core	UndeliveredEvent	Name	method
 github.com/sjawhar/envoy/internal/dispatch/api	undelivered_event.go	undeliveredEvent.reference	github.com/sjawhar/envoy/internal/dispatch/api/core	UndeliveredEvent	reference	private_method
-github.com/sjawhar/envoy/internal/dispatch/api	undelivered_event.go	dispatchPostKind	github.com/sjawhar/envoy/internal/dispatch/api/core		dispatchPostKind	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	undelivered_event.go	dispatchPostKind	github.com/sjawhar/envoy/internal/dispatch/api/core		DispatchPostKind	func
 github.com/sjawhar/envoy/internal/dispatch/api	undelivered_post.go	undeliveredCommentQuery	github.com/sjawhar/envoy/internal/dispatch/api		undeliveredCommentQuery	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	undelivered_post.go	undeliveredMessageQuery	github.com/sjawhar/envoy/internal/dispatch/api		undeliveredMessageQuery	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	undelivered_post.go	firstTryQuery	github.com/sjawhar/envoy/internal/dispatch/api		firstTryQuery	private_const

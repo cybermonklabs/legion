@@ -153,12 +153,6 @@ type IssuePullRequestForTest = IssuePullRequest
 
 var IssueRowSelectForTest = issueRowSelect
 
-var IssueRowStatementAtForTest = IssueRowStatementAt
-
-var IssueRowStatementForTest = issueRowStatement
-
-var IssueRowWithProgressStatementAtCutForTest = issueRowWithProgressStatementAtCut
-
 const IssueRunPartForTest = IssueRunPart
 
 var IssueStatusCaseForTest = IssueStatusCase
@@ -176,8 +170,6 @@ func IssueSummaryRowIssueForTest(v *IssueSummaryRow) *displaymodel.IssueSummary 
 var IssueSummaryRowResolveWithForTest = (*IssueSummaryRow).ResolveWith
 
 var IssueSummaryRowTargetsForTest = (*IssueSummaryRow).Targets
-
-func IssueSummaryRowUnmetForTest(v *IssueSummaryRow) *[]*string { return &v.Unmet }
 
 func IssueWaitsInputTargetsForTest(v *IssueWaitsInput) []string { return v.targets }
 

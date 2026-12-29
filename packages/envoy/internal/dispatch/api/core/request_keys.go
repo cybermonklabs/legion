@@ -344,7 +344,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.Response) {
 			return
 		}
-		body, projected, err := ProjectKeptIssueKeys(r.Context(), s.Deps.Store.Pool, *held.Status, held.Response)
+		body, projected, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, *held.Status, held.Response)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

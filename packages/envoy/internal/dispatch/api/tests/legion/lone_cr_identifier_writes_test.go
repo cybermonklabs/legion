@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -36,15 +35,6 @@ func lineEndingForms(value string) []string {
 
 func identifierForms(value string) []string {
 	return append(append(loneCRForms(value), value), lineEndingForms(value)...)
-}
-
-func storedText(t *testing.T, database *store.Store, what, query string, args ...any) string {
-	t.Helper()
-	var text string
-	if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&text); err != nil {
-		t.Fatalf("read %s: %v", what, err)
-	}
-	return text
 }
 
 // Labels keep their trim and case-folded keys. URLs keep their stored bytes, but the existing URL
@@ -92,7 +82,7 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 							t.Errorf("labels = %q, want %q", got, expected)
 						}
 						var eventLabels []string
-						event := storedText(t, database, "the label event", `select payload->'labels' from events where issue_key = $1 and type = 'issue.updated' order by id desc limit 1`, key)
+						event := apitest.StoredText(t, database, "the label event", `select payload->'labels' from events where issue_key = $1 and type = 'issue.updated' order by id desc limit 1`, key)
 						if err := json.Unmarshal([]byte(event), &eventLabels); err != nil || !slices.Equal(eventLabels, expected) {
 							t.Fatalf("event labels = %q (%v), want %q", eventLabels, err, expected)
 						}
@@ -125,7 +115,7 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				key := issue(t)
 				address := "https://example.com/tracker/" + key
 				for _, sent := range append(loneCRForms(address), address, address+"/lf\n", address+"/crlf\r\n") {
-					before := storedText(t, database, "the links", `select coalesce(string_agg(url, '|'), '') from issue_external_links where issue_key = $1`, key)
+					before := apitest.StoredText(t, database, "the links", `select coalesce(string_agg(url, '|'), '') from issue_external_links where issue_key = $1`, key)
 					events := apitest.EventCount(t, database, key)
 					response := apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+key, map[string]any{"external_links": []map[string]string{{"url": sent}}}, "alice")
 					want := sent
@@ -138,7 +128,7 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					} else {
 						apitest.WantStatus(t, "the link", response, http.StatusOK)
 					}
-					if got := storedText(t, database, "the links", `select coalesce(string_agg(url, '|'), '') from issue_external_links where issue_key = $1`, key); got != want {
+					if got := apitest.StoredText(t, database, "the links", `select coalesce(string_agg(url, '|'), '') from issue_external_links where issue_key = $1`, key); got != want {
 						t.Errorf("link = %q, want %q", got, want)
 					}
 				}
@@ -153,12 +143,12 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					apitest.PutStepOK(t, handler, key, id, apitest.ImplementerStart(daemon))
 					response := apitest.PutCommits(t, handler, prefix, key, id, apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"fix_check": sent}))
 					record := apitest.DecodeBody[model.StepRecord](t, apitest.WantStatus(t, "the fix check", response, http.StatusOK))
-					if apitest.PtrText(record.FixCheck) != sent || storedText(t, database, "the fix check", `select attributes->>'fix_check' from workflow_nodes where id = $1`, id) != sent {
+					if apitest.PtrText(record.FixCheck) != sent || apitest.StoredText(t, database, "the fix check", `select attributes->>'fix_check' from workflow_nodes where id = $1`, id) != sent {
 						t.Errorf("fix_check did not keep %q as sent", sent)
 					}
 					before := apitest.CountRows(t, database, `select count(*) from workflow_tuples where from_id = $1`, id)
 					apitest.WantStatus(t, "a later fix check", apitest.PutCommits(t, handler, prefix, key, id, apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"fix_check": "another-check"})), http.StatusOK)
-					if got := storedText(t, database, "the first fix check", `select attributes->>'fix_check' from workflow_nodes where id = $1`, id); got != sent || apitest.CountRows(t, database, `select count(*) from workflow_tuples where from_id = $1`, id) != before {
+					if got := apitest.StoredText(t, database, "the first fix check", `select attributes->>'fix_check' from workflow_nodes where id = $1`, id); got != sent || apitest.CountRows(t, database, `select count(*) from workflow_tuples where from_id = $1`, id) != before {
 						t.Fatal("a later check changed the set-once check or appended a tuple")
 					}
 				}
@@ -184,7 +174,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		return storedText(t, database, what, query, args...)
+		return apitest.StoredText(t, database, what, query, args...)
 	}
 	idOf := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()

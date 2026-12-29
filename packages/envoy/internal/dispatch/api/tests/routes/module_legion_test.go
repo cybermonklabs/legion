@@ -13,15 +13,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
-
-var _ = apitest.AddRows(routesNoSeedAnswers, "routesNoSeedAnswers", map[string]string{
-	"GET /api/v2/agents/{session_id}/unsubscribe-requests": "a session's bearer credential, which the probe's person is not",
-	"GET /api/v2/handoffs/{id}":                            "a handoff",
-})
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
 	"POST /api/v2/issues/{key}/parent-approvals": {
@@ -45,7 +41,50 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
 	},
 })
 
-var _ = apitest.AppendRows(&callerDaemonMounts, []string{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
+		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
+		{Name: "a person's cookie", Change: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			request.As = testserver.TourPerson("alice")
+			return request
+		}, Code: apicode.SessionScope},
+		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
+	},
+	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
+		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
+		{Name: "a person's cookie", Change: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			request.As = testserver.TourPerson("alice")
+			return request
+		}, Code: apicode.SessionScope},
+	},
+	apitest.OutsideTaskGrantsReadRow: {
+		{Name: "another project's proven daemon", Change: func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			request.As = testserver.OutageByItsDaemon(t, tour, tour.Project(t), nil).As
+			return request
+		}, Code: apicode.RunReportForbidden},
+		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
+			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
+	},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
+		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
+			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
+	},
+	"PUT /api/v2/issues/{key}/steps/{id}/experiment": {
+		{Name: "an experiment outside the daemon's rule for names", Change: refusalBody("experiment", "Not A Name"), Code: apicode.StepInput},
+		{Name: "a variant without its experiment", Change: refusalBody("experiment", nil), Code: apicode.StepInput},
+		{Name: "neither the experiment nor the variant", Change: refusalWithoutExperiment, Code: apicode.StepInput},
+		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
+	},
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
+		{Name: "a start_commit that is no whole commit id", Change: refusalBody("start_commit", apitest.HeadX[:39]), Code: apicode.StepInput},
+		{Name: "a fix_check of a run named a retro", Change: refusalBody("kind", "retro"), Code: apicode.StepInput},
+		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
+	},
+})
+
+var _ = apitest.AppendRows(&callerDaemonMounts, "callerDaemonMounts", apitest.Itself, []string{
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
@@ -54,11 +93,11 @@ var _ = apitest.AppendRows(&callerDaemonMounts, []string{
 	"PUT /api/v2/issues/{key}/steps/{id}/rating",
 })
 
-var _ = apitest.AppendRows(&callerIssuePlanMounts, []string{
+var _ = apitest.AppendRows(&callerIssuePlanMounts, "callerIssuePlanMounts", apitest.Itself, []string{
 	"PUT /api/v2/issues/{key}/plans/{id}",
 })
 
-var _ = apitest.AddRows(routeProbeQueriesByModule, "routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
+var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
 	"legion": func(owned crossProject) map[string]string {
 		return map[string]string{
 			"GET /api/v2/workflow-changes":                   url.Values{"day": {"2026-12-07"}}.Encode(),
@@ -69,7 +108,21 @@ var _ = apitest.AddRows(routeProbeQueriesByModule, "routeProbeQueriesByModule", 
 	},
 })
 
-var _ = apitest.AddRows(callerWriteRows, "callerWriteRows", map[string]callerWrite{
+var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
+	"legion": func(project string) []settingsWrite {
+		actor := settingsActor()
+		v1 := "/api/v1/projects/" + project
+		v2 := "/api/v2/projects/" + project
+		return []settingsWrite{
+			{"v1 legion daemon", http.MethodPut, v1 + "/legion/daemon", map[string]any{"state_url": "http://daemon.example:8080", "actor": actor}, http.StatusOK},
+			{"v1 legion daemon removal", http.MethodDelete, v1 + "/legion/daemon", map[string]any{"actor": actor}, http.StatusNoContent},
+			{"v2 legion daemon", http.MethodPut, v2 + "/legion/daemon", map[string]any{"state_url": "http://daemon.example:8081", "actor": actor}, http.StatusOK},
+			{"v2 legion daemon removal", http.MethodDelete, v2 + "/legion/daemon", map[string]any{"actor": actor}, http.StatusNoContent},
+		}
+	},
+})
+
+var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
 	reportWriteRow: func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		t.Helper()
 		made := callerTourWrites()[reportWriteRow].Setup(t, tour)
@@ -101,21 +154,18 @@ var _ = apitest.AddRows(callerWriteRows, "callerWriteRows", map[string]callerWri
 	},
 })
 
-var _ = apitest.AddRows(callerRequestRows, "callerRequestRows", map[string]callerRequest{
+var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
 	"POST /api/v2/issues/{key}/tasks/{task}/take":                     callerTaskWrite,
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":            callerTaskWrite,
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":             callerTaskWrite,
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution": callerTaskWrite,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                    callerWorkflowWait,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":    callerWorkflowWait,
-	// Red control: drop one of these entries and callerRequests fails on the missing mount; make
-	// importTaskWorkflow or continueTaskImport refuse the caller its fixture proves (the project's
-	// daemon) and callerUnadmittedProblems names the mount. The wait mounts are added above.
-	"PUT /api/v2/issues/{key}/workflow/import":              callerWorkflowImport,
-	"PUT /api/v2/issues/{key}/workflow/import/continuation": callerWorkflowImport,
+	"PUT /api/v2/issues/{key}/workflow/import":                        callerWorkflowImport,
+	"PUT /api/v2/issues/{key}/workflow/import/continuation":           callerWorkflowImport,
 })
 
-var _ = apitest.AddRows(callerRequestChanges, "callerRequestChanges", map[string]func(callerRequest) callerRequest{
+var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{
 	"POST /api/v2/issues/{key}/parent-approvals": func(build callerRequest) callerRequest {
 		return func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			made := build(t, w, m)
@@ -170,9 +220,6 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 	})
 }
 
-// callerWorkflowImport sends the cutover import writes as task_cutover_atomic_import_test.go sends
-// them. The caller "daemon", the issue's proven project daemon, is the one caller mutateTask and
-// the handler's provesProjectDaemon(workflow.Project) admit.
 func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
@@ -215,12 +262,6 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 	})
 }
 
-// callerWorkflowWait sends the ask wait writes as workflow_people_test.go sends them. The issue's
-// architect is the world's session, the one session-own presents, which writeWorkflowWait alone
-// admits. The fixture opens the ask with the token session-own presents, signed with the world's
-// key (sessionCaller, w.key). It must not bind the session's name to a new key on each build as
-// peopleSession does: the server keeps the broker's answer for a token for 8 seconds, so the next
-// build's proof is checked against the earlier key and refused BROKER_TOKEN_KEY_MISMATCH.
 func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()

@@ -34,7 +34,7 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		return storedText(t, database, what, query, args...)
+		return apitest.StoredText(t, database, what, query, args...)
 	}
 	replies := map[string]string{"/api/v1": "reply", "/api/v2": "replies"}
 	session := map[string]any{"kind": "session", "id": "s1"}

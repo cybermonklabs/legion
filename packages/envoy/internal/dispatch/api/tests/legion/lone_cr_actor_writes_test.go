@@ -60,7 +60,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 						return apitest.SessionRequest(t, handler, method, prefix+"/"+kind+"/"+id, as(writer, body))
 					}
 					snapshot := func(id string) string {
-						return storedText(t, database, "the post", `select to_jsonb(p)::text from `+kind+` p where id = $1::uuid`, id)
+						return apitest.StoredText(t, database, "the post", `select to_jsonb(p)::text from `+kind+` p where id = $1::uuid`, id)
 					}
 					event := strings.TrimSuffix(kind, "s") + ".edited"
 					if method == http.MethodDelete {
@@ -78,7 +78,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 					}
 					for _, writer := range identifierForms(actorWriter) {
 						own := create(writer)
-						if got := storedText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {
+						if got := apitest.StoredText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {
 							t.Errorf("author = %q, want %q", got, writer)
 						}
 						response := edit(own, writer)
@@ -92,7 +92,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 							if kind == "asks" {
 								column, want = "question", "Ship it tonight?"
 							}
-							if got := storedText(t, database, "the correction", `select `+column+` from `+kind+` where id = $1::uuid`, own); got != want {
+							if got := apitest.StoredText(t, database, "the correction", `select `+column+` from `+kind+` where id = $1::uuid`, own); got != want {
 								t.Errorf("corrected text = %q, want %q", got, want)
 							}
 						}
@@ -116,7 +116,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 					if verb == http.MethodDelete {
 						want, event = "", "issue.released"
 					}
-					if got := storedText(t, database, "the claim holder", `select coalesce(claimed_by->>'id', '') from issues where key = $1`, key); got != want {
+					if got := apitest.StoredText(t, database, "the claim holder", `select coalesce(claimed_by->>'id', '') from issues where key = $1`, key); got != want {
 						t.Errorf("holder = %q, want %q", got, want)
 					}
 					if got := apitest.LatestEventActor(t, database, key, event).ID; got != writer {
@@ -175,7 +175,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 				}
 				response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/"+kind+"/"+id+"/state", as(writer, body))
 				apitest.WantStatus(t, "resolve", response, http.StatusOK)
-				if got := storedText(t, database, "the resolver", `select `+column+`->>'id' from `+kind+` where id = $1::uuid`, id); got != writer {
+				if got := apitest.StoredText(t, database, "the resolver", `select `+column+`->>'id' from `+kind+` where id = $1::uuid`, id); got != writer {
 					t.Errorf("resolver = %q, want %q", got, writer)
 				}
 				if got := apitest.LatestEventActor(t, database, key, event).ID; got != writer {
@@ -333,12 +333,12 @@ func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 							if state == "declined" {
 								column = "resolution"
 							}
-							before := storedText(t, database, "the stored act", `select `+column+`::text from asks where id = $1::uuid`, ask)
+							before := apitest.StoredText(t, database, "the stored act", `select `+column+`::text from asks where id = $1::uuid`, ask)
 							events := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key)
 							for _, again := range identifierForms(apitest.ActingSession) {
 								response := send(ask, again)
 								apitest.WantStatus(t, "an equal PUT", response, http.StatusOK)
-								if storedText(t, database, "the old act", `select `+column+`::text from asks where id = $1::uuid`, ask) != before || apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key) != events {
+								if apitest.StoredText(t, database, "the old act", `select `+column+`::text from asks where id = $1::uuid`, ask) != before || apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key) != events {
 									t.Fatal("an equal PUT changed the act or appended an event")
 								}
 							}

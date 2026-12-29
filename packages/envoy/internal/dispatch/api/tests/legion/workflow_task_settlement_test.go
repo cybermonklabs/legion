@@ -1017,7 +1017,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 				t.Fatalf("UNKNOWN: the real registry client did not read the target as gone: %+v (%v)", gone, err)
 			}
 			api.ServerDepsForTest(f.Served).AgentPublisher = nil
-			expireFindingTakeover(t, f, original.ID)
+			testserver.ExpireFindingTakeover(t, f, original.ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
 			delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
 			if err != nil || delivery.State != model.DeliveryStateFailed || delivery.EnvelopeID != nil ||
@@ -1043,7 +1043,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 				retried.EventSeq != original.EventSeq || retried.DedupeID != original.DedupeID {
 				t.Fatalf("UNKNOWN: the retry lost its original finding provenance: original %+v, retry %+v", original, retried)
 			}
-			expireFindingTakeover(t, f, retries[0].ID)
+			testserver.ExpireFindingTakeover(t, f, retries[0].ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
 			published := publisher.Published()
 			delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
@@ -1061,16 +1061,6 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 				t.Fatalf("mailbox fallback published a finding after its repair finished: %+v with delivery %+v", published, delivery)
 			}
 		})
-	}
-}
-
-func expireFindingTakeover(t *testing.T, f testserver.TaskSettlementFixture, intent string) {
-	t.Helper()
-	var expired bool
-	if err := f.Database.Pool.QueryRow(t.Context(), `update delivery_intents set first_tried_at = now() - interval '1 hour'
-		where id = $1 and state = 'pending' and first_tried_at is null returning first_tried_at < now() - interval '1 minute'`,
-		intent).Scan(&expired); err != nil || !expired {
-		t.Fatalf("UNKNOWN: the exact intent did not move past the listener takeover window: %t (%v)", expired, err)
 	}
 }
 

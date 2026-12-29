@@ -190,3 +190,13 @@ func (f TaskSettlementFixture) SelectSettlementAttestationPlan(t *testing.T, bui
 		}
 	}
 }
+
+func ExpireFindingTakeover(t *testing.T, f TaskSettlementFixture, intent string) {
+	t.Helper()
+	var expired bool
+	if err := f.Database.Pool.QueryRow(t.Context(), `update delivery_intents set first_tried_at = now() - interval '1 hour'
+		where id = $1 and state = 'pending' and first_tried_at is null returning first_tried_at < now() - interval '1 minute'`,
+		intent).Scan(&expired); err != nil || !expired {
+		t.Fatalf("UNKNOWN: the exact intent did not move past the listener takeover window: %t (%v)", expired, err)
+	}
+}

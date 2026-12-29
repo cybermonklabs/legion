@@ -22,7 +22,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/me/github-account":                            {From: "GET /api/v1/me/github-account"},
 	"GET /api/v2/repositories/{owner}/{repo}/snippet":          {From: "GET /api/v1/repositories/{owner}/{repo}/snippet"},
 	"GET /api/v2/_test/github/authority":                       {From: "GET /api/v1/github/_test/authority", Target: "/api/v2/_test/github/authority?kind=generation&repository=acme/widgets"},

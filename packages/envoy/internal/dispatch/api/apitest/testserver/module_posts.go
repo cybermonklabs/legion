@@ -17,7 +17,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/issues/{key}/messages": {Target: "/api/v2/issues/$issue/messages", Statement: apitest.StatementOf(`\bfrom\s+messages\b`)},
 })
 
-var _ = apitest.AddRows(unreadableRowWritesByModule, "unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
+var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
 	"posts": func(s *UnreadableRowSeeds) []UnreadableRowWrite {
 		return []UnreadableRowWrite{
 			{Route: "PATCH /api/v2/comments/{id}", Method: http.MethodPatch, Path: "/api/v2/comments/{id}",
@@ -49,7 +49,7 @@ var _ = apitest.AddRows(unreadableRowWritesByModule, "unreadableRowWritesByModul
 	},
 })
 
-var _ = apitest.AddRows(readDriveCopies, "readDriveCopies", map[string]driveCopy{
+var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/agents/{session_id}/messages": {From: "GET /api/v1/agents/{session_id}/messages"},
 	"GET /api/v2/broadcasts":                   {From: "GET /api/v1/broadcasts"},
 	"GET /api/v2/broadcasts/{id}":              {From: "GET /api/v1/broadcasts/{id}"},

@@ -195,7 +195,6 @@ func issueRowReadPath(key string) string {
 
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
-		core.IssueRowStatementForTest:           "issueRowStatement",
 		core.IssueExternalLinksStatementForTest: "issueExternalLinksStatement",
 		core.IssueArtifactsStatementForTest:     "issueArtifactsStatement",
 		api.IssueBlocksStatementForTest:         "issueBlocksStatement",
@@ -204,6 +203,7 @@ func issueReadStatementNames(statements []string) []string {
 		core.ArtifactVersionsStatementForTest:   "artifactVersionsStatement",
 		api.IssueCommentCountStatementForTest:   "issueCommentCountStatement",
 	}
+	known[core.IssueRowStatements[core.IssueRowForm{Progress: true}]] = "issueRowStatements"
 	names := make([]string, len(statements))
 	for index, statement := range statements {
 		name, held := known[statement]
@@ -232,7 +232,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 
 	row := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-	issue, err := api.ServerLoadIssueForTest(testserver.DirectServer(rig.Deps), context.Background(), rig.Deps.Store.Pool, fixture.Key)
+	issue, _, err := core.LoadIssueForm(context.Background(), rig.Deps.Store.Pool, fixture.Key, core.IssueRowForm{Progress: true, Eligibility: true})
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.Key, err)
 	}
@@ -263,7 +263,14 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 	detail := apitest.DecodeBody[map[string]json.RawMessage](t, detailRead)
 	for _, member := range slices.Sorted(maps.Keys(row)) {
-		if got, held := detail[member]; !held || !bytes.Equal(got, row[member]) {
+		got, held := detail[member]
+		if member == "eligible" || member == "unmet_blockers" {
+			if held {
+				t.Errorf("the v1 detail carries %s: %s", member, got)
+			}
+			continue
+		}
+		if !held || !bytes.Equal(got, row[member]) {
 			t.Errorf("the row read's %s is %s, the detail's is %s (held %t)", member, row[member], got, held)
 		}
 	}

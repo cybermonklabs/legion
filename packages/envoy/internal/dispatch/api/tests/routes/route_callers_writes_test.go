@@ -360,7 +360,7 @@ func callerWrites() map[string]callerRequest {
 		return tour.Result(t, tour.Issue(t))
 	}, map[string]any{"reason": "The tour ran it at the wrong commit."}))
 
-	for mount, write := range callerWriteRows {
+	for mount, write := range callerWriteRows.All() {
 		add(mount, write)
 	}
 	return requests
@@ -383,8 +383,7 @@ func callerPlainHook(mount string, body any) map[string]callerWrite {
 	})
 }
 
-// callerWriteRows holds the writes of the module files, by the mount that each is sent to.
-var callerWriteRows = map[string]callerWrite{}
+var callerWriteRows apitest.ModuleRows[callerWrite]
 
 const callerPremortem = `# Pre-mortem
 

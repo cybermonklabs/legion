@@ -3,19 +3,27 @@
 package routes_test
 
 import (
+	"net/http"
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-var _ = apitest.AddRows(routesNoSeedAnswers, "routesNoSeedAnswers", map[string]string{
-	"GET /api/v2/merge-bot/groups": "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
-	"GET /api/v2/merge-bot/shadow": "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+	"GET /api/v2/merge-bot/groups": {
+		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
+	},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
+		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
+		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
+	},
 })
 
-var _ = apitest.AddRows(routeProbeQueriesByModule, "routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
+var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
 	"delivery": func(owned crossProject) map[string]string {
 		return map[string]string{
 			"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
@@ -32,7 +40,22 @@ var _ = apitest.AddRows(routeProbeQueriesByModule, "routeProbeQueriesByModule", 
 	},
 })
 
-var _ = apitest.AddRows(callerWriteRows, "callerWriteRows", map[string]callerWrite{
+var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
+	"delivery": func(project string) []settingsWrite {
+		actor := settingsActor()
+		delivery := map[string]any{
+			"deploy_repo": "legion/arch", "deploy_workflow_path": ".github/workflows/deploy.yaml",
+			"production_job_names": []string{"deploy"}, "pr_checks_workflow_path": ".github/workflows/ci.yaml",
+			"population_authors": []string{apitest.BrokerTestPerson}, "actor": actor,
+		}
+		return []settingsWrite{
+			{"v1 delivery settings", http.MethodPut, "/api/v1/settings/delivery", delivery, http.StatusOK},
+			{"v2 delivery settings", http.MethodPut, "/api/v2/settings/delivery", delivery, http.StatusOK},
+		}
+	},
+})
+
+var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
 	"PUT /api/v1/settings/delivery": func(*testing.T, *testserver.RouteTour) callerSend {
 		return callerSend{target: "/api/v1/settings/delivery", body: callerDeliveryBody()}
 	},

@@ -80,6 +80,25 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	return true, nil
 }
 
+func dropIssueEligibility(events []model.Event) error {
+	for index := range events {
+		event := &events[index]
+		if !contracts.IsDispatchIssueEvent(event.Type) || event.Type == model.IssueEligibilityChangedEventType {
+			continue
+		}
+		payload, ok := event.Payload.(json.RawMessage)
+		if !ok {
+			return fmt.Errorf("event %d has no JSON payload to project", event.ID)
+		}
+		kept, err := withoutIssueEligibility(payload)
+		if err != nil {
+			return fmt.Errorf("project event %d: %w", event.ID, err)
+		}
+		event.Payload = json.RawMessage(kept)
+	}
+	return nil
+}
+
 func (s *Server) projectRecordedPlan(ctx context.Context, event *model.Event, viewer model.Viewer) (bool, error) {
 	plan, err := decodeRecordedPlan(event)
 	if err != nil {

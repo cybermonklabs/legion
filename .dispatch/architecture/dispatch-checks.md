@@ -1,7 +1,19 @@
 ---
 title: Dispatch checks and results
 parent: dispatch-server
-depends_on: {dispatch-issues: build, dispatch-github: build, dispatch-legion: build, dispatch-lib: build, dispatch-platform: build, dispatch-store: build, envoy-listener: build, envoy-ci-evidence: build, daemon: runtime, pi-legion: runtime, dispatch-documents: build, envoy-eventline: build}
+depends_on:
+  daemon: runtime
+  dispatch-documents: build
+  dispatch-github: build
+  dispatch-issues: build
+  dispatch-legion: build
+  dispatch-lib: build
+  dispatch-platform: build
+  dispatch-store: build
+  envoy-ci-evidence: build
+  envoy-eventline: build
+  envoy-listener: build
+  pi-legion: runtime
 paths:
   - packages/envoy/internal/dispatch/checkapply
   - packages/envoy/internal/dispatch/cireconcile
@@ -25,7 +37,9 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_results_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_checks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_checks.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/checks.txt
   - packages/envoy/internal/dispatch/api/tests/access/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/documents/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/legion/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_checks_test.go
