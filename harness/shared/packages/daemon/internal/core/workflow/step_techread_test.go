@@ -1,0 +1,235 @@
+package workflow
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/commitid"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+const (
+	trRepo    = "acme/widgets"
+	trCritic  = "critic"
+	trClaim   = "LEG-7/critic"
+	trClaim2  = "LEG-7/critic-2"
+	trHeadOne = "1111111111111111111111111111111111111111"
+	trHeadTwo = "2222222222222222222222222222222222222222"
+	// trHeadSHA256 is a head of a SHA-256 repository, 64 digits.
+	trHeadSHA256 = "3333333333333333333333333333333333333333333333333333333333333333"
+)
+
+func TestStepReviewReports(t *testing.T) {
+	t.Parallel()
+	for _, c := range reviewReportSequences() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			runSequence(t, c)
+		})
+	}
+}
+
+func TestIsHeadIsTheCommitIDRule(t *testing.T) {
+	t.Parallel()
+	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
+		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567",
+		strings.Repeat("b2", 32), strings.Repeat("b", 63), strings.Repeat("b", 65), strings.Repeat("B", 64)} {
+		if got, want := isHead(commit), commitid.Valid(commit); got != want {
+			t.Errorf("isHead(%q) = %v, commitid.Valid says %v", commit, got, want)
+		}
+	}
+}
+
+func trPullRequest() PullRequest {
+	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, MergeState: "dirty", ConflictRead: "h2", ConflictingHead: "h2"}
+}
+
+func trConflicting() State {
+	return with(atReviewing("", ""), func(s *State) {
+		s.PullRequest = trPullRequest()
+		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
+		s.LastEffect = 1
+	})
+}
+
+func trReviewed(start State, last core.EffectID) State {
+	return with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
+		s.Rows[3] = reviewedRow("", "")
+		s.MovedAt = 200
+		s.Owed = nil
+		s.LastEffect = last
+	})
+}
+
+func trReviewStep() State {
+	return with(atTesting(), func(s *State) {
+		s.Tasks = []Task{{ID: "r", At: 2, State: TaskRunning, Line: []LineStep{
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+			{Phase: StepPhase, Role: trCritic, Claim: trClaim},
+			{Phase: Testing, Role: Tester, Claim: cTester},
+		}}}
+		s.Runs = []Run{{Task: "r", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true},
+			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 1, Given: true, ReviewType: true}}
+		s.Rows = []Row{{Task: "r", Place: 1, Role: Implementer, Claim: cImplementer, Commit: "h2", Completed: 100}}
+	})
+}
+
+func trCriticReport(commit string) Report {
+	return Report{Key: "critic", Claim: trClaim, Role: trCritic, Task: "r", Generation: 3, Serving: 3, Entry: 1,
+		Commit: commit, Verdict: VerdictPass, Summary: "reviewed"}
+}
+
+func trCriticRow(commit string) Row {
+	return Row{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Commit: commit, Verdict: VerdictPass, Summary: "reviewed", Completed: 200}
+}
+
+func trMovedOn(start State, r Report, row Row) State {
+	return with(start, func(s *State) {
+		s.Applied = []Applied{{Key: r.Key}}
+		s.Rows = append(s.Rows[:1], row)
+		s.MovedAt = 200
+		s.Tasks[0].At = 3
+		s.Runs = append(s.Runs, Run{Task: "r", Place: 3, Role: Tester, Claim: cTester, Entry: 1, Given: true})
+		s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "r", Place: 3, Role: Tester, Entry: 1}}
+		s.LastEffect = 4
+	})
+}
+
+func trTesterOwed(commit string, entry int64) []Effect {
+	return []Effect{
+		{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "r", Place: 3, Phase: Testing, Entry: 1,
+			Report: Handoff{Role: trCritic, Head: commit, Verdict: VerdictPass, Summary: "reviewed"}}},
+		openStep(2, "LEG-7/r/3/tester/1", 1),
+		finished(3, "r", 2, trCritic, StepPhase, "reviewed", VerdictPass),
+		stepEnd(4, StepRecord{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: entry, Result: ResultPassed, Commit: commit}),
+	}
+}
+
+func reviewReportSequences() []sequence {
+	implementerLeft := with(trConflicting(), func(s *State) {
+		s.Rows[1] = Row{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}
+		s.Owed = nil
+		s.LastEffect = 0
+	})
+	reviewerBefore := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h1", Record: "rec-review", Version: 1,
+		Report: reviewBody, Session: "s-reviewer", Completed: 90, Decision: approved("h1"), ReviewedHead: "h1",
+		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
+	reviewerKept := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h1",
+		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
+	reentering := with(atTesting(), func(s *State) {
+		s.PullRequest = trPullRequest()
+		s.Rows = append(s.Rows, reviewerBefore)
+	})
+	unserved := trCriticReport("c0ffee")
+	unserved.Entry = 0
+	emptied := with(trReviewStep(), func(s *State) { s.Runs[1].Given = false })
+	untyped := with(trReviewStep(), func(s *State) { s.Runs[1].ReviewType = false })
+	secondAgent := with(trReviewStep(), func(s *State) {
+		s.Runs = []Run{s.Runs[0], {Task: "r", Place: 2, Role: trCritic, Claim: trClaim2, Entry: 1, Given: true, ReviewType: true},
+			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 2, Given: true, ReviewType: true}}
+		s.Rows = append(s.Rows, Row{Task: "r", Place: 2, Role: trCritic, Claim: trClaim2,
+			Reviews: []ReviewRead{{Claim: trClaim2, Head: trHeadOne, Entry: 1}}})
+	})
+	secondReport := trCriticReport(trHeadTwo)
+	secondReport.Entry = 2
+	secondRow := trCriticRow(trHeadTwo)
+	secondRow.ReviewedHead = trHeadTwo
+	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
+	sha256Row := trCriticRow(trHeadSHA256)
+	sha256Row.ReviewedHead = trHeadSHA256
+	sha256Row.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadSHA256, Entry: 1}}
+
+	return []sequence{
+		{
+			name:    "a report at a confirmed conflict without a review decision records the report and tells the owner",
+			control: "a confirmed conflict suppresses the notice for an undecided round",
+			start:   trConflicting(),
+			steps: []step{
+				{NewReport(200, reviewerReport()), trReviewed(trConflicting(), 4), []Effect{
+					closeStep(2, reviewerSubject, 1, core.Advanced),
+					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
+					roundAsked(4, "a", 4),
+				}},
+			},
+		},
+		{
+			name:    "a report at the conflicting head from a phase the task left is recorded without moving the task",
+			control: "a report from a previous phase is refused or moves the task",
+			start:   implementerLeft,
+			steps: []step{
+				{NewReport(200, implementerReport()), with(implementerLeft, func(s *State) {
+					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
+					s.Rows[1] = implementerRow(200)
+					s.MovedAt = 200
+					s.LastEffect = 1
+				}), []Effect{{ID: 1, Kind: EffectReportStep, Step: StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer,
+					Entry: 1, Record: "rec-impl"}}}},
+			},
+		},
+		{
+			name:    "reentering the reviewer's place clears the previous decision but keeps its review history",
+			control: "enter keeps the row's decision or discards the row's reviewed head and review history",
+			start:   reentering,
+			steps: []step{
+				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
+					s.PullRequest = trPullRequest()
+					s.Rows = append(s.Rows, reviewerKept)
+				}), reviewerOwed(1)},
+			},
+		},
+		{
+			name:    "a review step keeps no commit that is not spelled as a head",
+			control: "a custom role's commit is not held to a head's spelling",
+			start:   trReviewStep(),
+			steps: []step{
+				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(), trCriticReport("c0ffee"), trCriticRow("c0ffee")),
+					trTesterOwed("c0ffee", 1)},
+			},
+		},
+		{
+			name:    "a review step's completion of no entry keeps no commit",
+			control: "the completion's entry is not compared with the run's",
+			start:   trReviewStep(),
+			steps: []step{
+				{NewReport(200, unserved), trMovedOn(trReviewStep(), unserved, trCriticRow("c0ffee")), trTesterOwed("c0ffee", 1)},
+			},
+		},
+		{
+			name:    "a review step's run whose given task was emptied keeps no commit",
+			control: "the run's given task is not read",
+			start:   emptied,
+			steps: []step{
+				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(emptied, trCriticReport("c0ffee"), trCriticRow("c0ffee")),
+					trTesterOwed("c0ffee", 1)},
+			},
+		},
+		{
+			name:    "a step whose run kept another type than review keeps no commit",
+			control: "the run's kept type is not read",
+			start:   untyped,
+			steps: []step{
+				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(untyped, trCriticReport("c0ffee"), trCriticRow("c0ffee")),
+					trTesterOwed("c0ffee", 1)},
+			},
+		},
+		{
+			name:    "a review step keeps each agent's newest review under the run's claim and entry",
+			control: "the new review replaces the row's history or the row keeps only one commit",
+			start:   secondAgent,
+			steps: []step{
+				{NewReport(200, secondReport), trMovedOn(secondAgent, secondReport, secondRow), trTesterOwed(trHeadTwo, 2)},
+			},
+		},
+		{
+			name:    "a review step of a SHA-256 repository keeps its 64-digit head under the run's claim and entry",
+			control: "a 64-digit head is held to a SHA-1 head's 40 digits and kept in no review history",
+			start:   trReviewStep(),
+			steps: []step{
+				{NewReport(200, trCriticReport(trHeadSHA256)), trMovedOn(trReviewStep(), trCriticReport(trHeadSHA256), sha256Row),
+					trTesterOwed(trHeadSHA256, 1)},
+			},
+		},
+	}
+}

@@ -1,0 +1,50 @@
+[
+  {
+    "id": 35,
+    "issue_key": "ACME-11",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 6,
+    "type": "ask.answered",
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2026-12-01T11:19:07.801112Z",
+    "payload": {
+      "anchor": null,
+      "answer": {
+        "at": "2026-12-01T11:19:07.801112Z",
+        "id": "b2",
+        "selected": [],
+        "text": "East first.",
+        "user": "smoke"
+      },
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "00000000-0000-7000-8000-000000000001",
+        "kind": "session"
+      },
+      "block_id": null,
+      "created_at": "2026-12-01T11:18:57.708704Z",
+      "edited_at": null,
+      "id": "11f7e832-4443-4644-8dbd-f25e6599ccd5",
+      "issue_key": "ACME-11",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 31,
+      "options": [],
+      "question": "Which region goes first?",
+      "referenced_by_count": 0,
+      "revision": 2,
+      "state": "answered",
+      "thread_logins": ["smoke"],
+      "urgency": "med"
+    }
+  }
+]

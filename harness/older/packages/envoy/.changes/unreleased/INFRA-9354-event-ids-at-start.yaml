@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch raises event ids to the database clock at start when more than sixty seconds behind. No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build. Live event subscriptions report an incomplete replay when a restore erased their resume id, and as-of search counts waiting rows rather than id distance.
+time: 2026-12-27T00:00:00Z
+custom:
+  Issue: INFRA-9354

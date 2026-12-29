@@ -1,0 +1,471 @@
+package mergebotstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+var _ mergebot.LandStore = (*Store)(nil)
+
+func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main string) (int64, error) {
+	if repo == "" || staging == uuid.Nil || len(unit) == 0 || main == "" {
+		return 0, errors.New("invalid merge intent")
+	}
+	layers := make([]mergebot.MergeLayer, len(unit))
+	for i, m := range unit {
+		if m.Number <= 0 || m.Head == "" {
+			return 0, errors.New("invalid merge intent")
+		}
+		layers[i] = mergebot.MergeLayer{Number: m.Number, Head: m.Head}
+	}
+	encoded, err := json.Marshal(layers)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[int64], `with authority as (
+		select s.repo,s.id from merge_bot_stagings s
+		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.verdict in ('passed','lands')
+		and s.discarded_at is null and s.landing_failure=''
+		and not exists (select 1 from jsonb_array_elements($3::jsonb) l where not exists (
+			select 1 from jsonb_array_elements(s.members) m where (m->>'number')::integer=(l->>'number')::integer and m->>'head'=l->>'head'))
+		for update)
+		insert into merge_bot_merges(repo,staging,action,main_before,layers)
+		select $1,$2,'merge',$4,$3::jsonb from authority
+		on conflict (repo,staging,((layers->0->>'number')::integer)) where action in ('merge','success_posted') and confirmed_at is null
+		do update set main_before=excluded.main_before
+		returning id`, repo, staging, string(encoded), main)
+	if err != nil {
+		return 0, err
+	}
+	if len(ids) != 1 {
+		return 0, errors.New("merge does not name members of a passed staging whose landing is in flight")
+	}
+	return ids[0], nil
+}
+
+// IntentStands refuses where merge id is settled or a later pass took the caller's lease.
+func (s *Store) IntentStands(ctx context.Context, id int64) error {
+	standing, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[int64], `select id from merge_bot_merges
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
+	if err != nil {
+		return err
+	}
+	if len(standing) != 1 {
+		return fmt.Errorf("merge %d is absent, confirmed, or failed", id)
+	}
+	return nil
+}
+
+// LeaseStands refuses where a later pass took the caller's lease.
+func (s *Store) LeaseStands(ctx context.Context) error {
+	return inTx(ctx, s.beginFenced, func(pgx.Tx) error { return nil })
+}
+
+func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges set action='success_posted',posted_at=clock_timestamp()
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
+// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it, or,
+// with call false, as a call that never reached GitHub. A marked row with no recorded request is a
+// call that GitHub may have taken. Only the pass that made the call knows that it was never sent,
+// so clearing the mark takes no fence.
+func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
+	const mark = `update merge_bot_merges set stack_call=$2
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
+	var tag pgconn.CommandTag
+	var err error
+	if call {
+		tag, err = duty.ExecFenced(ctx, s.pool, mark, id, call)
+	} else {
+		tag, err = s.pool.Exec(ctx, mark, id, call)
+	}
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
+func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) error {
+	if request == "" {
+		return errors.New("a stack merge needs its request")
+	}
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set stack_request=$2
+		where id=$1 and confirmed_at is null and jsonb_array_length(layers)>0 and (stack_request='' or stack_request=$2)`, id, request)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or in another stack merge", id))
+}
+
+func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
+	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return confirmMergeTx(ctx, tx, id, layers, found) })
+}
+
+// ConfirmMergeAndStop records that merge id landed as no staging tested it, and stops its landing in
+// the same transaction, so no pass reads the merge as landed without the stop. It takes no fence:
+// the pass that made the call may be the only one that knows. A landing that ended keeps its end.
+func (s *Store) ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []mergebot.MergeLayer, reason string) error {
+	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		if _, err := stopLandingTx(ctx, tx, repo, staging, reason); err != nil {
+			return err
+		}
+		return confirmMergeTx(ctx, tx, id, layers, false)
+	})
+}
+
+func confirmMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.MergeLayer, found bool) error {
+	commits := commitsOf(layers)
+	if len(commits) == 0 || slices.Contains(commits, "") {
+		return errors.New("a confirmed merge needs each layer's commit")
+	}
+	action := mergebot.MergeSuccessPosted
+	if found {
+		action = mergebot.MergeFoundDone
+	}
+	return updateMergeTx(ctx, tx, id, layers, func(a mergebot.MergeAction, written []mergebot.MergeLayer) error {
+		if !a.ConfirmedAt.IsZero() {
+			if slices.Equal(commitsOf(a.Layers), commits) {
+				return nil
+			}
+			return fmt.Errorf("merge %d is confirmed with other commits", id)
+		}
+		_, err := tx.Exec(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1`, id, action, written)
+		return err
+	})
+}
+
+func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) error {
+	if !slices.Contains(mergebot.RefusalKinds, kind) {
+		return fmt.Errorf("a merge refusal of kind %q is none of %v", kind, mergebot.RefusalKinds)
+	}
+	if reason == "" {
+		return errors.New("a merge refusal needs a reason")
+	}
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end
+		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason)
+	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
+}
+
+// RecordLayerMerges records which of merge id's layers GitHub merged at their tested heads. Nothing
+// takes that back, so it takes no fence, and a former holder still records GitHub's answer after it.
+func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
+	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		return updateMergeTx(ctx, tx, id, layers, func(_ mergebot.MergeAction, written []mergebot.MergeLayer) error {
+			_, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb where id=$1`, id, written)
+			return err
+		})
+	})
+}
+
+func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+	if reason == "" {
+		return mergebot.MergeAction{}, errors.New("a merge failure plan needs its reason")
+	}
+	var saved mergebot.MergeAction
+	err := inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		return updateMergeTx(ctx, tx, id, layers, func(a mergebot.MergeAction, written []mergebot.MergeLayer) error {
+			saved = a
+			if a.FailurePlan.Reason != "" {
+				return nil
+			}
+			if !a.ConfirmedAt.IsZero() || a.Action == mergebot.MergeFailurePosted {
+				return fmt.Errorf("merge %d is already settled", id)
+			}
+			plan := mergebot.MergeFailurePlan{Reason: reason}
+			for _, layer := range written {
+				if !layer.ObservedMerged && layer.Commit == "" {
+					plan.Heads = append(plan.Heads, layer.Head)
+				}
+			}
+			if len(plan.Heads) == 0 {
+				return fmt.Errorf("merge %d has no unmerged heads for a failure post", id)
+			}
+			return tx.QueryRow(ctx, `update merge_bot_merges set layers=$2::jsonb,failure_plan=$3::jsonb where id=$1
+				returning layers,failure_plan`, id, written, plan).Scan(&saved.Layers, &saved.FailurePlan)
+		})
+	})
+	return saved, err
+}
+
+func (s *Store) SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error {
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges
+		set failure_plan=case when $3::timestamptz is null then failure_plan-'attempted_at'
+			else jsonb_set(failure_plan,'{attempted_at}',to_jsonb($3::timestamptz)) end
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
+		and coalesce((failure_plan->>'posted')::int,0)=$2
+		and jsonb_array_length(failure_plan->'heads')>$2`, id, index, at)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is not awaiting failure post %d", id, index))
+}
+
+func (s *Store) AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error {
+	if runID <= 0 {
+		return errors.New("a failure post acknowledgement needs its check run ID")
+	}
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges
+		set failure_plan=(failure_plan-'attempted_at') || jsonb_build_object(
+			'posted',$2::int+1,
+			'run_ids',coalesce(failure_plan->'run_ids','{}'::jsonb)||jsonb_build_object($2::int::text,$3::bigint))
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
+		and coalesce((failure_plan->>'posted')::int,0)=$2
+		and jsonb_array_length(failure_plan->'heads')>$2`, id, index, runID)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is not awaiting failure post %d", id, index))
+}
+
+func (s *Store) SkipMergedFailurePost(ctx context.Context, id int64, index int) error {
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges
+		set failure_plan=(failure_plan-'attempted_at') || jsonb_build_object('posted',$2::int+1)
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
+		and coalesce((failure_plan->>'posted')::int,0)=$2
+		and exists (select 1 from jsonb_array_elements(layers) layer
+			where layer->>'head' = (failure_plan->'heads')->>$2::int
+			and ((layer->>'observed_merged')::boolean or layer->>'commit' <> ''))`, id, index)
+	return oneRow(tag, err, fmt.Sprintf("merge %d cannot skip failure post %d without a recorded merge", id, index))
+}
+
+func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		return updateMergeTx(ctx, tx, id, layers, func(a mergebot.MergeAction, written []mergebot.MergeLayer) error {
+			if !a.ConfirmedAt.IsZero() {
+				return fmt.Errorf("merge %d is confirmed", id)
+			}
+			if plan := a.FailurePlan; plan.Reason != "" && plan.Posted != len(plan.Heads) {
+				return fmt.Errorf("merge %d has %d failure posts still unacknowledged", id, len(plan.Heads)-plan.Posted)
+			}
+			_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written)
+			return err
+		})
+	})
+}
+
+func (s *Store) beginFenced(ctx context.Context) (pgx.Tx, error) {
+	return duty.BeginFenced(ctx, s.pool, pgx.TxOptions{})
+}
+
+func inTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), write func(pgx.Tx) error) error {
+	tx, err := begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func updateMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.MergeLayer, update func(mergebot.MergeAction, []mergebot.MergeLayer) error) error {
+	rows, err := scanMerges(tx.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where id=$1 and staging is not null for update`, id))
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return fmt.Errorf("merge %d is absent", id)
+	}
+	a := rows[0]
+	if len(a.Layers) != len(layers) {
+		return fmt.Errorf("merge %d has %d layers, not %d", id, len(a.Layers), len(layers))
+	}
+	written := slices.Clone(a.Layers)
+	for i, layer := range layers {
+		written[i].ObservedMerged = written[i].ObservedMerged || layer.ObservedMerged
+		if layer.Commit != "" {
+			written[i].Commit = layer.Commit
+		}
+		if !layer.LandedAt.IsZero() {
+			written[i].LandedAt = layer.LandedAt.UTC()
+		}
+	}
+	return update(a, written)
+}
+
+func commitsOf(layers []mergebot.MergeLayer) []string {
+	out := make([]string, len(layers))
+	for i, l := range layers {
+		out[i] = l.Commit
+	}
+	return out
+}
+
+// Drained reports whether the repository's newest journal row certifies drainID.
+func (s *Store) Drained(ctx context.Context, repo, drainID string) (bool, error) {
+	if drainID == "" {
+		return false, errors.New("a drained row is read by its drain id")
+	}
+	var drained bool
+	err := s.pool.QueryRow(ctx, `select coalesce((select action='drained' and drain_id=$2 from merge_bot_merges where repo=$1 order by id desc limit 1),false)`,
+		repo, drainID).Scan(&drained)
+	return drained, err
+}
+
+// JournalDrained records a fresh drain ID. An existing ID is idempotent only while its row remains newest.
+func (s *Store) JournalDrained(ctx context.Context, repo, drainID string) error {
+	if repo == "" || drainID == "" {
+		return errors.New("a drained row needs its repository and its drain id")
+	}
+	tag, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_merges(repo,action,drain_id) values ($1,'drained',$2)
+		on conflict (repo,drain_id) where action='drained' and drain_id<>'' do nothing`, repo, drainID)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	if done, err := s.Drained(ctx, repo, drainID); err != nil || done {
+		return err
+	}
+	return fmt.Errorf("drain id %q has already been used for %s", drainID, repo)
+}
+
+func oneRow(tag pgconn.CommandTag, err error, absent string) error {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New(absent)
+	}
+	return nil
+}
+
+const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,drain_id,stack_call,layers,failure_plan`
+
+func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeAction, error) {
+		var a mergebot.MergeAction
+		var staging *uuid.UUID
+		var posted, confirmed, refused, failed *time.Time
+		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.DrainID, &a.StackCall, &a.Layers, &a.FailurePlan)
+		if staging != nil {
+			a.Staging = *staging
+		}
+		if posted != nil {
+			a.PostedAt = *posted
+		}
+		if confirmed != nil {
+			a.ConfirmedAt = *confirmed
+		}
+		if refused != nil {
+			a.RefusedAt = *refused
+		}
+		if failed != nil {
+			a.FailurePostedAt = *failed
+		}
+		return a, err
+	})
+}
+
+func (s *Store) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.MergeAction, error) {
+	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and staging=$2 order by id`, repo, staging))
+}
+
+func (s *Store) UnsettledMerges(ctx context.Context, repo string) ([]mergebot.MergeAction, error) {
+	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges
+		where repo=$1 and staging is not null and action in ('merge','success_posted') and confirmed_at is null order by id`, repo))
+}
+
+func (s *Store) JournalHeads(ctx context.Context, repo string) ([]mergebot.MergeLayer, error) {
+	rows, err := s.pool.Query(ctx, `select (l->>'number')::integer,l->>'head',max(l->>'commit')
+		from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where a.repo=$1 and a.id > coalesce((select max(id) from merge_bot_merges where repo=$1 and action='drained'),0)
+		group by 1,2 order by 1,2`, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeLayer, error) {
+		var l mergebot.MergeLayer
+		err := row.Scan(&l.Number, &l.Head, &l.Commit)
+		return l, err
+	})
+}
+
+func (s *Store) MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `select distinct l->>'head'
+		from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where a.repo=$1 and l->>'head'=any($2::text[])
+		and ((l->>'observed_merged')::boolean or l->>'commit'<>'')`, repo, heads)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Store) TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error) {
+	var found bool
+	err := s.pool.QueryRow(ctx, `select exists (
+		select from pull_request_former_heads f
+		join pull_request_heads h on h.repo=f.repo and h.number=f.number
+		where lower(f.repo)=any(check_states_repo_spellings($1)) and f.number=$2
+		  and h.state='open' and h.head_sha=$3 and f.head_sha<>h.head_sha and f.event_at>$4)`,
+		repo, number, currentHead, cutoff).Scan(&found)
+	return found, err
+}
+
+func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {
+	start, end := dayBounds(day)
+	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and (
+		(intended_at >= $2 and intended_at < $3) or (posted_at >= $2 and posted_at < $3) or (confirmed_at >= $2 and confirmed_at < $3)
+		or exists (select 1 from jsonb_array_elements(layers) l where (l->>'landed_at')::timestamptz >= $2 and (l->>'landed_at')::timestamptz < $3)
+		or (staging is not null and intended_at < $2 and (confirmed_at is null or confirmed_at >= $2)
+			and (action <> 'failure_posted' or failure_posted_at >= $2)))
+		order by intended_at,id`, repo, start, end))
+}
+
+func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UUID) (string, error) {
+	var failure string
+	err := s.pool.QueryRow(ctx, `select landing_failure from merge_bot_stagings where repo=$1 and id=$2`, repo, staging).Scan(&failure)
+	return failure, err
+}
+
+func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		stopped, err := stopLandingTx(ctx, tx, repo, staging, reason)
+		if err == nil && !stopped {
+			err = errors.New("landing is no longer in flight")
+		}
+		return err
+	})
+}
+
+func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID, reason string) (bool, error) {
+	if reason == "" {
+		return false, errors.New("landing failure needs a reason")
+	}
+	var previous string
+	err := tx.QueryRow(ctx, `select landing_failure from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for update`, repo, staging).Scan(&previous)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if previous != "" {
+		reason = previous
+	}
+	if _, err := tx.Exec(ctx, `update merge_bot_stagings set landing_failure=$3 where repo=$1 and id=$2`, repo, staging, reason); err != nil {
+		return false, err
+	}
+	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
+}
+
+func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
+	_, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
+		select $1,$2,$3,$4,$5,$6,$7,$8,$9 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log)
+	return err
+}
+
+func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings s set ended_at=clock_timestamp()
+		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
+		and s.verdict in ('passed','lands') and not exists (select 1 from jsonb_array_elements(s.members) m
+			where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+				where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
+				and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`, repo, staging)
+	return tag.RowsAffected() == 1, err
+}

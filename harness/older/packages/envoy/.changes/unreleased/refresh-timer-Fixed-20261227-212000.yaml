@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The test of a refreshed session's deadline fails again for a refresh that leaves the first deadline
+  in force. The registry's expiry timer runs on the test's own clock there.
+time: 2026-12-27T21:20:00Z
+custom:
+    Issue: INFRA-8445

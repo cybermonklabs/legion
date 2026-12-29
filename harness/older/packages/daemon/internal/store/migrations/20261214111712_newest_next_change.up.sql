@@ -1,0 +1,21 @@
+-- 20261214111712_newest_next_change.up.sql — keep the generation the issue's newest next change opened.
+--
+-- issues.next_change names the open next change, and goes back to none when that change ends or a
+-- re-admission opens the next generation. issues.newest_next_change keeps the generation the newest
+-- next change opened through both, and only rises: record.Postgres.PutStanding writes the greater
+-- of it and the next change it writes. GitHub keeps each task branch a generation before that
+-- change gave at the head the change's merge left behind, so no later generation of the issue gives
+-- such a name again (record.Postgres.AssignTaskBranch). The backfill takes each open next change.
+-- An issue whose next change ended before this migration keeps 0, since no column names the
+-- generation that change opened.
+--
+-- The way back drops the column and the version row. A release before this one counts the names
+-- of the generations before a next change only while that change is open, so a re-admission after
+-- it can give a task a name the generation before the change gave.
+--
+-- begin;
+-- alter table issues drop column if exists newest_next_change;
+-- delete from schema_version where version = 20261214111712;
+-- commit;
+alter table issues add column newest_next_change bigint not null default 0;
+update issues set newest_next_change = next_change where next_change is not null;

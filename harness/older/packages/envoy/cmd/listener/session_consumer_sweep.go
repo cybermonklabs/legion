@@ -1,0 +1,259 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+)
+
+const defaultSessionConsumerSweepInterval = 5 * time.Minute
+
+const sessionConsumerSweepCap = 256
+
+type sweptSessions interface {
+	CacheReady() bool
+	Servable() error
+	NeedsRead() bool
+	Lookup(sessionID string) (session.SessionEntry, session.State)
+}
+
+type sessionRecordEnds interface {
+	OnLapse(lapsed func(sessionID string)) (stop func())
+	OnDelete(deleted func(sessionID string)) (stop func())
+}
+
+type sessionConsumerSweep struct {
+	delivery *sessionDelivery
+	sessions sweptSessions
+	deps     *listenerDeps
+	relays   *sessionRelays
+	logger   *logging.Logger
+
+	mu        sync.Mutex
+	arms      uint64
+	settled   bool
+	settledAt uint64
+	owed      bool
+	bound     map[string]*jetstream.ConsumerInfo
+}
+
+func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, sessions sweptSessions, deps *listenerDeps, relays *sessionRelays, logger *logging.Logger) *sessionConsumerSweep {
+	if edge != nil {
+		return nil
+	}
+	sweep := &sessionConsumerSweep{delivery: delivery, sessions: sessions, deps: deps, relays: relays, logger: logger}
+	relays.sweep = sweep
+	return sweep
+}
+
+func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
+	if sweep == nil {
+		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
+	}
+	context.AfterFunc(ctx, ends.OnLapse(sweep.lapsed))
+	context.AfterFunc(ctx, ends.OnDelete(delivery.keepObserved))
+	return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
+		delivery.retryFailedDeletes(ctx, deps)
+		sweep.pass(ctx)
+	})
+}
+
+func (s *sessionConsumerSweep) lapsed(string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.armLocked()
+}
+
+func (s *sessionConsumerSweep) armLocked() { s.arms++ }
+
+func (s *sessionConsumerSweep) pendingLocked() bool { return !s.settled || s.arms != s.settledAt }
+
+func (s *sessionConsumerSweep) settleLocked(at uint64) {
+	s.settled = true
+	s.settledAt = max(s.settledAt, at)
+}
+
+func (s *sessionConsumerSweep) bindingGained() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owed, s.bound = true, nil
+}
+
+func (s *sessionConsumerSweep) bindingLost() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owed, s.bound = false, nil
+}
+
+func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.ConsumerInfo) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owed = false
+	if listed == nil {
+		s.armLocked()
+		return
+	}
+	s.bound = listed
+	s.settleLocked(s.arms)
+}
+
+func (s *sessionConsumerSweep) pass(ctx context.Context) {
+	trusted := s.trusted()
+	if !trusted || s.delivery.grantRefused() {
+		s.mu.Lock()
+		if !trusted || s.bound != nil {
+			s.armLocked()
+		}
+		s.bound = nil
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	if s.owed {
+		s.mu.Unlock()
+		return
+	}
+	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.bound
+	s.bound = nil
+	s.mu.Unlock()
+	if !list && listed == nil {
+		return
+	}
+	started := time.Now()
+	fromBinding := !list
+	var sets map[string][]*jetstream.ConsumerInfo
+	if list {
+		listCtx, cancel := clock.WithShownTimeout(s.delivery.clk(), ctx, sessionConsumerCallTimeout)
+		var err error
+		sets, err = s.delivery.consumers.SessionConsumerSets(listCtx)
+		for bus.Reconnected(listCtx, err) {
+			sets, err = s.delivery.consumers.SessionConsumerSets(listCtx)
+		}
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil && !s.delivery.grantRefusal("list the session consumers", "", err) {
+				s.logger.LogEvent(slog.LevelWarn, "session consumer sweep could not list the session consumers",
+					slog.String("error", err.Error()))
+			}
+			return
+		}
+		listed = bus.NewestOfEach(sets)
+		s.endReplay(ctx, sets)
+	}
+	gone, tried, deleted, retried, left := 0, 0, 0, 0, 0
+	for sessionID, info := range listed {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, state := s.sessions.Lookup(sessionID); state != session.Gone {
+			continue
+		}
+		gone++
+		if tried >= sessionConsumerSweepCap {
+			left++
+			continue
+		}
+		tried++
+		if fromBinding {
+			info = nil
+		}
+		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info) {
+		case consumerDeleted:
+			deleted++
+		case consumerFailed:
+			retried++
+		default:
+			left++
+		}
+	}
+	s.mu.Lock()
+	if left > 0 {
+		s.armLocked()
+	} else {
+		s.settleLocked(armedAt)
+	}
+	s.mu.Unlock()
+	if len(listed) == 0 {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.Int("listed", len(listed)),
+		slog.Bool("binding_list", fromBinding),
+		slog.Int("gone", gone),
+		slog.Int("deleted", deleted),
+		slog.Int("retried_by_name", retried),
+		slog.Int("left_gone", left),
+		slog.Int("left", len(listed)-deleted),
+		slog.Int64("took_ms", time.Since(started).Milliseconds()),
+	}
+	if s.delivery.consumers.Fresh() {
+		attrs = append(attrs, slog.Int("retired_deleted", s.cleanRetired(ctx, sets, sessionConsumerSweepCap-tried)))
+	}
+	s.logger.Info("session consumer sweep pass", attrs...)
+}
+
+func (s *sessionConsumerSweep) cleanRetired(ctx context.Context, sets map[string][]*jetstream.ConsumerInfo, limit int) int {
+	deleted := 0
+	for sessionID, set := range sets {
+		if limit <= 0 || ctx.Err() != nil {
+			break
+		}
+		if len(set) < 2 {
+			continue
+		}
+		limit--
+		callCtx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+		n, err := s.delivery.consumers.CleanRetired(callCtx, sessionID)
+		cancel()
+		if err != nil {
+			s.logger.Warn("session consumer sweep could not delete a session's retired consumers",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		deleted += n
+	}
+	return deleted
+}
+
+func (s *sessionConsumerSweep) endReplay(ctx context.Context, sets map[string][]*jetstream.ConsumerInfo) {
+	held := map[string]bool{}
+	for _, set := range sets {
+		for _, info := range set {
+			held[info.Name] = true
+		}
+	}
+	callCtx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+	defer cancel()
+	if err := s.delivery.consumers.EndReplay(callCtx, func(name string) bool { return held[name] }); err != nil {
+		s.logger.Warn("session consumer sweep could not read or end the selection bucket's replay mode", slog.String("error", err.Error()))
+	}
+}
+
+func (s *sessionConsumerSweep) trusted() bool {
+	if s.delivery == nil || s.delivery.consumers == nil {
+		return false
+	}
+	if s.relays == nil || !s.relays.owned.Load() {
+		return false
+	}
+	if !s.sessions.CacheReady() || s.sessions.NeedsRead() {
+		return false
+	}
+	return s.sessions.Servable() == nil
+}
