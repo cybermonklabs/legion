@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 const ServiceUser = "service"
@@ -174,7 +175,10 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
 	opts.User, opts.Password = user, token
 	opts.AllowReconnect = false
-	conn, err := opts.Connect()
+	conn, err := natsconn.Connect("", func(o *nats.Options) error {
+		*o = opts
+		return nil
+	})
 	if err != nil {
 		return err
 	}
