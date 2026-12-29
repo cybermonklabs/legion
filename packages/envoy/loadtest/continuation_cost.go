@@ -194,18 +194,19 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 	}
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
-		page, err := r.client.get(ctx, list.Path+"?limit="+strconv.Itoa(continuationLimit), "preflight-"+list.Name)
+		form := "preflight-" + list.Name
+		page, err := r.client.get(ctx, list.Path+"?limit="+strconv.Itoa(continuationLimit), form)
 		if err != nil {
 			return fmt.Errorf("preflight: %w", err)
 		}
 		if page.Status != http.StatusOK {
 			return fmt.Errorf("preflight: the first page of %s answered %s", list.Path, page.answer())
 		}
+		if err := newContinuationPageCheck(form, 0, continuationLimit, list.SQLTotal).hold(page); err != nil {
+			return fmt.Errorf("preflight: SQL counts %d issues of %s that %s sees: %w", list.SQLTotal, list.Path, r.summary.Caller, err)
+		}
 		list.FirstTotal = page.Total
 		list.LastPlace, list.LastChunk = continuationLastPlace(page.Total)
-		if page.Total != list.SQLTotal {
-			return fmt.Errorf("preflight: the first page of %s answers a total of %d, and SQL counts %d issues %s sees", list.Path, page.Total, list.SQLTotal, r.summary.Caller)
-		}
 	}
 	if expectTotal > 0 && r.summary.Lists[0].FirstTotal != expectTotal {
 		return fmt.Errorf("preflight: the first page of %s answers a total of %d, not the corpus's %d", continuationIssues.Path, r.summary.Lists[0].FirstTotal, expectTotal)
@@ -312,7 +313,8 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 	return false, nil
 }
 
-func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (read pageRead, again []string, err error) {
+func (r *continuationCost) measureWindow(ctx context.Context, check continuationPageCheck, target string) (read pageRead, again []string, err error) {
+	name := check.Form
 	defer func() {
 		if resetErr := r.restore(ctx, continuationTablesAutovacuumResetStatement); resetErr != nil {
 			read, err = pageRead{}, errors.Join(err, fmt.Errorf("%s: put autovacuum back on %s and %s after the window: %w", name, headerTable, keysTable, resetErr))
@@ -322,10 +324,11 @@ func (r *continuationCost) measureWindow(ctx context.Context, name, target strin
 		return pageRead{}, nil, fmt.Errorf("%s: turn autovacuum off on %s and %s for the window: %w", name, headerTable, keysTable, err)
 	}
 	fmt.Printf("continuation-cost: %s: autovacuum off on %s and %s for the window\n", name, headerTable, keysTable)
-	return r.measureTries(ctx, name, target)
+	return r.measureTries(ctx, check, target)
 }
 
-func (r *continuationCost) measureTries(ctx context.Context, name, target string) (pageRead, []string, error) {
+func (r *continuationCost) measureTries(ctx context.Context, check continuationPageCheck, target string) (pageRead, []string, error) {
+	name := check.Form
 	var again []string
 	for try := 1; try <= continuationTries; try++ {
 		if _, err := r.statement(ctx, continuationVacuumStatement); err != nil {
@@ -357,7 +360,10 @@ func (r *continuationCost) measureTries(ctx context.Context, name, target string
 				return pageRead{}, again, err
 			}
 			if page.Status != http.StatusOK {
-				return pageRead{}, again, fmt.Errorf("the measured request %s answered %s", name, page.answer())
+				return pageRead{}, again, &wrongListError{fmt.Sprintf("the measured request %s answered %s", name, page.answer())}
+			}
+			if err := check.hold(page); err != nil {
+				return pageRead{}, again, err
 			}
 			if settled, err = r.settle(ctx, &w, "after"); err != nil {
 				return pageRead{}, again, err
@@ -672,11 +678,11 @@ func (r *continuationCost) measure(ctx context.Context, expectTotal int) error {
 		if err := walk.complete("measure-walk-"+list.Name, list.FirstTotal); err != nil {
 			return err
 		}
-		second, againSecond, err := r.measureWindow(ctx, "measure-second-"+list.Name, walk.Second)
+		second, againSecond, err := r.measureWindow(ctx, list.checkPages("measure-second-"+list.Name, continuationLimit), walk.Second)
 		if err != nil {
 			return err
 		}
-		last, againLast, err := r.measureWindow(ctx, "measure-last-"+list.Name, walk.Last)
+		last, againLast, err := r.measureWindow(ctx, list.checkPages("measure-last-"+list.Name, list.LastPlace), walk.Last)
 		if err != nil {
 			return err
 		}

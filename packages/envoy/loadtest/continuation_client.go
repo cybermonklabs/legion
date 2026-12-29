@@ -98,18 +98,18 @@ func (c *continuationClient) get(ctx context.Context, target, form string) (cont
 	page.Status, page.Next = response.StatusCode, nextLink(response.Header)
 	if page.Status == http.StatusOK {
 		var list struct {
-			Items []struct {
+			Items *[]struct {
 				Key string `json:"key"`
 			} `json:"items"`
 			Total *int `json:"total"`
 		}
-		if err := json.Unmarshal(body, &list); err != nil || list.Total == nil {
-			return page, &wrongListError{fmt.Sprintf("the 200 answer to a request of the form %s holds no list with a total", form)}
+		if err := json.Unmarshal(body, &list); err != nil || list.Items == nil || list.Total == nil {
+			return page, &wrongListError{fmt.Sprintf("the 200 answer to a request of the form %s holds no items with a total", form)}
 		}
-		page.Total, page.Keys = *list.Total, make([]string, len(list.Items))
-		for i, item := range list.Items {
+		page.Total, page.Keys = *list.Total, make([]string, len(*list.Items))
+		for i, item := range *list.Items {
 			if item.Key == "" {
-				return page, &wrongListError{fmt.Sprintf("the 200 answer to a request of the form %s holds no key for issue %d of its %d", form, i+1, len(list.Items))}
+				return page, &wrongListError{fmt.Sprintf("the 200 answer to a request of the form %s holds no key for issue %d of its %d", form, i+1, len(*list.Items))}
 			}
 			page.Keys[i] = item.Key
 		}
@@ -214,6 +214,9 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 		if w.Pages == 1 {
 			w.Total = page.Total
 		}
+		if page.Total != w.Total {
+			return w, &wrongListError{fmt.Sprintf("page %d of the walk (%s) answered a total of %d, and its first page %d", w.Pages, form, page.Total, w.Total)}
+		}
 		if w.Pages == 2 {
 			w.Second = target
 		}
@@ -265,8 +268,18 @@ func (c *continuationPageCheck) read(page continuationPage) {
 }
 
 func (c continuationPageCheck) failure() string {
-	return fmt.Sprintf("%d of its pages at place %d are wrong: the first answered %d issues of a total of %d, not %d of %d",
-		c.Wrong, c.Place, c.FirstWrong.Issues, c.FirstWrong.Total, c.Want.Issues, c.Want.Total)
+	return fmt.Sprintf("%d of its pages at place %d are wrong: the first %s", c.Wrong, c.Place, c.firstWrong())
+}
+
+func (c continuationPageCheck) firstWrong() string {
+	return fmt.Sprintf("answered %d issues of a total of %d, not %d of %d", c.FirstWrong.Issues, c.FirstWrong.Total, c.Want.Issues, c.Want.Total)
+}
+
+func (c continuationPageCheck) hold(page continuationPage) error {
+	if c.read(page); c.Wrong > 0 {
+		return &wrongListError{fmt.Sprintf("%s: the page at place %d %s", c.Form, c.Place, c.firstWrong())}
+	}
+	return nil
 }
 
 func (c *continuationClient) firstPages(ctx context.Context, list continuationList, target string, check *continuationPageCheck) ([]continuationMade, error) {

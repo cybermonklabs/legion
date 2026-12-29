@@ -819,7 +819,12 @@ BASH
   running() { [ "$1" = postgres ]; }
   stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
   start_dispatch() { :; }
-  loadgen() { [ "${2:-}" != -h ] || echo '  -issues n'; }
+  loadgen() {
+    case ${2:-} in
+      -h) printf '  -issues n\n  -plan-only\n' ;;
+      -plan-only) [[ " $* " != *' 400000 '* && " $* " != *' nosuch '* ]] || { echo "loadgen refuses $*" >&2; return 1; } ;;
+    esac
+  }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
   dispatch_seed_tree() { printf '%s\n' "$ROOT/corpus-tree"; }
@@ -837,16 +842,19 @@ BASH
       *) fail "unexpected SQL: $*" ;;
     esac
   }
-  local mode complaint occupied saved status
-  export LOADTEST_ISSUE_LIST_ISSUES=600
-  for mode in wrong-corpus scale-polls scale-asks both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
+  local mode complaint occupied saved status meta
+  local scale_meta='{"corpus":"issue-list-scale","migration":2,"counts":{"issues":600}}'
+  for mode in wrong-corpus scale-polls scale-asks scale-min-events scale-profile scale-too-many lists-profile-unknown \
+    kept-scale-polls kept-scale-asks kept-scale-min-events kept-scale-profile kept-scale-other-size both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
     input-invalid-json input-empty-json input-trailing-slash output-missing-parent output-file-parent output-unwritable-parent \
     output-trailing-slash output-path output-json output-booted output-booted-json \
     output-path-link output-json-link output-booted-link output-booted-json-link output-seeded output-seeded-no-meta; do
-    unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS
+    unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS LOADTEST_ISSUE_LIST_PROFILE
+    export LOADTEST_ISSUE_LIST_ISSUES=600
     local -a args=(--force --corpus dispatch-seed)
-    complaint='' occupied='' saved=''
-    printf '{"corpus":"dispatch-seed","migration":2}\n' >"$SEED_META"
+    complaint='' occupied='' saved='' meta='{"corpus":"dispatch-seed","migration":2}'
+    [[ $mode != kept-scale-* ]] || meta=$scale_meta args=()
+    printf '%s\n' "$meta" >"$SEED_META"
     printf 'kept seed\n' >"$ROOT/seed.json"
     case $mode in
       wrong-corpus)
@@ -862,6 +870,46 @@ BASH
         printf '{}\n' >"$ROOT/asks.json"
         args=(--force --corpus issue-list-scale --asks-census "$ROOT/asks.json")
         complaint=--asks-census
+        ;;
+      scale-min-events)
+        args=(--force --corpus issue-list-scale --min-events 13000)
+        complaint=--min-events
+        ;;
+      scale-profile)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenfold
+        args=(--force --corpus issue-list-scale)
+        complaint=LOADTEST_ISSUE_LIST_PROFILE
+        ;;
+      scale-too-many)
+        export LOADTEST_ISSUE_LIST_ISSUES=400000
+        args=(--force --corpus issue-list-scale)
+        complaint=400000
+        ;;
+      lists-profile-unknown)
+        export LOADTEST_ISSUE_LIST_PROFILE=nosuch
+        args=(--force --corpus issue-lists)
+        complaint=nosuch
+        ;;
+      kept-scale-polls)
+        args=(--polls)
+        complaint=--polls
+        ;;
+      kept-scale-asks)
+        printf '{}\n' >"$ROOT/asks.json"
+        args=(--asks-census "$ROOT/asks.json")
+        complaint=--asks-census
+        ;;
+      kept-scale-min-events)
+        args=(--min-events 13000)
+        complaint=--min-events
+        ;;
+      kept-scale-profile)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenth
+        complaint=LOADTEST_ISSUE_LIST_PROFILE
+        ;;
+      kept-scale-other-size)
+        export LOADTEST_ISSUE_LIST_ISSUES=178440
+        complaint='holds 600 issues'
         ;;
       both)
         export LOADTEST_CORPUS_DUMP_IN=$ROOT/old-corpus LOADTEST_CORPUS_DUMP_OUT=$ROOT/new-corpus
@@ -949,7 +997,7 @@ BASH
     if [ "$mode" = output-seeded-no-meta ]; then
       [ ! -e "$SEED_META" ] || fail 'seed wrote metadata before refusing an existing template'
     else
-      [[ -f "$SEED_META" && $(<"$SEED_META") == '{"corpus":"dispatch-seed","migration":2}' ]] ||
+      [[ -f "$SEED_META" && $(<"$SEED_META") == "$meta" ]] ||
         fail "seed changed its metadata before refusing $mode"
     fi
     [[ -f "$ROOT/seed.json" && $(<"$ROOT/seed.json") == 'kept seed' ]] ||
@@ -965,7 +1013,14 @@ BASH
     fi
   done
 
-  unset LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS
+  unset LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS LOADTEST_ISSUE_LIST_PROFILE
+  printf '%s\n' "$scale_meta" >"$SEED_META"
+  for LOADTEST_ISSUE_LIST_ISSUES in 600 ''; do
+    : >"$trace"
+    cmd_seed
+    expect_trace 'trigger dispatch_seed'
+  done
+
   export LOADTEST_CORPUS_DUMP_IN=$ROOT/valid-input
   mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
   printf 'restored corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"

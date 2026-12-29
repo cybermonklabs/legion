@@ -1062,6 +1062,16 @@ corpus_boot_seconds() {
   printf '%s\n' "$seconds"
 }
 
+issue_list_scale_options_check() {
+  local min_events=$1 polls=$2 asks_census=$3 option=""
+  [ -z "$min_events" ] || option=--min-events
+  [ "$polls" != true ] || option=--polls
+  [ -z "$asks_census" ] || option=--asks-census
+  [ -z "${LOADTEST_ISSUE_LIST_PROFILE:-}" ] || option=LOADTEST_ISSUE_LIST_PROFILE
+  [ -z "$option" ] ||
+    die "the corpus issue-list-scale is the issue list's alone, at LOADTEST_ISSUE_LIST_ISSUES issues: seed does not take $option with it"
+}
+
 issue_list_scale_issues() {
   [[ ${LOADTEST_ISSUE_LIST_ISSUES:-} =~ ^[1-9][0-9]*$ ]] ||
     die "--corpus issue-list-scale needs LOADTEST_ISSUE_LIST_ISSUES, the issues of its corpus, a positive whole number, not '${LOADTEST_ISSUE_LIST_ISSUES:-}'"

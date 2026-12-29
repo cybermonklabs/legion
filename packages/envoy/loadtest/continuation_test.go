@@ -303,8 +303,10 @@ func TestAMalformedPageFailsTheListAndACutAnswerFailsTheRun(t *testing.T) {
 	}{
 		{name: "an issue without a key", body: `{"items":[{"key":"K-1"},{}],"total":2}`, want: "no key for issue 2 of its 2"},
 		{name: "an issue whose key is null", body: `{"items":[{"key":null},{"key":"K-2"}],"total":2}`, want: "no key for issue 1 of its 2"},
-		{name: "no total", body: `{"items":[{"key":"K-1"}]}`, want: "no list with a total"},
-		{name: "a total that is null", body: `{"items":[{"key":"K-1"}],"total":null}`, want: "no list with a total"},
+		{name: "no total", body: `{"items":[{"key":"K-1"}]}`, want: "no items with a total"},
+		{name: "a total that is null", body: `{"items":[{"key":"K-1"}],"total":null}`, want: "no items with a total"},
+		{name: "no items", body: `{"total":600}`, want: "no items with a total"},
+		{name: "items that are null", body: `{"items":null,"total":600}`, want: "no items with a total"},
 		{name: "an answer cut off", body: `{"items":[{"key":"K-1"}`, cut: true, want: "unexpected EOF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,6 +321,40 @@ func TestAMalformedPageFailsTheListAndACutAnswerFailsTheRun(t *testing.T) {
 			var wrong *wrongListError
 			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.As(err, &wrong) == tc.cut {
 				t.Errorf("the walk ended with %v (wrong list: %t), want %q as a wrong list: %t", err, errors.As(err, &wrong), tc.want, !tc.cut)
+			}
+		})
+	}
+}
+
+func TestAWalkIsHeldToItsFirstPagesTotalAndAnEmptyListIsWhole(t *testing.T) {
+	const target = "/api/v2/issues?limit=250&continuation=true"
+	for _, tc := range []struct{ name, first, later, want string }{
+		{"a later page of another total", `{"items":[{"key":"K-1"}],"total":2}`, `{"items":[{"key":"K-2"}],"total":3}`, "page 2 of the walk (walk-issues) answered a total of 3, and its first page 2"},
+		{"a later page of the same total", `{"items":[{"key":"K-1"}],"total":2}`, `{"items":[{"key":"K-2"}],"total":2}`, ""},
+		{"an empty list", `{"items":[],"total":0}`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Has("page_token") {
+					_, _ = io.WriteString(w, tc.later)
+					return
+				}
+				if tc.later != "" {
+					w.Header().Set("Link", `</api/v2/issues?limit=250&page_token=tok>; rel="next"`)
+				}
+				_, _ = io.WriteString(w, tc.first)
+			}))
+			defer server.Close()
+			_, err := newContinuationClient(server.URL, "").walk(context.Background(), target, "walk-issues")
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("the walk ended with %v, want a whole walk", err)
+				}
+				return
+			}
+			var wrong *wrongListError
+			if !errors.As(err, &wrong) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the walk ended with %v, want %q as a wrong list", err, tc.want)
 			}
 		})
 	}
@@ -1206,7 +1242,8 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		sleep:  func(time.Duration) {},
 		out:    t.TempDir(),
 	}
-	read, again, err := cost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	lastPage := newContinuationPageCheck("measure-last-project", 0, continuationLimit, 1)
+	read, again, err := cost.measureWindow(context.Background(), lastPage, "/api/v2/projects/P01/issues?limit=250&page_token=tok")
 	if err != nil {
 		t.Fatalf("measureWindow failed: %v", err)
 	}
@@ -1255,7 +1292,7 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		sleep:  func(time.Duration) {},
 		out:    t.TempDir(),
 	}
-	_, _, err = failCost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	_, _, err = failCost.measureWindow(context.Background(), lastPage, "/api/v2/projects/P01/issues?limit=250&page_token=tok")
 	if err == nil || !strings.Contains(err.Error(), "vacuum") || !strings.Contains(err.Error(), "permission denied") ||
 		!strings.Contains(err.Error(), "autovacuum back on") || !strings.Contains(err.Error(), "connection reset") {
 		t.Errorf("a failing vacuum and a failing reset ended measureWindow with %v, want a harness failure (no verdict) naming both and their causes", err)
@@ -1276,7 +1313,7 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		sleep: func(time.Duration) {},
 		out:   t.TempDir(),
 	}
-	read, _, err = resetCost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	read, _, err = resetCost.measureWindow(context.Background(), lastPage, "/api/v2/projects/P01/issues?limit=250&page_token=tok")
 	if err == nil || !strings.Contains(err.Error(), "autovacuum back on") || !strings.Contains(err.Error(), "lock timeout") || read != (pageRead{}) {
 		t.Errorf("a window that could not put autovacuum back on answered %+v and %v, want no read and a harness failure naming the reset and its cause", read, err)
 	}
@@ -1293,12 +1330,27 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		sleep: func(time.Duration) {},
 		out:   t.TempDir(),
 	}
-	_, _, err = offCost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	_, _, err = offCost.measureWindow(context.Background(), lastPage, "/api/v2/projects/P01/issues?limit=250&page_token=tok")
 	if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "autovacuum off") {
 		t.Errorf("a window whose autovacuum change failed ended with %v, want a harness failure naming it", err)
 	}
 	if want := []string{"exec:" + continuationTablesAutovacuumOffStatement, "restore:" + continuationTablesAutovacuumResetStatement}; !slices.Equal(offCalls, want) {
 		t.Errorf("after a failed autovacuum change the window ran %v, want %v: autovacuum put back on and nothing measured", offCalls, want)
+	}
+
+	var wrongCalls []string
+	wrongDB := &fakeWindowDB{calls: &wrongCalls, windows: []counterWindow{fixtures["second"]}, boundaryValue: 1_796_361_240_000_000}
+	wrongCost := &continuationCost{client: newContinuationClient(server.URL, "test-bearer-not-a-secret"), db: wrongDB, sleep: func(time.Duration) {}, out: t.TempDir()}
+	_, _, err = wrongCost.measureWindow(context.Background(), newContinuationPageCheck("measure-last-project", 500, continuationLimit, 550), "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	var wrong *wrongListError
+	if !errors.As(err, &wrong) || !strings.Contains(err.Error(), "measure-last-project: the page at place 500 answered 1 issues of a total of 1, not 50 of 550") {
+		t.Errorf("a measured page of another list ended the window with %v, want it as a wrong list", err)
+	}
+	if want := []string{
+		"exec:" + continuationTablesAutovacuumOffStatement, callVacuum, "boundary", "boundary", "counters:1:before:1", "counters:1:before:2",
+		"restore:" + continuationTablesAutovacuumResetStatement,
+	}; !slices.Equal(wrongCalls, want) {
+		t.Errorf("after a wrong measured page the window ran %v, want no counters read after it and no second try: %v", wrongCalls, want)
 	}
 }
 

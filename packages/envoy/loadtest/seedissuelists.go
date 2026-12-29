@@ -331,6 +331,7 @@ func runSeedIssueLists(args []string) error {
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
 	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes), "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues) or "+issuelistseed.Tenth.String()+" (at a tenth of its size, 1,750 issues, to try the harness)")
 	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
+	planOnly := fs.Bool("plan-only", false, "refuse a corpus that cannot be written, and write nothing: no database is read")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -340,6 +341,9 @@ func runSeedIssueLists(args []string) error {
 	profile, err := issueListProfile(*profileName, *issues)
 	if err != nil {
 		return err
+	}
+	if *planOnly {
+		return profile.Check()
 	}
 	if *corpusOut == "" {
 		*corpusOut = filepath.Join(loadtestRoot(), issueListCorpusFileName)

@@ -69,12 +69,16 @@ func (r *continuationCost) largestFilter(ctx context.Context, name string, value
 	most := -1
 	for _, value := range values {
 		filter := continuationFilter{Name: name, Query: name + "=" + url.QueryEscape(value), Value: value}
-		page, err := r.client.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit)+"&"+filter.Query, "choose-"+name)
+		form := "choose-" + name
+		page, err := r.client.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit)+"&"+filter.Query, form)
 		if err != nil {
 			return chosen, err
 		}
 		if page.Status != http.StatusOK {
 			return chosen, fmt.Errorf("choose the %s filter: %s answered %s", name, filter.Query, page.answer())
+		}
+		if err := newContinuationPageCheck(form, 0, continuationLimit, page.Total).hold(page); err != nil {
+			return chosen, err
 		}
 		if page.Total > most {
 			chosen, most = filter, page.Total
@@ -200,17 +204,23 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 }
 
 func (r *continuationCost) countLimitedCaller(ctx context.Context) error {
+	const form = "limited-count"
 	target := continuationIssues.Path + "?limit=" + strconv.Itoa(continuationLimit)
-	everyone, err := r.client.get(ctx, target, "limited-count")
+	everyone, err := r.client.get(ctx, target, form)
 	if err != nil {
 		return err
 	}
-	readable, err := r.limited.get(ctx, target, "limited-count")
+	readable, err := r.limited.get(ctx, target, form)
 	if err != nil {
 		return err
 	}
 	if everyone.Status != http.StatusOK || readable.Status != http.StatusOK {
 		return fmt.Errorf("count the limited caller's issues: %s answered %s, and %s answered %s", r.summary.Caller, everyone.answer(), r.summary.Limited.Caller, readable.answer())
+	}
+	for _, page := range []continuationPage{everyone, readable} {
+		if err := newContinuationPageCheck(form, 0, continuationLimit, page.Total).hold(page); err != nil {
+			return err
+		}
 	}
 	r.summary.Limited.Readable, r.summary.Limited.Unreadable = readable.Total, everyone.Total-readable.Total
 	if readable.Total >= everyone.Total-readable.Total {
@@ -232,12 +242,16 @@ func (r *continuationCost) countFilteredGroups(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		page, err := p.client.get(ctx, target, "count-"+p.form)
+		form := "count-" + p.form
+		page, err := p.client.get(ctx, target, form)
 		if err != nil {
 			return err
 		}
 		if page.Status != http.StatusOK {
 			return fmt.Errorf("count the keys of %s: it answered %s", p.form, page.answer())
+		}
+		if err := newContinuationPageCheck(form, 0, p.limit, page.Total).hold(page); err != nil {
+			return err
 		}
 		r.summary.Counted = append(r.summary.Counted, continuationCounted{Form: p.form, Keys: page.Total, Limit: p.limit})
 		fmt.Printf("continuation-cost: %s holds %d keys at limit %d\n", p.form, page.Total, p.limit)

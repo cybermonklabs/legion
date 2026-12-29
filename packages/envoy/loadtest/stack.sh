@@ -34,8 +34,10 @@
 #                           and runs loadgen seed-tokens after seed-refs; --corpus issue-list-scale
 #                           writes the issue list's corpus at LOADTEST_ISSUE_LIST_ISSUES issues
 #                           (loadgen seed-issue-lists --issues), seed-tokens and seed-finish alone,
-#                           with no seed and no seed-refs (common.sh seed_writes), and refuses --polls
-#                           and --asks-census; a seed of another corpus is refused unless --force.
+#                           with no seed and no seed-refs (common.sh seed_writes), and refuses
+#                           --min-events, --polls, --asks-census and LOADTEST_ISSUE_LIST_PROFILE; a
+#                           seed of another corpus, or of another LOADTEST_ISSUE_LIST_ISSUES, is
+#                           refused unless --force.
 #                           --asks-census FILE adds the ask and references read populations.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
@@ -1191,26 +1193,30 @@ cmd_seed() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   corpus_options_check "$corpus"
-  if [ "$corpus" = issue-list-scale ] && { [ "$polls" = true ] || [ -n "$asks_census" ]; }; then
-    die "--corpus issue-list-scale writes the issue list's corpus alone: it takes neither --polls nor --asks-census"
-  fi
+  local seeded=false made=""
+  if db_exists dispatch_seed; then seeded=true; fi
+  if [ "$seeded" = true ] && [ -f "$SEED_META" ] && [ "$force" = false ]; then made=$(jq -r '.corpus // ""' "$SEED_META"); fi
+  [ "${corpus:-$made}" != issue-list-scale ] || issue_list_scale_options_check "$min_events" "$polls" "$asks_census"
   if [ -n "$asks_census" ]; then
     [[ $asks_census = /* ]] || asks_census=$PWD/$asks_census
     loadgen seed-asks --census "$asks_census" --plan-only --require-references ||
       die "cannot seed asks from $asks_census"
     asks_sha=$(sha256_of "$asks_census")
   fi
-  local seeded=false
-  if db_exists dispatch_seed; then seeded=true; fi
   if [ "$seeded" = true ] && [ "$force" = false ] && [ -n "${LOADTEST_CORPUS_DUMP_OUT:-}" ]; then
     die "LOADTEST_CORPUS_DUMP_OUT requires a new corpus. Use stack.sh seed --force --corpus dispatch-seed to replace dispatch_seed."
   fi
   if [ "$seeded" = true ] && [ -f "$SEED_META" ] && [ "$force" = false ]; then
-    local made
     stack_seed_check dispatch_seed
-    made=$(jq -r '.corpus // ""' "$SEED_META")
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then
       die "the seed dispatch_seed holds corpus '${made:-none}', not '$corpus' (seed.meta.json corpus); stack.sh seed --force --corpus $corpus reseeds"
+    fi
+    if [ "$made" = issue-list-scale ] && [ -n "${LOADTEST_ISSUE_LIST_ISSUES:-}" ]; then
+      local issues held
+      issues=$(issue_list_scale_issues) || exit 1
+      held=$(jq -r '.counts.issues // "an unknown number of"' "$SEED_META")
+      [ "$held" = "$issues" ] ||
+        die "the seed dispatch_seed holds $held issues, not LOADTEST_ISSUE_LIST_ISSUES=$issues; stack.sh seed --force --corpus issue-list-scale reseeds"
     fi
     if [ -n "$asks_census" ]; then
       [ "$(jq -r '.asks_census_sha256 // ""' "$SEED_META")" = "$asks_sha" ] &&
@@ -1256,12 +1262,19 @@ cmd_seed() {
         loadgen "$command" -h >/dev/null 2>&1 ||
           die "the loadgen at $BIN was built from a checkout that has no $command, which --corpus $corpus runs; set up with a checkout that has it"
       done
+      local help issues
+      local -a plan=()
+      help=$(loadgen seed-issue-lists -h 2>&1) || true
       if [ "$corpus" = issue-list-scale ]; then
-        issue_list_scale_issues >/dev/null
-        local help
-        help=$(loadgen seed-issue-lists -h 2>&1) || true
+        issues=$(issue_list_scale_issues) || exit 1
+        plan=(-issues "$issues")
         [[ $help == *-issues* ]] ||
           die "the loadgen at $BIN was built from a checkout whose seed-issue-lists takes no -issues, which --corpus $corpus runs; set up with a checkout that has it"
+      elif [ -n "${LOADTEST_ISSUE_LIST_PROFILE:-}" ]; then
+        plan=(-profile "$LOADTEST_ISSUE_LIST_PROFILE")
+      fi
+      if [[ $help == *-plan-only* ]]; then
+        loadgen seed-issue-lists -plan-only "${plan[@]}" || die "--corpus $corpus cannot be written at ${plan[*]:-its size}"
       fi
       ;;
   esac

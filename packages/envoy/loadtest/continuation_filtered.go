@@ -212,7 +212,8 @@ func (r *continuationCost) readPlainTotal(ctx context.Context, p filteredPlan, g
 	if err != nil {
 		return err
 	}
-	page, err := p.client.get(ctx, target, continuationPlainTotalPrefix+p.form)
+	form := continuationPlainTotalPrefix + p.form
+	page, err := p.client.get(ctx, target, form)
 	var timeout net.Error
 	switch {
 	case errors.As(err, &timeout) && timeout.Timeout():
@@ -222,6 +223,9 @@ func (r *continuationCost) readPlainTotal(ctx context.Context, p filteredPlan, g
 	case page.Status != http.StatusOK:
 		g.PlainUnread = "it answered " + page.answer()
 	default:
+		if err := newContinuationPageCheck(form, 0, p.limit, page.Total).hold(page); err != nil {
+			return err
+		}
 		total := page.Total
 		g.PlainTotal = &total
 		fmt.Printf("continuation-cost: %s: %d keys without continuation=true\n", g.Form, total)

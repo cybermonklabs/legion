@@ -1493,10 +1493,13 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
 No `loadgen seed` and no `seed-refs` run, so the template holds the profile's issues alone: the
 caller `person-0` reads exactly n issues in `GET /api/v2/issues`. `LOADTEST_ISSUE_LIST_ISSUES` is
 required, a positive whole number, and `stack.sh seed` refuses it unset or otherwise before it drops
-anything, as it refuses a loadgen whose `seed-issue-lists` takes no `-issues`, and `--polls` and
-`--asks-census`, whose rows this corpus does not write. `ProductionAt`
+anything, as it refuses a loadgen whose `seed-issue-lists` takes no `-issues`. Before that too, and
+where the kept seed is of this corpus, it refuses `--min-events`, `--polls` and `--asks-census`, whose
+rows this corpus does not hold, and `LOADTEST_ISSUE_LIST_PROFILE`, which names a size of
+`--corpus issue-lists`. A kept seed of another number of issues than `LOADTEST_ISSUE_LIST_ISSUES` is
+refused, not kept. `ProductionAt`
 refuses an n whose `P01` would hold more than 147,763 issues, the most whose ranks keep their
-numbers' order (n up to about 342,000).
+numbers' order (n up to about 342,000); `loadgen seed-issue-lists -plan-only` asks it before the drop.
 
 ### Read the references back
 
@@ -6180,9 +6183,12 @@ whole verdict where a reading of `issue_list_times` holds other than one row for
 as `loadgen accesslog`'s.
 
 A list with no whole walk has no last page to time, so the run ends there, with a failed verdict: where
-a walk's total, keys or pages are not the list's, where a page of it answers another status than 200,
-where a page of status 200 holds no list with a total or an issue with no key, and where no first page
-of a group links on. The verdict says which, and names each group that read wrong pages before it
+a walk's total, keys or pages are not the list's, where a page of it answers another status than 200 or
+another total than its first, where a page of status 200 holds no `items` with a total or an issue with
+no key, and where no first page of a group links on. So it ends at a page that no group times, one that
+plans or counts a group or whose reads are measured, that holds other than the issues its place leaves of
+its total (`continuationPageCheck.hold`): a measured page is held to its list's total before its counters
+are read. The verdict says which, and names each group that read wrong pages before it
 (`wrongListError`).
 
 `testdata/continuation/table-counters.tsv` and `pg-stat-wal.tsv`, which the tests of the reading and

@@ -102,6 +102,7 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 		autovacuums: []autovacuumReading{{Count: 7}, {Count: 8, Last: &at}},
 	}}
 	fake := newFakeContinuationLists(map[string]int{"/api/v2/issues": 1500, "/api/v2/projects/P01/issues": 500})
+	limited := newFakeContinuationLists(map[string]int{"/api/v2/issues": 500})
 	cost := issuesCost(t, db.fakeWindowDB, fake)
 	cost.db = db
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +111,7 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 			db.requests++
 		}
 		if r.Header.Get("Authorization") == "Bearer limited-fixture" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 500})
+			limited.ServeHTTP(w, r)
 			return
 		}
 		fake.ServeHTTP(w, r)
@@ -263,7 +264,8 @@ func TestTheContinuationRunFailsEachGroupWhosePagesAreNotItsLists(t *testing.T) 
 
 // TestTheContinuationRunFailsAListThatIsWrongOnEachPage: a continued list whose every page is wrong
 // has no whole walk, so no last page to time. The run ends there with a failed verdict that says so
-// and names each group that read wrong pages before, in summary.json too.
+// and names each group that read wrong pages before, in summary.json too. So it ends at a wrong page
+// that no group times: one that plans or counts a group, or one whose reads are measured.
 func TestTheContinuationRunFailsAListThatIsWrongOnEachPage(t *testing.T) {
 	each := func(answer fakeAnswer) map[string]fakeAnswer {
 		answers := map[string]fakeAnswer{}
@@ -272,6 +274,7 @@ func TestTheContinuationRunFailsAListThatIsWrongOnEachPage(t *testing.T) {
 		}
 		return answers
 	}
+	untimed := func(form string, answer fakeAnswer) map[string]fakeAnswer { return map[string]fakeAnswer{form: answer} }
 	read := []string{"first-issues", "fresh-first-issues", "second-issues"}
 	for _, c := range []struct {
 		name     string
@@ -283,6 +286,15 @@ func TestTheContinuationRunFailsAListThatIsWrongOnEachPage(t *testing.T) {
 		{"short pages", each(fakeAnswer{total: 1450, issues: 200}), nil, "walk-issues: the walk read 1200 keys of the expected 1450", read},
 		{"another total", each(fakeAnswer{total: 1449, issues: 250}), nil, "walk-issues: the walk read a total of 1449, expected 1450", read},
 		{"no link", nil, map[string]int{"first-issues": continuationRequests}, "no first page of /api/v2/issues (first-issues) answered 200 with a rel=\"next\" link", nil},
+		{"a preflight page with no issue", untimed("preflight-issues", fakeAnswer{total: 1450}), nil, "preflight-issues: the page at place 0 answered 0 issues of a total of 1450, not 250 of 1450", nil},
+		{"a preflight page of another total", untimed("preflight-project", fakeAnswer{total: 549, issues: 250}), nil, "preflight-project: the page at place 0 answered 250 issues of a total of 549, not 250 of 550", nil},
+		{"a short page that chooses a filter", untimed("choose-label", fakeAnswer{total: 1450, issues: 249}), nil, "choose-label: the page at place 0 answered 249 issues of a total of 1450, not 250 of 1450", nil},
+		{"a short page of the limited caller's count", untimed("limited-count", fakeAnswer{total: 550, issues: 1}), nil, "limited-count: the page at place 0 answered 1 issues of a total of 550, not 250 of 550", nil},
+		{"a short page that counts a group", untimed("count-filtered-issues-status-label", fakeAnswer{total: 1450, issues: 1}), nil, "count-filtered-issues-status-label: the page at place 0 answered 1 issues of a total of 1450, not 250 of 1450", nil},
+		{"a short page of a group's plain total", untimed("total-filtered-issues-status-closed50", fakeAnswer{total: 1450, issues: 1}), nil, "total-filtered-issues-status-closed50: the page at place 0 answered 1 issues of a total of 1450, not 250 of 1450", nil},
+		{"a measured second page with no issue", untimed("measure-second-issues", fakeAnswer{total: 1450}), nil, "measure-second-issues: the page at place 250 answered 0 issues of a total of 1450, not 250 of 1450", nil},
+		{"a measured last page of another total", untimed("measure-last-project", fakeAnswer{total: 549, issues: 50}), nil, "measure-last-project: the page at place 500 answered 50 issues of a total of 549, not 50 of 550", nil},
+		{"a measured page that breaks", untimed("measure-last-issues", fakeAnswer{status: http.StatusInternalServerError}), nil, "the measured request measure-last-issues answered 500", nil},
 		{"a walk that a page breaks", map[string]fakeAnswer{"walk-issues": {status: http.StatusInternalServerError}}, nil, "page 1 of the walk (walk-issues) answered", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
