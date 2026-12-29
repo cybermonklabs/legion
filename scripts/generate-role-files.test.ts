@@ -40,25 +40,11 @@ const SKILL_TABLE = readSkillTable(REPO_ROOT);
 
 let work: string;
 
-const PREBUILT_TRANSFORM = join(REPO_ROOT, "scripts", "codex-skill-transform.js");
-
-beforeAll(async () => {
+beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "role-files-test-"));
-  // Prebuild the codex transform so install-role-files.sh finds the .js
-  // and skips per-skill bun transpilation of the .ts source.
-  const result = await Bun.build({
-    entrypoints: [join(REPO_ROOT, "scripts", "codex-skill-transform.ts")],
-    target: "bun",
-    outdir: join(REPO_ROOT, "scripts"),
-    naming: "codex-skill-transform.js",
-  });
-  if (!result.success) {
-    throw new Error(`prebuild codex-skill-transform.js failed: ${result.logs.join("\n")}`);
-  }
 });
 afterAll(() => {
   rmSync(work, { recursive: true, force: true });
-  rmSync(PREBUILT_TRANSFORM, { force: true });
 });
 
 function createCommunityFixtures(parent: string, table?: Record<string, RoleSkills>): SkillRoots {
@@ -1333,12 +1319,36 @@ describe("launch-time activation", () => {
     },
   };
   let overlayStagedRoot: string;
+
+  // A private copy of install-role-files.sh with a prebuilt
+  // codex-skill-transform.js beside it, so the shell script
+  // finds the .js and skips per-skill bun transpilation.
+  // Built entirely under the test-owned temp dir; never
+  // touches REPO_ROOT/scripts.
+  let proxyInstallScript: string;
+
   beforeAll(async () => {
-    const defaultResult = await stageAllRoles(join(work, "act-shared-staging"));
+    const proxyDir = join(work, "proxy-scripts");
+    mkdirSync(proxyDir, { recursive: true });
+    cpSync(INSTALL_SCRIPT, join(proxyDir, "install-role-files.sh"));
+    const buildResult = await Bun.build({
+      entrypoints: [join(REPO_ROOT, "scripts", "codex-skill-transform.ts")],
+      target: "bun",
+      outdir: proxyDir,
+      naming: "codex-skill-transform.js",
+    });
+    if (!buildResult.success) {
+      throw new Error(`prebuild codex-skill-transform.js failed: ${buildResult.logs.join("\n")}`);
+    }
+    proxyInstallScript = join(proxyDir, "install-role-files.sh");
+
+    const [defaultResult, overlayResult] = await Promise.all([
+      stageAllRoles(join(work, "act-shared-staging")),
+      stageAllRoles(join(work, "act-shared-overlay"), REVIEWER_OVERLAY),
+    ]);
     defaultStagedRoot = defaultResult.stagedRoot;
-    const overlayResult = await stageAllRoles(join(work, "act-shared-overlay"), REVIEWER_OVERLAY);
     overlayStagedRoot = overlayResult.stagedRoot;
-  }, { timeout: 30_000 });
+  });
 
   async function stageAllRoles(
     base: string,
@@ -1374,6 +1384,12 @@ describe("launch-time activation", () => {
     const tableFile = join(base, "role-skills.json");
     writeFileSync(tableFile, JSON.stringify(useTable));
 
+    // Use the proxy install script (with prebuilt codex transform)
+    // when available, falling back to the production script for
+    // tests that stage after beforeAll without the proxy.
+    const script = proxyInstallScript ?? INSTALL_SCRIPT;
+    const needsSkillsSource = script !== INSTALL_SCRIPT;
+
     // Limit concurrent spawns to avoid process/memory pressure under full suite.
     const tasks: Array<() => Promise<void>> = [];
     for (const role of Object.keys(useTable)) {
@@ -1381,27 +1397,28 @@ describe("launch-time activation", () => {
         const dest = join(stagedRoot, role, host, "skills");
         mkdirSync(dest, { recursive: true });
         tasks.push(async () => {
-          const proc = Bun.spawn(
-            [
-              "bash",
-              INSTALL_SCRIPT,
-              "--role",
-              role,
-              "--host",
-              host,
-              "--target-dir",
-              dest,
-              "--skill-table",
-              tableFile,
-              "--roles-source",
-              "/nonexistent",
-              "--community-root",
-              `superpowers=${spDir}`,
-              "--community-root",
-              `compound-engineering=${ceDir}`,
-            ],
-            { stdout: "pipe", stderr: "pipe" }
-          );
+          const args = [
+            "bash",
+            script,
+            "--role",
+            role,
+            "--host",
+            host,
+            "--target-dir",
+            dest,
+            "--skill-table",
+            tableFile,
+            "--roles-source",
+            "/nonexistent",
+            "--community-root",
+            `superpowers=${spDir}`,
+            "--community-root",
+            `compound-engineering=${ceDir}`,
+          ];
+          if (needsSkillsSource) {
+            args.push("--skills-source", join(REPO_ROOT, "skills"));
+          }
+          const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
           const exitCode = await proc.exited;
           if (exitCode !== 0) {
             const stderr = await new Response(proc.stderr).text();
