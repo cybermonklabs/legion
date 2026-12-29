@@ -99,7 +99,7 @@ func replacesLineFor(id Identity, version int) (string, bool) {
 }
 
 func readReplaces(name string, version int, sql string) ([]Identity, error) {
-	if !containsFold(sql, replacesMarker) {
+	if !containsMarkerFold(sql, replacesMarker) {
 		return nil, nil
 	}
 	var replaces []Identity
@@ -148,9 +148,15 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	return replaces, nil
 }
 
-func containsFold(s, substr string) bool {
-	for i := 0; i+len(substr) <= len(s); i++ {
-		if strings.EqualFold(s[i:i+len(substr)], substr) {
+func containsMarkerFold(sql, marker string) bool {
+	colon := strings.IndexByte(marker, ':')
+	for at := colon; at < len(sql); at++ {
+		next := strings.IndexByte(sql[at:], ':')
+		if next < 0 {
+			return false
+		}
+		at += next
+		if hasPrefixFold(sql[at-colon:], marker) {
 			return true
 		}
 	}
