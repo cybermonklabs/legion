@@ -117,15 +117,20 @@ elif [[ $output != *link.yaml* || $output == *good.yaml* ]]; then
 fi
 
 list_fixture=$work/package-list
-mkdir -p "$list_fixture/.github/workflows" "$list_fixture/packages/first" "$list_fixture/packages/final"
+mkdir -p "$list_fixture/.github/scripts" "$list_fixture/packages/first" "$list_fixture/packages/final"
+cp "$root/.github/scripts/changelog-families.jq" "$root/.github/scripts/release-version-args.jq" "$list_fixture/.github/scripts/"
 printf 'packages/first\npackages/final' > "$list_fixture/.github/changelog-packages"
-plans() {
-  local package
-  for package; do
-    printf '          plan_family %s %s-v %s\n' "${package##*/}" "${package##*/}" "$package"
-  done > "$list_fixture/.github/workflows/release-plan-reserve.yaml"
+inventory() {
+  printf '%s\n' "$@" | jq -Rn '[inputs | {
+    key: (split("/") | last),
+    value: {npm: [], patch_paths: [], paths: [. + "/"], changelog: {prefix: ((split("/") | last) + "-v"), package: .}}
+  }] | from_entries' > "$list_fixture/.github/release-version-args.json"
 }
-plans packages/first packages/final
+inventory packages/final packages/first
+if ! output=$(bash "$root/.github/scripts/release-push.sh" changelog-packages "$list_fixture") ||
+  [ "$output" != $'packages/first\npackages/final' ]; then
+  fail "expected packages in list order, got: $output"
+fi
 cp "$work/good/.changie.yaml" "$list_fixture/packages/first/"
 if output=$(check_packages "$list_fixture" 2>&1); then
   fail 'missing configuration for the final package is taken'
@@ -135,16 +140,25 @@ fi
 cp "$work/good/.changie.yaml" "$list_fixture/packages/final/"
 check_packages "$list_fixture" || fail 'the final package with its configuration is refused'
 
-plans packages/first
+registry=$list_fixture/.github/release-version-args.json
+jq '.final.paths = []' "$registry" > "$registry.tmp"
+mv "$registry.tmp" "$registry"
+if output=$(check_packages "$list_fixture" 2>&1); then
+  fail 'a listed package with unusable release arguments is taken'
+elif [[ $output != *packages/final* || $output != *'.github/scripts/release-version-args.jq'* ]]; then
+  fail "a listed package with unusable release arguments is refused with: $output"
+fi
+
+inventory packages/first
 if output=$(check_packages "$list_fixture" 2>&1); then
   fail 'a listed package that no release plans is taken'
-elif [[ $output != *packages/final*release-plan-reserve.yaml* || $output == *packages/first* ]]; then
+elif [[ $output != *packages/final* || $output != *'.github/release-version-args.json'* || $output == *packages/first* ]]; then
   fail "a listed package that no release plans is refused with: $output"
 fi
-plans packages/first packages/final packages/extra
+inventory packages/final packages/first packages/extra
 if output=$(check_packages "$list_fixture" 2>&1); then
   fail 'a planned package that the list leaves out is taken'
-elif [[ $output != *packages/extra*changelog-packages* || $output == *packages/f* ]]; then
+elif [[ $output != *packages/extra* || $output != *'.github/changelog-packages'* || $output == *packages/f* ]]; then
   fail "a planned package that the list leaves out is refused with: $output"
 fi
 

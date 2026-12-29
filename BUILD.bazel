@@ -544,8 +544,10 @@ tool_harness_test(
     src = ".github/scripts/changelog-fragments.test.sh",
     data = [
         ".github/changelog-packages",
+        ".github/release-version-args.json",
+        ".github/scripts/changelog-families.jq",
         ".github/scripts/release-push.sh",
-        ".github/workflows/release-plan-reserve.yaml",
+        ".github/scripts/release-version-args.jq",
         "//packages/claude-envoy:changelog",
         "//packages/daemon:changelog",
         "//packages/envoy:changelog",
@@ -553,7 +555,10 @@ tool_harness_test(
         "//packages/pi-legion:changelog",
         "//plugins/pi-dispatch:changelog",
     ],
-    tools = ["changie"],
+    tools = [
+        "changie",
+        "jq",
+    ],
 )
 
 # keep
@@ -561,8 +566,15 @@ tool_harness_test(
     name = "changelog_orphans_test",
     size = "small",
     src = ".github/scripts/changelog-orphans.test.sh",
-    data = [".github/scripts/release-push.sh"],
-    tools = ["git"],
+    data = [
+        ".github/scripts/changelog-families.jq",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release-version-args.jq",
+    ],
+    tools = [
+        "git",
+        "jq",
+    ],
 )
 
 # keep
@@ -689,6 +701,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/go-release-targets.json",
     ".github/private-names.toml",
     ".github/release-version-args.json",
+    ".github/scripts/changelog-families.jq",
     ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-admission.sh",

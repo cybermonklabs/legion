@@ -1,0 +1,12 @@
+def matches($pattern): type == "string" and test($pattern);
+
+if type != "object" then error("release inventory must be an object") else to_entries[] end
+| .key as $family
+| if (.value | type) != "object" then error("release family \($family | @json) must be an object")
+  elif (.value | has("changelog") | not) then empty
+  elif ($family | matches("\\A[A-Za-z_][A-Za-z0-9_-]*\\z") | not) then error("invalid changelog family key \($family | @json)")
+  elif (.value.changelog | type) != "object" then error("release family \($family) has invalid changelog metadata")
+  elif (.value.changelog.prefix | matches("\\A[A-Za-z0-9._-]+\\z") | not) then error("release family \($family) has an invalid changelog prefix")
+  elif (.value.changelog.package | matches("\\A[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\\z") | not) then error("release family \($family) has an invalid changelog package")
+  else [$family, .value.changelog.prefix, .value.changelog.package] | @tsv
+  end

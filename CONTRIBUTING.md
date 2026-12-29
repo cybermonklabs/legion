@@ -59,8 +59,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   a release renders the fragments into its notes.
   Put each fragment directly in that package's `.changes/unreleased/` directory as a regular file with a `.yaml` extension.
   The ownership check runs on drafts, ready pull requests and Main cache CI and checks the files and modes tracked in the tested commit.
-  The ownership and format checks both compare the listed packages with the packages in `.github/workflows/release-plan-reserve.yaml` that have planned releases.
-  A change to a package the list leaves out, such as `packages/envoy-client`, adds its fragment to each listed package whose release ships the change: the `paths` of each release in `.github/release-version-args.json` show which releases a change reaches.
+  The ownership and format checks compare `.github/changelog-packages` with the release inventory in `.github/release-version-args.json`.
+  A change to a package the list leaves out, such as `packages/envoy-client`, adds its fragment to each listed package whose release ships the change.
+  Each family's `paths` in the inventory show which releases a change reaches.
+
+  To give a package its own release:
+
+  1. Add a family to `.github/release-version-args.json` with `npm`, `patch_paths`, `paths`, and a `changelog` object with `prefix` and `package`.
+  2. List the package directory in `.github/changelog-packages`.
+  3. Track `.changie.yaml` and `CHANGELOG.md` in the package directory.
+  4. In `.github/workflows/release-plan-reserve.yaml`, add the family to the reservation loop, wire its notes and state job outputs and its reusable workflow state output, and add its notes upload step.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
   `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.

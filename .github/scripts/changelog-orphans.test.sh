@@ -30,11 +30,11 @@ at_head() {
   local path
   git read-tree --empty
   for path; do
-    if [ "$path" = "$symlink" ]; then
-      printf '120000 %s\t%s\n' "$link" "$path"
-    else
-      printf '100644 %s\t%s\n' "$blob" "$path"
-    fi
+    case $path in
+      "$symlink") printf '120000 %s\t%s\n' "$link" "$path" ;;
+      */.changie.yaml) printf '100644 %s\t%s\n' "$config_blob" "$path" ;;
+      *) printf '100644 %s\t%s\n' "$blob" "$path" ;;
+    esac
   done | git update-index --index-info
   git update-ref HEAD "$(git commit-tree -m fixture "$(git write-tree)")"
 }
@@ -94,22 +94,92 @@ fold_orphans "${listed[@]}"
 check 'a fragment under a .changes/ outside packages/ and plugins/ is refused by name' \
   "$([ "$rc" = 1 ] && names "$outside" && echo true)"
 
-mkdir -p .github/workflows
+inventory=.github/release-version-args.json
+args_filter=.github/scripts/release-version-args.jq
+extra_config=packages/unlisted/.changie.yaml
+mkdir -p .github/scripts "${extra_config%/*}"
+cp "${release_push%/*}/changelog-families.jq" "${release_push%/*}/release-version-args.jq" .github/scripts/
+config_blob=$(git hash-object -w --stdin <<'EOF'
+changesDir: .changes
+unreleasedDir: unreleased
+changelogPath: CHANGELOG.md
+versionExt: md
+kinds:
+  - label: Added
+    auto: minor
+EOF
+)
 printf '%s\n' "${listed[@]}" packages/unlisted > .github/changelog-packages
-printf '          plan_family server server-v packages/daemon\n          plan_family plugin plugin-v plugins/pi-dispatch\n' \
-  > .github/workflows/release-plan-reserve.yaml
-at_head "$daemon" "$plugin" "$unlisted"
+at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml"
 fold_orphans
-check 'a listed package without a release is refused by package and planner path' \
-  "$([ "$rc" = 1 ] && names packages/unlisted .github/workflows/release-plan-reserve.yaml && echo true)"
+check 'an unavailable inventory is refused by name' \
+  "$([ "$rc" = 1 ] && names "$inventory" && echo true)"
+printf '{}\n' > "$inventory"
+fold_orphans
+check 'an empty inventory is refused by name' \
+  "$([ "$rc" = 1 ] && names "$inventory" && echo true)"
 
-printf '          plan_family extra extra-v packages/unlisted\n' >> .github/workflows/release-plan-reserve.yaml
+cat > "$inventory" <<'EOF'
+{
+  "server": {"npm":[],"patch_paths":[],"paths":["packages/daemon/"],
+    "changelog":{"prefix":"server-v","package":"packages/daemon"}},
+  "plugin": {"npm":[],"patch_paths":[],"paths":["plugins/pi-dispatch/"],
+    "changelog":{"prefix":"plugin-v","package":"plugins/pi-dispatch"}}
+}
+EOF
 fold_orphans
-check 'the same fragment passes once its package has a planned release' "$([ "$rc|$out" = '0|' ] && echo true)"
+check 'a listed package without a release is refused by package and inventory path' \
+  "$([ "$rc" = 1 ] && names packages/unlisted "$inventory" && echo true)"
+
+set_extra() {
+  jq --argjson extra "$1" '.extra = $extra' "$inventory" > "$inventory.tmp"
+  mv "$inventory.tmp" "$inventory"
+}
+
+set_extra '{"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
+fold_orphans
+check 'a release with missing arguments is refused by family and filter' \
+  "$([ "$rc" = 1 ] && names extra "$args_filter" && echo true)"
+set_extra '{"npm":[],"patch_paths":[],"paths":[],"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
+fold_orphans
+check 'a release with empty paths is refused by family and filter' \
+  "$([ "$rc" = 1 ] && names extra "$args_filter" && echo true)"
+set_extra '{"npm":[],"patch_paths":["packages/other/"],"paths":["packages/unlisted/"],"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
+fold_orphans
+check 'a patch path outside the release paths is refused by family and filter' \
+  "$([ "$rc" = 1 ] && names extra "$args_filter" && echo true)"
+set_extra '{"npm":[],"patch_paths":["--"],"paths":["packages/unlisted/","--"],"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
+fold_orphans
+check 'a patch path equal to the argument terminator is refused by family and filter' \
+  "$([ "$rc" = 1 ] && names extra "$args_filter" && echo true)"
+for prefix in '"bad prefix"' '"extra-v\n"' '"extra-v\nextra"'; do
+  set_extra "{\"npm\":[],\"patch_paths\":[],\"paths\":[\"packages/unlisted/\"],\"changelog\":{\"prefix\":$prefix,\"package\":\"packages/unlisted\"}}"
+  fold_orphans
+  check "a malformed prefix $prefix is refused even with valid siblings" \
+    "$([ "$rc" = 1 ] && names extra prefix .github/scripts/changelog-families.jq && echo true)"
+done
+
+set_extra '{"npm":[],"patch_paths":[],"paths":["packages/unlisted/"],"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
+fold_orphans
+check 'the default guard names the missing tracked config and its fragment' \
+  "$([ "$rc" = 1 ] && names "$extra_config" "$unlisted" && echo true)"
+fold_orphans "${listed[@]}" packages/unlisted
+check 'explicit package ownership accepts the same fragment' "$([ "$rc|$out" = '0|' ] && echo true)"
+git show "$config_blob" > "$extra_config"
+fold_orphans
+check 'the same config present only on disk does not count' \
+  "$([ "$rc" = 1 ] && names "$extra_config" "$unlisted" && echo true)"
+at_head "$daemon" "$plugin" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml"
+fold_orphans
+check 'a listed package with no tracked fragments needs no tracked config' "$([ "$rc|$out" = '0|' ] && echo true)"
+at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml" "$extra_config"
+fold_orphans
+check 'the same fragment passes once its package has a planned release and tracked config' \
+  "$([ "$rc|$out" = '0|' ] && echo true)"
 
 printf '%s\n' "${listed[@]}" > .github/changelog-packages
 fold_orphans
 check 'a planned package omitted from the list is refused by package and list path' \
-  "$([ "$rc" = 1 ] && names packages/unlisted .github/changelog-packages && echo true)"
+  "$([ "$rc" = 1 ] && names packages/unlisted "$inventory" .github/changelog-packages && echo true)"
 
 exit "$failed"

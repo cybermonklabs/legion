@@ -1893,7 +1893,7 @@ before_orphans_checks=$FAIL
 check "fold-orphans: the daemon's fragment is refused, with one error naming it and nothing on stdout" \
   "$(is "$rc|$out|$(grep -c "^::error::release-push\.sh fold-orphans: packages/daemon/$u/pr-1-daemon\.yaml at HEAD: " <<<"$err")" "1||1")"
 check "fold-orphans: that refusal names the directories it was given and says what to do about the file" \
-  "$(is "$(contains "$err" 'packages/envoy')|$(contains "$err" 'remove it.*\.github/workflows/release-plan-reserve\.yaml.*\.github/changelog-packages')" "true|true")"
+  "$(is "$(contains "$err" 'packages/envoy')|$(contains "$err" 'remove it.*changelog.*\.github/release-version-args\.json.*\.github/changelog-packages')" "true|true")"
 if [ "$FAIL" -gt "$before_orphans_checks" ]; then
   printf '    rc=%s\n    stdout=%q\n    stderr=%q\n' "$rc" "$out" "$err"
 fi
@@ -1929,7 +1929,7 @@ orphans_run packages/envoy plugins/other
 check "fold-orphans: another plugins/ directory does not stand for it" \
   "$(is "$rc|$(contains "$err" "plugins/pi-thing/$u/pr-3-pi-thing\.yaml at HEAD: ")" "1|true")"
 orphans_run
-check "fold-orphans: no package directory is refused" \
-  "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-orphans: no package directory given')" "1||true")"
+check "fold-orphans: the default inventory is unreadable in a checkout without .github" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-orphans:.*\.github/release-version-args\.json.*unreadable')" "1||true")"
 
 summary "release-push.sh and release workflow publishers"

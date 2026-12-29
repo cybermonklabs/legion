@@ -564,24 +564,34 @@ check_package_dirs() {
 }
 
 changelog_package_list() {
-  local root=$1 package planned listed
-  local list_path=.github/changelog-packages plan_path=.github/workflows/release-plan-reserve.yaml
-  local -a packages
-  planned=$(awk '$1 == "plan_family" && NF == 4 { print $4 }' "$root/$plan_path") ||
-    fail_error "reading $plan_path failed"
-  [ -n "$planned" ] || fail_error "$plan_path plans no changelog releases"
+  local root=$1 package family families
+  local list_path=.github/changelog-packages inventory=.github/release-version-args.json
+  local families_filter=.github/scripts/changelog-families.jq args_filter=.github/scripts/release-version-args.jq
+  local -a packages planned_packages=()
+  local -A planned=() listed=()
+  [ -f "$root/$inventory" ] && [ -r "$root/$inventory" ] ||
+    fail_error "$inventory is unreadable"
+  families=$(jq -er -f "$root/$families_filter" "$root/$inventory") ||
+    fail_error "reading changelog families from $inventory with $families_filter failed"
+  [ -n "$families" ] || fail_error "$inventory names no changelog release"
+  while IFS=$'\t' read -r family _ package; do
+    jq -er --arg family "$family" -f "$root/$args_filter" "$root/$inventory" >/dev/null ||
+      fail_error "release family $family for $package has no usable arguments from $inventory with $args_filter"
+    planned[$package]=1
+    planned_packages+=("$package")
+  done <<< "$families"
   mapfile -t packages < "$root/$list_path" || fail_error "reading $list_path failed"
   [ ${#packages[@]} -gt 0 ] || fail_error "$list_path names no package"
   check_package_dirs "${packages[@]}"
-  listed=$(printf '%s\n' "${packages[@]}")
   for package in "${packages[@]}"; do
-    [[ $'\n'$planned$'\n' == *$'\n'"$package"$'\n'* ]] ||
-      fail_error "$package is in $list_path, but $plan_path plans no release of it"
+    listed[$package]=1
+    [ -n "${planned[$package]-}" ] ||
+      fail_error "$package is in $list_path, but $inventory has no changelog release for it"
   done
-  while IFS= read -r package; do
-    [[ $'\n'$listed$'\n' == *$'\n'"$package"$'\n'* ]] ||
-      fail_error "$plan_path plans a release of $package, but $list_path leaves it out"
-  done <<< "$planned"
+  for package in "${planned_packages[@]}"; do
+    [ -n "${listed[$package]-}" ] ||
+      fail_error "$inventory declares a changelog release for $package, but $list_path leaves it out"
+  done
   printf '%s\n' "${packages[@]}"
 }
 
@@ -635,9 +645,10 @@ fragments_of() {
 }
 
 unlisted_files() {
-  local dir entry path package
-  local -A listed=()
-  unlisted=() misplaced=()
+  local check_configs=$1 dir entry path package
+  shift
+  local -A listed=() config_status=()
+  unlisted=() misplaced=() missing_configs=() unconfigured_fragments=()
   for dir in "$@"; do
     listed[$dir]=1
   done
@@ -652,6 +663,18 @@ unlisted_files() {
         unlisted+=("$path")
       elif ! is_fragment "${entry%% *}" "$path" "$package"; then
         misplaced+=("$path")
+      elif "$check_configs"; then
+        if [ -z "${config_status[$package]-}" ]; then
+          if changie_config_at_head "$package"; then
+            config_status[$package]=present
+          else
+            config_status[$package]=missing
+            missing_configs+=("$package/.changie.yaml")
+          fi
+        fi
+        if [ "${config_status[$package]}" = missing ]; then
+          unconfigured_fragments+=("$path")
+        fi
       fi
     done; then
     fail_error "listing the files HEAD holds failed, so none of them was read"
@@ -666,11 +689,15 @@ unlisted_files() {
   fi
 }
 
+changelog_registration() {
+  printf '%s' 'Add a family with npm, patch_paths, paths and changelog (prefix and package) to .github/release-version-args.json, list its package in .github/changelog-packages, and track its .changie.yaml and CHANGELOG.md. In .github/workflows/release-plan-reserve.yaml, add the family to the reservation loop, connect its job and workflow outputs, and upload its notes.'
+}
+
 # unlisted_message <package-dir>...: what fold-orphans' ::error:: says about the
 # paths unlisted_files left in unlisted: every one of them, the directories the
 # command was given, and what to do with the file.
 unlisted_message() {
-  printf '%s at HEAD: each is under the .changes/ of a package this command was not given, here %s, and it reads the fragments of the packages it is given alone, so no release renders it and it stays where it is; remove it, or give its package a .changie.yaml, a CHANGELOG.md, a release in .github/workflows/release-plan-reserve.yaml and a line in .github/changelog-packages' "$(quote_all "${unlisted[@]}")" "$(quote_all "$@")"
+  printf '%s at HEAD: each is under the .changes/ of a package this command was not given, here %s, so no release renders it. Move it to a package that ships the change, remove it, or register its package. %s' "$(quote_all "${unlisted[@]}")" "$(quote_all "$@")" "$(changelog_registration)"
 }
 
 misplaced_message() {
@@ -962,20 +989,25 @@ case "$command" in
     ;;
   fold-orphans)
     shift
+    check_configs=false
     if [ $# -eq 0 ]; then
+      check_configs=true
       package_list=$(changelog_package_list .)
       mapfile -t release_packages <<< "$package_list"
       set -- "${release_packages[@]}"
     fi
     check_package_dirs "$@"
-    unlisted_files "$@"
+    unlisted_files "$check_configs" "$@"
     if [ ${#unlisted[@]} -gt 0 ]; then
       echo "::error::release-push.sh $command: $(unlisted_message "$@")" >&2
     fi
     if [ ${#misplaced[@]} -gt 0 ]; then
       echo "::error::release-push.sh $command: $(misplaced_message)" >&2
     fi
-    [ ${#unlisted[@]} -eq 0 ] && [ ${#misplaced[@]} -eq 0 ] || exit 1
+    if [ ${#missing_configs[@]} -gt 0 ]; then
+      echo "::error::release-push.sh $command: HEAD is missing $(quote_all "${missing_configs[@]}"), so no release renders $(quote_all "${unconfigured_fragments[@]}")" >&2
+    fi
+    [ ${#unlisted[@]} -eq 0 ] && [ ${#misplaced[@]} -eq 0 ] && [ ${#missing_configs[@]} -eq 0 ] || exit 1
     ;;
   fold-check)
     shift
@@ -1022,7 +1054,7 @@ case "$command" in
       fi
     done
     if [ ${#unconfigured[@]} -gt 0 ]; then
-      echo "::error::release-push.sh $command: $(quote_all "${unconfigured[@]}") at HEAD: each holds no .changie.yaml to render its fragments with, so it is no package and a fragment under it would pass unread; name each package's directory, as .github/changelog-packages does" >&2
+      echo "::error::release-push.sh $command: $(quote_all "${unconfigured[@]}") at HEAD: each holds no .changie.yaml to render its fragments with, so it is no package and a fragment under it would pass unread. $(changelog_registration)" >&2
     fi
     if [ ${#refused[@]} -gt 0 ]; then
       joined=$(printf '%s; ' "${refused[@]}")

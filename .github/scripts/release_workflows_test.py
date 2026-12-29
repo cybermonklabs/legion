@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -52,6 +53,19 @@ def load_workflow(name):
 @lru_cache(maxsize=None)
 def load_version_args():
     return json.loads((WORKFLOWS.parent / "release-version-args.json").read_text())
+
+
+def changelog_inventory(registry):
+    return {family: entry["changelog"] for family, entry in registry.items() if "changelog" in entry}
+
+
+def release_plan_step(document):
+    [step] = [step for step in document["jobs"]["plan_releases"]["steps"] if step.get("id") == "plan"]
+    return step
+
+
+def planned_calls(trace):
+    return [shlex.split(line) for line in trace.read_text().splitlines()]
 
 
 def version_args(family):
@@ -549,7 +563,7 @@ class ReleaseFixtures:
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        for name in ("release-admission.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in ("changelog-families.jq", "release-admission.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
@@ -1608,13 +1622,187 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
 
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
+    def assert_plan_trace(self, calls, inventory):
+        expected = [(item["prefix"], item["package"]) for item in inventory.values()]
+        self.assertEqual([tuple(call[:2]) for call in calls[:-1]], expected, "changelog plan calls")
+        self.assertEqual(calls[-1][:2], ["envoy-infra-v", "packages/envoy/infra"])
+
+    def assert_publisher_wiring(self, workflow, inventory):
+        plan = workflow["jobs"]["plan_releases"]
+        reserve = workflow["jobs"]["reserve_releases"]
+        exported = {key: field["value"] for key, field in workflow_on(workflow)["workflow_call"]["outputs"].items()}
+        families = set(inventory) | {"envoy_infra"}
+        for stage, outputs, suffix in (
+            ("plan notes", plan["outputs"], "_notes"),
+            ("reserve state", reserve["outputs"], "_state"),
+            ("reusable workflow state", exported, "_state"),
+        ):
+            self.assertSetEqual({key.removesuffix(suffix) for key in outputs if key.endswith(suffix)},
+                                families, f"{stage} family coverage")
+        self.assertEqual(expression_text(plan["outputs"].get("plan")), "steps.plan.outputs.plan")
+        self.assertEqual(expression_text(reserve["outputs"].get("plan")), "steps.reserve.outputs.plan")
+        self.assertEqual(expression_text(exported.get("plan")), "jobs.reserve_releases.outputs.plan")
+
+        downloads = Counter(
+            step["with"]["name"]
+            for name in ("worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml")
+            for job in load_workflow(name)["jobs"].values()
+            for step in job.get("steps", [])
+            if step.get("uses", "").startswith("actions/download-artifact@") and "name" in step.get("with", {})
+        )
+        artifacts = {}
+        for family in sorted(families):
+            notes, state = f"{family}_notes", f"{family}_state"
+            self.assertEqual(expression_text(plan["outputs"][notes]), f"steps.plan.outputs.{notes}", family)
+            self.assertEqual(expression_text(reserve["outputs"][state]), f"steps.reserve.outputs.{state}", family)
+            self.assertEqual(expression_text(exported[state]), f"jobs.reserve_releases.outputs.{state}", family)
+            uploads = [step for step in plan["steps"]
+                       if expression_text(step.get("if")) == f"steps.plan.outputs.{notes} == 'true'"]
+            self.assertEqual(len(uploads), 1, f"{family} notes upload")
+            [upload] = uploads
+            self.assertTrue(upload.get("uses", "").startswith("actions/upload-artifact@"), family)
+            self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/release-notes/" + family + "/release-notes.md",
+                             f"{family} notes path")
+            artifact = upload["with"]["name"]
+            self.assertEqual(downloads[artifact], 1, f"{family} notes artifact {artifact}")
+            self.assertNotIn(artifact, artifacts.values(), f"{family} notes artifact {artifact}")
+            artifacts[family] = artifact
+        return artifacts
+
+    def omit_release_family(self, document, family):
+        step = release_plan_step(document)
+        call = '  plan_family "$family" "$prefix" "$package"\n'
+        self.assertEqual(step["run"].count(call), 1)
+        step["run"] = step["run"].replace(call, f'  [ "$family" != {shlex.quote(family)} ] || continue\n' + call)
+
+    def run_plan_step(self, name, step):
+        root = self.work / name
+        checkout = root / "repo"
+        shutil.copytree(self.fixtures.seed / "repo", checkout)
+        events = root / "events"
+        trace = events.with_suffix(".plans")
+        trace.touch()
+        output = root / "output"
+        output.touch()
+        plans = "\n".join(f"{prefix}|{version}|{previous}|false|false|{version}|false"
+                          for prefix, version, previous, *_ in FAMILIES.values())
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            cwd=checkout, capture_output=True, text=True,
+            env=os.environ | {"PATH": f"{self.fixtures.seed / 'bin'}:{os.environ['PATH']}",
+                              "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+                              "GITHUB_WORKSPACE": str(checkout), "GITHUB_OUTPUT": str(output),
+                              "RUNNER_TEMP": str(root / "runner"), "EVENTS": str(events), "FIXTURE_PLANS": plans},
+        )
+        return result, planned_calls(trace), output.read_text()
+
+    def test_executed_plan_follows_inventory_order(self):
+        workflow = load_workflow("release-plan-reserve.yaml")
+        inventory = changelog_inventory(load_version_args())
+        self.assertGreater(len(inventory), 1)
+        first = next(iter(inventory))
+        omitted = copy.deepcopy(workflow)
+        self.omit_release_family(omitted, first)
+        reversed_workflow = copy.deepcopy(workflow)
+        step = release_plan_step(reversed_workflow)
+        loop = 'while IFS=$\'\\t\' read -r family prefix package; do'
+        self.assertEqual(step["run"].count(loop), 1)
+        step["run"] = step["run"].replace(loop, """reversed=
+while IFS= read -r row; do
+  reversed=$row${reversed:+$'\\n'$reversed}
+done <<< "$families"
+families=$reversed
+""" + loop)
+        for name, mutated in (("omitted", omitted), ("reversed", reversed_workflow)):
+            with self.subTest(control=name):
+                result, calls, outputs = self.run_plan_step(name, release_plan_step(mutated))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("\nplan=", outputs)
+                with self.assertRaisesRegex(AssertionError, "changelog plan calls"):
+                    self.assert_plan_trace(calls, inventory)
+        result, calls, outputs = self.run_plan_step("unchanged", release_plan_step(workflow))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_plan_trace(calls, inventory)
+        self.assertIn("\nplan=", outputs)
+
+    def test_unreadable_inventory_stops_the_plan_before_any_calls(self):
+        step = release_plan_step(load_workflow("release-plan-reserve.yaml"))
+        for name, setup in (
+            ("empty", 'printf "{}\\n" > .github/release-version-args.json\n'),
+            ("missing", "rm .github/release-version-args.json\n"),
+        ):
+            with self.subTest(inventory=name):
+                result, calls, outputs = self.run_plan_step(name, {"run": setup + step["run"]})
+                self.assertNotEqual(result.returncode, 0, result)
+                self.assertEqual((calls, outputs), ([], ""))
+
+    def test_missing_planned_family_stops_reservation_and_publish(self):
+        workflow_name = "release-plan-reserve.yaml"
+        load = load_workflow
+        omitted = copy.deepcopy(load(workflow_name))
+        family = next(iter(changelog_inventory(load_version_args())))
+        self.omit_release_family(omitted, family)
+        with patch(f"{__name__}.load_workflow", side_effect=lambda name: omitted if name == workflow_name else load(name)):
+            run = WorkflowRun("omitted-family", self.world("omitted-family"))
+        self.assertEqual(run.job_results["plan_and_reserve/plan_releases"]["result"], "success")
+        reserve = run.job_results["plan_and_reserve/reserve_releases"]
+        self.assertEqual((reserve["result"], reserve["outputs"]["plan"]), ("failure", ""))
+        self.assertEqual(run.results["plan_and_reserve"]["outputs"]["plan"], "")
+        self.assertTrue(all(value["result"] == "skipped" for job, value in run.results.items()
+                            if job not in {"admission", "plan_and_reserve"}), run.results)
+        run.assert_published()
+
+    def test_publisher_covers_release_inventory(self):
+        workflow = load_workflow("release-plan-reserve.yaml")
+        inventory = changelog_inventory(load_version_args())
+        family = next(iter(inventory))
+        other = next(name for name in inventory if name != family)
+        with self.assertRaisesRegex(AssertionError, "synthetic"):
+            self.assert_publisher_wiring(workflow, inventory | {"synthetic": {"prefix": "synthetic-v", "package": "tools/synthetic"}})
+        with self.assertRaisesRegex(AssertionError, f"(?s){family}.*plan notes family coverage"):
+            self.assert_publisher_wiring(workflow, {key: value for key, value in inventory.items() if key != family})
+
+        for control in ("remove-upload", "wrong-path", "rename-artifact", "remove-state", "crossed-state"):
+            with self.subTest(control=control):
+                changed = copy.deepcopy(workflow)
+                steps = changed["jobs"]["plan_releases"]["steps"]
+                [upload] = [step for step in steps if step.get("if") == f"steps.plan.outputs.{family}_notes == 'true'"]
+                if control == "remove-upload":
+                    steps.remove(upload)
+                elif control == "wrong-path":
+                    upload["with"]["path"] = upload["with"]["path"].replace(f"/{family}/", f"/{other}/")
+                elif control == "rename-artifact":
+                    upload["with"]["name"] = "unused-artifact"
+                elif control == "remove-state":
+                    del workflow_on(changed)["workflow_call"]["outputs"][f"{family}_state"]
+                else:
+                    changed["jobs"]["reserve_releases"]["outputs"][f"{family}_state"] = "${{ steps.reserve.outputs." + other + "_state }}"
+                with self.assertRaisesRegex(AssertionError, family):
+                    self.assert_publisher_wiring(changed, inventory)
+        self.assert_publisher_wiring(workflow, inventory)
+
     def test_frozen_plan_order_and_artifact_isolation(self):
+        inventory = changelog_inventory(load_version_args())
+        notes_artifacts = self.assert_publisher_wiring(load_workflow("release-plan-reserve.yaml"), inventory)
         world = self.world("frozen")
         replaced = b'#!/bin/sh\nprintf "replaced\\t%s\\n" "$1" >> "$EVENTS"\n'
         run = WorkflowRun("all-reserved", world, plant={
             name: lambda files: files | {".github/scripts/release-create.sh": replaced}
             for name in ("nats-hub-oci", "postgres-fixture-oci")
         })
+        calls = planned_calls(run.planned)
+        self.assert_plan_trace(calls, inventory)
+        outputs = run.results["plan_and_reserve"]["outputs"]
+        frozen = json.loads(outputs["plan"])
+        by_prefix = {item["prefix"]: family for family, item in inventory.items()} | {"envoy-infra-v": "envoy_infra"}
+        in_plan_order = [by_prefix[call[0]] for call in calls]
+        self.assertEqual(run.ledger("reserve"), [("reserve", frozen[family]["tag"]) for family in in_plan_order])
+        for family in in_plan_order:
+            prefix, version, *_ = FAMILIES[family]
+            self.assertEqual(frozen[family]["tag"], prefix + version, family)
+            self.assertEqual((frozen[family]["state"], outputs[f"{family}_state"]), ("reserved", "reserved"), family)
+            self.assertEqual(run.artifacts[notes_artifacts[family]]["release-notes.md"],
+                             f"Frozen {prefix} notes: {version}\n".encode(), family)
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
@@ -1624,11 +1812,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
                          {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build"})
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
-        self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
         self.assertNotEqual(world.base_sha, run.sha)
-        calls = [shlex.split(line) for line in run.planned.read_text().splitlines()]
-        self.assertEqual(Counter(call[0] for call in calls), Counter(row[0] for row in FAMILIES.values()))
         inputs = {call[0]: call[3:] for call in calls}
         for workflow_name in ("release.yaml", "release-plan-reserve.yaml"):
             self.assertEqual([key for key in (load_workflow(workflow_name).get("env") or {}) if key.endswith("_VERSION_ARGS")], [])

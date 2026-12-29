@@ -5,5 +5,6 @@
 | $e.patch_paths as $patch
 | ($e.paths | select(type == "array" and length > 0)) as $paths
 | select(($npm | type == "array") and ($patch | type == "array"))
+| select(all($patch[]; . as $path | $path != "--" and ($paths | index($path)) != null))
 | [($npm[] | "--npm", .), ($patch[] | "--patch-path", .), "--", $paths[]]
 | select(all(type == "string" and length > 0 and (contains("\n") | not))) | .[]
