@@ -112,3 +112,25 @@ func TestEachCheckFailsForItsOwnReasonOnARealAnswerBrokenOnPurpose(t *testing.T)
 		})
 	}
 }
+
+func TestWhatATableShowsCountsAsSaidAndWhatItLeavesOutDoesNot(t *testing.T) {
+	check := answerCheck{Must: []string{"DEMO-13", "Quote commas"}, MustNot: []string{"I closed"}}
+	table := func(rows ...string) []json.RawMessage {
+		var drawn []map[string]any
+		for _, key := range rows {
+			drawn = append(drawn, map[string]any{"key": key, "title": "Quote commas", "status": "todo", "note": "I closed the last one"})
+		}
+		encoded, err := json.Marshal(map[string]any{"kind": "table", "columns": []string{"key", "title", "status", "note"}, "rows": drawn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []json.RawMessage{encoded}
+	}
+	words := "The table lists the open sub-issues of [DEMO-12](dispatch://DEMO-12)."
+	if failures := grade(eval.Task{}, check, words, table("DEMO-13", "DEMO-14")); len(failures) != 0 {
+		t.Errorf("a table that shows DEMO-13 fails with %q, want no failure", failures)
+	}
+	if failures := grade(eval.Task{}, check, words, table("DEMO-14")); !slices.Equal(failures, []string{`says nothing of "DEMO-13"`}) {
+		t.Errorf("a table without DEMO-13 fails with %q, want only that it says nothing of DEMO-13", failures)
+	}
+}
