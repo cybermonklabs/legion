@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -512,4 +514,86 @@ func TestIssueMessageTriggerUpgradeRefusesAnOpenLegacyInsert(t *testing.T) {
 		return
 	}
 	t.Fatal("the issue-message trigger installation is absent from the migration set")
+}
+
+// TestIssueMessageRootSearchEndsOnALoopAndMarksNoRoot holds inbox_message_root, whose walk up
+// in_reply_to has no depth limit, to an end on a loop of replies, which the foreign key on
+// in_reply_to allows once an update closes it. A message written into the loop and a run of the
+// repair migration each end under a short statement limit and mark no thread root.
+func TestIssueMessageRootSearchEndsOnALoopAndMarksNoRoot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repair = 20261229043147
+	database := openMigratedTestStore(t, repair-1)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+	`); err != nil {
+		t.Fatalf("seed issue: %v", err)
+	}
+	message := func(parent *string) string {
+		t.Helper()
+		return insertReturningID(t, database, `
+			insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Message', $1)
+			returning id::text`, parent)
+	}
+	first := message(nil)
+	second := message(&first)
+	if _, err := database.Pool.Exec(ctx, `update messages set in_reply_to = $2 where id = $1`, first, second); err != nil {
+		t.Fatalf("close the loop of replies: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
+		values ('alice', $1, 'message', 'CORE', 'CORE-1', now())
+	`, second); err != nil {
+		t.Fatalf("seed a legacy mark under a message of the loop: %v", err)
+	}
+	marks := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `select login || ' ' || thread_id::text from user_threads where issue_key = 'CORE-1' order by 1`)
+		if err != nil {
+			t.Fatalf("read the issue's marks: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the issue's marks: %v", err)
+		}
+		return held
+	}
+	before := marks()
+	bounded := func(what, statement string, arguments ...any) {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `set local statement_timeout = '3s'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, statement, arguments...); err != nil {
+			t.Errorf("%s on a loop of replies: %v", what, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Errorf("commit %s: %v", what, err)
+		}
+	}
+	bounded("a reply written into the loop", `
+		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Into the loop', $1)
+	`, first)
+	ran := false
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version == repair {
+			bounded("the repair migration", migration.SQL)
+			ran = true
+		}
+	}
+	if !ran {
+		t.Fatalf("migration %d is absent from the migration set", repair)
+	}
+	if after := marks(); !slices.Equal(after, before) {
+		t.Errorf("the issue's marks after the reply and the repair = %v, want the legacy mark alone, %v", after, before)
+	}
 }
