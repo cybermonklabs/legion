@@ -542,7 +542,6 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
-	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
