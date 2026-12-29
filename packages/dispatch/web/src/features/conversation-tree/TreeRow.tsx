@@ -26,8 +26,7 @@ import {
 } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
-import { QuestionOptions } from "./QuestionOptions";
-import { TreeAnswer } from "./TreeAnswer";
+import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { NodeActor } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 
@@ -35,10 +34,15 @@ export type RowAct = "accept" | "edit" | "reject";
 
 export interface RowHands {
   act(id: string, act: RowAct): void;
-  answer(id: string, label: string): void;
   draft(id: string, text: string): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
+}
+
+export const HERE_MARK = "shadow-[0_0_0_2px_var(--color-page-quiet)]";
+
+export function marginWord(kind: RowKind): string | null {
+  return kind === "post" || kind === "answer" ? null : TREE_WORDS.kinds[kind];
 }
 
 export interface ServedRow {
@@ -84,6 +88,7 @@ export interface TreeRowProps {
   readonly here: boolean;
   readonly parentNode: string | null;
   readonly answering: boolean;
+  readonly asked: boolean;
 }
 
 export const ROW_ATTRIBUTE = "data-tree-row";
@@ -238,13 +243,15 @@ function NarrowKind({
   readonly fits?: boolean;
 }): ReactNode {
   const decided = row.kind === "question" && row.node.answer !== undefined;
+  const word = decided ? TREE_WORDS.decided : marginWord(row.kind);
+  if (word === null) return null;
   return (
     <span
       aria-hidden
       className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
       data-tree-narrow-kind=""
     >
-      {decided ? TREE_WORDS.decided : TREE_WORDS.kinds[row.kind]}
+      {word}
     </span>
   );
 }
@@ -623,6 +630,7 @@ function TreeRowView({
   here,
   parentNode,
   answering,
+  asked,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
   const hasChildren = row.children.length > 0;
@@ -631,7 +639,7 @@ function TreeRowView({
   const personLine = (row.kind === "answer" || row.kind === "post") && row.person;
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
-  const mayAnswer = !decided && !isRemoved(row.state) && mayWrite;
+  const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -656,7 +664,8 @@ function TreeRowView({
         data-fold-mark={hasChildren ? row.id : undefined}
       >
         <span
-          className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? "shadow-[0_0_0_2px_var(--color-page-guide)]" : ""}`}
+          className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
+          {...(here ? { "data-tree-here-mark": "" } : {})}
         >
           <span
             className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
@@ -673,7 +682,7 @@ function TreeRowView({
         ) : row.kind === "answer" ? (
           <div className="flow-root min-w-0" data-tree-answer-line="">
             {row.chosen.length > 0 ? (
-              <span className="float-left mr-1.5 font-semibold text-page-decision">
+              <span className="float-left mr-2 font-semibold text-page-decision">
                 {row.chosen.join(", ")}
               </span>
             ) : null}
@@ -683,20 +692,16 @@ function TreeRowView({
           <Words issueKey={issueKey} near={isNear} row={row} />
         )}
         {row.kind === "question" && closed === undefined ? (
-          <QuestionOptions
-            answering={answering}
-            askId={row.node.id}
-            issueKey={issueKey}
-            pickable={mayAnswer}
-          />
-        ) : null}
-        {row.kind === "question" && closed === undefined && !decided && (mayAnswer || answering) ? (
-          <TreeAnswer
-            answering={answering}
-            askId={row.node.id}
-            issueKey={issueKey}
-            onClose={() => hands.stopAnswer(row.id)}
-          />
+          mayAnswer ? (
+            <TreeAnswer
+              answering={answering}
+              askId={row.node.id}
+              issueKey={issueKey}
+              onClose={() => hands.stopAnswer(row.id)}
+            />
+          ) : (
+            <TreeOptions askId={row.node.id} issueKey={issueKey} />
+          )
         ) : null}
       </div>
       <span
@@ -706,7 +711,7 @@ function TreeRowView({
         {decided ? (
           <span data-tree-decision="">{TREE_WORDS.decided}</span>
         ) : (
-          <span aria-hidden>{TREE_WORDS.kinds[row.kind]}</span>
+          <span aria-hidden>{marginWord(row.kind)}</span>
         )}
       </span>
       <div

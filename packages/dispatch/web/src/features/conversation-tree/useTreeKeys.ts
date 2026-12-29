@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 
+import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { type AssembledTree, isProposalKind, type TreeRow } from "./assemble";
+import { ANSWERING } from "./TreeAnswer";
 import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
@@ -13,6 +15,7 @@ export interface TreeKeys {
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
   readonly list: HTMLElement | null;
+  readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
   readonly select: (id: string) => void;
@@ -23,7 +26,18 @@ export interface TreeKeys {
   readonly tree: AssembledTree;
 }
 
+function inAnswer(): boolean {
+  return document.activeElement?.closest(`[${ANSWERING}]`) != null;
+}
+
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
+  return rowBindings(keys).map((binding) => ({
+    ...binding,
+    when: () => !inAnswer() && (binding.when?.() ?? true),
+  }));
+}
+
+function rowBindings(keys: () => TreeKeys): KeyBinding[] {
   const current = (): TreeRow | undefined => {
     const { selected, tree } = keys();
     return selected === null ? undefined : tree.rows.get(selected);
@@ -137,6 +151,15 @@ export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
       run: () => {
         const row = waiting();
         if (row !== undefined) keys().acts.reject(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-option",
+      keys: ASK_OPTION_KEYS,
+      label: "Pick an option of the question",
+      run: (event) => {
+        keys().option(event.key);
       },
     },
     {

@@ -4,7 +4,15 @@ import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } fro
 
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor } from "../refs/ref-picker";
-import { BULLET, depthStyle, MARGIN_COLOUR, ROW_ATTRIBUTE, rowDomId } from "./TreeRow";
+import {
+  BULLET,
+  depthStyle,
+  HERE_MARK,
+  MARGIN_COLOUR,
+  marginWord,
+  ROW_ATTRIBUTE,
+  rowDomId,
+} from "./TreeRow";
 import { kindsTyped, type Line, type LineKind } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
@@ -90,7 +98,8 @@ function TreeLineView({
         className="col-start-1 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6"
       >
         <span
-          className={`grid size-4 place-items-center rounded-full ${here ? "shadow-[0_0_0_2px_var(--color-page-guide)]" : ""}`}
+          className={`grid size-4 place-items-center rounded-full ${here ? HERE_MARK : ""}`}
+          {...(here ? { "data-tree-here-mark": "" } : {})}
         >
           <span className={`block size-[7px] ${BULLET[line.kind]} ${LINE_FILL[line.kind]}`} />
         </span>
@@ -148,14 +157,14 @@ function TreeLineView({
         className={`col-start-3 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
         data-tree-margin=""
       >
-        {TREE_WORDS.kinds[line.kind]}
+        {marginWord(line.kind)}
       </span>
       <span
         aria-hidden
         className={`col-start-2 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
         data-tree-narrow-kind=""
       >
-        {TREE_WORDS.kinds[line.kind]}
+        {marginWord(line.kind) ?? "\u00a0"}
       </span>
     </div>
   );

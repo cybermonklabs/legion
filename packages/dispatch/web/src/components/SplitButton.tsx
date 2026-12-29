@@ -60,6 +60,11 @@ function shownKey(hotkey: string): { drawn: string; named: string } {
 }
 
 const HALF = "min-h-[42px]";
+
+const SIZES = {
+  regular: { action: `${HALF} pr-3.5 pl-4 text-sm`, chevron: `${HALF} px-2.5` },
+  small: { action: "min-h-6 px-2 text-xs", chevron: "min-h-6 px-1" },
+} as const;
 const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
 const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 
@@ -74,6 +79,7 @@ export function SplitButton({
   menuOpen,
   onActionRefusedPress,
   onMenuOpenChange,
+  size = "regular",
   wordsMark,
 }: {
   action: string;
@@ -86,6 +92,7 @@ export function SplitButton({
   menuOpen: boolean;
   onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
+  size?: keyof typeof SIZES;
   wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -148,7 +155,7 @@ export function SplitButton({
       <button
         aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
-        className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
+        className={`${SIZES[size].action} rounded-l-[7px] font-semibold ${actionLook}`}
         data-ask-action=""
         onClick={(event) => {
           close();
@@ -182,7 +189,7 @@ export function SplitButton({
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
-        className={`${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`}
+        className={`${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`}
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
         onKeyDown={(event) => {

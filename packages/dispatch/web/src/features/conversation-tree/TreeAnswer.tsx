@@ -1,21 +1,11 @@
-import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
-import type { IssueAskRow } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
-import { getAskThread } from "../ask-body/ask-writes";
-import { MentionField } from "../conversation/MentionField";
-import { useAnswerWords, useAskAnswerForm } from "../inbox/useAskAnswerForm";
+import { AskOptionList } from "../ask-body/AskOptionList";
+import { AskCard } from "../inbox/AskCard";
 
-const ANSWER_BOX = dispatchWritingBox("ask-answer", "ask-answer");
-
-const ANSWER_LOOK =
-  "block w-full resize-none bg-transparent p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid";
+export const ANSWERING = "data-tree-answering";
 
 export function TreeAnswer({
   askId,
@@ -32,98 +22,50 @@ export function TreeAnswer({
   const ask = asks.data?.find((row) => row.id === askId);
   const box = useRef<HTMLDivElement>(null);
   const held = useRef(0);
+  const [sent, setSent] = useState(false);
   useLayoutEffect(() => {
     if (box.current !== null) held.current = box.current.offsetHeight;
   });
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!answering || element === null || element.contains(document.activeElement)) return;
+    const field = element.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: "nearest" });
+  }, [answering]);
   if (ask === undefined) return null;
-  if (ask.state !== "open") return <div aria-hidden style={{ height: held.current }} />;
+  if (sent || ask.state !== "open") return <div aria-hidden style={{ height: held.current }} />;
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (!(event.target instanceof Element) || event.target.closest("textarea, input") === null) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
+  };
   return (
-    <div className="py-2" ref={box}>
-      <AnswerForm answering={answering} ask={ask} onClose={onClose} />
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the answer's own field or option hands the focus back to the question's row
+    <div
+      className={`pt-1 pb-2 ${answering ? "" : "[&_[data-control=split-button]]:invisible"}`}
+      onKeyDown={keyDown}
+      ref={box}
+      {...{ [ANSWERING]: ask.id }}
+    >
+      <AskCard ask={ask} frame="outline" onAnswered={() => setSent(true)} thread="collapsed" />
     </div>
   );
 }
 
-function AnswerForm({
-  ask,
-  answering,
-  onClose,
+export function TreeOptions({
+  askId,
+  issueKey,
 }: {
-  readonly ask: IssueAskRow;
-  readonly answering: boolean;
-  readonly onClose: () => void;
+  readonly askId: string;
+  readonly issueKey: string;
 }): ReactNode {
-  const form = useAskAnswerForm({ ask, getAskThread, readThread: false });
-  const text = useAnswerWords(form.words);
-  const { answerFieldRef } = form;
-  const [tried, setTried] = useState(false);
-  useLayoutEffect(() => {
-    if (!answering) return;
-    const field = answerFieldRef.current?.textarea();
-    if (field === undefined || field === null || field.form?.contains(document.activeElement)) {
-      return;
-    }
-    field.focus({ preventScroll: true });
-    field.scrollIntoView({ block: "nearest" });
-  }, [answerFieldRef, answering]);
-  const type = (body: string) => {
-    setTried(false);
-    form.words.set(body);
-    if (body.trim() !== "" && form.selected.length === 0 && !form.otherSelected) {
-      form.toggleOther();
-    }
-  };
-  const refusal = form.answerRefusal;
-  return (
-    <form
-      data-ask-answer-form={ask.id}
-      data-tree-answering={ask.id}
-      onSubmit={(event) => {
-        setTried(refusal !== null);
-        form.submit(event);
-      }}
-    >
-      <MentionField
-        askAnswer
-        body={text}
-        fieldRef={answerFieldRef}
-        issueKey={ask.issue_key ?? undefined}
-        label={ASK_FORM_WORDS.your_answer}
-        labelHidden
-        look={ANSWER_LOOK}
-        onChange={(change) => type(change.body)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
-            return;
-          }
-          submitOnModifiedEnter(event);
-        }}
-        placeholder={form.answerPlaceholder}
-        writing={ANSWER_BOX}
-      />
-      <div className="mt-1 flex min-h-6 min-w-0 items-center gap-2 text-xs">
-        <span className={answering || form.answerOut ? "shrink-0" : "invisible shrink-0"}>
-          <Button
-            data-ask-action=""
-            onClickCapture={() => setTried(refusal !== null)}
-            pending={form.answerOut}
-            refused={refusal ?? undefined}
-            type="submit"
-            variant="secondary-small"
-          >
-            {form.answerOut ? ASK_FORM_WORDS.answering : ASK_FORM_WORDS.answer}
-          </Button>
-        </span>
-        {tried && refusal !== null ? (
-          <span className="min-w-0 text-page-failed" data-tree-answer-refused="" role="status">
-            {refusal}
-          </span>
-        ) : null}
-      </div>
-      {form.answerFailure === null ? null : <QueryError message={form.answerFailure.message} />}
-    </form>
-  );
+  const asks = useQuery(issueAsksQuery(issueKey));
+  const ask = asks.data?.find((row) => row.id === askId);
+  if (ask === undefined) return null;
+  return <AskOptionList options={ask.options ?? []} quiet selected={ask.answer?.selected ?? []} />;
 }

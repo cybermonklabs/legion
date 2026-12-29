@@ -266,7 +266,11 @@ export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
   return maySettle && isProposalKind(row.kind) && row.state === "proposed";
 }
 
-export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEntry[] {
+export function treeMap(
+  tree: AssembledTree,
+  maySettle: boolean,
+  reader: string | undefined
+): readonly MapEntry[] {
   const entries: MapEntry[] = [];
   for (const root of tree.roots) {
     const top = tree.rows.get(root);
@@ -278,7 +282,7 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
       person: top.person,
       requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
       sub: false,
-      waiting: all.some((row) => waitsOnReader(row, maySettle)),
+      waiting: all.some((row) => waitsOnReader(row, maySettle, reader)),
       words: firstLine(top.text || top.chosen.join(", ")),
     });
     for (const row of all) {
@@ -287,7 +291,8 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
         const each = tree.rows.get(child);
         return each?.kind === "requirement" && !isRemoved(each.state);
       }).length;
-      if (requirements === 0) continue;
+      const question = row.kind === "question" && !isRemoved(row.state);
+      if (requirements === 0 && !question) continue;
       entries.push({
         id: row.id,
         kind: row.kind,
@@ -295,7 +300,7 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
         requirements,
         sub: true,
         waiting: subtree(tree, row.id).some(
-          (each) => each !== row && waitsOnReader(each, maySettle)
+          (each) => (each !== row || question) && waitsOnReader(each, maySettle, reader)
         ),
         words: firstLine(row.text || row.chosen.join(", "), 60),
       });
@@ -323,8 +328,16 @@ export function isOpenQuestion(row: TreeRow): boolean {
   );
 }
 
-export function waitsOnReader(row: TreeRow, maySettle: boolean): boolean {
-  if (row.kind === "question") return isOpenQuestion(row);
+export function askedBy(row: TreeRow, reader: string | undefined): boolean {
+  return row.kind === "question" && wroteBy(row, reader);
+}
+
+export function waitsOnReader(
+  row: TreeRow,
+  maySettle: boolean,
+  reader: string | undefined
+): boolean {
+  if (row.kind === "question") return isOpenQuestion(row) && !askedBy(row, reader);
   return rowWaits(row, maySettle);
 }
 
@@ -354,7 +367,7 @@ export function hereOf(
       newest = id;
       newestAt = at;
     }
-    if (waitsOnReader(row, maySettle)) waiting.push({ at, id, index });
+    if (waitsOnReader(row, maySettle, reader)) waiting.push({ at, id, index });
   });
   const lastId = tree.order[last];
   if (lastId !== undefined) {
