@@ -164,6 +164,19 @@ func (st *settlement) inTurn(ctx context.Context) settleOutcome {
 		Opening:  st.open,
 		Work: func(ctx context.Context, tx pgx.Tx) error {
 			worked = true
+			rows, err := tx.Query(ctx, `select key from issues order by key`)
+			if err != nil {
+				return err
+			}
+			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			for _, key := range keys {
+				if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+					return err
+				}
+			}
 			if outcome = st.settleLocked(withLedger(ctx, st.ledger)); outcome.err == nil {
 				_ = tx.Rollback(ctx)
 			}
