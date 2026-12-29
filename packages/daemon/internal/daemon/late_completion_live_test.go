@@ -350,7 +350,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if inputs == nil {
 		r.testerReportCall = r.testerCall.then(r.testing(), true)
 		r.testerRepeatCall = r.testerReportCall.then(map[string]any{"op": "handoff_complete",
-			"summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")}, true)
+			"summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")}, false)
 	}
 	r.seedLateCompletionFixture()
 	r.daemon = newRecordingLog(r.log())
