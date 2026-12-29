@@ -18,7 +18,7 @@ var (
 )
 
 var (
-	ApproverMeOnly = both("APPROVER_ME_ONLY", http.StatusBadRequest, "A list of credential requests names an approver other than the literal me: the list reads only the caller's own requests to approve.")
+	ApproverMeOnly = both("APPROVER_ME_ONLY", http.StatusBadRequest, "A v1 list of credential requests or of credential grants names no approver, or one other than the literal me: each list reads only the caller's own.")
 )
 
 var (
@@ -53,7 +53,7 @@ var (
 )
 
 var (
-	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route serves rows of projects it may not see, such as the GitHub proxy.")
+	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route is served to full members only: it would answer rows of projects the caller may not see, such as the GitHub proxy, or it changes a project's settings.")
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never
 	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
@@ -74,11 +74,11 @@ var (
 	TokenIDInput     = both("TOKEN_ID_INPUT", http.StatusBadRequest, "The agent token id in the path is not a whole UUID.")
 	TokenExpired     = both("TOKEN_EXPIRED", http.StatusUnauthorized, "The personal agent token is past its expiry; its owner mints a new one in Settings.")
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized, "The personal agent token has been revoked.")
-	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: none are given, one is no scope this deployment knows, or the change would add or remove read, which no token's scopes change to or from.")
+	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: a change gives none, one is no scope this deployment knows, approve is named without person, read is named beside a scope that writes, or the change would add or remove read, which no token's scopes change to or from.")
 )
 
 var (
-	Unauthorized = both("UNAUTHORIZED", http.StatusUnauthorized, "Dispatch does not take the credential: a bearer that names no token Dispatch holds, a DPoP token on a Dispatch with no secrets broker, a service-account token off the one route it may call, or a credential with no person scope where a page needs one.")
+	Unauthorized = both("UNAUTHORIZED", http.StatusUnauthorized, "Dispatch does not take the credential: a bearer that names no token Dispatch holds, a DPoP token on a Dispatch with no secrets broker, a service-account token on a route its list does not admit, or a credential with no person scope where a page needs one.")
 )
 
 var (
@@ -102,8 +102,8 @@ var (
 
 // The codes of the identity layer.
 var (
-	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized, "The request proves no person: no sign-in cookie or header, a session that has ended, or a person whose membership could not be confirmed.")
-	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable, "The request's sign-in needed the sign-in issuer while it could not be reached. The person stays signed in, and a request after the issuer answers is served.")
+	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized, "The request proves no person: no valid sign-in cookie or header, a session that has ended, or a person whose membership has ended or was never recorded.")
+	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable, "The sign-in issuer could not be reached when the request needed it: to start or finish a sign-in, or to confirm a lapsed membership. A sign-in the person already holds is kept, and a request after the issuer answers is served.")
 	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError, "Dispatch failed to resolve the person the request comes from for another reason, such as a server with no identity service.")
 )
 
@@ -126,7 +126,7 @@ var (
 
 	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden, "The session's confirmed registration names a service, not a person, so the session does not move.")
 
-	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound, "No live reservation or assignment names the Sandbox: none was made, it expired, or it was consumed already.")
+	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound, "No live reservation or assignment names the Sandbox: none was made, or the reservation expired before it was consumed.")
 )
 
 var (
@@ -134,10 +134,10 @@ var (
 )
 
 var (
-	CredentialRequestNotFound = v2Only("CREDENTIAL_REQUEST_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no credential request with the id the path names.")
-	CredentialGrantNotFound   = v2Only("CREDENTIAL_GRANT_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no credential grant with the id the path names.")
-	MachineLoginNotFound      = v2Only("MACHINE_LOGIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no machine login with the id the path names.")
-	SigninNotFound            = v2Only("SIGNIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no sign-in with the id the path names.")
+	CredentialRequestNotFound = v2Only("CREDENTIAL_REQUEST_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no credential request with the id the path names that the caller may see.")
+	CredentialGrantNotFound   = v2Only("CREDENTIAL_GRANT_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no credential grant with the id the path names that the caller may see.")
+	MachineLoginNotFound      = v2Only("MACHINE_LOGIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no machine login with the id the path names that the caller may revoke.")
+	SigninNotFound            = v2Only("SIGNIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no sign-in of the caller with the id the path names.")
 )
 
 // The codes of the secrets broker's refusals under /api/v2.
@@ -153,7 +153,7 @@ var (
 
 	ApproverAccountInput     = v2Only("APPROVER_ACCOUNT_INPUT", http.StatusBadRequest, "The secrets broker refused the decision: approver_issuer and approver_subject name one account, so both are given or neither is.")
 	ApproverIsGroup          = v2Only("APPROVER_IS_GROUP", http.StatusBadRequest, "The secrets broker refused the request: approver names a person, not a group.")
-	ApproverReplaced         = v2Only("APPROVER_REPLACED", http.StatusForbidden, "The secrets broker refused the decision: the account approving the machine login no longer holds its approver's address, which another account holds now.")
+	ApproverReplaced         = v2Only("APPROVER_REPLACED", http.StatusForbidden, "The secrets broker refused the approval: another account took the approver's address within the last 50 seconds, and an approval through Dispatch names no account.")
 	ApproverRequired         = v2Only("APPROVER_REQUIRED", http.StatusBadRequest, "The secrets broker refused the request: it names no approver.")
 	CodeMismatch             = v2Only("CODE_MISMATCH", http.StatusForbidden, "The secrets broker refused the decision: the confirmation code does not match.")
 	CodeRequired             = v2Only("CODE_REQUIRED", http.StatusBadRequest, "The secrets broker refused the request: it names no code, which deciding a machine login or a box-approve request needs.")
@@ -170,7 +170,7 @@ var (
 	KeyHoldsLiveCredential   = v2Only("KEY_HOLDS_LIVE_CREDENTIAL", http.StatusConflict, "The machine login's key already holds a live launcher credential.")
 	MemberKindUncheckable    = v2Only("MEMBER_KIND_UNCHECKABLE", http.StatusServiceUnavailable, "The secrets broker could not read whether Dispatch calls the person a restricted member, so it refused the request.")
 	NoSuchCode               = v2Only("NO_SUCH_CODE", http.StatusNotFound, "No pending machine login has the code.")
-	NotApprover              = v2Only("NOT_APPROVER", http.StatusForbidden, "The caller is not the approver of the record, nor a member of the group that is its approver.")
+	NotApprover              = v2Only("NOT_APPROVER", http.StatusForbidden, "The caller may not act on the record: they are not its approver or a member of the group that is its approver, or Dispatch calls them a restricted member, who approves no secret and no service's machine login.")
 	PersonRequired           = v2Only("PERSON_REQUIRED", http.StatusBadRequest, "The secrets broker refused the request: it names no person.")
 	ProjectAccessUnavailable = v2Only("PROJECT_ACCESS_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released. Ask again once Dispatch answers.")
 	RecordIDInput            = v2Only("RECORD_ID_INPUT", http.StatusBadRequest, "The credential request id in the path is not one the secrets broker reads.")
@@ -180,7 +180,7 @@ var (
 	ScopeNotAsked            = v2Only("SCOPE_NOT_ASKED", http.StatusBadRequest, "The decision names a scope the sign-in did not ask for, or a machine login, which takes no scopes, is given some.")
 	ScopeNotConsentable      = v2Only("SCOPE_NOT_CONSENTABLE", http.StatusBadRequest, "The decision names a scope a Dispatch sign-in may not approve.")
 	ScopesOnDenial           = v2Only("SCOPES_ON_DENIAL", http.StatusBadRequest, "A denial names scopes, and a denial takes none.")
-	ScopesRequired           = v2Only("SCOPES_REQUIRED", http.StatusBadRequest, "The approval names no scopes, and approving a Dispatch sign-in or a box-approve request needs them.")
+	ScopesRequired           = v2Only("SCOPES_REQUIRED", http.StatusBadRequest, "The approval of a Dispatch sign-in names no scopes, or the approval of a box-approve request does not name approve alone.")
 	ServiceLogsInWithToken   = v2Only("SERVICE_LOGS_IN_WITH_TOKEN", http.StatusBadRequest, "A service logs in with its own Kubernetes ServiceAccount token, never through a code a person approves.")
 	SigninIDInput            = v2Only("SIGNIN_ID_INPUT", http.StatusBadRequest, "The sign-in id in the path is not a UUID.")
 	StateInput               = v2Only("STATE_INPUT", http.StatusBadRequest, "The state of the list of credential requests is neither pending nor expired.")

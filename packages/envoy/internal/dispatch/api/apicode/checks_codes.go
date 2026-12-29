@@ -10,7 +10,7 @@ var (
 	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict, "The earlier commit has no standing pass of the check for its current revision, so there is no result to carry.")
 	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict, "The two commits are not known heads of the same open or merged pull request of the issue, so the result does not carry between them.")
 	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict, "The check's subject is production or graph, which reads a live system, so its pass does not carry. Run it again and record a new result.")
-	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict, "The check names a CI job, so CI proves it: an agent records no result for it, and its pass does not carry.")
+	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict, "The check names a CI job, so CI proves it: an agent's result is recorded only when the job is absent at that commit, which Dispatch could not confirm here, and its pass does not carry.")
 )
 
 var (

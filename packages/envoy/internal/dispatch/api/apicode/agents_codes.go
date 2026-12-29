@@ -10,7 +10,7 @@ var (
 )
 
 var (
-	FrameInput = both("FRAME_INPUT", http.StatusBadRequest, "The agent stream test hook's frame cannot be read or is not UTF-8 text, or a responder body is not an object that holds the boolean responding.")
+	FrameInput = both("FRAME_INPUT", http.StatusBadRequest, "The agent stream test hook's frame cannot be read or is not UTF-8 text, or a responder body is not JSON that decodes as an object with a boolean responding.")
 )
 
 var (
@@ -19,7 +19,7 @@ var (
 
 var (
 	// InvalidSessionID prevents an agent artifact owner that no reference could name.
-	InvalidSessionID = both("INVALID_SESSION_ID", http.StatusBadRequest, "The session_id of an agent artifact route is empty or holds /, ?, #, white space, a control character or another character that ends a reference in text, so no reference could name what the session owns.")
+	InvalidSessionID = both("INVALID_SESSION_ID", http.StatusBadRequest, "The session_id of an agent artifact route or of a read of a session's answers is empty or holds /, ?, #, white space, a control character or another character that ends a reference in text.")
 )
 
 var (

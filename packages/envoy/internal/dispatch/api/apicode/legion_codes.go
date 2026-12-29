@@ -10,11 +10,11 @@ var (
 	HandoffForbidden = both("HANDOFF_FORBIDDEN", http.StatusForbidden, "A handoff comes from a cookie caller, or names a step_session that only the Legion daemon of the issue's own project writes, on its own broker token.")
 	HandoffIDInput   = both("HANDOFF_ID_INPUT", http.StatusBadRequest, "A handoff id is not a whole UUID: the path's id, or one of the ids a read of several handoffs' bodies names.")
 	HandoffInput     = both("HANDOFF_INPUT", http.StatusBadRequest, "The handoff's input is invalid: its body is missing or not one JSON object, its phase is not a handoff phase, or its step_session is blank.")
-	HandoffNotFound  = both("HANDOFF_NOT_FOUND", http.StatusNotFound, "No handoff has the id the request names.")
+	HandoffNotFound  = both("HANDOFF_NOT_FOUND", http.StatusNotFound, "No handoff has the id the request names, or the issue has no handoff of the named phase.")
 )
 
 var (
-	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: holders is missing, a role is no role of an issue, a role is named twice, or a claim is no claim of the issue.")
+	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: holders is missing, or a holder names no role of an issue, a claim not of the issue, works_step without a claim, or an empty or malformed session, or names a role, claim or session twice.")
 )
 
 var (
@@ -23,11 +23,11 @@ var (
 )
 
 var (
-	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable, "The pod view cannot read the pods' bindings or their series in Cloud Monitoring, or its project names no pod locations.")
+	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable, "The pod view cannot read the pods' bindings or their series in Cloud Monitoring, or this deployment names no cluster and namespace to read pods in.")
 )
 
 var (
-	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "Only the project's Legion daemon publishes role holders or the controller, and only it or a person clears the controller.")
+	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "Only a Legion daemon publishes an issue's role holders; only the project's own daemon publishes its controller or writes its Legion outages; only that daemon or a person clears the controller.")
 	RoleHolderNotProven = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden, "The project records proven sessions, and the credential does not prove the session the daemon publishes as.")
 )
 
@@ -38,8 +38,8 @@ var (
 	// handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable, "A stored answer of a release whose test handoff waited for its issue's check states and found them unsettled: no handler of this build makes it, but a repeat under the same Idempotency-Key replays it. Retry under a new key.")
 
-	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest, "The step record's input is invalid; the error names the member.")
-	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden, "The step or plan is written by another writer than the project's Legion daemon or the step's own writer, or a person records an acceptance of an issue it is not the assignee of.")
+	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest, "The input of the step record or attestation is invalid; the error names the member.")
+	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden, "The writer may not write this step record, plan or attestation: only a Legion daemon writes them, a run only its own writer changes, and a person writes only an acceptance run of an issue it is the assignee of.")
 	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict, "The step record belongs to another issue.")
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest, "The plan's input is invalid; the error names the member.")
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict, "The plan belongs to another issue.")
@@ -56,9 +56,9 @@ var (
 
 var (
 	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest, "The run report's input is invalid: for example an id is not a nonzero UUID, a launch number or start ordinal is not positive, a session id is missing, or retirement options contradict each other.")
-	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden, "The caller is not the issue's Legion daemon or the launch's worker, as the run report write requires.")
+	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden, "The caller may not make this run report call: a report and its reads take the launch's worker session on its own proven credential, or the issue's own proven daemon, and a launch or a receipt's disposition takes only that daemon.")
 	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound, "The issue and run hold no matching launch or report receipt.")
-	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict, "The run or launch is not current, the run already holds a report not yet returned, the launch binding is registered already, or the submission already holds different report facts.")
+	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict, "The run report write conflicts with what the run holds: for example the run or launch is not current, a report is held and not yet returned, the launch binding is already registered, the submission holds different facts, a correction does not name the latest returned receipt, or the receipt is not accepted.")
 )
 
 var (

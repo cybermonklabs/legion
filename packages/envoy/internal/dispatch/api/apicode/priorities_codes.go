@@ -14,7 +14,7 @@ var (
 	// the first write's.
 	PriorityExists = both("PRIORITY_EXISTS", http.StatusConflict, "A priority with that id is already written.")
 
-	PriorityInput = both("PRIORITY_INPUT", http.StatusBadRequest, "No priority can be written from the body: its title is empty or longer than an issue title, its id is no priority id, the patch names nothing to write, or its expected names an attribute the patch does not write.")
+	PriorityInput = both("PRIORITY_INPUT", http.StatusBadRequest, "No priority can be written from the body: its title is empty or longer than an issue title, its id is no priority id, the patch names nothing to write, or its expected is malformed or names an attribute the patch does not write.")
 
 	PriorityNotFound = both("PRIORITY_NOT_FOUND", http.StatusNotFound, "No priority has the id the request names.")
 )

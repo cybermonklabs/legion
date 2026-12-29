@@ -28,7 +28,7 @@ var (
 var (
 	// SearchRecordNotFound can precede the search record's commit; retry the opened hit once
 	// after a second with a new Idempotency-Key.
-	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound, "No search record has the id: no search made it, or the search's record is not stored yet. Send an opened hit again a second later, under a new Idempotency-Key.")
+	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound, "No search record has the id: no search made it, its record is not stored yet, or it passed the 90 days records are kept. A record not stored yet takes an opened hit sent again a second later, under a new Idempotency-Key.")
 	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden, "The search record is another caller's search; a hit is recorded only for the caller's own search.")
 
 	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict, "The search record holds no result of the hit's kind and id at the hit's rank.")
@@ -41,5 +41,5 @@ var (
 )
 
 var (
-	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict, "A search at a past time reads the keyword index of past text, and that index is not filled up to the time yet. Search at the time it has reached, or later.")
+	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict, "A search at a past time reads the keyword index of past text, and that index is not filled up to the time yet. Search at or before the time it has reached, where it names one, or search again later.")
 )

@@ -59,7 +59,7 @@ var (
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
 	//carry:part issues_codes.go
-	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "The server runs without its database, so it cannot serve a route that needs it.")
+	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "The server runs without its database, so it cannot serve a route that needs it; on a credential route, the secrets broker could not read its own store.")
 	//carry:part posts_codes.go
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
@@ -71,7 +71,7 @@ var (
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
 	EnvoyRefilling         = both("ENVOY_REFILLING", http.StatusServiceUnavailable, "The agent list is refilling. Try again in a moment.")
-	EnvoyUnavailable       = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, "The Envoy listener is not configured on this server or could not be reached, so a request that needs it is not served.")
+	EnvoyUnavailable       = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, "The Envoy listener is not configured on this server, could not be reached, or has not yet confirmed what the request needs, such as a role holder or a delivery handover, so the request is not served now.")
 	EnvoyUnsubscribeFailed = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway, "The Envoy listener failed to remove the session's subscription.")
 	//carry:part asks_codes.go
 	//carry:part issues_codes.go
@@ -106,7 +106,7 @@ var (
 	//carry:part documents_codes.go
 	//carry:part search_codes.go
 
-	InvalidKind = both("INVALID_KIND", http.StatusBadRequest, "The kind the request names, in its path or its body, is not one the route takes; the error lists the kinds it takes.")
+	InvalidKind = both("INVALID_KIND", http.StatusBadRequest, "The kind the request names, in its path, its query or its body, is not one the route takes; the error lists the kinds it takes.")
 
 	InvalidLimit = both("INVALID_LIMIT", http.StatusBadRequest, "The limit query is not one integer within the route's bounds; the error names the bounds.")
 	//carry:part documents_codes.go
@@ -119,7 +119,7 @@ var (
 	//carry:part issues_codes.go
 	//carry:part projects_codes.go
 
-	InvalidQuery = both("INVALID_QUERY", http.StatusBadRequest, "A query parameter is missing, unreadable or holds a value the route does not take. The error names the key and what it takes, such as an allowed value, true or false, an RFC 3339 time, an integer in range, or one value for a key that does not repeat.")
+	InvalidQuery = both("INVALID_QUERY", http.StatusBadRequest, "A query parameter, or a member of some write bodies such as an inbox dismissal's threads or seen_replies or a marks write's items, filter or set, is missing, unreadable or holds a value the route does not take. The error says which value is refused and, where it can, what the key takes.")
 	//carry:part graph_codes.go
 	//carry:part github_codes.go
 	//carry:part asks_codes.go
@@ -153,7 +153,7 @@ var (
 	//carry:part posts_codes.go
 	//carry:part asks_codes.go
 
-	NotAuthor = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move that does not match the session's recorded owner or registration is refused the same way.")
+	NotAuthor = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way when it does not match the session's recorded owner or registration, when the session or its Sandbox already holds a reservation, or when no move consumer is configured.")
 	//carry:part documents_codes.go
 
 	NotFound = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers a method and path that no route serves.")
@@ -241,7 +241,7 @@ var (
 )
 
 var (
-	KeyReused    = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity, "The Idempotency-Key was already used for a request with different content, so this request was not run; a changed request needs a new key.")
+	KeyReused    = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity, "The Idempotency-Key, or a Legion outage write's item and effect, was already used for a request with different content, so this request was not run; a changed request needs a new key or a new effect.")
 	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict, "The first request under this Idempotency-Key is still running, ended while this one's body arrived, or was taken over by another attempt. This one was not run: ask again under the same key.")
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict, "The first request under this Idempotency-Key wrote its change, but Dispatch lost its answer, so it does not run the request again and has no answer to replay.")
 	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest, "The Idempotency-Key was sent more than once, or is not 1 to its limit of letters, digits, '.', '_', ':' or '-', bare or in double quotes.")
@@ -255,7 +255,7 @@ var (
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
 	//carry:part legion_codes.go
 
-	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept", "A repeat of a keyed write whose first answer could not be kept. It answers with the status that first answer had.")
+	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept", "A repeat of a keyed write whose first answer is not replayed: it was too large to keep, or a delete has since ended what it names. It answers with the status that first answer had.")
 )
 
 //carry:part identity_codes.go
@@ -291,7 +291,7 @@ var (
 var (
 	CapExceeded = both("CAP_EXCEEDED", http.StatusBadRequest, "A field, a block or a count of the request is past its cap; the error names it and the cap.")
 
-	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "An upload, a document or a multipart body is larger than its size limit.")
+	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "An upload, a document, a handoff, a multipart body or a Markdown round-trip body is larger than its size limit.")
 
 	//carry:part documents_codes.go
 
@@ -337,7 +337,7 @@ var (
 	//carry:part posts_codes.go
 	//carry:part identity_codes.go
 
-	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound, "No ask, root comment or root message has the id of the thread the request names.")
+	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound, "No ask, root comment or root message that the caller can see has the id of the thread the request names.")
 
 	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound, "The file names no source map a dashboard build stored: it is no chunk's map, named <chunk>.js.map, no build stored it, or this server holds no dashboard build's files.")
 

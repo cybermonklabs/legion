@@ -14,7 +14,7 @@ var (
 	AskApprovalReview   = both("ASK_APPROVAL_REVIEW", http.StatusConflict, "An approval request's answer is not changed: an approval is a review of a document version, so record a new review on the document.")
 	AskBlockText        = both("ASK_BLOCK_TEXT", http.StatusBadRequest, "The ask's question or options cannot be written as the text of its ask block.")
 	AskEdited           = both("ASK_EDITED", http.StatusConflict, "The ask's question changed after the caller read it. Review the latest wording and confirm the answer.")
-	AskIDInput          = both("ASK_ID_INPUT", http.StatusBadRequest, "The ask id the path names is not a full UUID.")
+	AskIDInput          = both("ASK_ID_INPUT", http.StatusBadRequest, "An ask id, in the path or in a comment's ask_id, is not a full UUID.")
 	AskKindFixed        = both("ASK_KIND_FIXED", http.StatusConflict, "An approval request's question and options are Dispatch's own, so they are not edited or rewritten.")
 	AskKindInput        = both("ASK_KIND_INPUT", http.StatusBadRequest, "The ask's kind is not question: only the server opens an approval request, and the action kind was removed.")
 	AskNotDeclinable    = both("ASK_NOT_DECLINABLE", http.StatusConflict, "An approval request is answered with one of its options; it is not declined.")
@@ -34,17 +34,17 @@ var (
 )
 
 var (
-	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "A session follows or unfollows an ask only for itself; acting for another session needs the person scope.")
+	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "A session follows or unfollows an ask or a comment thread only for itself; acting for another session needs the person scope.")
 	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, or is not one literal notification address token.")
 	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound, "The session does not follow this ask.")
 )
 
 var (
-	InvalidAnswer = both("INVALID_ANSWER", http.StatusBadRequest, "The answer does not fit the ask: more than one option for a single-select ask, a selection that is no option's label, neither an option nor text, or a time that is not an RFC 3339 timestamp.")
+	InvalidAnswer = both("INVALID_ANSWER", http.StatusBadRequest, "The answer does not fit the ask: for example more than one option for a single-select ask, a selection that is no option's label or is repeated, an approval answer that is not exactly one of its options, neither an option nor text, or a time that is not an RFC 3339 timestamp.")
 )
 
 var (
-	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid: for example its question is empty, an option label is empty or repeated, or asked_of is not a person's email.")
+	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid, for example its question is empty, an option label is empty or repeated, or asked_of is not a person's email; or a session move's sandbox_uid, session_id, person or generation is invalid.")
 
 	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest, "The document's ask content breaks the rules for ask blocks.")
 	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest, "An ask list's state is not all, open or answered.")

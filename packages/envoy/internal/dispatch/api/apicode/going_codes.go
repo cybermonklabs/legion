@@ -12,7 +12,7 @@ var (
 	// the deployment's paced quota spent, and every reader of it answered 404. It is refused
 	// where that is cheap and plain, before anything is recorded.
 	GoingAskerNamesNobody = both("GOING_ASKER_NAMES_NOBODY", http.StatusForbidden, "The credential names nobody, such as the deployment's shared token, so the run it asked for would be nobody's to read. Ask under a credential that names a session, a person or a workload.")
-	GoingInput            = both("GOING_INPUT", http.StatusBadRequest, "The question or its context is invalid: its words are missing or too long, or a context member is malformed or too long.")
+	GoingInput            = both("GOING_INPUT", http.StatusBadRequest, "The question or run is invalid: its words are blank, context.issue is not an issue key, context.path or context.block is too long, or a run's kind, level or line is not one the route takes.")
 	// GoingRequestNotFound is the one answer an answer run's stream gives for every run a caller
 	// may not read: a run the record does not hold, an id that is not a uuid, and a run that is
 	// somebody else's. One answer for all three is what keeps an id from telling a caller
@@ -26,9 +26,9 @@ var (
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict, "The run has not ended. Wait for it to end, or stop it, before following up or reversing it.")
 	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound, "The run was not found, or is not the caller's.")
 	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound, "The run has proposed no plan the caller may read, or none that matches the plan the request names.")
-	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict, "The plan or the run's state changed, the run's original credential or sign-in no longer permits the review, or a reversal's target changed or was refused. Read the current plan and try again.")
+	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict, "The plan or the run's state changed, the run's original credential or sign-in no longer permits the review, a reversal's target changed, or the write route refused a reversal. Read the current plan; a refused reversal fails again until what refused it changes.")
 	GoingPlanReviewInput     = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest, "The plan review is malformed, its selected rows, edits or targets fail their checks, or a reversal request carries a body.")
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict, "The run the follow-up continues is not the conversation's newest run; continue from the newest.")
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests, "Too many runs are queued. Wait for one to start, or stop one.")
-	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests, "The run's streams already have as many readers as the server takes.")
+	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests, "The run already has as many open streams as the server takes, or the caller already has as many streams open across their runs; close one first.")
 )

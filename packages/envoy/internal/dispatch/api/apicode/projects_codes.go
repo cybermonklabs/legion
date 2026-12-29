@@ -12,7 +12,7 @@ var (
 	ProjectExists   = both("PROJECT_EXISTS", http.StatusConflict, "A project with this key already exists, or a delivery-rank setting is already stored for the key.")
 	ProjectNotFound = both("PROJECT_NOT_FOUND", http.StatusNotFound, "No project has the key the request names, or the caller cannot see it.")
 
-	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden, "The credential names a project, and the write belongs to another project or resolves to none.")
+	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden, "The credential names a project, and the write belongs to a project the credential does not cover or to none, or the request lists Legion admission blocks.")
 
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden, "The credential names a project, and the write belongs to the deployment rather than to a project.")
 )
@@ -28,9 +28,9 @@ var (
 
 	// MachineLoginApprovalInFlight means the removal could not take the person's machine-login
 	// approval lock. Retry the removal, under a new Idempotency-Key if the request was keyed.
-	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict, "The removal could not take the person's machine-login approval lock, since an approval of theirs is being relayed to the secrets broker. Retry the removal, under a new Idempotency-Key if it was keyed.")
+	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict, "The removal could not take the person's machine-login approval lock, which another write about the same person holds. Retry the removal, under a new Idempotency-Key if it was keyed.")
 
-	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden, "The route is an administrator's, and the caller acts for no administrator.")
+	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden, "The route is an administrator's, and the caller is not an administrator of this Dispatch signed in as themselves rather than through an agent's credential.")
 
 	MemberInput = both("MEMBER_INPUT", http.StatusBadRequest, "A member write names a person by no email, or a kind other than full or restricted.")
 
