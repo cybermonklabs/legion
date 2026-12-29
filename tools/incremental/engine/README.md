@@ -186,6 +186,51 @@ See to it that what your program started ends with it.
 Where the engine ends your program, it ends each process below it first, by the program `kill`.
 A process that forked twice and was taken in by init is no longer below it and lives on, and so does each one where `kill` is not on `PATH`.
 
+### `differs`: where do two answers differ?
+
+A unit can use a small part of something large: some names of the modules that it imports.
+If each of its names is a question, the engine asks them all again after each change.
+If the whole module is one question, the unit runs for each change in it.
+There is a third way, for which your program says which *keys* a run used, and never what it found under them.
+A key is a pair of numbers that you choose, a kind and a name, such as the hashes of `"type"` and `"Demo.helper"`.
+Two names with one number can cost a run, and never a wrong keep.
+
+- In the list of units, `sees` names what the unit uses in part, in the order in which it looks: `{"unit": "greet", "sees": [{"file": "names.txt"}]}`.
+  A question that comes again counts where it came first.
+  If the unit can see the same thing in several ways, such as with and without its private names, put the way into the question.
+- `views` gives lists a name, and `{"view": "name"}` in a list stands for all that the other list has.
+  So put together once what a module gives to all who import it: the lists of its own imports, and then itself.
+  A name counts in the whole project, for any unit.
+  An answer of yours to a known question can rest on a list too, such as `"rests_on": [{"view": "name"}]`.
+- An entry `[question, answer]` gives a question with its answer.
+  Do that only where the answer cannot change while the engine runs, as for the files of a compiler.
+- In the `ran` line, `used` says which keys the run looked for, also those that it did not find: `"used": {"keys": [[[0], [17, 23]]], "list": false}`.
+  Each group stands for every pair of one of its kinds and one of its names.
+  Say `"list": true` if the run used the list itself: how long it is, or the place of something in it.
+  If you leave `used` out, the run used all.
+
+When something that a unit sees has another answer than its run got, the engine asks under which keys the two give something else:
+
+```json
+{"differs": [{"question": 3, "then": {"answer": "b5bb…", "file": "/store/objects/b5/bb…"}, "now": {"answer": false}}]}
+{"differs": [[[[0], [17]]]]}
+```
+
+The unit runs if its run used one of these keys.
+Name each key that was added, changed **or lost**, and each whose content you cannot compare.
+A side whose `answer` is `false` gave nothing: then name every key of the other side.
+`file` is a file with the content whose digest the answer is, where the engine has it: for an output of a unit, and for a file of the project.
+Say `null` if you do not know, and every key counts.
+Your reply may depend on nothing but the two answers, because the engine keeps it for as long as `version` stays the same.
+
+- A question that joins the list, leaves it, or stands on another side of one that stayed gives all its keys.
+- If nothing vouches for the content under a key that the run used, say so in `complete`: `differs` cannot show it later, because the answer may stay the same.
+- What only several questions together can answer is no key. Make it a question of your own.
+- Only a run writes a record. If a unit is kept although something that it sees changed, the engine notes that beside the record.
+  `keeps-…` and `differs-…` in the store hold such notes and your replies. They only save time.
+
+`examples/toy.rs` has a unit that does this.
+
 ### When there is much to say
 
 - `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
@@ -370,7 +415,8 @@ Without a plug-in, the host has to see to it that its own known questions have t
 
 The store is a directory.
 `records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
-`objects` holds outputs under the SHA-256 of their content.
+`objects` holds outputs under the SHA-256 of their content, and the keys that runs used.
+`views` holds the lists of what units saw, each once.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.

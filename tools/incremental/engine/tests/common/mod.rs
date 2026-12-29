@@ -6,7 +6,8 @@ use incremental::clock::{Clock, settle};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Asker, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Why,
+    Answer, Asked, Asker, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two, Unit,
+    Why,
 };
 use incremental::plugin::{Event, Plugin};
 use incremental::store::{Maker, Store};
@@ -76,6 +77,7 @@ impl Drop for Scratch {
 
 type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
+type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -83,6 +85,10 @@ pub struct Closures<'a> {
     pub units: Vec<Unit>,
     pub answer: AnswerWith<'a>,
     pub run: RunWith<'a>,
+    /// Where two answers differ. It does not know, where no test says it.
+    pub differs: DiffersWith<'a>,
+    /// All two answers that it was asked about.
+    pub compared: RefCell<Vec<Two>>,
     /// What each process shares. A question alone gets the answer that it has when the process starts, where `root` is known.
     pub shared: Vec<Asked>,
     /// The root of the project, which [`Scratch::engine`] sets.
@@ -117,6 +123,8 @@ impl<'a> Closures<'a> {
             units,
             answer: Box::new(answer),
             run: Box::new(run),
+            differs: Box::new(|_| None),
+            compared: RefCell::default(),
             shared: Vec::new(),
             root: None,
             asked: RefCell::default(),
@@ -187,6 +195,11 @@ impl Plugin for Closures<'_> {
         Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
     }
 
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        self.compared.borrow_mut().extend(two.iter().cloned());
+        Ok(two.iter().map(|two| (self.differs)(two)).collect())
+    }
+
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
         let shared = format!("process {}", self.started.borrow().len());
@@ -245,7 +258,8 @@ pub fn unit(name: &str) -> Unit {
 
 pub fn needs(name: &str, needs: &[&str]) -> Unit {
     let needs = needs.iter().map(|need| (*need).to_owned()).collect();
-    Unit { unit: name.to_owned(), asker: None, standpoint: None, needs, makes: false, beside: None, time_ms: None }
+    let (unit, sees, views) = (name.to_owned(), None, BTreeMap::new());
+    Unit { unit, asker: None, standpoint: None, needs, makes: false, beside: None, time_ms: None, sees, views }
 }
 
 pub fn asker(name: &str, asker: &str) -> Unit {
@@ -303,6 +317,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         outputs: BTreeMap::new(),
         asked,
         parts: Vec::new(),
+        used: None,
         shared: Vec::new(),
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),

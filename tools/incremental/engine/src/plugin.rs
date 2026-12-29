@@ -2,8 +2,8 @@
 
 use crate::clock::Clock;
 use crate::message::{
-    Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Load, Named, Observer, Output, Part, Question, Ran, Reply,
-    Request, SPEAKS,
+    Answer, Asked, Asker, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part, Question, Ran,
+    Reply, Request, SPEAKS, Two,
 };
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -44,6 +44,11 @@ pub trait Plugin {
     /// Today's answers for several askers, for each in the order of its questions.
     fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
         asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
+    }
+    /// Under which keys these answers give something else, for each two in their order, or `None` where it does not know. That
+    /// means every key. The engine asks it once for each two answers.
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        Ok(vec![None; two.len()])
     }
     /// Asks it to run these units.
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
@@ -110,6 +115,7 @@ impl Names {
             outputs: ran.outputs,
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
+            used: ran.used,
             shared: ran.shared,
             complete: ran.complete,
             observed_by: ran.observed_by,
@@ -356,6 +362,19 @@ impl Program {
 
     /// Asks this, which has so many questions. `new` holds those of them that get their numbers now.
     fn answers(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Vec<Given>> {
+        match self.reply(new, request, count)? {
+            Reply::Answers(answers) if answers.len() == count => {
+                answers.into_iter().map(|given| self.said.given(given)).collect()
+            }
+            Reply::Answers(answers) => {
+                Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())))
+            }
+            _ => Err(self.wrong("it did not answer `answer` with `answers`")),
+        }
+    }
+
+    /// Asks this, and gives the first reply that belongs to no unit that runs.
+    fn reply(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Reply> {
         if !new.is_empty() {
             self.ask(&Request::Names(new))?;
         }
@@ -369,16 +388,9 @@ impl Program {
         let began = Instant::now();
         loop {
             let Some(reply) = self.next(None)? else { continue };
-            match self.take(reply)? {
-                None => {}
-                Some(Reply::Answers(answers)) if answers.len() == count => {
-                    profile::event("answer", count, began.elapsed());
-                    return answers.into_iter().map(|given| self.said.given(given)).collect();
-                }
-                Some(Reply::Answers(answers)) => {
-                    return Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())));
-                }
-                Some(_) => return Err(self.wrong("it did not answer `answer` with `answers`")),
+            if let Some(reply) = self.take(reply)? {
+                profile::event("answer", count, began.elapsed());
+                return Ok(reply);
             }
         }
     }
@@ -447,6 +459,21 @@ impl Plugin for Program {
         let asks = asks.collect();
         let mut given = self.answers(new, &Request::AnswerMany(asks), counts.iter().sum())?.into_iter();
         Ok(counts.into_iter().map(|count| given.by_ref().take(count).collect()).collect())
+    }
+
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        let count = two.len();
+        let mut new = Vec::new();
+        let mut named = |question| Self::named(&mut self.sent, &mut new, question);
+        let two = two.into_iter().map(|one| Two { question: named(one.question), then: one.then, now: one.now });
+        let two = two.collect();
+        match self.reply(new, &Request::Differs(two), count)? {
+            Reply::Differs(all) if all.len() == count => Ok(all),
+            Reply::Differs(all) => {
+                Err(self.wrong(&format!("it said of {} answers where they differ, and {count} were asked", all.len())))
+            }
+            _ => Err(self.wrong("it did not answer `differs` with `differs`")),
+        }
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {

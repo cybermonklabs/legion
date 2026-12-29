@@ -462,6 +462,13 @@ fn because(why: &Why) -> String {
             let (then, now) = (short(question, then, then_text), short(question, now, now_text));
             format!("{} was {then}, and is {now}", serde_json::to_string(question).unwrap_or_default())
         }
+        Why::Used { question, then, now, key } => {
+            let (then, now) = (short(question, then, &None), short(question, now, &None));
+            let key =
+                key.map_or_else(String::new, |(kind, name)| format!(" under the key {kind:x}/{name:x}, which it used"));
+            let question = serde_json::to_string(question).unwrap_or_default();
+            format!("{question} was {then}, and is {now}, and gives something else{key}")
+        }
         Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
     }
 }

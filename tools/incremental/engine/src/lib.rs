@@ -20,6 +20,7 @@ pub mod profile;
 pub mod start;
 pub mod store;
 pub mod today;
+pub mod views;
 pub mod world;
 
 use std::fmt;

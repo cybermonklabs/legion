@@ -475,6 +475,21 @@ fn because(why: &Why) -> String {
                 serde_json::to_string(question).unwrap_or_default()
             )
         }
+        Why::Used {
+            question,
+            then,
+            now,
+            key,
+        } => {
+            let (then, now) = (short(question, then, &None), short(question, now, &None));
+            let key = key.map_or("all of it".to_owned(), |(kind, name)| {
+                format!("the key {kind:x}/{name:x}")
+            });
+            format!(
+                "it used {key} of {}, which was {then}, and is {now}",
+                serde_json::to_string(question).unwrap_or_default()
+            )
+        }
         Why::OutputLost(name) => {
             format!("its output {name} is gone, and the store does not have it")
         }

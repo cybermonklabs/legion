@@ -463,6 +463,7 @@ impl World {
                 | Question::Asks(_)
                 | Question::MayKeep(_)
                 | Question::Own(..)
+                | Question::View(_)
         )
     }
 
@@ -512,7 +513,8 @@ impl World {
             | Question::Units(_)
             | Question::Asks(_)
             | Question::MayKeep(_)
-            | Question::Own(..) => return None,
+            | Question::Own(..)
+            | Question::View(_) => return None,
         };
         Some(match found {
             Ok(text) => Answer::Found(text),

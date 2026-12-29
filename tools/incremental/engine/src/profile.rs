@@ -253,12 +253,16 @@ pub fn line(began: Instant) -> Value {
     }})
 }
 
-/// Adds the line to the file that `INCREMENTAL_PROFILE` names (trial).
+/// Writes the line to standard error where `INCREMENTAL_PROFILE` is `1`, and else adds it to the file that it names (trial).
 pub fn write(began: Instant) {
     let line = format!("{}\n", line(began));
     let path = std::env::var_os("INCREMENTAL_PROFILE").unwrap_or_default();
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
-    let _ = file.and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+    if path == "1" {
+        eprint!("{line}");
+    } else {
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        let _ = file.and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+    }
     LAST.set(None);
 }
 

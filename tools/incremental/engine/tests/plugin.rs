@@ -57,6 +57,32 @@ fn the_toy_runs_what_changed_and_stops_at_an_equal_output() {
     assert!(matches!(&toy()[1].1, End::Failed(_, word) if word == "lines.txt has no line"));
 }
 
+/// The unit of the toy that uses one name of a file, through the messages.
+#[test]
+fn the_toy_runs_a_unit_again_when_the_name_that_it_used_changed() {
+    let scratch = Scratch::new();
+    let greet = || {
+        let ends = run(&scratch, vec![env!("CARGO_BIN_EXE_toy-plugin").into()], 4).unwrap();
+        ends.into_iter().find(|(unit, _)| unit == "greet").unwrap().1
+    };
+    let ran = |end: &End| {
+        let is_names = |question: &Question| *question == file("names.txt");
+        matches!(end, End::Ran(Why::Used { question, key: Some(_), .. }, _) if is_names(question))
+    };
+    scratch.write("lines.txt", "one\n");
+    scratch.write("names.txt", "who=world\nwhere=here\n");
+    assert_eq!(greet(), End::Ran(Why::NoRecord, None));
+    assert_eq!(greet(), KEPT);
+    scratch.write("names.txt", "where=there\nwhen=now\nwho=world\n");
+    assert_eq!(greet(), KEPT);
+    scratch.write("names.txt", "where=there\nwho=moon\n");
+    assert!(ran(&greet()));
+    scratch.write("names.txt", "where=there\n");
+    assert!(ran(&greet()));
+    scratch.write("names.txt", "where=there\nwho=\n");
+    assert!(ran(&greet()));
+}
+
 /// The edit goes before the forced run, so that no older record holds after it.
 #[test]
 fn run_force_runs_each_unit_and_the_next_run_keeps_what_it_made() {
