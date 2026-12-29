@@ -30,7 +30,7 @@ def _name_go_modules_test_impl(ctx):
     for build, want, absent in [
         ("deps = [\"@com_github_a_b//d:e\", \":f\"]", "deps = [\"@@g+com_github_a_b//d:e\", \":f\"]", []),
         ("\"@com_github_a_b_v2//:v2\"", "\"@@g+com_github_a_b_v2//:v2\"", []),
-        ("\"@org_c//d:e\", \"@org_c//f\"", "\"//.native-clock-pin/absent/org_c\", \"//.native-clock-pin/absent/org_c\"", ["org_c"]),
+        ("\"@org_c//d:e\", \"@org_c//f\", \"@org_c//:f\"", "\"//.native-clock-pin/absent/org_c:d=e\", \"//.native-clock-pin/absent/org_c:f\", \"//.native-clock-pin/absent/org_c:=f\"", ["org_c"]),
         ("load(\"@rules_go//go:def.bzl\", \"x\")", "load(\"@rules_go//go:def.bzl\", \"x\")", []),
     ]:
         asserts.equals(env, (want, absent), name_go_modules(build, repos, ["com_github_a_b", "com_github_a_b_v2"], "g+"), build)

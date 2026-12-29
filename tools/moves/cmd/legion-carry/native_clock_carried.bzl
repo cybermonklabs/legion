@@ -52,7 +52,8 @@ def name_go_modules(build, repos, supplied, go_deps):
     Returns:
       The text, where a label of a repository in supplied has its canonical name, and any other label
       of a repository in repos names the package under _ABSENT that fails for it; and the
-      repositories of the second kind.
+      repositories of the second kind. Labels that differ stay different: Bazel refuses a list that
+      holds one label twice before it loads the package that fails.
     """
     parts, absent = build.split('"@'), {}
     named = parts[0]
@@ -63,7 +64,8 @@ def name_go_modules(build, repos, supplied, go_deps):
         elif repo in supplied:
             named += '"@@' + go_deps + part
         else:
-            named += '"//%s/%s"' % (_ABSENT, repo) + rest.partition('"')[2]
+            label, _, after = rest.partition('"')
+            named += '"//%s/%s:%s"' % (_ABSENT, repo, label.replace(":", "=")) + after
             absent[repo] = None
     return named, absent.keys()
 
@@ -94,7 +96,7 @@ def _native_clock_carried_tree_impl(rctx):
     rctx.file(".native-clock-pin/pin.txt", "commit %s\nbase_tree %s\nhead_tree %s\n" % (_CARRIED_COMMIT, _CARRIED_BASE_TREE, _CARRIED_TREE), executable = False)
     rctx.file(".native-clock-pin/BUILD.bazel", 'exports_files(["files.txt", "pin.txt"], visibility = ["//visibility:public"])\n', executable = False)
 
-    go_deps = Label("@com_github_nats_io_nats_go//:nats_go").repo_name.removesuffix("com_github_nats_io_nats_go")
+    go_deps = Label("@gazelle//:extensions.bzl").repo_name + "+go_deps+"
     supplied = rctx.read(Label("@@%sbazel_gazelle_go_repository_config//:WORKSPACE" % go_deps)).split('"')
     repos = go_module_repos(rctx.read("MODULE.bazel"))
     for path in [line.partition("\t")[2] for line in listing.splitlines()]:
