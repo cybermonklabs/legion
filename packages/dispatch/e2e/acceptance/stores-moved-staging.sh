@@ -161,9 +161,8 @@ boot_program="$(
 def comparison:
   capture("^(?<store>[a-z]+): (?<what>[a-z ]+): old (?<old>[0-9]+) \\(md5 (?<old_md5>[0-9a-f]{32})\\), moved (?<moved>[0-9]+) \\(md5 (?<moved_md5>[0-9a-f]{32})\\), (?<differing>[0-9]+) differing$");
 def counted: capture("^(?<store>[a-z]+): (?<what>.+): (?<rows>[0-9]+)$");
-def took:
-  [capture("(^| )took=(?<value>\"[^\"]*\"|[^ ]+)") | .value
-   | if startswith("\"") then fromjson else . end] | first;
+def message: [line_fields | .message] | first;
+def took: [line_fields | .took] | first;
 "dispatch: the boot's migrations begin" as $migrations_begin
 | "dispatch: the boot's migrations ended" as $migrations_end
 | "dispatch: the move of the priority store and the workflow store into the graph store begins" as $move_begin
@@ -171,7 +170,7 @@ def took:
 | "dispatch: the census before the drop: " as $census
 | [split("\n")[] | select(length > 0) | . as $raw
    | capture("^(?<prefix>\\[[^]]*\\] )?(?<body>.*)$")
-   | . + {raw: $raw, msg: ([.body | capture("msg=\"(?<m>(?:[^\"\\\\]|\\\\.)*)\"") | .m] | first)}] as $lines
+   | . + {raw: $raw, msg: (.body | message)}] as $lines
 | [$lines | to_entries[] | select(.value.msg == $move_end)] as $ended
 | if ($ended | length) != 1 then
     {fault: "output.txt holds \($ended | length) lines \"\($move_end)\", not the one line of the candidate boot that moved the stores"}
@@ -635,7 +634,7 @@ holds "$result" old-tables "they hold more than 0 rows and tuples of priority, s
 JQ
 
 section boot
-jq -R -s "$boot_program" "$output" >"$work/boot.json" 2>"$work/boot.err" ||
+jq -R -s "$entry_fields$boot_program" "$output" >"$work/boot.json" 2>"$work/boot.err" ||
   fail boot "read the candidate's boot in output.txt" "$(head -c 600 "$work/boot.err")"
 show "$work/boot.json" "the log that holds the move" '.prefix // "none"'
 show "$work/boot.json" "its lines from the start of the migrations to the end of the move" '(.lines // []) | join("\n    ")'
