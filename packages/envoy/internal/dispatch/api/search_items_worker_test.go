@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -305,7 +306,8 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 // the pass goes on with one row at once and arms no retry. The store's clock stands still, so the
 // batches grow however slow the machine is. A trigger raises the limit's error
 // (seedSearchItemsTheLimitEnds), since a real limit short enough for a test also ends other
-// statements on a busy machine.
+// statements on a busy machine. A sequence keeps evidence of the ended batch because rolling back
+// does not undo nextval.
 //
 // Negative control: a worker that always takes a full batch has its first batch ended, keeps the
 // seven rows queued and arms its retry.
@@ -384,18 +386,7 @@ func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int, 
 	seedSearchItemsParent(t, database)
 	drainSearchItems(t, testwait.Context(t), database)
 	searchItemsCommit(t, database, "seed comments and the limit on their batches", []searchItemsStatement{
-		searchItemsSQL(`create sequence batches_the_limit_ended`),
-		searchItemsSQL(fmt.Sprintf(`
-			create function limit_ends_a_batch() returns trigger language plpgsql as $$
-			begin
-				if (select count(*) from written where text like 'slow%%') > %d then
-					perform nextval('batches_the_limit_ended');
-					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
-				end if;
-				return null;
-			end $$`, most)),
-		searchItemsSQL(`create trigger limit_ends_a_batch after insert on search_items
-			referencing new table as written for each statement execute function limit_ends_a_batch()`),
+		searchItemsSQL(searchtest.LimitEndsABatch(most)),
 		searchItemsSQL(`insert into comments (issue_key, author, body)
 			select 'SRCH-1', $1, body from unnest($2::text[]) with ordinality as c (body, n) order by n`, searchItemsAuthorJSON, comments),
 	})

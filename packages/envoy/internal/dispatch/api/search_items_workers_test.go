@@ -257,14 +257,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	drainSearchItems(t, ctx, database)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the worker's lease: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
-		t.Fatalf("take the worker's lease: took %v, %v", took, err)
-	}
+	holder := holdTheSearchItemsWorkerLease(t, database)
 	key := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "queue a comment while the lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment a refused worker leaves.")})
 
@@ -316,14 +309,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 		}
 	}
 	requireWait("a failed pass", searchItemsWorkerRetry)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
-	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
-		t.Fatalf("take the worker's lease: took %v, %v", took, err)
-	}
+	holder := holdTheSearchItemsWorkerLease(t, database)
 	fake.Advance(searchItemsWorkerRetry)
 	requireWait("a refused pass", searchItemsWorkerRetry)
 	if err := holder.Rollback(ctx); err != nil {
