@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In Claude Code and Codex sessions, the notice of an answer that Dispatch did not store now gives a
+  command that is ready to run: it holds the whole answer, quoted for the shell. Before, the command said
+  `--body ...` and the answer stood beside it. An answer too long for one command, from 128 KiB, still
+  stands beside the command.
+time: 2026-12-29T18:15:00Z
+custom:
+  Issue: INFRA-9373

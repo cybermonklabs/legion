@@ -93,6 +93,7 @@ interface SentCard {
 export async function bootConsumer(
   query: string,
   options: {
+    readonly cwd?: string;
     readonly gap?: boolean;
     readonly refuse?: {
       readonly status: number;
@@ -250,6 +251,7 @@ export async function bootConsumer(
   const notifications: string[] = [];
   const context: SessionContext & HostContextMembers = {
     ...base,
+    ...(options.cwd !== undefined && { cwd: options.cwd }),
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],

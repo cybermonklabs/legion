@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
+import { commandOf } from "../../test/direct-reply-stand-in";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import {
   DispatchNoRouteError,
@@ -10,12 +11,13 @@ import {
 import { lostAnswerNotice, lostAnswers, unstoredAnswerNotice } from "../lost-answer";
 
 const POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
-const SEND = `dispatch comment --body ... --reply-to ${POST}`;
-const READ = `dispatch read --comment ${POST}`;
-const MESSAGE_SEND = `dispatch message --body ... --in-reply-to ${POST}`;
-const MESSAGE_READ = `dispatch read --message ${POST}`;
 const QUESTION = "What blocks the release?";
 const ANSWER = "The migration guard.\nIt waits for the second replica.";
+const SEND = `dispatch comment --body ... --reply-to ${POST}`;
+const SEND_ANSWER = `dispatch comment --body '${ANSWER}' --reply-to ${POST}`;
+const READ = `dispatch read --comment ${POST}`;
+const MESSAGE_SEND = `dispatch message --body '${ANSWER}' --in-reply-to ${POST}`;
+const MESSAGE_READ = `dispatch read --message ${POST}`;
 
 const LANDED = new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", "/reply");
 const UNAVAILABLE = new DispatchServiceError("UNAVAILABLE", 503, "starting");
@@ -48,21 +50,17 @@ const command = (body = "/model opus") => post({ mode: "steer", body });
 
 describe("lostAnswerNotice", () => {
   // If this test fails because it is brittle, delete it.
-  test("a side question's answer that was not stored comes with its question, its whole text and the command", () => {
+  test("a side question's answer that was not stored comes with its question and the command that holds its whole text", () => {
     expect(lostAnswerNotice(post(), { body: ANSWER }, new DispatchNoRouteError())).toBe(
       [
         `Dispatch did not store your answer to this side question (comment ${POST}): ${QUESTION}`,
-        "Your answer was:",
-        "```",
-        ANSWER,
-        "```",
-        `To send it again: ${SEND}`,
+        `To send it again: ${SEND_ANSWER}`,
       ].join("\n")
     );
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a command's outcome that was not stored comes with the command and the outcome", () => {
+  test("a command's outcome that was not stored comes with the command that was run and the one that sends the outcome", () => {
     expect(
       lostAnswerNotice(
         command(),
@@ -72,11 +70,7 @@ describe("lostAnswerNotice", () => {
     ).toBe(
       [
         `Dispatch did not store the outcome of this command (comment ${POST}): /model opus`,
-        "The outcome was:",
-        "```",
-        "Model set to opus.",
-        "```",
-        `To send it again: ${SEND}`,
+        `To send it again: dispatch comment --body 'Model set to opus.' --reply-to ${POST}`,
       ].join("\n")
     );
   });
@@ -106,12 +100,8 @@ describe("lostAnswerNotice", () => {
       expect(lostAnswerNotice(post(), { body: ANSWER }, error)).toBe(
         [
           `Dispatch may have stored your answer to this side question (comment ${POST}): ${QUESTION}`,
-          "Your answer was:",
-          "```",
-          ANSWER,
-          "```",
           `Read the conversation first: ${READ}`,
-          `If it is not there, send it again: ${SEND}`,
+          `If it is not there, send it again: ${SEND_ANSWER}`,
         ].join("\n")
       );
     });
@@ -143,10 +133,6 @@ describe("lostAnswerNotice", () => {
       expect(lostAnswerNotice(message(fields), { body: ANSWER }, error)).toBe(
         [
           `Dispatch ${stored === "not" ? "did not store" : "may have stored"} your answer to this side question (message ${POST}): ${QUESTION}`,
-          "Your answer was:",
-          "```",
-          ANSWER,
-          "```",
           ...commands,
         ].join("\n")
       );
@@ -157,20 +143,54 @@ describe("lostAnswerNotice", () => {
     const long = "a".repeat(300);
     const notice = lostAnswerNotice(post({ body: long }), { body: long }, new Error("refused"));
 
-    expect(notice?.split("\n").slice(0, 4)).toEqual([
+    expect(notice?.split("\n")).toEqual([
       expect.stringMatching(/: a{200}…$/),
-      "Your answer was:",
-      "```",
-      long,
+      `To send it again: dispatch comment --body ${long} --reply-to ${POST}`,
     ]);
   });
 
-  test("an answer that holds a fence stays whole inside a longer one", () => {
-    const answer = "Run this:\n````sh\ndispatch read\n````\nThen tell me.";
+  test.each([
+    ["quotes, a dollar sign, a backtick and line feeds", `It's "$HOME" or \`id\`:\n\\n $(id)!\n`],
+    ["a flag at its start", "--force is the flag.\nUse it once."],
+  ])("a shell gives dispatch the whole text of an answer with %s", (_, answer) => {
     const notice = lostAnswerNotice(post(), { body: answer }, new DispatchNoRouteError());
 
+    expect(commandOf(notice ?? "")).toEqual([
+      "comment",
+      ...(answer.startsWith("--") ? [`--body=${answer}`] : ["--body", answer]),
+      "--reply-to",
+      POST,
+    ]);
+  });
+
+  describe("at the longest command that Linux starts", () => {
+    const room = 131_071 - `dispatch comment --body '' --reply-to ${POST}`.length;
+    const longest = "é".repeat(room / 2).padEnd(Math.ceil(room / 2), "a");
+
+    test("the command holds the text", () => {
+      const notice = lostAnswerNotice(post(), { body: longest }, new DispatchNoRouteError());
+      const command = `dispatch comment --body '${longest}' --reply-to ${POST}`;
+
+      expect(notice).toEndWith(`${QUESTION}\nTo send it again: ${command}`);
+      expect(Bun.spawnSync(["bash", "-n", "-c", command]).exitCode).toBe(0);
+    });
+
+    test("one byte more leaves the text beside the command", () => {
+      const text = `${longest}a`;
+      const notice = lostAnswerNotice(post(), { body: text }, new DispatchNoRouteError());
+
+      expect(notice).toEndWith(
+        `${QUESTION}\nYour answer was:\n\`\`\`\n${text}\n\`\`\`\nTo send it again: ${SEND}`
+      );
+    });
+  });
+
+  test("a reason that holds a fence stays whole inside a longer one", () => {
+    const reason = "The model said:\n````sh\ndispatch read\n````\nThen it stopped.";
+    const notice = lostAnswerNotice(post(), { error: reason }, new DispatchNoRouteError());
+
     expect(notice).toEndWith(
-      `\nYour answer was:\n\`\`\`\`\`\n${answer}\n\`\`\`\`\`\nTo send it again: ${SEND}`
+      `\nThe reason was:\n\`\`\`\`\`\n${reason}\n\`\`\`\`\`\nTo answer the question: ${SEND}`
     );
   });
 
@@ -179,7 +199,7 @@ describe("lostAnswerNotice", () => {
     const notice = lostAnswerNotice(post(), { body: ANSWER }, outage);
 
     expect(notice).toStartWith("Dispatch did not store your answer");
-    expect(notice).toEndWith(`\nTo send it again: ${SEND}`);
+    expect(notice).toEndWith(`\nTo send it again: ${SEND_ANSWER}`);
   });
 
   const silent: readonly (readonly [string, DispatchDelivery, DeliveryReplyArgs, unknown])[] = [
@@ -201,20 +221,27 @@ describe("unstoredAnswerNotice", () => {
     [
       "a mention on an issue",
       { ...mention, issueKey: "CORE-1" },
-      `dispatch comment --issue CORE-1 --body ... --reply-to ${POST}`,
+      `dispatch comment --issue CORE-1 --body '${ANSWER}' --reply-to ${POST}`,
     ],
-    ["a comment on a document", mention, "reply in the thread of that comment"],
     [
       "a message on an issue",
       message({ issueKey: "CORE-1" }),
-      `dispatch message --issue CORE-1 --body ... --in-reply-to ${POST}`,
+      `dispatch message --issue CORE-1 --body '${ANSWER}' --in-reply-to ${POST}`,
     ],
     ["a message", message(), MESSAGE_SEND],
-    ["a direct post", post(), SEND],
+    ["a direct post", post(), SEND_ANSWER],
   ] as const)("the notice for %s names how to answer it", (_, delivery, send) => {
     const notice = unstoredAnswerNotice(delivery, { body: ANSWER }, new DispatchNoRouteError());
 
     expect(notice).toEndWith(`\nTo send it again: ${send}`);
+  });
+
+  test("the notice for a comment on a document, which no command answers, holds the text apart", () => {
+    const notice = unstoredAnswerNotice(mention, { body: ANSWER }, new DispatchNoRouteError());
+
+    expect(notice).toEndWith(
+      `${QUESTION}\nYour answer was:\n\`\`\`\n${ANSWER}\n\`\`\`\nTo send it again: reply in the thread of that comment`
+    );
   });
 
   test("the word that a shell command's outcome is not known is an outcome", () => {

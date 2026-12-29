@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import {
   asMessageFrame,
@@ -12,6 +14,7 @@ import {
 } from "@legion/envoy-client/test/direct-reply-stand-in";
 import { commentFrame } from "@legion/pi-shared/test/comment-frames";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
@@ -39,19 +42,22 @@ const SIDE_QUESTION = commentFrame({
 const COMMAND = "/model anthropic/opus";
 const SHELL_LINE = "!touch ran";
 const SHELL_COMMAND = commentFrame({ session: SESSION, id: DIRECT_POST, body: SHELL_LINE });
-const expiredCommand = () => ({
+const pendingCommand = (post: string, confirmedAt: number) => ({
   type: "custom",
   customType: COMMAND_RECEIPT_ENTRY,
   data: {
     session_id: SESSION,
-    message_id: DIRECT_POST,
+    message_id: post,
     attempt: 1,
     state: "pending",
     body: SHELL_LINE,
     mode: "steer",
-    confirmed_at_ms: Date.now() - 60_000,
+    confirmed_at_ms: confirmedAt,
   },
 });
+const expiredCommand = () => pendingCommand(DIRECT_POST, Date.now() - 60_000);
+const PRINTING_LINE = "!printf 'once\\n' >> runs; printf ran";
+const PRINTING_COMMAND = commentFrame({ session: SESSION, id: DIRECT_POST, body: PRINTING_LINE });
 
 type Session = Awaited<ReturnType<typeof bootConsumer>>;
 
@@ -64,6 +70,7 @@ function boot(
   }: {
     readonly output?: string;
     readonly entries?: readonly unknown[];
+    readonly cwd?: string;
     readonly turn?: "streaming";
   } = {}
 ): Promise<Session> {
@@ -107,6 +114,23 @@ async function lostInTurn(
   await clock.wait("the held notice", () => session.heldNotices("did not store").length > 0);
 }
 
+async function handedBack(
+  clock: PassClock,
+  standIn: DirectReplyStandIn,
+  session: Session,
+  delivered: number
+): Promise<void> {
+  const tried = standIn.tries.length;
+  const inbox = session.relay(9, PRINTING_COMMAND, { delivered });
+  await clock.wait("the first try of this delivery", () => standIn.tries.length > tried);
+  await clock.steppingUntil(
+    "the frame to go back",
+    () => session.replies(inbox).includes("nak"),
+    60_000,
+    100
+  );
+}
+
 describe("an answer that Dispatch did not store, in Oh My Pi", () => {
   test(
     "a side question's answer is told after the last try, once and with no turn, and its command sends it again",
@@ -134,8 +158,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         ]);
         expect(notice?.content).toContain("did not store");
         expect(notice?.content).toContain(QUESTION);
-        expect(notice?.content).toContain(ANSWER);
-        expect(notice?.content).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`);
+        expect(notice?.content).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION, ANSWER)}`);
 
         const again = async () => {
           const home = makeHome();
@@ -144,7 +167,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
             said += text;
           };
           const code = await runDispatchCli(
-            commandOf(notice?.content ?? "", ANSWER),
+            commandOf(notice?.content ?? ""),
             {
               ...process.env,
               HOME: home,
@@ -186,8 +209,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         const [notice] = notices(session);
         expect(notice?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
         expect(notice?.content).toContain("did not store your answer");
-        expect(notice?.content).toContain(ANSWER);
-        expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION)}`);
+        expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION, ANSWER)}`);
       });
     })
   );
@@ -251,8 +273,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         const [notice] = notices(session);
         expect(notice?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
         expect(notice?.content).toContain(COMMAND);
-        expect(notice?.content).toContain(outcome);
-        expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION)}`);
+        expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION, outcome)}`);
       });
     })
   );
@@ -357,6 +378,143 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
       })
     );
   }
+
+  for (const { refusal, tries } of [
+    { refusal: "unavailable", tries: 5 },
+    { refusal: "unknown post", tries: 2 },
+  ] as const) {
+    test(
+      `a shell command's output that Dispatch answered with "${refusal}" is sent again with each return of its frame, until it is stored, and the command runs once`,
+      inRow(async () => {
+        const cwd = makeHome();
+        const standIn = directReplyStandIn(() => refusal, PRINTING_LINE);
+        const session = await boot(`lost-answer-output-${tries}`, standIn, { cwd });
+
+        await onPassClock(async (clock) => {
+          await handedBack(clock, standIn, session, 1);
+          await handedBack(clock, standIn, session, 2);
+          standIn.answers = () => "stored";
+          const stored = session.relay(9, PRINTING_COMMAND, { delivered: 3 });
+          await clock.wait("the relay's done", () => session.replies(stored).includes("done"));
+          const copy = session.relay(
+            10,
+            JSON.stringify({
+              ...JSON.parse(PRINTING_COMMAND),
+              event_id: "evt-copy",
+              dedupe_key: "copy",
+            })
+          );
+          await clock.wait("the copy's done", () => session.replies(copy).includes("done"));
+          await clock.turns(20, "a try after the stored one");
+
+          const first = standIn.tries.slice(0, tries);
+          expect(first[0]).toMatchObject({
+            body: `${PRINTING_LINE}\n\n\`\`\`\nran\n\`\`\``,
+            command_outcome: "ran",
+          });
+          expect(standIn.tries).toEqual([...first, ...first, ...first.slice(0, 1)]);
+          expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("once\n");
+          expect(notices(session)).toHaveLength(1);
+        });
+      })
+    );
+  }
+
+  test(
+    "the report of a shell that could not start is sent again when its frame comes again",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "unknown post", PRINTING_LINE);
+      const cwd = join(makeHome(), "gone");
+      const session = await boot("lost-answer-no-shell", standIn, { cwd });
+
+      await onPassClock(async (clock) => {
+        await handedBack(clock, standIn, session, 1);
+        standIn.answers = () => "stored";
+        const stored = session.relay(9, PRINTING_COMMAND, { delivered: 2 });
+        await clock.wait("the relay's done", () => session.replies(stored).includes("done"));
+
+        expect(standIn.tries[0]).toMatchObject({ command_outcome: "refused" });
+        expect(standIn.tries.slice(2)).toEqual(standIn.tries.slice(0, 1));
+      });
+    })
+  );
+
+  test(
+    "a later process, which does not have the output, says that the result is unknown and runs nothing",
+    inRow(async () => {
+      const cwd = makeHome();
+      const standIn = directReplyStandIn(() => "unknown post", PRINTING_LINE);
+      const stopped = await boot("lost-answer-output-stopped", standIn, { cwd });
+      await onPassClock((clock) => handedBack(clock, standIn, stopped, 1));
+      await stopped.stop();
+
+      standIn.answers = () => "stored";
+      const session = await boot("lost-answer-output-resumed", standIn, {
+        cwd,
+        entries: stopped.entries(),
+      });
+      await onPassClock(async (clock) => {
+        const inbox = session.relay(9, PRINTING_COMMAND, { delivered: 2 });
+        await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
+
+        const [answer, ...more] = standIn.tries.slice(2);
+        expect(more).toEqual([]);
+        expect(answer?.body).toContain("The result is unknown.");
+        expect(answer).not.toHaveProperty("command_outcome");
+        expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("once\n");
+      });
+    })
+  );
+
+  test(
+    "the newest 100 outcomes that Dispatch did not store are kept, and one that it stored takes no place",
+    inRow(async () => {
+      const posts = Array.from({ length: 103 }, () => randomUUID());
+      const [first = "", second = "", third = "", fourth = ""] = posts;
+      const sent = new Map<string, string>();
+      let stores = false;
+      const session = await bootConsumer("lost-answer-many", {
+        cwd: join(makeHome(), "gone"),
+        entries: posts.map((post) => pendingCommand(post, Date.now())),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: (url, init) => {
+          const post = /\/comments\/([^/]+)\/direct-replies$/.exec(url.pathname)?.[1];
+          if (post === undefined) return undefined;
+          const { body } = JSON.parse(String(init?.body)) as { readonly body: string };
+          sent.set(post, body);
+          return stores
+            ? Response.json({ id: "reply-1", body, reply_to: null }, { status: 201 })
+            : Response.json({ code: "COMMENT_NOT_FOUND", error: "no such post" }, { status: 404 });
+        },
+      });
+      const returned = async (post: string, answer: "nak" | "done") => {
+        const frame = commentFrame({ session: SESSION, id: post, body: SHELL_LINE });
+        const inbox = session.relay(posts.indexOf(post) + 1, frame, {
+          delivered: answer === "nak" ? 1 : 2,
+        });
+        await until(`${answer} for ${post}`, () => session.replies(inbox).includes(answer));
+      };
+      const lose = async (lost: readonly string[]) => {
+        stores = false;
+        await Promise.all(lost.map((post) => returned(post, "nak")));
+      };
+      const store = async (post: string) => {
+        stores = true;
+        await returned(post, "done");
+        return sent.get(post);
+      };
+      const report = "The command could not start";
+
+      for (const post of posts.slice(0, 4)) await lose([post]);
+      await lose(posts.slice(4, 100));
+      expect(await store(second)).toContain(report);
+      await lose(posts.slice(100, 101));
+      expect(await store(first)).toContain(report);
+      await lose(posts.slice(101));
+      expect(await store(third)).toContain("The result is unknown.");
+      expect(await store(fourth)).toContain(report);
+    })
+  );
 
   test(
     "a session that closed before the last try is told nothing, and nothing is kept for it",

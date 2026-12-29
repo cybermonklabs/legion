@@ -560,6 +560,7 @@ const NATS_RETRY_INTERVAL_MS = 15_000;
 const RELAY_CONNECTION_CLOSED = "the NATS connection closed";
 const DELIVERY_PICTURES_TIMEOUT_MS = 20_000;
 const BTW_EVENTS_LIMIT = 1_000;
+const UNSTORED_REPORTS_LIMIT = 100;
 const LATE_BTW_NOTE =
   "This BTW was asked while this session was not taking messages. It is shown for your " +
   "information only: it runs no side turn and needs no answer. Dispatch shows whether it was " +
@@ -2381,6 +2382,7 @@ function installPersonTurns(
   type CommandReportAddress = CommandAddress &
     Pick<Exclude<CommandReceipt, PendingCommand>, "command_outcome">;
 
+  const unstoredReports = new Map<string, () => Promise<void>>();
   const answeringCommands = new Map<string, Promise<true>>();
   const commandAnswerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
@@ -2396,6 +2398,7 @@ function installPersonTurns(
     answeringCommands.set(key, promise);
     void underWay(address.session_id, async () => {
       await post();
+      unstoredReports.delete(key);
       try {
         markCommand(address, "answered", privateReceipt);
       } catch (error) {
@@ -2572,7 +2575,7 @@ function installPersonTurns(
       const finished = Promise.withResolvers<void>();
       const claim = { command, finished: finished.promise, stop: () => {} };
       runningShellCommands.set(session, claim);
-      let report: string;
+      let postReport: () => Promise<void>;
       let started = false;
       try {
         const result = await runShellCommand(command, {
@@ -2594,7 +2597,14 @@ function installPersonTurns(
         });
         const handed = sessionOpen(session);
         const printed = shellCommandReport(line, result);
-        report = handed ? printed : shellCommandWithheldReport(printed);
+        const report = handed ? printed : shellCommandWithheldReport(printed);
+        const reply = commandReply(report, started ? "ran" : "refused");
+        postReport = () => postTypedInputReply(delivery, session, reply);
+        unstoredReports.set(commandAnswerKey(receipt), postReport);
+        if (unstoredReports.size > UNSTORED_REPORTS_LIMIT) {
+          const oldest = unstoredReports.keys().next();
+          if (oldest.done !== true) unstoredReports.delete(oldest.value);
+        }
         if (session !== "") {
           agentStreamOf(session).record(
             agentStreamFramesSubject(session),
@@ -2635,11 +2645,7 @@ function installPersonTurns(
         if (runningShellCommands.get(session) === claim) runningShellCommands.delete(session);
         finished.resolve();
       }
-      await postTypedInputReply(
-        delivery,
-        session,
-        commandReply(report, started ? "ran" : "refused")
-      );
+      await postReport();
     });
   };
 
@@ -2994,6 +3000,7 @@ function installPersonTurns(
     btwEvents,
     noteBtw,
     runningShellCommands,
+    unstoredReports,
     answeringCommands,
     commandAnswerKey,
     answerCommand,
@@ -3574,6 +3581,7 @@ function commandFinishFor(scope: {
 function dispatchCommandStep(
   scope: Pick<
     PersonTurnsPart,
+    | "unstoredReports"
     | "answeringCommands"
     | "commandAnswerKey"
     | "answerCommand"
@@ -3607,6 +3615,7 @@ function dispatchCommandStep(
   | Promise<void>
   | { readonly commandKey: string | undefined; readonly command: CommandReceipt | undefined } {
   const {
+    unstoredReports,
     answeringCommands,
     commandAnswerKey,
     answerCommand,
@@ -3659,6 +3668,11 @@ function dispatchCommandStep(
     if (command.state === "spent" || command.state === "answered") {
       releaseWaitingHandoff({ owner, held });
       return taken();
+    }
+    const postReport = unstoredReports.get(commandAnswerKey(command));
+    if (postReport !== undefined) {
+      finishCommand(answerCommand(command, postReport));
+      return "handled";
     }
     const pendingKind = command.state === "pending" ? commandKind(command.body) : undefined;
     let reply: string | undefined;
@@ -4054,6 +4068,7 @@ function installDelivery(
     showReplayCard,
     btwEvents,
     noteBtw,
+    unstoredReports,
     answeringCommands,
     commandAnswerKey,
     answerCommand,
@@ -4362,6 +4377,7 @@ function installDelivery(
     const finishCommand = commandFinishFor({ logger, owner, held, claim, rendered, taken });
     return claim.handoff(async () => {
       const commandStep = dispatchCommandStep({
+        unstoredReports,
         answeringCommands,
         commandAnswerKey,
         answerCommand,
