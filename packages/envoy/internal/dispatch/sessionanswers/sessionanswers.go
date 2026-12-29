@@ -47,16 +47,10 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // recipientsArm is the select of S1 (reached_by_destination): the event of each row of
 // event_recipients that addresses the session $1 as a session, of a person's event of the five
 // types created since the window's start $2, by its type, the id its payload names and the
-// resolution an ask.resolved carries. Its tests of the row repeat the predicate of
-// event_recipients_session (a session's row of a person's words) and name both of its keys, the
-// addressee and the event's time, so the planner reads the session's rows in the window from that
-// index alone and each row's event by its primary key. The row alone holds the arm's tests of the
-// event: person_words holds that the event is a person's of the types of
-// model.PersonWordsEventTypesSQL, and event_at holds its created_at, as each writer of a row
-// computes them from the event. A test of the event's actor and type as well would name the
-// predicate of events_person_words_with_declines, which the planner prices far below the events
-// it holds (no statistics hold actor->>'kind'), so it would read every person's event through
-// that index and look up each one's rows, rather than read the session's rows and their events.
+// resolution an ask.resolved carries. A request may not read event_recipients, which names no
+// project, so dispatch_recipient_event_keys finds the events as the tables' owner, through
+// event_recipients_session, and gives the ids of those the caller's policy admits. The arm reads
+// the events themselves by their primary key, under that policy.
 // A row the write wrote at the event's commit counts from that commit. At the present a row the
 // outbox's lookup path or the catch-up pass wrote for an older build's event counts from its write,
 // since each records a copy that reached the session: the lookup path writes a session's row once
@@ -64,33 +58,27 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // subject an older build's outbox recorded as reached. Such rows never leave the list, so the arm
 // reads them whatever the position; an answer or a decline does leave it, so as of a position, an
 // event id bound that is not empty, the arm reads one only of an event at or below it (ListAsOf). At
-// a cut ($3, atCut) the events shadow holds the event by the cut: a row written at the commit counts
+// a cut the function gets the cut's time (asof.Through): a row written at the commit counts
 // then, and any other row only where the event was published by the cut, whenever the row was
-// written. The arm bounds event_at by the cut too, since the planner does not carry the shadow's
-// bound on created_at onto it.
-func recipientsArm(atCut bool, bound string) string {
+// written.
+func recipientsArm(bound string) string {
 	arm := `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
-		from event_recipients r
-		join events e on e.id = r.event_id
-		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $1 and r.event_at >= $2`
-	if atCut {
-		return arm + ` and r.event_at <= $3::timestamptz
-		  and (r.at_commit or e.published_at <= $3::timestamptz)`
-	}
+		from events e
+		where e.id = any(array(select found.id
+			from public.dispatch_recipient_event_keys($1::text, $2, ` + asof.Through + `, false) found))`
 	if bound == "" {
 		return arm
 	}
 	return arm + `
-		  and ` + answerBound("e", bound)
+		  and ` + answerBound("e.type", "e.id", bound)
 }
 
-// answerBound is the SQL predicate, on the event that the alias event names, that holds of an
-// event of any type the list reads whatever its position, and of an answer's or a decline's event
-// only where its id is at or below the position's event id bound.
-func answerBound(event, bound string) string {
-	return `(` + event + `.type not in ('ask.answered', 'ask.resolved') or ` + event + `.id <= ` + bound + `)`
+// answerBound is the SQL predicate, on the event whose type and id the SQL expressions kind and id give,
+// that holds of an event of any type the list reads whatever its position, and of an answer's or a
+// decline's event only where its id is at or below the position's event id bound.
+func answerBound(kind, id, bound string) string {
+	return `(` + kind + ` not in ('ask.answered', 'ask.resolved') or ` + id + ` <= ` + bound + `)`
 }
 
 // personWords is the SQL predicate, on the event e, of a person's event of a type that carries a
@@ -230,7 +218,7 @@ func (k attemptKind) unsettled(atCut bool, bound string) string {
 	if asOfBound {
 		settled = `select distinct on (settled_receipt.payload->>'attempt') settled_receipt.payload->>'attempt' = i.attempt::text as own,
 			       settled_receipt.payload->>'state' = '` + model.DeliveryStateFailed + `' and ` + replaced("settled_receipt.payload->>'error'") + ` as superseded
-			from ` + k.postReceipts("settled_receipt", "i.post_id::text") + ` and settled_receipt.id <= ` + bound + `
+			from ` + k.postReceipts("settled_receipt", "i.post_id::text", bound) + `
 			order by settled_receipt.payload->>'attempt', settled_receipt.id desc`
 	}
 	return `(
@@ -240,14 +228,28 @@ func (k attemptKind) unsettled(atCut bool, bound string) string {
 			) settled_attempts)`
 }
 
-// postReceipts is the from item and where clause, under the alias alias, of the receipts of the
-// kind of the post that the SQL expression post (text) names, as their payloads carry it. They are
-// read through events_delivery_receipts (migration 20261224210000) by the post, and by the id
-// where the caller bounds it, whose predicate the where clause states.
-func (k attemptKind) postReceipts(alias, post string) string {
-	return `events ` + alias + `
-			where ` + alias + `.type = '` + k.receipt + `' and ` + receiptPost(alias) + ` is not null
-			  and ` + receiptPost(alias) + ` = ` + post
+// everyEvent is an event id bound that every event is at or below.
+const everyEvent = `9223372036854775807`
+
+// receiptsOf is a from item under the alias alias: the receipts, after the event id after and at or below the
+// event id through, of the posts whose ids the text[] expression posts names, as their payloads carry
+// them. dispatch_delivery_receipt_event_keys finds them through events_delivery_receipts, and the
+// events are read by their primary key, under the caller's policy. The offset keeps that read its own:
+// a test of the type beside the ids names the predicate of other partial indexes of events.
+func receiptsOf(alias, posts, after, through string) string {
+	return `(
+				select one.id, one.type, one.actor, one.created_at, one.payload from events one
+				where one.id = any(array(select found.id
+					from public.dispatch_delivery_receipt_event_keys(` + posts + `, ` + after + `, ` + through + `) found))
+				offset 0
+			) ` + alias
+}
+
+// postReceipts is the from item and where clause, under the alias alias, of the receipts of the kind at
+// or below the event id bound of the post that the SQL expression post (text) names (receiptsOf).
+func (k attemptKind) postReceipts(alias, post, bound string) string {
+	return receiptsOf(alias, `array[`+post+`]`, "0", bound) + `
+			where ` + alias + `.type = '` + k.receipt + `'`
 }
 
 // receipts is the from item and where clause, under the alias alias, of the receipts at or below
@@ -255,11 +257,11 @@ func (k attemptKind) postReceipts(alias, post string) string {
 // as its receipt's payload carries it (text), target read only of a kind keyed by it
 // (postReceipts).
 func (k attemptKind) receipts(alias, post, target, attempt, bound string) string {
-	from := k.postReceipts(alias, post) + ` and ` + alias + `.payload->>'attempt' = ` + attempt
+	from := k.postReceipts(alias, post, bound) + ` and ` + alias + `.payload->>'attempt' = ` + attempt
 	if k.keyedByTarget {
 		from += ` and ` + alias + `.payload->>'target' = ` + target
 	}
-	return from + ` and ` + alias + `.id <= ` + bound
+	return from
 }
 
 // takenAt is the SQL predicate that holds where the attempt that the SQL expressions post, target
@@ -455,7 +457,7 @@ var asOfFilter = sourceFilter{movedPosts: "$5::text[]"}
 // bound is not empty, its sources narrowed by filter.
 func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(false, bound) + `
+	with reached_by_destination as (` + recipientsArm(bound) + `
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", bound) + itemOrder
 }
 
@@ -471,7 +473,7 @@ var commandCutQuery = queryAtCut(true)
 
 func queryAtCut(commandOutcomes bool) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(true, "") + `
+	with reached_by_destination as (` + recipientsArm("") + `
 	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, cutSources, "") + itemRows("$4", "") + itemOrder
 }
 
@@ -571,7 +573,8 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 			select (array_agg(state_event.type order by state_event.id desc))[1] as type,
 			       (array_agg(state_event.payload->'answer'->>'at' order by state_event.id desc))[1] as answer_at
 			from events state_event
-			where state_event.type in ('ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
+			where state_event.type in ('ask.answered', 'ask.resolved')
+			  and state_event.id = any(array(select found.id from public.dispatch_ask_event_keys(array[x.id]) found))
 			  and state_event.id <= ` + bound + `
 		) latest
 		where latest.type = 'ask.answered'
@@ -637,9 +640,8 @@ func failedReceiptIDs(messages, bound string) string {
 	if messages == "" {
 		ids := `select distinct e.payload->>'message_id' as id
 		from events e
-		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		  and e.created_at >= ` + deliveredSince + `
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
+		where e.id = any(array(select found.id
+			from public.dispatch_session_failed_delivery_event_keys($1::text, ` + deliveredSince + `, ` + asof.Through + `) found))`
 		if bound != "" {
 			ids += ` and e.id <= ` + bound
 		}
@@ -650,7 +652,7 @@ func failedReceiptIDs(messages, bound string) string {
 		where exists (
 			select from (
 				select failed_receipt.actor, failed_receipt.payload->>'state' as state
-				from ` + messageAttempts.postReceipts("failed_receipt", "failed_message.id") + ` and failed_receipt.id <= ` + bound + `
+				from ` + messageAttempts.postReceipts("failed_receipt", "failed_message.id", bound) + `
 				offset 0
 			) failure
 			where failure.state = 'failed' and failure.actor->>'kind' = 'session' and failure.actor->>'id' = $1)`
@@ -678,22 +680,11 @@ type sourceFilter struct {
 // after it name (movedPostsQuery), and an after read the posts it touched. It reads each post's
 // receipts after bound through events_delivery_receipts, from the post and bound on, so its cost
 // follows the posts whatever the log holds above bound, as it does while an open event writer holds
-// an after read's horizon below the events its snapshot sees, and a cached generic plan prices the
-// posts as an array's few, not as the events above a position it does not know, which it prices at
-// a third of the log. The bound is a comparison of the index's whole key, which events_pkey cannot
-// answer, and the offset keeps the read one lookup for each post: as a join, the planner reads the
-// whole index where it holds few receipts, or the events above bound along events_pkey where it
-// prices them few.
+// an after read's horizon below the events its snapshot sees.
 func movedAttempts(posts, bound string) string {
 	return `moved_attempts as (
-		select distinct r.type, moved_post.id as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
-		from unnest(` + posts + `) moved_post(id)
-		cross join lateral (
-			select r.type, r.payload from events r
-			where r.type in ('comment.delivery', 'message.delivery') and ` + receiptPost("r") + ` is not null
-			  and ` + receiptPost("r") + ` = moved_post.id and (` + receiptPost("r") + `, r.id) > (moved_post.id, ` + bound + `)
-			offset 0
-		) r
+		select distinct r.type, ` + receiptPost("r") + ` as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
+		from ` + receiptsOf("r", posts, bound, everyEvent) + `
 	), `
 }
 

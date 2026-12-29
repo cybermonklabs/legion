@@ -730,7 +730,7 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 // the attempts of a post another attempt of which moved after the position
 // (attemptKind.takenAtBound), or else the one read by message ID of the attempts of each message
 // intent's post (attemptKind.unsettled), not a window scan for each command. As of a position it requires the intent
-// arms to read each intent's receipts by its post (isReceiptLookup) rather than its attempt, and
+// arms to read each intent's receipts by its post (receiptKeys) rather than its attempt, and
 // else no read of receipts at all.
 func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string, asOf bool) {
 	t.Helper()
@@ -762,9 +762,8 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 		t.Errorf("%s: %d window scans, %d command probes, %d probes of a moved post's attempts and %d reads of an intent's post's attempts, both by message ID; want 1, 2, %d and %d:\n%s",
 			subject, windows, probes, unmoved, attempts, wantUnmoved, wantAttempts, plan)
 	}
-	if lookup := slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup); lookup != asOf {
-		t.Errorf("%s reads the intents' receipts by a read of %s that names the post and bounds the id: %t, want %t:\n%s",
-			subject, receiptsIndex, lookup, asOf, plan)
+	if lookup := len(eventKeyCalls(t, plan, receiptKeys)) != 0; lookup != asOf {
+		t.Errorf("%s finds the intents' receipts by %s: %t, want %t:\n%s", subject, receiptKeys, lookup, asOf, plan)
 	}
 }
 
@@ -842,7 +841,7 @@ func (*listStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEn
 
 // readsAtNoPosition holds plan, a plan of List's statement, to reading the current state alone:
 // each relation of rangedRelations under an index condition (readsByIndexRanges), and no receipt
-// through receiptsIndex, no event after a position (isReceiptsAfterScan) and no state event of an
+// by receiptKeys, no event after a position (isReceiptsAfterScan) and no state event of an
 // ask (answer_ids' state_event, as of a position). Each failure names subject and prints the plan
 // through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
@@ -850,8 +849,8 @@ func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
 	readsByIndexRanges(t, plan, subject)
 	for _, node := range explaintest.Nodes(t, plan) {
 		switch {
-		case node.Index == receiptsIndex:
-			t.Errorf("%s reads receipts by %s on `%s`, want no read of an attempt's receipts:\n%s", subject, node, node.IndexCond, plan)
+		case node.FunctionName == receiptKeys:
+			t.Errorf("%s finds receipts by %s, want no read of an attempt's receipts:\n%s", subject, node, plan)
 		case isReceiptsAfterScan(node):
 			t.Errorf("%s reads the events after a position by %s on `%s`, want no read of the log by a position:\n%s", subject, node, node.IndexCond, plan)
 		case node.Alias == "state_event":

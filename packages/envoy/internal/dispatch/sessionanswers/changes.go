@@ -307,10 +307,10 @@ var touchedQuery = `
 		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
 		       e.payload->>'id'
-		from event_recipients r
-		join events e on e.id = r.event_id
-		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1 and not r.at_commit
+		from events e
+		where e.id = any(array(select found.id
+			from public.dispatch_recipient_event_keys($4::text, $3, ` + asof.Through + `, true) found))
+		  and e.id <= $1
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
@@ -320,19 +320,13 @@ var touchedQuery = `
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $3 the touched asks, $4 the touched comments, $5 the touched messages, each kind by the event ids
 // that the function of its events' payload ids finds, by the types of that function's index:
-// events_ask_payload_id (migration 0030), events_comment_created_id, events_message_state. reached says whether the
-// event is one of query's S1 for the session as of the position $9: a row of event_recipients
-// addresses the session $1 as a session, of a person's words, from the window's start $2, of an
-// answer's or a decline's event only at or below $9 (recipientsArm, answerBound), read by
-// event_recipients_key, whose md5(addressee) the test names. The offset keeps that read a probe of
-// each touched event's rows: without it Postgres can read the session's rows from $2 once, hashed
-// by event, which from the reach's start, -infinity, is every row the session holds. The test sits
-// in the select list, and touchedSources materializes these rows before it reads it, so none of it
-// reaches the scan, whose where clause then implies the predicate of no partial index of events
-// that it could AND in and read whole: a where clause that held the person's actor implies those
-// of events_person_words_destinations and events_person_words_with_declines, which hold the
-// session's whole window, and one that held the asks' types to ask.answered and ask.resolved
-// implies that of events_issue_ask_turns, which holds every ask turn of every issue.
+// events_ask_payload_id (migration 0030), events_comment_created_id, events_message_state. touchedSources
+// materializes these rows, so no test of its own reaches the scan, whose where clause then implies
+// the predicate of no partial index of events that it could AND in and read whole: a where clause
+// that held the person's actor implies those of events_person_words_destinations and
+// events_person_words_with_declines, which hold the session's whole window, and one that held the
+// asks' types to ask.answered and ask.resolved implies that of events_issue_ask_turns, which holds
+// every ask turn of every issue.
 var touchedEvents = touchedEventsOf("dispatch_ask_event_keys", "$3") + `
 		union all` + touchedEventsOf("dispatch_comment_created_event_keys", "$4") + `
 		union all` + touchedEventsOf("dispatch_message_state_event_keys", "$5")
@@ -340,12 +334,7 @@ var touchedEvents = touchedEventsOf("dispatch_ask_event_keys", "$3") + `
 // touchedEventsOf is touchedEvents' read of the events that the function keys finds for ids.
 func touchedEventsOf(keys, ids string) string {
 	return `
-		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
-		       exists (select from event_recipients r
-		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `'
-		                 and md5(r.addressee) = md5($1) and r.addressee = $1
-		                 and r.person_words and r.event_at >= $2
-		               offset 0) and ` + answerBound("e", "$9") + ` as reached
+		select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
 		from events e
 		where e.id = any(array(select found.id from public.` + keys + `(` + ids + `::text[]) found))`
 }
@@ -369,13 +358,20 @@ var touchedFilter = sourceFilter{
 
 // touchedSources is the sources of query held to the touched items, as of the position $9: $1 the
 // session, $2 the window's start, and $3 to $7 the touched items (touchedEvents, touchedFilter).
-// Its S1 is the touched events that reached the session.
+// Its S1 is the touched events of which event_recipients holds a row that addresses the session $1 as
+// a session, of a person's words, from the window's start on, and an answer's or a decline's
+// event only at or below $9 (answerBound). dispatch_recipient_event_keys_among finds them among the
+// touched events alone, through event_recipients_key: from the reach's start, -infinity, the
+// session's rows by time are every row it holds.
 func touchedSources(commandOutcomes bool) string {
 	return `
 	with touched_events as materialized (
 		` + touchedEvents + `
 	), reached_by_destination as (
-		select type, id, resolution from touched_events where reached
+		select t.type, t.id, t.resolution from touched_events t
+		where t.event = any(array(select found.id
+			from public.dispatch_recipient_event_keys_among($1::text, $2, array(select event from touched_events)) found))
+		  and ` + answerBound("t.type", "t.event", "$9") + `
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, touchedFilter, "$9")
 }
 
