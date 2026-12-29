@@ -146,7 +146,7 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
 			allowed[name] = true
 		}
-		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
+		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", store.ListenerApplicationPrefix+id)
 		if setting.set&workerRole != 0 {
 			required = append(required, tags[i]+"/dispatch-relay")
 		}
@@ -256,7 +256,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			names = append(names, hnswfreeze.ApplicationName)
 			continue
 		case "listener: hub":
-			names = append(names, docs.ListenerApplicationPrefix+id)
+			names = append(names, store.ListenerApplicationPrefix+id)
 			continue
 		case "listener: event relay":
 			name = store.RelayListenerApplicationName
@@ -3323,14 +3323,14 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	}
 	aID, bID, cID := roleProcessID(t, a), roleProcessID(t, b), roleProcessID(t, c)
 	members := map[string]int{
-		docs.ListenerApplicationPrefix + aID: 1,
-		docs.ListenerApplicationPrefix + bID: 1,
-		docs.ListenerApplicationPrefix + cID: 1,
+		store.ListenerApplicationPrefix + aID: 1,
+		store.ListenerApplicationPrefix + bID: 1,
+		store.ListenerApplicationPrefix + cID: 1,
 	}
 	waitUntil(t, 10*time.Second, "one room-sync listener connection for each of A, B and C", func() bool {
 		connections := roleConnectionCounts(t, pair.database)
 		maps.DeleteFunc(connections, func(name string, _ int) bool {
-			return !strings.HasPrefix(name, docs.ListenerApplicationPrefix)
+			return !strings.HasPrefix(name, store.ListenerApplicationPrefix)
 		})
 		return maps.Equal(connections, members)
 	})

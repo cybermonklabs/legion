@@ -94,6 +94,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", testHookBool(env, "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", boot.TestHooksEnabled, &boot.DeliveryStandbyReports))
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", boot.TestHooksEnabled, &boot.RoomQueryDeadline))
 	problems.invalid("DISPATCH_TEST_ROOM_REREAD", testHookOff(env, "DISPATCH_TEST_ROOM_REREAD", boot.TestHooksEnabled, &boot.RoomRereadOff))
+	problems.invalid("DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", testHookOff(env, "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", boot.TestHooksEnabled, &boot.RoomOutageRenewalOff))
 	problems.invalid("DISPATCH_TEST_ROOM_DROP_LEGACY", testHookLegacyRoomChannels(env, boot.TestHooksEnabled, &boot.RoomDropLegacy))
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", boot.TestHooksEnabled, &boot.EnvoyCallDeadline))
 	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", boot.TestHooksEnabled, &boot.OIDCGiveUp))

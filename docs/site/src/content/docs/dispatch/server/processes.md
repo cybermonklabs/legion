@@ -19,6 +19,7 @@ Before deploying this version, deploy the room bus bridge to every serving Dispa
 The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
 Check each process's commit through `/healthz` to confirm that every process runs the bridge.
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
+An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `restore-answered-asks`, `convert-decisions`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).

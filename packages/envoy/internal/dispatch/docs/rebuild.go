@@ -247,6 +247,9 @@ func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID s
 	if err != nil {
 		return roomowner.Claim{}, "", fmt.Errorf("%w: judge the document's owner for rebuild: %v", ErrServiceUnavailable, err)
 	}
+	if claim.Owner() == s.processID && !s.roomBus.Connected() {
+		return roomowner.Claim{}, roomOwnerUnanswered, nil
+	}
 	return claim, "", nil
 }
 
@@ -280,13 +283,23 @@ const (
 	readThenEdit        = "Read the document again, then edit again"
 )
 
+type liveRebuildError struct {
+	error
+	cause string
+}
+
+func (e *liveRebuildError) Unwrap() error { return e.error }
+
 func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next string) error {
 	latest, err := savedVersionNumber(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild from the latest saved version, %d, discards every edit made after it. %s",
-		ErrDocumentLive, artifactID, cause, latest, next)
+	return &liveRebuildError{
+		error: fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild from the latest saved version, %d, discards every edit made after it. %s",
+			ErrDocumentLive, artifactID, cause, latest, next),
+		cause: cause,
+	}
 }
 
 func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {

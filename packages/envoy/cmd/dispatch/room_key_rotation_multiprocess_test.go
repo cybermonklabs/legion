@@ -102,7 +102,7 @@ func (r rotationRoom) requireShared(t *testing.T, other *dispatchProcess, fruit,
 	if owner, _ := roomProofOwner(t, r.pair, r.artifactID); owner != roleProcessID(t, r.owner) {
 		t.Fatalf("%s, process %q owns the document, want %s, which %s then has to ask", when, owner, r.pair.name(r.owner), r.pair.name(other))
 	}
-	r.owner.holdPersistenceUntilFlush(t, r.artifactID)
+	r.owner.holdPersistenceUntilRelease(t, r.artifactID)
 	deleteParagraph(t, r.bob, fruit)
 	barrier := map[string]any{"barrier": "bob's delete of the " + fruit}
 	if err := r.bob.SetAwareness(bobAwarenessClient, barrier); err != nil {

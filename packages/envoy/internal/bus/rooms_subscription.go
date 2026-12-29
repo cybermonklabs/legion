@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"encoding/binary"
 	"errors"
 	"strings"
 	"sync"
@@ -147,11 +146,10 @@ func (s *RoomSubscription) verify(msg *nats.Msg, now time.Time) (roomDelivery, b
 	var sent time.Time
 	if !noResponders {
 		var ok bool
-		data, ok = s.rooms.seal.open(msg.Subject, msg.Data, now)
+		data, sent, ok = s.rooms.seal.open(msg.Subject, msg.Data, now)
 		if !ok {
 			return roomDelivery{}, false
 		}
-		sent = time.UnixMilli(int64(binary.BigEndian.Uint64(msg.Data[1:roomStampSize])))
 	}
 	size := msg.Size() - len(msg.Subject) - len(msg.Reply) - len(msg.Data) + len(data)
 	return roomDelivery{

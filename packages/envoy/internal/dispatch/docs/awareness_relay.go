@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -28,7 +29,7 @@ const (
 	maxAwarenessRecordsPerRoom = 2 * maxAwarenessClientsPerRoom
 	awarenessTombstoneAge      = time.Nanosecond
 	maxAwarenessBytesPerRoom   = maxAwarenessClientsPerRoom * roomSyncPayloadLimit
-	awarenessOrderKept         = 2 * time.Minute
+	awarenessOrderKept         = 2 * roombus.SealWindow
 	roomsOwnClient             = 0
 )
 
@@ -107,6 +108,7 @@ type awarenessHost interface {
 	injectAwareness(ctx context.Context, room string, update []byte) error
 	publishAwareness(room, payload string)
 	notifyPostgresAwareness(ctx context.Context, payload string) error
+	dropRoomSync(channel string, count int)
 	roomBusDown() bool
 	roomsWithReaders() []string
 	relayClock() clock.Clock
@@ -137,7 +139,6 @@ type awarenessRelay struct {
 	order       atomic.Uint64
 	busChanges  atomic.Uint64
 	sends       duty.Work
-	renewals    context.CancelFunc
 	oversized   atomic.Uint64
 	recordDrops atomic.Uint64
 }
@@ -156,29 +157,7 @@ func (r *awarenessRelay) Publish(context.Context, cluster.Outbound) error {
 	return nil
 }
 
-func (r *awarenessRelay) Start(ctx context.Context, _ cluster.Sink) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.renewals != nil || r.sends.Stopped() {
-		return nil
-	}
-	ctx, r.renewals = context.WithCancel(ctx)
-	r.sends.Go(func() {
-		ticks := clock.NewTicker(r.host.relayClock(), awarenessOutageRenewal, false)
-		defer ticks.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticks.C():
-			}
-			ticks.Took()
-			if r.host.roomBusDown() {
-				r.busConnectionChanged()
-			}
-			ticks.Next()
-		}
-	})
+func (r *awarenessRelay) Start(context.Context, cluster.Sink) error {
 	return nil
 }
 
@@ -206,9 +185,6 @@ func (r *awarenessRelay) Close() error {
 	if r.sends.Stopped() {
 		r.mu.Unlock()
 		return nil
-	}
-	if r.renewals != nil {
-		r.renewals()
 	}
 	r.sends.Stop()
 	rooms := slices.Collect(maps.Keys(r.rooms))
@@ -350,11 +326,13 @@ func (r *awarenessRelay) deliver(ctx context.Context, room string, payloads ...s
 	select {
 	case r.postgres <- struct{}{}:
 	case <-ctx.Done():
+		r.host.dropRoomSync(documentAwarenessChannel, len(payloads))
 		return ctx.Err()
 	}
 	defer func() { <-r.postgres }()
-	for _, payload := range payloads {
+	for i, payload := range payloads {
 		if err := r.host.notifyPostgresAwareness(ctx, payload); err != nil {
+			r.host.dropRoomSync(documentAwarenessChannel, len(payloads)-i)
 			return err
 		}
 	}
@@ -607,9 +585,6 @@ func (r *awarenessRelay) received(ctx context.Context, payload string) {
 	}
 	if message.Sender == r.host.relaySender() {
 		return
-	}
-	if message.Outage {
-		r.hearOutage(message.Room)
 	}
 	if message.Query {
 		r.answer(message.Room)

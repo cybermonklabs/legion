@@ -137,7 +137,7 @@ func requireReplayedAnswerIsNotTaken(t *testing.T, pair *dispatchPair, tap *room
 	awaitReceived(t, room.bob, added)
 	awaitReceived(t, alice, added)
 
-	pair.a.holdPersistenceUntilFlush(t, room.artifactID)
+	pair.a.holdPersistenceUntilRelease(t, room.artifactID)
 	deleteParagraph(t, room.bob, "pear")
 	barrier := map[string]any{"barrier": "bob's delete of the pear"}
 	if err := room.bob.SetAwareness(bobAwarenessClient, barrier); err != nil {

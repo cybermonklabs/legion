@@ -854,7 +854,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			`, behind, paragraphUpdate()); err != nil {
 				t.Fatalf("store an update past each room behind: %v", err)
 			}
-			writeIssueClosed(t, database, "DOC-3", true)
+			storeIssueClosed(t, database, "DOC-3", true)
 			markDocumentDeleted(t, database, "DOC-1", removed)
 			setRoomFaults(t, service, roombus.FaultSettings{})
 			aliceEnded := socketReading(alice)
@@ -920,7 +920,7 @@ func TestARoomLockWaitGrowsAfterTimeoutsAndKeepsABound(t *testing.T) {
 		for range roomsThatGiveUp {
 			waiting.Go(func() {
 				tries := 0
-				_ = service.roomReread.underLock(gaveUp, func(tx pgx.Tx) error {
+				_ = service.roomReread.locks.underLock(gaveUp, func(tx pgx.Tx) error {
 					if tries++; tries == 2 {
 						retried.Add(1)
 					}
@@ -937,7 +937,7 @@ func TestARoomLockWaitGrowsAfterTimeoutsAndKeepsABound(t *testing.T) {
 	held := false
 	go func() {
 		defer close(done)
-		finished <- service.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+		finished <- service.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 			var milliseconds int64
 			if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds); err != nil {
 				return err

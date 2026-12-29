@@ -7,13 +7,21 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -121,6 +129,347 @@ func TestAnEditorTiesEachAnswerToItsOwnMarker(t *testing.T) {
 	}
 	if !conn.awaitsAnswer() {
 		t.Error("the update with no answer yet is not awaited")
+	}
+}
+
+func TestAnEditorRecordsAMarkerBeforeRemovingItsAnswer(t *testing.T) {
+	markers := newOpenDocsMarkers(1)
+	marker := markers.next(0)
+	conn := &editorConn{stats: newEditorStats(), acks: []ackWait{{update: true, inWindow: true, marker: marker}}}
+	pending := false
+	conn.doc = &editorDoc{answered: func(n int64, applied bool) {
+		pending = len(conn.acks) == 1
+		markers.answer(0, n, applied)
+	}}
+	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString("doc")
+		e.WriteVarUint(hocuspocusSyncStatus)
+		e.WriteVarUint(1)
+	})
+	if err := conn.handle(frame, testwait.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !pending {
+		t.Error("the answer left the queue before its marker was recorded")
+	}
+	doc := markers.document(0, "doc")
+	if conn.awaitsAnswer() || len(doc.Unanswered) != 0 || !slices.Equal(doc.Acknowledged, []int64{marker}) {
+		t.Fatalf("after the answer: pending %t, markers %+v", conn.awaitsAnswer(), doc)
+	}
+}
+
+func TestOpenDocsWaitsForAnswersOnAMovingSocket(t *testing.T) {
+	accepted := make(chan *gws.Conn, 1)
+	upgrader := gws.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			accepted <- conn
+		}
+	}))
+	defer server.Close()
+	conn, err := dialEditor(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), "editor", "token",
+		&editorDoc{artifactID: "doc"}, newEditorStats())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.close()
+	peer := testwait.Receive(t, "the moving socket's websocket", accepted)
+	defer peer.Close()
+	go func() {
+		for {
+			if _, _, err := peer.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	conn.ackMu.Lock()
+	conn.acks = append(conn.acks, ackWait{update: true})
+	conn.ackMu.Unlock()
+	socket := &openDocsDriveSocket{}
+	socket.current.Store(conn)
+	drive := &openDocsDrive{targets: newOpenDocsTargets([]string{"http://new"})}
+	changed := make(chan struct{})
+	close(changed)
+	moved := make(chan bool, 1)
+	go func() { moved <- drive.holdOpen(t.Context(), socket, conn, "http://old", changed) }()
+	testwait.Eventually(t, "the socket to wait while moving", func() bool { return socket.moving.Load() == conn })
+	if !socket.awaitsAnswers() {
+		t.Fatal("a moving socket's unanswered edit was omitted")
+	}
+	select {
+	case <-moved:
+		t.Fatal("the socket moved before its edit was answered")
+	default:
+	}
+	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString("doc")
+		e.WriteVarUint(hocuspocusSyncStatus)
+		e.WriteVarUint(1)
+	})
+	if err := peer.WriteMessage(gws.BinaryMessage, frame); err != nil {
+		t.Fatal(err)
+	}
+	if !testwait.Receive(t, "the socket to finish moving", moved) || socket.awaitsAnswers() || socket.moving.Load() != nil {
+		t.Fatal("the answered socket did not finish moving")
+	}
+}
+
+func TestOpenDocsFinalMarkersIncludeAnswersReceivedWhileClosing(t *testing.T) {
+	for _, stored := range []bool{true, false} {
+		t.Run(map[bool]string{true: "stored", false: "lost"}[stored], func(t *testing.T) {
+			dir := t.TempDir()
+			markers := newOpenDocsMarkers(1)
+			marker := markers.next(0)
+			before := markers.document(0, "doc")
+			before.Copies = []openDocsMarkerCopy{{Source: "stored"}, {Source: "socket browser"}}
+			state := crdt.New()
+			if stored {
+				editParagraph(state, rand.New(rand.NewPCG(1, 2)), markerTag(markers.nonce, marker), true, true)
+			}
+			update := crdt.EncodeStateAsUpdateV1(state, nil)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(openDocsYjsState{Stored: update})
+			}))
+			defer server.Close()
+			markers.answer(0, marker, true)
+			drive := &openDocsDrive{markers: markers, out: dir, stdout: io.Discard, api: newAPI(server.URL, "token", 1)}
+			defer drive.api.client.CloseIdleConnections()
+			err := drive.finishMarkers(t.Context(), openDocsMarkersFile{
+				Nonce: markers.nonce, Documents: []openDocsMarkersDocument{before},
+			})
+			if stored && err != nil {
+				t.Fatal(err)
+			}
+			if !stored && (err == nil || !strings.Contains(err.Error(), "not stored")) {
+				t.Fatalf("a late acknowledged edit absent from storage: %v", err)
+			}
+			var file openDocsMarkersFile
+			if err := readJSONFile(filepath.Join(dir, "markers.json"), &file); err != nil {
+				t.Fatal(err)
+			}
+			got := file.Documents[0]
+			if len(got.Unanswered) != 0 || !slices.Equal(got.Acknowledged, []int64{marker}) {
+				t.Fatalf("final marker classifications: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAnEditorSendsAndRenewsAwareness(t *testing.T) {
+	accepted := make(chan *gws.Conn, 1)
+	upgrader := gws.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			accepted <- conn
+		}
+	}))
+	defer server.Close()
+	stats := newEditorStats()
+	conn, err := dialEditor(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), "editor", "token",
+		&editorDoc{artifactID: "doc", anyParagraph: true}, stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.close()
+	peer := testwait.Receive(t, "the editor's websocket", accepted)
+	defer peer.Close()
+	_ = peer.SetReadDeadline(time.Now().Add(25 * time.Second))
+	read := func(want uint64) *encoding.Decoder {
+		t.Helper()
+		_, frame, err := peer.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoder := encoding.NewDecoder(frame)
+		doc, err := decoder.ReadVarString()
+		if err != nil || doc != "doc" {
+			t.Fatalf("frame document %q, %v", doc, err)
+		}
+		tag, err := decoder.ReadVarUint()
+		if err != nil || tag != want {
+			t.Fatalf("frame kind %d, %v; want %d", tag, err, want)
+		}
+		return decoder
+	}
+	read(hocuspocusAuth)
+	step1 := read(hocuspocusSync).RemainingBytes()
+	step2, err := ygsync.EncodeSyncStep2(crdt.New(), step1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString("doc")
+		e.WriteVarUint(hocuspocusSync)
+		e.WriteRaw(step2)
+	})
+	if err := peer.WriteMessage(gws.BinaryMessage, frame); err != nil {
+		t.Fatal(err)
+	}
+	awareness := func(wantClock, wantEdit uint64) {
+		t.Helper()
+		payload, err := read(hocuspocusAwareness).ReadVarBytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := encoding.NewDecoder(payload)
+		count, e1 := d.ReadVarUint()
+		client, e2 := d.ReadVarUint()
+		clock, e3 := d.ReadVarUint()
+		raw, e4 := d.ReadVarString()
+		var state struct {
+			User struct {
+				Name string `json:"name"`
+			} `json:"user"`
+			Cursor struct {
+				Edit uint64 `json:"edit"`
+			} `json:"cursor"`
+		}
+		e5 := json.Unmarshal([]byte(raw), &state)
+		if errors.Join(e1, e2, e3, e4, e5) != nil || count != 1 || client != uint64(conn.client) ||
+			clock != wantClock || state.User.Name == "" || state.Cursor.Edit != wantEdit {
+			t.Fatalf("awareness count %d client %d clock %d state %s, errors %v; want clock %d edit %d",
+				count, client, clock, raw, errors.Join(e1, e2, e3, e4, e5), wantClock, wantEdit)
+		}
+	}
+	awareness(1, 0)
+	testwait.Eventually(t, "the editor to finish sync", conn.synced.Load)
+	if err := conn.send(rand.New(rand.NewPCG(1, 2)), " edit", 0, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	read(hocuspocusSync)
+	awareness(2, 1)
+	awareness(3, 1)
+	testwait.Eventually(t, "three successful awareness sends", func() bool {
+		stats.mu.Lock()
+		defer stats.mu.Unlock()
+		return stats.awarenessSent == 3
+	})
+	bad := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString("doc")
+		e.WriteVarUint(hocuspocusSyncStatus)
+	})
+	if err := conn.handle(bad, time.Now()); err == nil {
+		t.Fatal("a truncated acknowledgement was accepted")
+	}
+}
+
+func TestOpenDocsHandoverRequiresOwnersAndEveryLiveProcess(t *testing.T) {
+	const nonce = 7
+	at := func(n int) string { return openDocsSeriesTestAt(time.Duration(n) * time.Second) }
+	vector := map[string]uint64{"11": 40}
+	copies := []openDocsMarkerCopy{
+		{Source: "stored", StateVector: vector},
+		{Source: "live http://pod-b", Process: "pod-b", StateVector: vector},
+		{Source: "live http://pod-c", Process: "pod-c", StateVector: vector},
+		{Source: "socket browser", Process: "pod-b", StateVector: vector},
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*openDocsMarkersFile, *openDocsHandover)
+		want   string
+	}{
+		{name: "a replaced owner and two live processes"},
+		{name: "no owner moved", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].Owner = "owner-a" }, want: "no owner moved"},
+		{name: "no fence raised", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].Fence = 4 }, want: "fence"},
+		{name: "only one process served", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].Serving = []string{"pod-b"} }, want: "only 1 process"},
+		{name: "a browser cannot replace a live room", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].Copies = slices.Delete(f.Documents[0].Copies, 2, 3) }, want: "pod-c has no live copy"},
+		{name: "a process identity is missing", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].Serving = []string{"pod-b", ""} }, want: "only 1 process"},
+		{name: "a replaced process ended outside the window", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes[0].Ended = at(-1) }, want: "outside the measured window"},
+		{name: "an owner moved only after the window", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].At = at(61) }, want: "no owner moved"},
+		{name: "a process was omitted", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes = h.Processes[1:] }, want: "pod-a has no lifetime"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := openDocsMarkersFile{Nonce: nonce, Documents: []openDocsMarkersDocument{{
+				ID: "doc", Sockets: 2, Processes: []string{"pod-a", "pod-b", "pod-c"}, Serving: []string{"pod-b", "pod-c"}, Acknowledged: []int64{1}, Copies: slices.Clone(copies),
+			}}}
+			handover := openDocsHandover{
+				Measured:  openDocsSeriesWindow{From: at(0), To: at(60)},
+				Processes: []openDocsHandoverProcess{{Process: "pod-a", Ended: at(30)}, {Process: "pod-b"}, {Process: "pod-c"}},
+				Owners:    []openDocsHandoverOwner{{Doc: "doc", At: at(15), Owner: "owner-a", Fence: 4}, {Doc: "doc", At: at(45), Owner: "owner-b", Fence: 5}},
+			}
+			if tc.change != nil {
+				tc.change(&file, &handover)
+			}
+			writeFixtureJSON(t, filepath.Join(dir, "markers.json"), file)
+			writeFixtureJSON(t, filepath.Join(dir, "open-docs.json"), openDocsReport{
+				Started: new(at(0)), DurationS: 60,
+				Sockets: []openDocsReportSocket{
+					{Doc: "doc", Process: "warmup-only", Opened: at(-20), Closed: at(-1)},
+					{Doc: "doc", Process: "pod-a", Opened: at(0), Closed: at(30)},
+					{Doc: "doc", Process: "pod-b", Opened: at(0)},
+					{Doc: "doc", Process: "pod-c", Opened: at(30)},
+				},
+			})
+			path := filepath.Join(dir, "handover.json")
+			writeFixtureJSON(t, path, handover)
+			openDocsTestStoredText(t, dir, openDocsStoredText{ID: "doc", Text: markerTag(nonce, 1)})
+			err := openDocsDriveRunWith(t.Context(), []string{"-recount", dir, "-handover", path},
+				openDocsDriveDeps{stdout: io.Discard, stderr: io.Discard})
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("handover: %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kept openDocsMarkersFile
+			if err := readJSONFile(filepath.Join(dir, "markers.json"), &kept); err != nil {
+				t.Fatal(err)
+			}
+			if kept.Handover == nil || kept.Handover.Processes[0].Ended != at(30) {
+				t.Fatal("the replaced process's end time was not retained")
+			}
+			if !slices.Equal(kept.Documents[0].Processes, []string{"pod-a", "pod-b", "pod-c"}) ||
+				kept.Handover.Measured != (openDocsSeriesWindow{From: at(0), To: at(60)}) {
+				t.Fatalf("handover evidence has the wrong measured window or serving history: %+v", kept)
+			}
+			if err := openDocsCheckMarkers(dir, io.Discard); err != nil {
+				t.Fatalf("recount retained handover: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenDocsCopiesRequireTheProcessesServingTheRoom(t *testing.T) {
+	var loaded atomic.Bool
+	loaded.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		state := openDocsYjsState{Stored: crdt.EncodeStateAsUpdateV1(crdt.New(), nil)}
+		if loaded.Load() {
+			state.Live = state.Stored
+		}
+		_ = json.NewEncoder(w).Encode(state)
+	}))
+	defer server.Close()
+	drive := &openDocsDrive{api: newAPI(server.URL, "token", 1), targets: newOpenDocsTargets([]string{server.URL}),
+		docs: []*openDocsDocument{{id: "doc", sockets: 2}}}
+	defer drive.api.client.CloseIdleConnections()
+	drive.targets.recordProcess(server.URL, "pod")
+	conn := &editorConn{process: "pod", ydoc: crdt.New()}
+	conn.synced.Store(true)
+	socket := &openDocsDriveSocket{doc: 0, login: "browser"}
+	socket.current.Store(conn)
+	sockets := []*openDocsDriveSocket{socket}
+	copies, err := drive.copies(t.Context(), 0, sockets)
+	if err != nil || len(copies) != 3 {
+		t.Fatalf("loaded room copies %v: %v", copies, err)
+	}
+	document := openDocsMarkersDocument{ID: "doc", Sockets: 2, Serving: []string{"pod"}, Copies: copies}
+	if faults := openDocsLiveFaults(document); len(faults) != 0 {
+		t.Fatalf("loaded room: %v", faults)
+	}
+	loaded.Store(false)
+	document.Copies, err = drive.copies(t.Context(), 0, sockets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if faults := openDocsLiveFaults(document); len(faults) != 1 || !strings.Contains(faults[0], "pod has no live copy") {
+		t.Fatalf("missing live room: %v", faults)
 	}
 }
 

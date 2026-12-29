@@ -39,6 +39,9 @@ type Claim struct {
 	standing Standing
 }
 
+// Owner is the process named by the ownership row that Judge read, or empty for an unowned document.
+func (c Claim) Owner() string { return c.standing.Owner }
+
 // Held is the ownership of a document that a Take gained or found. A Check decides whether it is
 // current.
 type Held struct {
@@ -48,12 +51,18 @@ type Held struct {
 	take    uint64
 }
 
+type ownership struct {
+	Held
+	revision uint64
+}
+
 // Owners is the documents that one process owns.
 type Owners struct {
 	process string
 	probe   func(context.Context, string) error
 	mu      sync.Mutex
-	held    map[string]Held
+	held    map[string]ownership
+	active  map[string]int
 	takes   uint64
 	closed  bool
 }
@@ -61,7 +70,7 @@ type Owners struct {
 // New returns the Owners of process, a UUID that no other run of a process has. probe asks whether
 // another process still answers, and only roombus.ErrOwnerGone says that it does not.
 func New(process string, probe func(context.Context, string) error) *Owners {
-	return &Owners{process: process, probe: probe, held: make(map[string]Held)}
+	return &Owners{process: process, probe: probe, held: make(map[string]ownership), active: make(map[string]int)}
 }
 
 // Read reads who owns room, and asks no process.
@@ -136,20 +145,22 @@ const overtakenGiveUpLimit = 2 * time.Second
 
 // Take makes this process the owner of the document that claim names, and raises the fence unless
 // it owns the document already. ErrFenced says that the row has changed since the claim was judged,
-// that another transaction has it locked, or that ReleaseAll has begun. A take that ReleaseAll
-// overtakes is given up here, on q, since ReleaseAll cannot see it. After any other error the
-// document can be this process's, so it counts as held until a give-up settles it or ForgetTake
-// gets the Held that came with the error.
+// that another transaction has it locked, that a release is pending, or that ReleaseAll has begun.
+// A take that ReleaseAll overtakes is given up here, on q, since ReleaseAll cannot see it. After any
+// other error the document can be this process's, so it counts as held until a give-up settles it
+// or ForgetTake gets the Held that came with the error.
 func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
+	standing := claim.standing
 	o.mu.Lock()
-	closed := o.closed
-	o.takes++
-	take := o.takes
-	o.mu.Unlock()
-	if closed {
+	if o.closed || o.active[standing.Room] < 0 {
+		o.mu.Unlock()
 		return Held{}, ErrFenced
 	}
-	standing := claim.standing
+	o.takes++
+	take := o.takes
+	o.active[standing.Room]++
+	o.mu.Unlock()
+	defer o.endRoomOperation(standing.Room)
 	if standing.Owner == o.process {
 		held := Held{room: standing.Room, process: o.process, fence: standing.Fence}
 		if !o.record(held) {
@@ -293,8 +304,8 @@ func untilSettled(ctx context.Context, attempt func() (settled bool, err error))
 }
 
 // Release gives up room, if this process owns it, and spares an ownership that this process took
-// after Release began. It passes over a row that another transaction has locked, answers nil then
-// too, and leaves the document to the next Keep.
+// after Release began. It passes over a row that another transaction has locked or a Take whose
+// answer is pending, answers nil then too, and leaves the document to the next Keep.
 func (o *Owners) Release(ctx context.Context, q store.Queryer, room string) error {
 	o.mu.Lock()
 	held, owns := o.held[room]
@@ -302,7 +313,7 @@ func (o *Owners) Release(ctx context.Context, q store.Queryer, room string) erro
 	if !owns {
 		return nil
 	}
-	return o.ReleaseIf(ctx, q, room, held.fence)
+	return o.releaseHeld(ctx, q, held.Held, held)
 }
 
 // ReleaseIf gives up only the ownership of this process that fence names in the row, also one it has
@@ -314,14 +325,27 @@ func (o *Owners) ReleaseIf(ctx context.Context, q store.Queryer, room string, fe
 		return nil
 	}
 	o.mu.Lock()
-	held, owns := o.held[room]
+	before, owns := o.held[room]
 	o.mu.Unlock()
+	held := before.Held
 	if !owns || held.fence != fence {
 		held = Held{room: room, process: o.process, fence: fence}
 	}
+	return o.releaseHeld(ctx, q, held, before)
+}
+
+func (o *Owners) releaseHeld(ctx context.Context, q store.Queryer, held Held, before ownership) error {
+	o.mu.Lock()
+	if o.active[held.room] != 0 || o.held[held.room] != before {
+		o.mu.Unlock()
+		return nil
+	}
+	o.active[held.room] = -1
+	o.mu.Unlock()
+	defer o.endRoomOperation(held.room)
 	settled, err := giveUp(ctx, q, held)
 	if err != nil {
-		return fmt.Errorf("give up document %s: %w", room, err)
+		return fmt.Errorf("give up document %s: %w", held.room, err)
 	}
 	if settled {
 		o.forgetHeld(held)
@@ -352,17 +376,17 @@ func (o *Owners) ReleaseAll(ctx context.Context, q store.Queryer) error {
 
 func (o *Owners) release(ctx context.Context, q store.Queryer, unused func(room string) bool) error {
 	o.mu.Lock()
-	rooms := slices.Collect(maps.Keys(o.held))
+	rooms := maps.Clone(o.held)
 	o.mu.Unlock()
 	var failures []error
-	for _, room := range rooms {
+	for room, held := range rooms {
 		if !unused(room) {
 			continue
 		}
 		if ctx.Err() != nil {
 			return errors.Join(append(failures, ctx.Err())...)
 		}
-		if err := o.Release(ctx, q, room); err != nil {
+		if err := o.releaseHeld(ctx, q, held.Held, held); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -372,18 +396,19 @@ func (o *Owners) release(ctx context.Context, q store.Queryer, unused func(room 
 func (o *Owners) record(held Held) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.closed {
+	if o.closed || o.active[held.room] < 0 {
 		return false
 	}
 	last, owns := o.held[held.room]
+	o.takes++
 	switch {
 	case !owns || held.fence > last.fence:
-		o.held[held.room] = held
+		last = ownership{Held: held}
 	case held.fence == last.fence && held.take != 0:
-		o.takes++
 		last.take = o.takes
-		o.held[held.room] = last
 	}
+	last.revision = o.takes
+	o.held[held.room] = last
 	return true
 }
 
@@ -398,7 +423,17 @@ func (o *Owners) forget(room string, fence int64) {
 func (o *Owners) forgetHeld(held Held) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.held[held.room] == held {
+	if o.held[held.room].Held == held {
 		delete(o.held, held.room)
+	}
+}
+
+func (o *Owners) endRoomOperation(room string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.active[room] > 1 {
+		o.active[room]--
+	} else {
+		delete(o.active, room)
 	}
 }

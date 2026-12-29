@@ -678,6 +678,67 @@ func TestOpenDocsJudgePassesOnlyAReplacedPodThatARollNames(t *testing.T) {
 	}
 }
 
+func TestOpenDocsMarkerJudgeReportsRollDipsAndKeepsOtherFailures(t *testing.T) {
+	at := func(n int) string { return openDocsSeriesTestAt(time.Duration(n) * time.Second) }
+	for _, tc := range []struct {
+		name    string
+		markers bool
+		missing bool
+		memory  int64
+		want    string
+	}{
+		{name: "a marker roll's document dip", markers: true, memory: 100},
+		{name: "an ordinary run's document dip", memory: 100, want: "documents"},
+		{name: "a marker run with a missing reading", markers: true, missing: true, memory: 100, want: "documents"},
+		{name: "a marker run above the memory limit", markers: true, memory: 800, want: "memory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			series := openDocsSeries{
+				Schema: 1, Kind: "run", Target: 100,
+				CadenceS:  openDocsSeriesCadence{Memory: 15, Documents: 15},
+				Measured:  openDocsSeriesWindow{From: at(15), To: at(45)},
+				Drive:     &openDocsSeriesDrive{Started: at(0), WarmupS: 15},
+				Documents: []openDocsDocumentReading{
+					{At: at(0), All: 100}, {At: at(15), All: 100}, {At: at(30), All: 70}, {At: at(45), All: 100},
+				},
+				Processes: []openDocsProcessSeries{{Name: "pod", Ended: "running", Readings: []openDocsMemoryReading{
+					{At: at(15), WorkingSet: new(tc.memory), Limit: new(int64(1000))},
+					{At: at(30), WorkingSet: new(tc.memory), Limit: new(int64(1000))},
+					{At: at(45), WorkingSet: new(tc.memory), Limit: new(int64(1000))},
+				}}},
+			}
+			if tc.missing {
+				series.Documents = slices.Delete(series.Documents, 2, 3)
+			}
+			path := filepath.Join(dir, "series.json")
+			writeFixtureJSON(t, path, series)
+			args := []string{"-series", path, "-count", "all", "-out", dir}
+			if tc.markers {
+				args = append(args, "-markers")
+			}
+			err := openDocsJudgeRunWith(args, &bytes.Buffer{})
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("judge %v, want failure %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report openDocsJudgeReport
+			if err := readJSONFile(filepath.Join(dir, "open-docs-judge.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(report.Clauses, func(m openDocsJudgeMeasure) bool { return m.ID == "open_docs.documents.min_share" })
+			if i < 0 || report.Clauses[i].Value == nil || *report.Clauses[i].Value != 0.7 || report.Clauses[i].State != "not_judged" {
+				t.Fatalf("the marker run's document share was not retained as a reading: %+v", report.Clauses)
+			}
+		})
+	}
+}
+
 func TestOpenDocsSeriesSpansAProcessTheSnapshotsName(t *testing.T) {
 	s := openDocsSeriesTestStart
 	sec := func(n int) time.Time { return s.Add(time.Duration(n) * time.Second) }

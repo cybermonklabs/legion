@@ -87,6 +87,7 @@ type openDocsJudgeSeries struct {
 	warmupEnd time.Time
 	docs      []openDocsJudgeDoc
 	processes []openDocsJudgeProcess
+	markers   bool
 }
 
 func openDocsJudgeRun(args []string) error {
@@ -106,6 +107,7 @@ func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
 	count := fs.String("count", "", "the documents count judged: drive (the drive's own) or all (every document) "+
 		"(default: drive when the series has a drive, else all)")
 	outDir := fs.String("out", "", "directory to write judge.txt and open-docs-judge.json in")
+	markers := fs.Bool("markers", false, "report the per-reading document share without failing it during a marker run; keep every other judgment")
 	_ = fs.Parse(args)
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
@@ -141,6 +143,7 @@ func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *seriesPath, err)
 	}
+	in.markers = *markers
 
 	clauses := []openDocsJudgeClause{
 		in.cadenceClause(), in.processesClause(), in.limitsClause(), in.readingsClause(),
@@ -628,6 +631,9 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 	}
 	m.Value = new(float64(low.n) / float64(in.target))
 	m.State = openDocsJudgeState(below > 0)
+	if in.markers {
+		m.State = openDocsJudgeNotJudged
+	}
 	a.Value = new(float64(absent))
 	a.State = openDocsJudgeState(absent > 0)
 	of := openDocsJudgeN(readings, "reading", "readings") + " " + window
@@ -644,13 +650,16 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 		if below > 1 {
 			reading += fmt.Sprintf(", and %d more of the %s", below-1, of)
 		}
+		if in.markers {
+			reading += "; share reported only for a marker run"
+		}
 		named = append(named, reading)
 	}
 	if len(named) > 0 {
-		return openDocsJudgeClause{name: "documents", reading: strings.Join(named, "; "), fail: true, measures: []openDocsJudgeMeasure{m, a}}
+		return openDocsJudgeClause{name: "documents", reading: strings.Join(named, "; "), fail: absent > 0 || (below > 0 && !in.markers), measures: []openDocsJudgeMeasure{m, a}}
 	}
-	return openDocsJudgeClauseOf("documents", fmt.Sprintf("%s: lowest %s at %s, of the %s",
-		in.countName(), in.ofTarget(low.n), openDocsJudgeStamp(low.at), of), false, m, a)
+	return openDocsJudgeClause{name: "documents", reading: fmt.Sprintf("%s: lowest %s at %s, of the %s",
+		in.countName(), in.ofTarget(low.n), openDocsJudgeStamp(low.at), of), measures: []openDocsJudgeMeasure{m, a}}
 }
 
 func (in *openDocsJudgeSeries) peakLines() []string {

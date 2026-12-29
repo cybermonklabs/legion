@@ -43,6 +43,6 @@ func docsTestServiceDeps(options docsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.noCompactionQueue
 	deps.TestHooks = options.documentTestHooks
 	deps.RoomIdleTimeout = options.documentRoomIdle
-	deps.Rooms = options.rooms
+	deps.Rooms = cmp.Or(options.rooms, roombus.None())
 	return deps
 }

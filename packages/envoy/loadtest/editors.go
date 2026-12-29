@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -30,6 +31,7 @@ const proofFragment = "prosemirror"
 
 const (
 	hocuspocusSync       = 0
+	hocuspocusAwareness  = 1
 	hocuspocusAuth       = 2
 	hocuspocusSyncStatus = 8
 
@@ -39,6 +41,8 @@ const (
 )
 
 const editorReconnectDelay = time.Second
+
+const editorAwarenessEvery = 15 * time.Second
 
 type editorConfig struct {
 	editors int
@@ -63,6 +67,7 @@ type editorStats struct {
 	sent            int
 	acked           int
 	refused         int
+	awarenessSent   int
 	notSent         map[string]int
 	connects        int
 	readOnly        int
@@ -121,6 +126,10 @@ type editorConn struct {
 	writes sync.Mutex
 	ackMu  sync.Mutex
 	acks   []ackWait
+
+	awarenessMu    sync.Mutex
+	awarenessClock uint64
+	awarenessEdit  uint64
 
 	synced   atomic.Bool
 	closing  atomic.Bool
@@ -261,6 +270,8 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		case ygsync.MsgSyncStep2:
 			if !c.synced.Load() {
 				c.join()
+				_ = c.sendAwareness(false)
+				go c.renewAwareness()
 				c.synced.Store(true)
 			}
 			c.received(at)
@@ -288,9 +299,8 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		c.ackMu.Lock()
 		var w ackWait
 		if len(c.acks) > 0 {
-			w, c.acks = c.acks[0], c.acks[1:]
+			w = c.acks[0]
 		}
-		c.ackMu.Unlock()
 		if w.update && w.inWindow {
 			c.stats.add(func(s *editorStats) {
 				if applied == 1 {
@@ -306,6 +316,10 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		if w.marker != 0 && c.doc.answered != nil {
 			c.doc.answered(w.marker, applied == 1)
 		}
+		if len(c.acks) > 0 {
+			c.acks = c.acks[1:]
+		}
+		c.ackMu.Unlock()
 	}
 	return nil
 }
@@ -314,6 +328,50 @@ func (c *editorConn) awaitsAnswer() bool {
 	c.ackMu.Lock()
 	defer c.ackMu.Unlock()
 	return slices.ContainsFunc(c.acks, func(w ackWait) bool { return w.update })
+}
+
+func (c *editorConn) sendAwareness(edited bool) error {
+	c.awarenessMu.Lock()
+	defer c.awarenessMu.Unlock()
+	if edited {
+		c.awarenessEdit++
+	}
+	c.awarenessClock++
+	state, err := json.Marshal(map[string]any{
+		"user":   map[string]any{"name": strconv.FormatUint(uint64(c.client), 10)},
+		"cursor": map[string]any{"edit": c.awarenessEdit},
+	})
+	if err != nil {
+		return err
+	}
+	update := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarUint(1)
+		e.WriteVarUint(uint64(c.client))
+		e.WriteVarUint(c.awarenessClock)
+		e.WriteVarString(string(state))
+	})
+	payload := encoding.EncodeBytes(func(e *encoding.Encoder) { e.WriteVarBytes(update) })
+	if err := c.write(hocuspocusAwareness, payload, nil); err != nil {
+		return err
+	}
+	c.stats.add(func(s *editorStats) { s.awarenessSent++ })
+	return nil
+}
+
+func (c *editorConn) renewAwareness() {
+	tick := time.NewTicker(editorAwarenessEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.ended:
+			return
+		case <-tick.C:
+			if err := c.sendAwareness(false); err != nil {
+				_ = c.ws.Close()
+				return
+			}
+		}
+	}
 }
 
 func (c *editorConn) join() {
@@ -402,6 +460,9 @@ func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool
 		c.doc.mu.Lock()
 		track.unsent = true
 		c.doc.mu.Unlock()
+	}
+	if err == nil {
+		_ = c.sendAwareness(true)
 	}
 	return err
 }
@@ -600,6 +661,7 @@ type editorsSummary struct {
 	SentPerS                         float64          `json:"sent_per_s"`
 	Acknowledged                     int              `json:"acknowledged"`
 	Refused                          int              `json:"refused"`
+	AwarenessSent                    int              `json:"awareness_sent"`
 	NotSent                          map[string]int   `json:"not_sent"`
 	Connects                         int              `json:"connects"`
 	ConnectFailures                  map[string]int   `json:"connect_failures"`
@@ -689,6 +751,7 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 		TargetPerS: float64(w.cfg.editors) * w.cfg.rate, Sent: s.sent, Acknowledged: s.acked, Refused: s.refused,
 		NotSent: s.notSent, Connects: s.connects, ConnectFailures: s.connectFailures, ReadOnlyConnections: s.readOnly,
 		AuthDenied: s.denied, Closes: s.closes, RelayMs: mkStat(s.relayMs), Markers: s.markers,
+		AwarenessSent: s.awarenessSent,
 	}
 	if durationS > 0 {
 		out.SentPerS = float64(s.sent) / durationS

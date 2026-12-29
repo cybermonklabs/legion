@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
@@ -74,23 +74,26 @@ func mergeRoomWork(waiting, next roomWork) roomWork {
 }
 
 type roomReread struct {
-	service   *Service
-	asked     chan struct{}
-	started   atomic.Bool
-	work      *roomwork.Queue[roomWorkKey, roomWork]
-	keeper    *roomKeeper
-	lockWaits *semaphore.Weighted
-	retries   *semaphore.Weighted
-	retrying  atomic.Int64
+	service *Service
+	asked   chan struct{}
+	started atomic.Bool
+	work    *roomwork.Queue[roomWorkKey, roomWork]
+	keeper  *roomKeeper
+	locks   *roomLockWaits
 }
 
 func newRoomReread(service *Service) *roomReread {
 	r := &roomReread{
-		service: service, asked: make(chan struct{}, 1), keeper: newRoomKeeper(service),
-		lockWaits: semaphore.NewWeighted(lockWaitPlaces),
-		retries:   semaphore.NewWeighted(lockRetryPlaces),
+		service: service,
+		asked:   make(chan struct{}, 1),
+		keeper:  newRoomKeeper(service),
+		locks:   newRoomLockWaits(service.store.Pool),
 	}
-	r.work = roomwork.New(max(roomWorkLimit, service.roomCap+issueWorkPlaces), mergeRoomWork, r.perform)
+	limit := math.MaxInt
+	if service.roomCap <= math.MaxInt-issueWorkPlaces {
+		limit = max(roomWorkLimit, service.roomCap+issueWorkPlaces)
+	}
+	r.work = roomwork.New(limit, mergeRoomWork, r.perform)
 	return r
 }
 
@@ -271,14 +274,20 @@ func (k *roomKeeper) run(ctx context.Context) {
 			k.keep(ctx, slices.Collect(maps.Values(arriving)), func(string) bool { return true })
 		}
 		if full {
-			held = slices.DeleteFunc(held, func(room currentRoom) bool {
-				return !room.stands || k.service.srv.GetDoc(room.Room) == nil
-			})
-			k.keep(ctx, held, func(room string) bool {
-				return k.service.roomLoadedHere(room) || k.service.compacting(room)
-			})
+			k.keepResident(ctx, held)
 		}
 	}
+}
+
+func (k *roomKeeper) keepResident(ctx context.Context, rooms []currentRoom) {
+	busy := func(room string) bool {
+		_, rebuilding := k.service.rebuilding.Load(room)
+		return rebuilding || k.service.roomLoadedHere(room) || k.service.compacting(room)
+	}
+	rooms = slices.DeleteFunc(rooms, func(room currentRoom) bool {
+		return !room.stands || (k.service.srv.GetDoc(room.Room) == nil && (room.Owner != k.service.processID || !busy(room.Room)))
+	})
+	k.keep(ctx, rooms, busy)
 }
 
 func (k *roomKeeper) keep(ctx context.Context, rooms []currentRoom, busy func(room string) bool) {

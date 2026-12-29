@@ -81,7 +81,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	if through, _, _ := service.roomBatchThrough(artifactID, queued[0], false); through != queued[1].seq {
 		t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run", through, queued[1].seq)
 	}
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 
 	requireEnds(t, alice, "the gate refused the keystroke alice made after the close and left her browser connected")
 	waitFor(t, roomWait(t), "the batch's admitted prefix to be stored", func() bool {
@@ -106,10 +106,10 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 
 func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, artifactID, from string, margin time.Duration, keystroke func(old, text string)) []*queuedClass {
 	t.Helper()
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	queuedOnRoom := func(want int) []*queuedClass {
 		var queued []*queuedClass
 		waitFor(t, roomWait(t), fmt.Sprintf("%d keystroke(s) to be queued on the room", want), func() bool {
@@ -211,7 +211,7 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 		t.Fatalf("the document moved from update %d to %d, want neither keystroke stored: the failed flush left a row behind", head, moved)
 	}
 	requireStillQueuedAndUnstored(t, service, artifactID, queued)
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 
 	requireEnds(t, alice, "the room's own call refused the keystroke alice made after the close and left her browser connected")
 	if moved := storedHead(t, database, artifactID); moved != head+1 {
@@ -260,7 +260,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 		t.Fatalf("the store reads %q, want the document as the write found it: a write over a run the close cuts stores nothing", stored)
 	}
 	requireStillQueuedAndUnstored(t, service, artifactID, queued)
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 
 	requireEnds(t, alice, "the room's own call refused the keystroke alice made after the close and left her browser connected")
 	if moved := storedHead(t, database, artifactID); moved != head+1 {
@@ -1219,10 +1219,10 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	stopRoomSync := runRoomSync(t, newRoomSync(service))
 	requireRoomAnswers(t, bob, "the read-only browser answers before persistence is held")
 	room := service.srv.GetDoc(artifactID)
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the pending update before the repeat: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	pendingValues := room.GetMap("repeat-pending")
 	room.Transact(func(txn *crdt.Transaction) { pendingValues.Set(txn, "key", "value") })
 	other := crdt.New(crdt.WithClientID(811))
@@ -1290,7 +1290,7 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	}
 	stopRoomSync()
 	writeIssueClosed(t, database, "DOC-1", false)
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	service.handOffParked(artifactID)
 	testwait.Returns(t, "the unchanged parked updates to become durable", service.parkedAppends.Wait)
@@ -2632,10 +2632,10 @@ func TestACloseOnAReplacedHistoryKeepsAPendingEditWhileAnotherCallerIsInTheRoom(
 		t.Fatalf("load the room: %v", err)
 	}
 	live := service.srv.GetDoc(artifactID)
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the pending edit: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	pending := live.GetMap("pending-edit")
 	live.Transact(func(txn *crdt.Transaction) { pending.Set(txn, "key", "value") })
 	pinned, release := make(chan struct{}), make(chan struct{})
@@ -2673,7 +2673,7 @@ func TestACloseOnAReplacedHistoryKeepsAPendingEditWhileAnotherCallerIsInTheRoom(
 	case <-testwait.Context(t).Done():
 		t.Fatal("the close neither ended nor tried again")
 	}
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	letGo()
 	if err := testwait.Receive(t, "the other caller to leave the room", applied); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		t.Fatalf("leave the room: %v", err)
@@ -2812,10 +2812,10 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 		return pmdoc.BlockIDRepairCount(tree)
 	}
 
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, alice)
 	defer unsubscribe()
 	fragment, typeParagraph := alice.Doc.GetXmlFragment(fragmentName), appendUnidentifiedBlocks(t, typed+"\n")
@@ -2892,7 +2892,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 		service.unlockState(artifactID, state)
 		return service.settleRoomWithin(context.Background(), artifactID, generation, false), between.Load()
 	})
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	awaitNotifiedClose(t, handled)
 	requireEnds(t, alice, "the wake closes the room once the settlement ends")
 

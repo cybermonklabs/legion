@@ -80,6 +80,8 @@ same step before and after its change, and compares the two rows.
 | `durable_probe.go` | The editors' durable-latency probe: each marker's time from its send to the commit of the `doc_updates` row that holds it, read through `commit-trigger.sql`'s copy (Editors, below) |
 | `rooms.go` | The document rooms' measurements: the 100 ms sampler of the connections rooms hold, and the window's readings of the proxy's wire counts, `dispatch_rooms` and `artifact_versions` (Document rooms, below) |
 | `opendocs.go` | `loadgen open-docs`, the open-documents drive: it holds a whole-number multiple of the reading file's documents open on one Dispatch, each of its row's size with its row's sockets, each socket an editor of `editors.go` that types at the drive's rate, and writes `open-docs.json` (Open documents, below) |
+| `opendocs_markers.go` | Dispatch address discovery, per-process copies, final marker classification and stored-text recounts. |
+| `opendocs_handover.go` | Owner observations and process lifetimes used to qualify a measured handover. |
 | `opendocs_lines.go` | The document sockets' access lines: the parse of Dispatch's access line; the readers of Cloud Logging (`entries:list`), of the extract file (`-lines`) and of Dispatch's own stderr text (`-access-log`), each of which drops a copied entry; the extract's writer (`-lines-out`); the count of open documents by R1's rule, and a day's `peak.json` |
 | `opendocs_monitoring.go` | Each Dispatch pod's memory over a day from Cloud Monitoring (working set, limit and restart count), the memory extract (`-memory`, `-memory-out`), and a day's memory readings each 60 s |
 | `opendocs_mix.go` | The reading file: its form, its size and socket bands, and the checks `open-docs` makes of it |
@@ -2674,6 +2676,8 @@ document websocket, as the dashboard's editor does
   the token frame (the dashboard's token is its schema version), then sync step 1. It answers the
   room's sync step 1 and applies every update the room relays. It is synced once the room's sync
   step 2 has arrived.
+- After sync, each socket sends its user and cursor awareness, renews it every 15 s, and changes its cursor state with each edit.
+  `awareness_sent` counts successful awareness writes over the whole drive, including warm-up and reconnects.
 - The editors connect before the step starts, and the step waits, up to 2 min, until every editor
   is synced (`run.log`: `editors: <n> of <N> synced <t> after the first dial, before the load
   starts`); only then do the warm-up, the events and the requests start. Dialled under a load that
@@ -2855,6 +2859,9 @@ the end of the document that holds the word alone, as a browser's keystroke on a
 makes one. So every socket types, whatever its document holds. An update due while its socket is
 not connected and synced is not sent, and counts by its reason.
 
+At the first dial it prints `open-docs: measured from=<RFC3339Nano> to=<RFC3339Nano>`.
+The cluster script uses these boundaries to wait for the remaining warm-up and timestamp owner observations.
+
 The drive prints `open-docs: holding <n> documents, <k> sockets` on its standard output once every
 socket is synced. If that has not happened by the warm-up's end, it prints there
 `open-docs: holding <d> of <n> documents, <s> of <k> sockets at the warm-up's end`. It holds for
@@ -2874,6 +2881,9 @@ A socket whose address leaves dials another one.
 At the end the drive waits up to 2 min for the last answers and for the copies of each document to agree.
 A copy is the live room of each Dispatch process, the state that a fresh load of the stored history gives, and each open socket whose every update was applied.
 It reads the first two from `GET /api/v1/artifacts/{id}/_test/yjs-state`, so Dispatch needs `DISPATCH_TEST_HOOKS=1`; the drive refuses to start without it.
+For a document with multiple sockets, every process serving one of its sockets must supply a live room.
+An equal stored copy and browser copy alone cannot satisfy that requirement.
+After all sockets have closed, it counts their final answers against a fresh stored-text read.
 It then writes `markers.json` and `stored-text.jsonl`, and exits 1, naming each document and marker, when
 
 - an acknowledged marker is not in the stored text,
@@ -2888,18 +2898,32 @@ An unanswered marker can be in the text or not.
 `-recount <dir>` makes the same count from the two files of an earlier run, with no Dispatch.
 As a control of the count, delete one acknowledged marker from a copy of `stored-text.jsonl`: `-recount` then names it.
 
+To qualify a handover, run `-recount <dir> -handover <handover.json>` with the run's `open-docs.json` in the same directory.
+The handover input contains `processes`, each with `process` and `ended`, and `owners`, each with `doc`, `at`, `owner` and `fence`.
+Process names match `X-Dispatch-Process`.
+`ended` is an RFC 3339 timestamp inside the measured window for a replaced process, or `""` for a process that remains.
+Owner observations come from `doc_room_state`: `artifact_id` becomes `doc`, `owner` stays the opaque UUID, and `owner_fence` becomes `fence`.
+`at` records when that row was read.
+The recount derives the measured window from `started`, `warmup_s` and `duration_s` in `open-docs.json`, and retains that window, the process lifetimes and the owner observations in `markers.json`.
+It keeps each document's processes whose socket lifetimes overlap the measured window.
+It fails when a process has no lifetime, a multi-socket document has only one serving process, or no multi-socket document changed owner with a raised fence between two observations inside the window.
+Empty owners during release and observations outside the window cannot prove a move.
+Replaced processes remain in the evidence and need no live room at the final capture.
+A later plain `-recount` judges the retained handover evidence again.
+
 | Flag | Default | What it sets |
 | --- | --- | --- |
 | `-dial-concurrency` | `16` | Socket dials in flight at most, 1 or more. |
 | `-docs` | `seed` | `seed` creates each document as an issue of `-project`; any other value is a file of artifact ids, one a line, from which the drive picks each document by its stored size. |
 | `-duration` | `1h0m0s` | The measured time, after the warm-up. More than 0. |
+| `-handover` | (none) | With `-recount`, the process lifetimes and owner observations JSON for a handover judgment. Also needs `open-docs.json` in the recount directory. |
 | `-markers` | `false` | Types markers and counts them at the end (above). Needs an `-updates-per-minute` above 0. |
 | `-mix` | (none) | The reading file whose rows the drive holds open (`open-docs-day -mix-out`). Without it, the committed `open-docs-2026-11-30.json`, which the binary carries, so the drive runs from any directory; the report's `mix_file` then reads `open-docs-2026-11-30.json (embedded)`. |
 | `-multiple` | (required) | Copies of each row of the reading to hold open, a whole number from 1 to 100. |
 | `-out` | (required) | The directory `open-docs.json` is written in. |
 | `-person-prefix` | `opendocs` | The start of each socket's login: socket k of document d logs in as `<prefix>-<d>-<k>` (`X-Dispatch-User`). |
 | `-project` | (none) | The project the drive creates its issues in. Required with `-docs seed`. |
-| `-recount` | (none) | A directory with an earlier run's `markers.json` and `stored-text.jsonl`, to count again. No other flag is read. |
+| `-recount` | (none) | A directory with an earlier run's `markers.json` and `stored-text.jsonl`, to count again. `-handover` adds or replaces its retained handover evidence. |
 | `-rng-seed` | `1` | The seed of the specs' text and of every socket's typing schedule. |
 | `-token-file` | (required) | A file holding Dispatch's agent bearer, for the issue creates and the size reads. It is never printed. |
 | `-updates-per-minute` | `1` | Each socket's typing rate, open-loop Poisson; `0` types nothing. |
@@ -3017,6 +3041,7 @@ then the files it wrote. Its Google calls use the default credentials of the mac
 | `-measured-from` | the series' `measured.from` | The measured window's start, RFC 3339, with `-measured-to`. |
 | `-measured-to` | the series' `measured.to` | The measured window's end, RFC 3339, with `-measured-from`. |
 | `-out` | (none) | The directory `judge.txt` and `open-docs-judge.json` are written in. Without it the judge writes no file. |
+| `-markers` | `false` | Reports the per-reading document share without failing below 95% during a marker run. Missing readings and every other judgment still fail. |
 | `-series` | (required) | The `series.json` to judge, of `open-docs-series` (a run) or `open-docs-day` (a day). |
 | `-target` | the series' `target` | The target of documents, 1 or more. |
 
@@ -3040,8 +3065,11 @@ drive never reached is `null`.
 | `connect_failures` | The dials that failed, by reason: `http <status>` for an upgrade the server refused (`http 503` past the server's caps; The bounds, below), `dial` for any other. |
 | `closes` | The connections the server ended, by close code (`1006` for one with no close frame), or `read error`. The drive's own closes at its end are not among them. |
 | `updates` | `sent`; `acknowledged` and `refused`, the sent updates the room answered with SyncStatus 1 and 0; and `not_sent`, the updates due that were not sent, by reason (`disconnected`, `write failed`). Every socket types into its copy, so the editors' reason `no paragraph` never occurs here. |
+| `awareness_sent` | Successful awareness writes over the whole drive, including warm-up and reconnects. The cluster outage report copies this total. |
 
-`markers.json` holds the `nonce` of a `-markers` run and, for each document, its `id`, the numbers of its `acknowledged`, `refused` and `unanswered` markers, and its `copies`, each a `source` and a `state_vector`.
+`markers.json` holds the `nonce` of a `-markers` run and, for each document, its `id`, `sockets`, final `acknowledged`, `refused` and `unanswered` marker numbers, and its `copies`, each a `source`, `process` and `state_vector`.
+`serving` names the processes serving the document at the live-copy capture.
+After a handover recount, `processes` names its processes during the measured window and `handover` retains the window, process lifetimes and owner observations.
 `stored-text.jsonl` has one line for each document, its `id` and its stored `text`.
 
 `series.json`, schema 1, is the form the judge reads: `open-docs-series` writes it of kind `run`,
@@ -3157,6 +3185,9 @@ and counts the process's other misses.
    the other absent readings; then it names the first reading below 95% and counts the others
    below, so a window that has both names both, the absent reading first. A window with no reading
    fails as such.
+   With `-markers`, the minimum document share remains in the JSON report as `not_judged`, and readings below 95% do not fail the exit status.
+   A healthy roll can lower an individual reading while marker integrity and copy convergence still hold.
+   Missing readings still fail.
 
 The count judged is the drive's own (`-count drive`, a run's default) or every document's
 (`-count all`, a day's default and only count). 95% is n × 20 ≥ target × 19 and 80% is working set
@@ -3200,7 +3231,7 @@ run measured a higher multiple.
 
 ```bash
 packages/envoy/loadtest/cluster/cluster.sh open-docs --namespace <ns> NAME --multiple M \
-  [--warmup 5m] [--duration 1h] [--updates-per-minute 1] [--markers] \
+  [--warmup 5m] [--duration 1h] [--updates-per-minute 1] [--markers [--qualify-handover]] \
   [--nats-down DURATION | --count-notifications]
 packages/envoy/loadtest/cluster/cluster.sh step --namespace <ns> NAME FACTOR [step flags] --open-docs M
 packages/envoy/loadtest/cluster/cluster.sh replay --namespace <ns> NAME [replay flags] --open-docs M
@@ -3238,6 +3269,14 @@ not above 0, a step directory that exists, and a pod whose metadata server names
 
 - `--markers` runs the drive with `-markers` at the Service `dispatch-pods`, whose name has the address of each Dispatch pod.
   The reset before the run turns Dispatch's test hooks on, and the next reset turns them off, so no other run measures a Dispatch with hooks.
+  The drive checks every acknowledged marker, duplicate or foreign markers, the current serving processes' live copies and equal state vectors.
+  After copying the evidence, the harness runs plain `loadgen open-docs -recount <dir>`.
+  This mode requires no owner movement and can run with `--nats-down`.
+  Add `--qualify-handover` with `--markers` to qualify a roll, and run `cluster.sh roll` in a second shell during the measured window.
+  Qualification also requires two final serving processes for each document with multiple sockets and an observed owner change with an increasing fence.
+  It records process lifetimes and owner observations in `handover.json`, then runs `loadgen open-docs -recount <dir> -handover <dir>/handover.json`.
+  A missing process end or owner move fails the step.
+  `--qualify-handover` without `--markers` is refused before the harness reads the namespace.
 
 - `--nats-down DURATION` stops NATS once the warm-up has passed: the StatefulSet `nats` goes to 0, the window starts when its last pod is gone, and it ends as the StatefulSet goes back to 3.
   The measured time must be 5 min longer, for NATS to stop and start in.
@@ -3250,7 +3289,8 @@ not above 0, a step directory that exists, and a pod whose metadata server names
 
 - `--count-notifications` counts what Dispatch sends through Postgres: one `psql` session in the Postgres pod listens on the seven channels of Dispatch's document rooms for half of the measured time, 10 min at most, from the warm-up's end.
   `pg_stat_statements` is reset first and read after.
-  It is refused beside `--nats-down`, since without NATS Dispatch sends its wakes through Postgres.
+  It is refused beside `--nats-down`, since awareness uses Postgres while NATS is unavailable.
+  Durable rows and signals recover through rereads, so the outage does not send their traffic through Postgres notifications.
   A session that ends early gives no count and is an `open_docs` failure.
 
 To move the pods in a run, run `cluster.sh roll` (Subcommands, below) from another shell while it holds.
@@ -3280,9 +3320,10 @@ the step's own files, the step directory then holds:
 | `drive-cgroup.jsonl` | The drive's container's samples, each a line of `cgroup.jsonl`'s form, of the role `drive`. |
 | `series.json` | `open-docs-series`'s series. |
 | `markers.json`, `stored-text.jsonl` | Only with `--markers`: the drive's two marker files (The files, above). |
+| `handover.json`, `owners.jsonl`, `process-ends.json` | Only with `--qualify-handover`: handover evidence, observed owner/fence rows and the container end timestamps used to assemble the handover. Recount retains the handover evidence in `markers.json`. |
 | `outage/meta.json`, `outage/cgroup.jsonl`, `outage/cgroup.json` | Only with `--nats-down`: the window without NATS, Postgres's samples and `cgroup-merge` of them over that window. |
-| `outage.json` | Only with `--nats-down`: the run, namespace, Dispatch commit, image and replicas; `window_start`, `window_end`, `requested_s`, `window_s`, `expected_minutes`, sampled `minutes` and `unsampled_minutes`; `postgres_limit_cores`, `measurement_complete`, `postgres_cpu_p95_percent` (nearest-rank p95 of 1-minute means, in percent of the CPU limit, or null without a complete measurement) and `listener_restarts`. |
-| `notifications.json` | Only with `--count-notifications`: `began`, `ended`, `seconds`, the count of each of the seven `channels`, their `total`, and `pg_stat_activity_calls`, the calls in that time of statements that read `pg_stat_activity`. |
+| `outage.json` | Only with `--nats-down`: the run, namespace, Dispatch commit, image and replicas; `window_start`, `window_end`, `requested_s`, `window_s`, `expected_minutes`, sampled `minutes` and `unsampled_minutes`; `postgres_limit_cores`, `measurement_complete`, `postgres_cpu_p95_percent` (nearest-rank p95 of 1-minute means, in percent of the CPU limit, or null without a complete measurement), `listener_restarts` and `awareness_sent` (successful writes over the whole drive). |
+| `notifications.json` | Only with `--count-notifications`: `began`, `ended`, `seconds`, the count of each of the seven `channels`, their `total`, and `pg_stat_activity_statements`, the statements that read `pg_stat_activity`, with query, database and counts. `pg_stat_activity_calls` retains their total call count for existing consumers. |
 | `pg-stat-statements.json` | Only with `--count-notifications`: each statement of that time with its database, calls, rows and total time. |
 | `judge.txt`, `open-docs-judge.json` | The judge's lines and its measures. |
 | `REPORT.md` | The judge's lines, the series against the target, each Dispatch process's peak against its limit, the drive's own peak working set against its limit (from `drive-cgroup.jsonl`), and each size and socket band of the reading beside the same × M and the documents and sockets the drive held in it. |
@@ -7378,8 +7419,8 @@ leaves half:
   Sampling of the production database is not in this package.
   Restarts during load are: `--restart-at` restarts Dispatch on the local stack (The restart
   scenario, above), and `restart-step.sh` restarts the listener (The listener restart, above).
-- The editors type only into paragraphs of specs, one word at a time; they neither format, delete,
-  nor send awareness, and each editor keeps one document.
+- The editors type only into paragraphs of specs, one word at a time, and send user and cursor awareness.
+  They neither format nor delete, and each editor keeps one document.
 - The replay of LINUX's write log is this package's second request source (`-source replay`). The
   route-mix file and `routes.go` stay its GET generator.
 - `run-series.sh` passes no `-replay-*` flag: a replay step is one `run-step.sh <name> --replay`

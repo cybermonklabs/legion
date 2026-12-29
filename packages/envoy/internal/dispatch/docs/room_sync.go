@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -14,8 +15,6 @@ import (
 )
 
 const documentAwarenessChannel = "dispatch_doc_awareness"
-
-const ListenerApplicationPrefix = store.ListenerApplicationPrefix
 
 const roomSyncLaneLimit = 1_024
 
@@ -39,7 +38,14 @@ type roomSync struct {
 }
 
 func newRoomSync(service *Service) *roomSync {
-	return &roomSync{service: service, awareness: service.awarenessRelay.received}
+	return &roomSync{service: service, awareness: func(ctx context.Context, payload string) {
+		relay := service.awarenessRelay
+		var message awarenessMessage
+		if err := json.Unmarshal([]byte(payload), &message); err == nil && message.Room != "" && message.Sender != relay.host.relaySender() && message.Outage {
+			relay.hearOutage(message.Room)
+		}
+		relay.received(ctx, payload)
+	}}
 }
 
 func (s *Service) ProcessID() string {
@@ -50,17 +56,16 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 	return newRoomSync(s).register(hub)
 }
 
-func (r *roomSync) handlers() []roomSyncHandler {
+func (r *roomSync) handlers() (handlers struct{ catchUps, awareness roomSyncHandler }) {
 	catchUps := r.service.catchUps
-	return []roomSyncHandler{
-		{
-			overflowed: r.service.Reread,
-			nextWake:   catchUps.wakeIn,
-			woke:       catchUps.woke,
-			attach:     catchUps.attach,
-		},
-		{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awareness}}},
+	handlers.catchUps = roomSyncHandler{
+		overflowed: r.service.Reread,
+		nextWake:   catchUps.wakeIn,
+		woke:       catchUps.woke,
+		attach:     catchUps.attach,
 	}
+	handlers.awareness = roomSyncHandler{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awareness}}}
+	return handlers
 }
 
 func (r *roomSync) connected() {
@@ -77,17 +82,16 @@ func (r *roomSync) heard(lane *roomSyncLane, channel roomSyncChannel) func(paylo
 			return
 		}
 		if !lane.push(func(ctx context.Context) { channel.notified(ctx, payload) }) {
-			r.service.metered.syncDrops.Inc([2]string{"channel", channel.name})
+			r.service.dropRoomSync(channel.name, 1)
 		}
 	}
 }
 
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	handlers := r.handlers()
-	lanes := make([]*roomSyncLane, 0, len(handlers))
-	for _, handler := range handlers {
-		lane := newRoomSyncLane(handler)
-		lanes = append(lanes, lane)
+	catchUps, awareness := newRoomSyncLane(handlers.catchUps), newRoomSyncLane(handlers.awareness)
+	for _, lane := range []*roomSyncLane{catchUps, awareness} {
+		handler := lane.handler
 		for _, channel := range handler.channels {
 			hub.Handle(channel.name, r.heard(lane, channel))
 		}
@@ -99,9 +103,8 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	reread := r.service.roomReread.start()
 	return func(ctx context.Context) {
 		var running sync.WaitGroup
-		for _, lane := range lanes {
-			running.Go(func() { lane.run(poolguard.ForConcurrentWorker(ctx)) })
-		}
+		running.Go(func() { catchUps.run(poolguard.ForConcurrentWorker(ctx)) })
+		running.Go(func() { awareness.run(poolguard.ForConcurrentWorker(ctx)) })
 		running.Go(func() { reread(poolguard.ForConcurrentWorker(ctx)) })
 		running.Go(func() { r.runRoomBus(ctx) })
 		running.Go(func() { r.watchRoomBus(ctx) })
@@ -119,10 +122,20 @@ func (r *roomSync) watchRoomBus(ctx context.Context) {
 	bus := r.service.roomBus
 	changed := bus.ConnectionChanged()
 	for {
+		var renewal <-chan time.Time
+		stop := func() bool { return true }
+		if changed != nil && !bus.Connected() && r.service.awarenessOutageRenewalEnabled() {
+			timer := r.service.clock.NewTimer(awarenessOutageRenewal)
+			renewal, stop = timer.C(), timer.Stop
+		}
 		select {
 		case <-ctx.Done():
-			return
 		case <-changed:
+		case <-renewal:
+		}
+		stop()
+		if ctx.Err() != nil {
+			return
 		}
 		changed = bus.ConnectionChanged()
 		r.service.roomBusConnectionChanged()

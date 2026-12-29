@@ -37,7 +37,7 @@ func runDocumentRoomSync(t *testing.T, database *store.Store, documentService *d
 
 func documentListenerDial(database *store.Store, documentService *docs.Service) func(context.Context) (*pgx.Conn, error) {
 	return func(ctx context.Context) (*pgx.Conn, error) {
-		return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+		return database.Pool.Dedicated(ctx, store.ListenerApplicationPrefix+documentService.ProcessID())
 	}
 }
 

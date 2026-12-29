@@ -14,12 +14,14 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -53,6 +55,9 @@ type roomStateRig struct {
 func newRoomStateRig(t *testing.T, options testServerOptions) (http.Handler, *store.Store, roomStateRig) {
 	t.Helper()
 	rig := roomStateRig{signals: docstest.NewSignalRecorder()}
+	if options.rooms != nil {
+		rig.signals.Transport = options.rooms
+	}
 	options.settle, options.rooms = time.Hour, rig.signals
 	options.persistence = func(database *store.Store) docs.VersionedStore {
 		rig.versioned = docs.NewPgVersioned(database)
@@ -362,15 +367,6 @@ func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string)
 	}
 }
 
-// TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction:
-// every transaction that changes a document's stored history writes doc_room_state in that same
-// transaction, and once it has committed its process sends a head signal with that generation and
-// head; an append in a transaction that no ledger knows writes the row alone, because the store
-// does not see its commit; no-write operations leave the row alone and send no head signal; a
-// transaction that rolls back leaves a standing row, history and checkpoint unchanged and sends no
-// signal, whether its row's write or another of its writes failed; and a removal sends one removal
-// signal and cleans up removed rows older than one day while keeping younger ones.
-//
 //nolint:paralleltest // its upload rebuild rows each build a history of about a million items
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
 	ctx := testwait.Context(t)
@@ -502,7 +498,15 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("rebuild route", func(t *testing.T) {
-		handler, database, rig := newRoomStateRig(t, testServerOptions{})
+		_, url := testnats.Start(t)
+		rooms, err := envoybus.ConnectRooms(t.Name(), []string{url}, func(string) (string, bool) {
+			return "", false
+		}, testSigningKey.Derive("dispatch document rooms v1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = rooms.Close() })
+		handler, database, rig := newRoomStateRig(t, testServerOptions{rooms: roombus.Over(rooms)})
 		issue := createArtifactIssue(t, handler)
 		art := newDocument(t, handler, issue.Key, "rebuild-route.md", "Before rebuild.\n")
 		clearRoomState(t, database, art.ID)
@@ -826,7 +830,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("rollback", func(t *testing.T) {
-		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener roomSignalListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
+		assertStoredStateUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
 			t.Helper()
 			requireDeferredRollback(t, database)
 			if rowAfter := readRoomState(t, database, artID); !rowAfter.same(rowBefore) {
@@ -841,6 +845,10 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if _, cpAfter := readCheckpointCeiling(t, database, artID); cpAfter {
 				t.Fatalf("%s rollback: doc_checkpoints holds a row for the document where none stood before", what)
 			}
+		}
+		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener roomSignalListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
+			t.Helper()
+			assertStoredStateUnchangedAfterRollback(t, what, database, artID, rowBefore, headBefore, countBefore)
 			notes := listener.collect(t)
 			if got := signalsOf(notes, artID, roombus.ChangeHead); len(got) != 0 {
 				t.Fatalf("%s rollback: the process sent the head signals %+v, want none", what, got)
@@ -926,7 +934,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 				issue := createArtifactIssue(t, handler)
 				art := newDocument(t, handler, issue.Key, "rb-no-ledger.md", "Initial.\n")
 				rowBefore := standRoomState(t, ctx, database, art.ID)
-				listener := rig.listen(t, issue.Key)
 				headBefore := readHeadVersion(t, ctx, database, art.ID)
 				countBefore := storedUpdateCount(t, database, art.ID)
 
@@ -942,7 +949,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 				if err := tx.Commit(ctx); err == nil {
 					t.Fatal("AppendUpdateTx committed with the deferred abort armed, want error")
 				}
-				assertUnchangedAfterRollback(t, "append outside a ledger", database, listener, art.ID, rowBefore, headBefore, countBefore)
+				assertStoredStateUnchangedAfterRollback(t, "append outside a ledger", database, art.ID, rowBefore, headBefore, countBefore)
 			})
 		})
 

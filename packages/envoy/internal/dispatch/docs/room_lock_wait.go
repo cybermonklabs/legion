@@ -1,12 +1,15 @@
 package docs
 
 import (
+	"container/list"
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,38 +23,75 @@ const (
 	lockRetryRound   = 3 * time.Second
 )
 
-func (r *roomReread) underLock(ctx context.Context, lock, held func(tx pgx.Tx) error) error {
+type roomLockWaits struct {
+	pool      *store.Pool
+	lockWaits *semaphore.Weighted
+	retries   *semaphore.Weighted
+	mu        sync.Mutex
+	retrying  list.List
+}
+
+func newRoomLockWaits(pool *store.Pool) *roomLockWaits {
+	return &roomLockWaits{
+		pool:      pool,
+		lockWaits: semaphore.NewWeighted(lockWaitPlaces),
+		retries:   semaphore.NewWeighted(lockRetryPlaces),
+	}
+}
+
+func (r *roomLockWaits) underLock(ctx context.Context, lock, held func(tx pgx.Tx) error) error {
 	return roomwork.Wait(ctx, func() error {
 		locked, err := r.tryUnderLock(ctx, lockWaitSlice, lock, held)
 		if locked || err != nil {
 			return err
 		}
-		r.retrying.Add(1)
-		defer r.retrying.Add(-1)
-		for wait := lockWaitSlice; ; {
-			share := lockRetryRound * lockRetryPlaces / time.Duration(r.retrying.Load())
-			wait = max(min(2*wait, lockWaitSliceMax, share), lockWaitSlice)
-			if locked, err := r.retryUnderLock(ctx, wait, lock, held); locked || err != nil {
+		r.mu.Lock()
+		retry := r.retrying.PushBack(struct{}{})
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			r.retrying.Remove(retry)
+			r.mu.Unlock()
+		}()
+		for wait := 2 * lockWaitSlice; ; wait = min(2*wait, lockWaitSliceMax) {
+			if locked, err := r.retryUnderLock(ctx, retry, wait, lock, held); locked || err != nil {
 				return err
 			}
 		}
 	})
 }
 
-func (r *roomReread) retryUnderLock(ctx context.Context, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
+func (r *roomLockWaits) retryUnderLock(ctx context.Context, retry *list.Element, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
 	if err := r.retries.Acquire(ctx, 1); err != nil {
 		return false, err
 	}
 	defer r.retries.Release(1)
+	r.mu.Lock()
+	full := r.retrying.Front() == retry
+	share := lockRetryRound * (lockRetryPlaces - 1) / time.Duration(r.retrying.Len())
+	r.mu.Unlock()
+	if full {
+		wait = lockWaitSliceMax
+		defer func() {
+			r.mu.Lock()
+			r.retrying.MoveToBack(retry)
+			r.mu.Unlock()
+		}()
+	} else {
+		wait = max(min(wait, share), lockWaitSlice)
+	}
 	return r.tryUnderLock(ctx, wait, lock, held)
 }
 
-func (r *roomReread) tryUnderLock(ctx context.Context, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
+func (r *roomLockWaits) tryUnderLock(ctx context.Context, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if err := r.lockWaits.Acquire(ctx, 1); err != nil {
 		return false, err
 	}
 	defer r.lockWaits.Release(1)
-	tx, err := r.service.store.Pool.Begin(ctx)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -70,7 +110,7 @@ func (r *roomReread) tryUnderLock(ctx context.Context, wait time.Duration, lock,
 }
 
 func (s *Service) waitRoomSettlement(ctx context.Context, room string) error {
-	return s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+	return s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 		return lockDocumentRoom(ctx, tx, room)
 	}, func(pgx.Tx) error { return nil })
 }

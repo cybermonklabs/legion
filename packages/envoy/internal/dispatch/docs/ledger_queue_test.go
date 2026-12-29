@@ -5,9 +5,13 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
@@ -71,7 +75,6 @@ func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -117,5 +120,53 @@ func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	}
 	if after := head(); after != before+2 {
 		t.Fatalf("head after the transaction = %d, want %d: its two appends as consecutive versions", after, before+2)
+	}
+}
+
+func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
+	t.Parallel()
+	for _, owned := range []bool{false, true} {
+		name := "new ownership"
+		if owned {
+			name = "preexisting ownership"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, room := unloadableDocument(t, owned)
+			ctx := testwait.Context(t)
+			before, err := roomowner.Read(ctx, service.store.Pool, room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stopped := errors.New("the rebuild's commit step failed")
+			called := false
+			begin := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+				called = true
+				return stopped
+			})
+			tx, err := service.store.Pool.Begin(begin)
+			if err != nil {
+				t.Fatalf("begin the rebuild: %v", err)
+			}
+			defer tx.Rollback(context.Background())
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+				t.Fatalf("rebuild before its commit step fails: %v", err)
+			}
+			err = ledger.Commit(ctx)
+			var failed *store.BeforeCommitError
+			if !called || !errors.As(err, &failed) || !errors.Is(err, stopped) {
+				t.Fatalf("Commit answered %v with its before-commit step called=%t, want its BeforeCommitError", err, called)
+			}
+			if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != before {
+				t.Fatalf("the commit step's rollback left %+v (%v), want %+v", after, err, before)
+			}
+			if got := service.roomOwners.Owns(room); got != owned {
+				t.Errorf("after the commit step rolled back, Owns answered %t, want %t", got, owned)
+			}
+			ledger.Discard()
+			requireOwnership(t, service, before, owned)
+		})
 	}
 }

@@ -1936,7 +1936,7 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	}
 	var owner artifactOwner
 	var missing bool
-	return s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+	return s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 		var err error
 		owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
 		missing = errors.Is(err, pgx.ErrNoRows)

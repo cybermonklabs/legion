@@ -73,6 +73,12 @@ func (startup *startupState) prepareServices() {
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
 	})
+	if boot.RoomOutageRenewalOff {
+		if err := documentService.DisableAwarenessOutageRenewalForTest(); err != nil {
+			slog.Error("dispatch: disable the test process's awareness outage renewal", "error", err)
+			startup.exitBoot()
+		}
+	}
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {

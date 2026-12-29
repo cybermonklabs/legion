@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -73,7 +74,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 				duplicate++
 			}
 		}
-		t.Logf("two-build acknowledged edits %s: previous=%s current=%s browsers=100 http=2 missing=%d duplicate=%d", when, builds.build.commit, builds.executable.stamp, missing, duplicate)
+		t.Logf("two-build acknowledged edits %s: previous=%s current=%s acknowledged=%d missing=%d duplicate=%d", when, builds.build.commit, builds.executable.stamp, len(markers), missing, duplicate)
 		if missing != 0 || duplicate != 0 {
 			t.Fatalf("two-build acknowledged edits %s: missing=%d duplicate=%d, want zero", when, missing, duplicate)
 		}
@@ -103,21 +104,36 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 			t.Fatalf("build %d's cursor and presence reached the other build's browser %d times, want once", side, count)
 		}
 	}
-	var compacted docs.ForcedCompaction
-	for _, process := range []*dispatchProcess{current, previous} {
-		answer := process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/compactions", `{}`, http.StatusOK)
-		if err := json.Unmarshal(answer, &compacted); err != nil {
-			t.Fatalf("decode the %s's compaction answer: %v: %s", builds.buildName(process), err, answer)
+	for side, process := range []*dispatchProcess{current, previous} {
+		other := []*dispatchProcess{previous, current}[side]
+		if side > 0 {
+			for index, browser := range browsers {
+				marker := fmt.Sprintf("bridge-between-compactions-%d", index)
+				browser.append(t, marker)
+				browsers[1-index].contains(t, marker)
+				markers = append(markers, marker)
+			}
 		}
-		if compacted.Outcome != "elsewhere" {
-			break
+		setProcessRoomFaults(t, other, processRoomFaults{RereadOff: true, OwnerClosed: true})
+		compacted := testwait.Until(t, builds.buildName(process)+" to compact after the other build leaves its owner subject", func() (docs.ForcedCompaction, bool) {
+			answer := process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/compactions", `{}`, http.StatusOK)
+			var result docs.ForcedCompaction
+			if err := json.Unmarshal(answer, &result); err != nil {
+				t.Fatalf("decode the %s's compaction answer: %v: %s", builds.buildName(process), err, answer)
+			}
+			return result, result.Outcome != "elsewhere"
+		})
+		if compacted.Outcome != "compacted" || compacted.Deleted == 0 {
+			t.Fatalf("the %s's compaction ended %+v, want compacted with rows deleted", builds.buildName(process), compacted)
+		}
+		setProcessRoomFaults(t, other, processRoomFaults{RereadOff: true})
+		t.Logf("%s compacted the document and deleted %d rows", builds.buildName(process), compacted.Deleted)
+		requireProcessRoomsEqual(t, artifactID, previous, current)
+		requireEachStoredOnce("after compaction by " + builds.buildName(process))
+		if !reflect.DeepEqual(older.doc.StateVector(), newer.doc.StateVector()) {
+			t.Fatalf("the two builds' browsers have different state vectors after compaction by %s", builds.buildName(process))
 		}
 	}
-	if compacted.Outcome != "compacted" || compacted.Deleted == 0 {
-		t.Fatalf("the document's compaction ended %+v, want compacted with rows deleted", compacted)
-	}
-	requireProcessRoomsEqual(t, artifactID, previous, current)
-	requireEachStoredOnce("after compaction")
 
 	rollbackRoomIssueChange(t, builds.dispatchPair, issue)
 	for side, writer := range []*dispatchProcess{previous, current} {
@@ -266,6 +282,76 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		requireRoomEndedBy(t, a.ended, committed, 2*time.Second, "retirement at previous build")
 		requireRoomEndedBy(t, b.ended, committed, 2*time.Second, "retirement at current build")
 	}
+}
+
+func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	builds := newTwoBuilds(t)
+	proxy := testnats.StartProxy(t, builds.nats)
+	options := builds.options(nil)
+	options.NATSURL = proxy.URL()
+	options.WebDist = builds.build.path("web")
+	previous := builds.build.executable().start(t, builds.databaseURL(t), options)
+	builds.a = previous
+	waitTwoBuildHealthy(t, previous)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "RDOUT")
+	current.createProject(t, project, "Read-only pages during a bus outage")
+	_, artifactID := createDocument(t, current, project, "The previous build keeps seeing cursors", "Read-only outage.\n")
+	sides := builds.documentSides(t)
+	page := roomProofSharedPage(sides[0].manifest, sides[1].manifest)
+	readOnlyPage := newPageParameters(page.version, 0, true)
+	readers := []*roomProofBrowser{
+		openRoomProofBrowser(t, previous, artifactID, dispatchTestLogin, "?"+readOnlyPage.query.Encode(), readOnlyPage.token, "readonly"),
+		openRoomProofBrowser(t, previous, artifactID, dispatchTestLogin, "?"+readOnlyPage.query.Encode(), readOnlyPage.token, "readonly"),
+	}
+	writer := openRoomProofBrowser(t, current, artifactID, dispatchTestLogin, "?"+page.query.Encode(), page.token, "read-write")
+	for _, process := range []*dispatchProcess{previous, current} {
+		process.waitForHealth(t, 15*time.Second, builds.buildName(process)+" to be connected to NATS", func(health healthBody) bool {
+			return health.OK && health.NATS != nil && *health.NATS
+		})
+	}
+	move := func(at int) {
+		t.Helper()
+		state := map[string]any{
+			"user":   map[string]any{"name": fmt.Sprintf("current-%d", at)},
+			"cursor": map[string]any{"anchor": float64(at), "head": float64(at)},
+		}
+		writer.setAwareness(t, 8901, uint64(at+1), state)
+		for _, reader := range readers {
+			reader.awaitAwareness(t, 8901, state)
+		}
+		roomProofRequireOpen(t, append(readers, writer)...)
+	}
+	move(0)
+	proxy.Cut()
+	t.Cleanup(proxy.Restore)
+	cut := time.Now()
+	previous.waitForHealth(t, 15*time.Second, "only the previous build's NATS connection to be down", func(health healthBody) bool {
+		return health.OK && health.NATS != nil && !*health.NATS
+	})
+	for at := 1; at <= 13; at++ {
+		if remaining := time.Until(cut.Add(time.Duration(at-1) * 5 * time.Second)); remaining > 0 {
+			testwait.Span(t, remaining, "fresh cursors must reach silent read-only pages throughout the required 60-second outage")
+		}
+		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
+			t.Fatalf("the current build lost NATS while only the previous build's proxy was cut: status=%d health=%+v", status, health)
+		}
+		move(at)
+	}
+	for index, reader := range readers {
+		reader.mu.Lock()
+		sent := slices.ContainsFunc(reader.trace, func(frame traceFrame) bool {
+			return frame.sent && frame.frame.kind == roomMessageAwareness
+		})
+		reader.mu.Unlock()
+		if sent {
+			t.Fatalf("read-only page %d sent awareness during its process's isolated outage", index)
+		}
+	}
+	t.Logf("both read-only pages on previous=%s received all 13 cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
+		builds.build.commit, builds.executable.stamp, time.Since(cut).Round(time.Millisecond))
 }
 
 type cursorMessage struct {

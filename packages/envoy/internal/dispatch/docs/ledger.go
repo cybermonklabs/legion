@@ -686,7 +686,11 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
+		var beforeCommit *store.BeforeCommitError
+		if errors.As(err, &beforeCommit) {
+			l.forgetOwnerTakes()
+		}
 		l.ownerTakes = nil
 		l.endRebuilds()
 	})

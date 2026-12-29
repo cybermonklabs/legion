@@ -370,6 +370,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "off"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL"
+		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw})
+			if boot.RoomOutageRenewalOff != want {
+				t.Errorf("%s=%q: RoomOutageRenewalOff = %t, want %t", name, raw, boot.RoomOutageRenewalOff, want)
+			}
+		}
+		for _, invalid := range []string{"1", "false", "Off"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "off"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
 		for raw, want := range map[string][]string{"": nil, " dispatch_doc_awareness ": {"dispatch_doc_awareness"}} {

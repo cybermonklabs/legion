@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -84,7 +84,8 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		"rows": []map[string]any{{"bytes": 900, "sockets": 2}, {"bytes": 0, "sockets": 1}},
 	})
 	out := filepath.Join(dir, "run")
-	drive := openDocsDriveDeps{stdout: io.Discard, stderr: t.Output(), lookup: func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }}
+	var driveLog bytes.Buffer
+	drive := openDocsDriveDeps{stdout: &driveLog, stderr: t.Output(), lookup: func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }}
 	if err := openDocsDriveRunWith(t.Context(), []string{
 		"-url", urls[0], "-url", urls[1], "-markers", "-multiple", "1", "-mix", mix, "-project", project,
 		"-token-file", credentialFileAt(t, "dispatch-token", agentToken), "-warmup", "0", "-duration", "2s", "-updates-per-minute", "600", "-out", out,
@@ -95,6 +96,21 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		if sockets[i].Load() == 0 {
 			t.Errorf("-url %d of 2 got no socket", i+1)
 		}
+	}
+	var report openDocsReport
+	if err := readJSONFile(filepath.Join(out, "open-docs.json"), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.AwarenessSent < 3+report.Updates.Sent {
+		t.Errorf("awareness writes %d, want at least three synced sockets and %d edits", report.AwarenessSent, report.Updates.Sent)
+	}
+	started, err := openDocsReportTime(out, "started", report.Started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := "open-docs: measured from=" + *openDocsStamp(started) + " to=" + *openDocsStamp(started.Add(2*time.Second))
+	if !strings.Contains(driveLog.String(), window) {
+		t.Errorf("drive log has no measured window %q: %s", window, driveLog.String())
 	}
 	var markers openDocsMarkersFile
 	if err := readJSONFile(filepath.Join(out, "markers.json"), &markers); err != nil {

@@ -448,36 +448,111 @@ func (h *pathRelayHost) notifyPostgresAwareness(context.Context, string) error {
 	return nil
 }
 
-type outageRelayHost struct {
-	hearingRelayHost
-	room    string
-	peer    *awarenessRelay
-	down    atomic.Bool
-	readers atomic.Bool
-	sent    atomic.Int64
+type switchedTransport struct {
+	roombus.Transport
+	mu       sync.Mutex
+	up       bool
+	changed  chan struct{}
+	watching chan struct{}
 }
 
-func (h *outageRelayHost) roomBusDown() bool { return h.down.Load() }
+func (s *switchedTransport) Connected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.up
+}
+
+func (s *switchedTransport) ConnectionChanged() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watching != nil {
+		close(s.watching)
+		s.watching = nil
+	}
+	return s.changed
+}
+
+func (s *switchedTransport) setConnected(up bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.changed)
+	s.up, s.changed = up, make(chan struct{})
+}
+
+type outageRelayHost struct {
+	hearingRelayHost
+	*switchedTransport
+	readers atomic.Bool
+	sent    chan string
+	peer    *roomSync
+}
+
+const outageRoom = "00000000-0000-0000-0000-000000000008"
+
+func (h *outageRelayHost) roomBusDown() bool { return !h.Connected() }
 
 func (h *outageRelayHost) roomsWithReaders() []string {
 	if h.readers.Load() {
-		return []string{h.room}
+		return []string{outageRoom}
 	}
 	return nil
 }
 
 func (h *outageRelayHost) hasLocalConnection(room string) bool {
-	return room == h.room && h.readers.Load()
+	return room == outageRoom && h.readers.Load()
 }
 
 func (h *outageRelayHost) relaySender() string { return "cut-off-process" }
 
-func (h *outageRelayHost) publishAwareness(string, string) {}
+func (h *outageRelayHost) publishAwareness(_, payload string) { h.sent <- payload }
 
 func (h *outageRelayHost) notifyPostgresAwareness(ctx context.Context, payload string) error {
-	h.peer.received(ctx, payload)
-	h.sent.Add(1)
+	h.peer.awareness(ctx, payload)
+	h.sent <- payload
 	return nil
+}
+
+func TestOnlyPostgresAwarenessMarksStartOutageResponses(t *testing.T) {
+	t.Parallel()
+	for _, query := range []bool{false, true} {
+		t.Run(fmt.Sprintf("query: %t", query), func(t *testing.T) {
+			t.Parallel()
+			now := clocktest.New(time.Unix(1_800_000_000, 0))
+			host := &pathRelayHost{hearingRelayHost: hearingRelayHost{
+				closingRelayHost: closingRelayHost{flushes: make(chan func(), 1)}, clock: now,
+			}}
+			relay := newAwarenessRelay(host)
+			service := &Service{awarenessRelay: relay}
+			payload, err := json.Marshal(awarenessMessage{
+				Sender: "another-process", Room: outageRoom, Outage: true, Query: query, Order: 1,
+				Data: base64.StdEncoding.EncodeToString(encodeAwarenessEntries([][]byte{awarenessRemoval(bobClient, 1)})),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var changes uint64
+			require := func(want []string, when string) {
+				t.Helper()
+				host.paths = nil
+				changes++
+				relay.record(outageRoom, nil, awarenessRemovalOf(t, aliceClient, changes))
+				testwait.Receive(t, "the room's awareness batch", host.flushes)()
+				if !slices.Equal(host.paths, want) {
+					t.Fatalf("%s, the relay sent awareness on %q, want %q", when, host.paths, want)
+				}
+			}
+
+			service.AwarenessHeard(context.Background(), outageRoom, payload)
+			require([]string{"bus"}, "after a marked bus message")
+			postgres := newRoomSync(service).awareness
+			postgres(context.Background(), string(payload))
+			require([]string{"bus", "postgres"}, "after the same marked message arrived on Postgres")
+			now.Advance(25*time.Second - time.Nanosecond)
+			service.AwarenessHeard(context.Background(), outageRoom, payload)
+			now.Advance(time.Nanosecond)
+			require([]string{"bus"}, "25 s after the Postgres mark, with a marked bus message since")
+		})
+	}
 }
 
 func TestAnOutageIsAnsweredFor25SecondsAfterItsLastMark(t *testing.T) {
@@ -486,8 +561,9 @@ func TestAnOutageIsAnsweredFor25SecondsAfterItsLastMark(t *testing.T) {
 	now := clocktest.New(time.Unix(1_800_000_000, 0))
 	host := &pathRelayHost{hearingRelayHost: hearingRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 1)}, clock: now}}
 	relay := newAwarenessRelay(host)
+	postgres := newRoomSync(&Service{awarenessRelay: relay}).awareness
 	hear := func(mark string) {
-		relay.received(context.Background(), `{"s":"another-process","r":"`+room+`","q":true`+mark+`}`)
+		postgres(context.Background(), `{"s":"another-process","r":"`+room+`","q":true`+mark+`}`)
 	}
 	var changes uint64
 	require := func(room string, want []string, when string) {
@@ -518,81 +594,139 @@ func TestAnOutageIsAnsweredFor25SecondsAfterItsLastMark(t *testing.T) {
 	hear("")
 	now.Advance(time.Nanosecond)
 	require(room, []string{"bus"}, "25 s after the last mark, with an unmarked query since")
+}
 
-	cutHost := &outageRelayHost{hearingRelayHost: hearingRelayHost{clock: now}, room: room, peer: relay}
-	cutHost.down.Store(true)
-	cutHost.readers.Store(true)
-	cut := newAwarenessRelay(cutHost)
-	if err := cut.Start(context.Background(), nil); err != nil {
-		t.Fatalf("start the relay of the process whose bus is down: %v", err)
-	}
-	defer cut.Close()
-	asked := func() {
-		t.Helper()
-		testwait.Eventually(t, "the process to end its queries for rooms with readers", func() bool {
-			return cut.busChanges.Load() == 0
+func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
+	t.Parallel()
+	for _, startsDown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the bus is down at the start: %t", startsDown), func(t *testing.T) {
+			t.Parallel()
+			now := clocktest.New(time.Unix(1_800_000_000, 0))
+			peer := newAwarenessRelay(&hearingRelayHost{clock: now})
+			host := &outageRelayHost{
+				hearingRelayHost:  hearingRelayHost{clock: now},
+				switchedTransport: &switchedTransport{Transport: roombus.None(), up: !startsDown, changed: make(chan struct{}), watching: make(chan struct{})},
+				sent:              make(chan string, 16),
+				peer:              newRoomSync(&Service{awarenessRelay: peer}),
+			}
+			host.readers.Store(true)
+			relay := newAwarenessRelay(host)
+			if err := relay.Start(context.Background(), nil); err != nil {
+				t.Fatalf("start the awareness relay: %v", err)
+			}
+			watcher := newRoomSync(&Service{
+				clock: now, roomBus: roombus.New(host.switchedTransport, "cut-off-process", roombus.Options{}), awarenessRelay: relay,
+			})
+			ctx, stop := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			watching := host.watching
+			go func() {
+				defer close(stopped)
+				watcher.watchRoomBus(ctx)
+			}()
+			testcleanup.Add(t, func() {
+				stop()
+				<-stopped
+				_ = relay.Close()
+			})
+			testwait.Receive(t, "the watcher to read the bus's connection state", watching)
+			requireQuery := func(outage bool, when string) {
+				t.Helper()
+				payload := testwait.Receive(t, "the process's query "+when, host.sent)
+				if message, mark := readAwarenessPayload(t, payload); !message.Query || message.Room != outageRoom || mark.Outage != outage {
+					t.Fatalf("%s, the process sent %s, want a query for the room with the outage mark %t", when, payload, outage)
+				}
+				if outage && !peer.answersOutage(outageRoom) {
+					t.Fatalf("%s, the connected peer stopped answering the renewed outage", when)
+				}
+			}
+			requireNone := func(when string) {
+				t.Helper()
+				testwait.Eventually(t, "the process to end its queries "+when, func() bool { return relay.busChanges.Load() == 0 })
+				if len(host.sent) != 0 {
+					t.Fatalf("%s, the process sent %s, want nothing", when, <-host.sent)
+				}
+			}
+			renew := func() {
+				t.Helper()
+				due := now.Now().Add(15 * time.Second)
+				now.AwaitArmedAt(t, "the outage's next renewal", due)
+				now.Advance(15 * time.Second)
+				now.AwaitArmedAt(t, "the outage's following renewal", due.Add(15*time.Second))
+			}
+
+			if !startsDown {
+				if armed := now.Armed(); len(armed) != 0 {
+					t.Fatalf("with its bus up, the process armed timers at %v", armed)
+				}
+				host.setConnected(false)
+				requireQuery(true, "as its bus went down")
+			}
+			for range 4 {
+				renew()
+				requireQuery(true, "at a renewal")
+				requireNone("after a renewal's query")
+			}
+			host.readers.Store(false)
+			for range 2 {
+				renew()
+				requireNone("at a renewal with no reader")
+			}
+			if peer.answersOutage(outageRoom) {
+				t.Fatal("the connected peer still answers 30 s after the last reader left")
+			}
+			host.readers.Store(true)
+			renew()
+			requireQuery(true, "at a renewal once a reader is back")
+
+			host.setConnected(true)
+			requireQuery(false, "as its bus came back")
+			testwait.Eventually(t, "the renewals to end with the outage", func() bool { return len(now.Armed()) == 0 })
+			now.Advance(time.Minute)
+			requireNone("a minute after its bus came back")
+			if peer.answersOutage(outageRoom) {
+				t.Fatal("the connected peer still answers a minute after the bus recovered")
+			}
+
+			host.setConnected(false)
+			requireQuery(true, "at the next outage")
+			requireNone("after the next outage's query")
+			now.AwaitArmedAt(t, "the next outage's first renewal", now.Now().Add(15*time.Second))
+			stop()
+			testwait.Receive(t, "the watch of the bus to end", stopped)
+			if armed := now.Armed(); len(armed) != 0 {
+				t.Fatalf("the ended watch left timers armed at %v", armed)
+			}
 		})
 	}
-	cut.busConnectionChanged()
-	asked()
-	if cutHost.sent.Load() != 1 {
-		t.Fatal("the process sent no marked query when its bus went down")
-	}
-	step := func() {
-		t.Helper()
-		due := now.Now().Add(15 * time.Second)
-		now.AwaitArmedAt(t, "the process's next outage renewal", due)
-		now.Advance(15 * time.Second)
-		now.AwaitArmedAt(t, "the process's following outage renewal", due.Add(15*time.Second))
-		asked()
-	}
-	for renewal := range 4 {
-		step()
-		if sent := cutHost.sent.Load(); sent != int64(renewal+2) {
-			t.Fatalf("after %d s with readers and no local awareness state, the process sent %d marked queries, want %d",
-				(renewal+1)*15, sent, renewal+2)
+}
+
+func TestAnAwarenessRelayWithoutAConnectionWatchArmsNoRenewal(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		now := clocktest.New(time.Unix(1_800_000_000, 0))
+		relay := newAwarenessRelay(&hearingRelayHost{clock: now})
+		if err := relay.Start(context.Background(), nil); err != nil {
+			t.Fatal(err)
 		}
-		require(room, both, "through an outage whose readers have no awareness state of their own")
-	}
-	cutHost.readers.Store(false)
-	before := cutHost.sent.Load()
-	for range 2 {
-		step()
-	}
-	if sent := cutHost.sent.Load(); sent != before {
-		t.Fatalf("after the last reader left, the process sent %d more queries, want none", sent-before)
-	}
-	require(room, []string{"bus"}, "30 s after the last reader left the cut-off process")
-
-	cutHost.readers.Store(true)
-	step()
-	require(room, both, "after a reader without awareness state returned during the outage")
-	cutHost.down.Store(false)
-	cut.busConnectionChanged()
-	asked()
-	before = cutHost.sent.Load()
-	for range 2 {
-		step()
-	}
-	if sent := cutHost.sent.Load(); sent != before {
-		t.Fatalf("after its bus recovered, the process sent %d more queries on Postgres, want none", sent-before)
-	}
-	require(room, []string{"bus"}, "30 s after the bus recovered")
-
-	cutHost.down.Store(true)
-	cut.busConnectionChanged()
-	asked()
-	before = cutHost.sent.Load()
-	if err := cut.Close(); err != nil {
-		t.Fatalf("close the relay during an outage: %v", err)
-	}
-	if armed := now.Armed(); len(armed) != 0 {
-		t.Fatalf("the closed relay left timers armed at %v", armed)
-	}
-	now.Advance(30 * time.Second)
-	if sent := cutHost.sent.Load(); sent != before {
-		t.Fatalf("the closed relay sent %d more queries on Postgres, want none", sent-before)
-	}
+		defer relay.Close()
+		watcher := newRoomSync(&Service{
+			clock: now, roomBus: roombus.New(roombus.None(), "no-bus-process", roombus.Options{}), awarenessRelay: relay,
+		})
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			watcher.watchRoomBus(ctx)
+		}()
+		synctest.Wait()
+		if armed := now.Armed(); len(armed) != 0 {
+			t.Fatalf("with no connection watch, the relay armed timers at %v", armed)
+		}
+		stop()
+		<-stopped
+	})
 }
 
 type turnRelayHost struct {
@@ -1020,7 +1154,7 @@ func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
 	require(false, "at the expiry of the browser's last renewal")
 	hear(room, 99, relayStateEntry(0, 2, live))
 	require(false, "after the browser expired and only the room's own client was announced")
-	relay.received(context.Background(), `{"s":"another-process","r":"`+marked+`","q":true,"o":true}`)
+	newRoomSync(&Service{awarenessRelay: relay}).awareness(context.Background(), `{"s":"another-process","r":"`+marked+`","q":true,"o":true}`)
 
 	now.Advance(2 * time.Minute)
 	hear(silent, 6, relayStateEntry(aliceClient, 1, live))

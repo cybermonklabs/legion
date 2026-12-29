@@ -463,7 +463,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		V := storedHead(t, pair.database, pair.artifactID)
 		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, genOld, V)
 		alice := pair.openReader(t, pair.serverA, "alice")
-		handler := newRoomSync(pair.taskA).handlers()[0]
+		handler := newRoomSync(pair.taskA).handlers().catchUps
 		lane := newRoomSyncLane(handler)
 		handler.attach(lane)
 		laneCtx, cancelLane := context.WithCancel(context.Background())

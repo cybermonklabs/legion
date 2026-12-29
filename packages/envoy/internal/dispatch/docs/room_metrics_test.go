@@ -13,12 +13,14 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -302,6 +304,104 @@ func TestOnlyAwarenessCountsRoomSyncSends(t *testing.T) {
 		t.Fatalf("send awareness on PostgreSQL: %v", err)
 	}
 	requireSends(1, "after one awareness send")
+}
+
+func (*closingRelayHost) dropRoomSync(string, int) {}
+
+func (*relayProcess) dropRoomSync(string, int) {}
+
+func TestFailedPostgresAwarenessCountsEveryUnsentPayload(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		query     bool
+		connected bool
+		before    int
+		wantDrops int64
+	}{
+		{name: "query", query: true, wantDrops: 1},
+		{name: "whole state batch", wantDrops: 3},
+		{name: "state batch after one send", before: 1, wantDrops: 2},
+		{name: "outage answer after one send", connected: true, before: 1, wantDrops: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const room = "00000000-0000-0000-0000-000000000008"
+			database, registry := storetest.Open(t), metrics.New()
+			gate := storetest.NewStatementGate()
+			service := newMeteredService(t, storetest.TracedStore(t, database, gate), registry)
+			var published chan string
+			if row.connected {
+				published = make(chan string, 3)
+				service.roomBus = roombus.New(awarenessPublications{Transport: roombus.None(), published: published}, service.processID, roombus.Options{})
+				service.awarenessRelay.hearOutage(room)
+			}
+			notifications := 0
+			gate.Arm(func(data pgx.TraceQueryStartData) bool {
+				if !strings.Contains(data.SQL, "pg_notify") {
+					return false
+				}
+				notifications++
+				return notifications == row.before+1
+			}, func(_ context.Context, connection *pgx.Conn) {
+				var ended bool
+				if err := database.Pool.QueryRow(testwait.Context(t), `select pg_terminate_backend($1, 1000)`, connection.PgConn().PID()).Scan(&ended); err != nil || !ended {
+					t.Fatalf("end the connection about to send awareness: ended %t, error %v", ended, err)
+				}
+			})
+
+			if row.query {
+				service.awarenessRelay.ask(room)
+			} else {
+				batch := make(map[uint64]awarenessEntry)
+				for _, client := range []uint64{1, 2, 3} {
+					batch[client] = awarenessEntry{
+						client: client, clock: 1,
+						raw: relayStateEntry(client, 1, `{"name":"`+strings.Repeat("x", 5_000)+`"}`),
+					}
+				}
+				service.awarenessRelay.send(room, batch)
+			}
+			if sends := roomSyncSends(t, registry); !maps.Equal(sends, map[string]int64{documentAwarenessChannel: int64(row.before)}) {
+				t.Errorf("after the notify connection ended, sends read %v, want %d on the awareness channel", sends, row.before)
+			}
+			dropped := sampleOf(t, registry, roomSyncDropsCounter, roomSyncDropsCounter, `{channel="dispatch_doc_awareness"}`)
+			if dropped != float64(row.wantDrops) {
+				t.Errorf("after the notify connection ended, drops read %v, want %d unsent payloads", dropped, row.wantDrops)
+			}
+			if row.connected {
+				service.roomBus.Flush(testwait.Context(t))
+				var clients []uint64
+				for range 3 {
+					_, carried := relayedOf(t, testwait.Receive(t, "each state to reach the bus despite the Postgres failure", published))
+					clients = append(clients, carried...)
+				}
+				if !slices.Equal(clients, []uint64{1, 2, 3}) {
+					t.Errorf("the bus carried clients %v, want each of 1, 2 and 3", clients)
+				}
+			}
+		})
+	}
+}
+
+func TestAwarenessThatCannotWaitForPostgresCountsTheWholeBatch(t *testing.T) {
+	t.Parallel()
+	database, registry := storetest.Open(t), metrics.New()
+	service := newMeteredService(t, database, registry)
+	relay := service.awarenessRelay
+	relay.postgres <- struct{}{}
+	defer func() { <-relay.postgres }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := relay.deliver(ctx, outageRoom, "first", "second", "third"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a canceled batch waiting for its Postgres turn returned %v, want context.Canceled", err)
+	}
+	if dropped := sampleOf(t, registry, roomSyncDropsCounter, roomSyncDropsCounter, `{channel="dispatch_doc_awareness"}`); dropped != 3 {
+		t.Errorf("a canceled batch waiting for its Postgres turn counted %v drops, want all 3 payloads", dropped)
+	}
+	if sends := roomSyncSends(t, registry); !maps.Equal(sends, map[string]int64{documentAwarenessChannel: 0}) {
+		t.Errorf("a canceled batch waiting for its Postgres turn counted sends %v, want none", sends)
+	}
 }
 
 type roomTrip struct {

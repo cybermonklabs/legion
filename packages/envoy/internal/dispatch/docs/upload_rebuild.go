@@ -41,8 +41,10 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, op.rebuildRefused(cause)
 	}
 	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim)
-	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, op.rebuildRefused(roomRebuilding)
+	var refusal *liveRebuildError
+	if errors.As(err, &refusal) {
+		s.log().Warn("dispatch: refuse a write's rebuild of the document", "room", artifactID, "error", err)
+		return nil, 0, op.rebuildRefused(refusal.cause)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -92,12 +94,12 @@ func (kind capRebuildKind) words() capRebuildWords {
 
 func capRebuildRefused(kind capRebuildKind, cause string) error {
 	words := kind.words()
-	next, refusal := words.closeThen, ErrDocumentTooLarge
+	next, refusal := words.readThen, ErrDocumentTooLarge
 	switch cause {
+	case roomOpenHere, roomOpenElsewhere:
+		next = words.closeThen
 	case roomOwnerUnanswered:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
-	case roomRebuilding:
-		next = words.readThen
 	}
 	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
 		refusal, words.noun, maxUpdateItems, words.noun, cause, next)

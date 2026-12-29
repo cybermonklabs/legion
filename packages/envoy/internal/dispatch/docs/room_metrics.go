@@ -46,13 +46,17 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		"Notifications this process's document rooms sent to the other processes on PostgreSQL, by channel, once Postgres took each")
 	m.syncSends.Declare([2]string{"channel", documentAwarenessChannel})
 	m.syncDrops = registry.NewCounter(roomSyncDropsCounter,
-		"Notifications of document rooms this process dropped, by channel: past the bound of the queue that waits for the channel's handler")
+		"Notifications of document rooms this process dropped, by channel: past the receiving queue's bound or unsent on PostgreSQL after a send failed or its wait ended")
 	m.syncDrops.Declare([2]string{"channel", documentAwarenessChannel})
 	roundTrip := registry.NewHistogram(roomRoundTripSeconds,
 		"Seconds from a browser update's last byte reaching the document socket to the return of the room's hook that applies it, by ygo's verdict on the update: applied or refused",
 		metrics.LimitBuckets)
 	m.applied = roundTrip.Series([2]string{"outcome", roundTripApplied})
 	m.refused = roundTrip.Series([2]string{"outcome", roundTripRefused})
+}
+
+func (s *Service) dropRoomSync(channel string, count int) {
+	s.metered.syncDrops.Add(int64(count), [2]string{"channel", channel})
 }
 
 // DocumentSockets is how many document sockets this process holds from their upgrade to their

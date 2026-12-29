@@ -17,7 +17,6 @@ type documentTestHooks interface {
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
-	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
 	ReleaseRoomPersistenceHold(artifactID string) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -176,9 +175,8 @@ func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
 }
 
 type holdPersistenceInput struct {
-	Duration   string `json:"duration,omitempty"`
-	UntilFlush bool   `json:"until_flush,omitempty"`
-	Release    bool   `json:"release,omitempty"`
+	Duration string `json:"duration,omitempty"`
+	Release  bool   `json:"release,omitempty"`
 }
 
 func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
@@ -204,11 +202,7 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.DurationInput, `duration must be a positive Go duration, such as "300ms"`)
 		return
 	}
-	hold := hooks.HoldRoomPersistence
-	if input.UntilFlush {
-		hold = hooks.HoldRoomPersistenceUntilFlush
-	}
-	if err := hold(r.PathValue("id"), duration); err != nil {
+	if err := hooks.HoldRoomPersistence(r.PathValue("id"), duration); err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}

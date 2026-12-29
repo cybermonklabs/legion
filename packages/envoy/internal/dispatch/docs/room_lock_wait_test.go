@@ -2,10 +2,12 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"math/bits"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,6 +83,9 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsRetryLocks(t *testing.T) {
 			t.Fatalf("begin the transaction holding %s: %v", issue, err)
 		}
 		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+		if err := storetest.LetSitIdle(ctx, holder); err != nil {
+			t.Fatalf("keep the transaction holding %s idle: %v", issue, err)
+		}
 		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 			t.Fatalf("hold %s: %v", issue, err)
 		}
@@ -145,4 +150,102 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsRetryLocks(t *testing.T) {
 	testwait.Eventually(t, "every held room to close after its issue lock is released", func() bool {
 		return !slices.ContainsFunc(held, func(room string) bool { return service.srv.GetDoc(room) != nil })
 	})
+}
+
+func TestRetryingRoomsKeepLongTurnsUnderContention(t *testing.T) {
+	t.Parallel()
+	const rooms = 24
+	setup := testwait.Context(t)
+	database := storetest.Open(t)
+	room := createDocument(t, database, "First.\n")
+	service, _ := newTestServiceInstance(t, database)
+	ctx, cancel := context.WithTimeout(setup, lostSignalBound)
+	defer cancel()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction holding the room: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatalf("keep the transaction holding the room idle: %v", err)
+	}
+	if err := lockDocumentRoom(ctx, holder, room); err != nil {
+		t.Fatalf("hold the room's lock: %v", err)
+	}
+	var first atomic.Int64
+	long := make(chan int, rooms)
+	acquired := make(chan int, rooms)
+	finished := make(chan error, rooms)
+	var waiting sync.WaitGroup
+	defer waiting.Wait()
+	defer cancel()
+	for index := range rooms {
+		waiting.Go(func() {
+			var wait int64
+			finished <- service.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
+				if wait == 0 {
+					first.Add(1)
+				}
+				var milliseconds int64
+				if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds); err != nil {
+					return err
+				}
+				wait = milliseconds
+				if first.Load() == rooms && wait >= 2_000 {
+					select {
+					case long <- index:
+					default:
+					}
+				}
+				return lockDocumentRoom(ctx, tx, room)
+			}, func(pgx.Tx) error {
+				if wait >= 2_000 {
+					acquired <- index
+				}
+				return nil
+			})
+		})
+	}
+	received := map[int]bool{}
+	for len(received) < 3 {
+		select {
+		case index := <-long:
+			received[index] = true
+		case <-ctx.Done():
+			t.Fatalf("only %d of %d retrying rooms received full lock waits: %v", len(received), rooms, ctx.Err())
+		}
+	}
+	gap := time.NewTimer(time.Second)
+	defer gap.Stop()
+	select {
+	case <-gap.C:
+	case <-ctx.Done():
+		t.Fatalf("the full lock wait ended before the writer's gap: %v", ctx.Err())
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the writer's lock: %v", err)
+	}
+	testwait.Receive(t, "a full lock wait to catch the writer's gap", acquired)
+	for range rooms {
+		if err := testwait.Receive(t, "the waiting room to acquire the lock in the writer's gap", finished); err != nil {
+			t.Fatalf("wait for the room lock: %v", err)
+		}
+	}
+}
+
+func TestACanceledRoomLockWaitRunsNoWork(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	called := false
+	work := func(pgx.Tx) error {
+		called = true
+		return nil
+	}
+	if err := newRoomLockWaits(nil).underLock(ctx, work, work); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled lock wait returned %v, want context.Canceled", err)
+	}
+	if called {
+		t.Fatal("the canceled lock wait ran work")
+	}
 }

@@ -636,25 +636,46 @@ func (q interrupted) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 func TestAReleaseSparesALaterTake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx, room := testwait.Context(t), createDocuments(t, database, 1)[0]
-	owners := roomowner.New(self, answering(nil))
-	take(t, owners, database, room)
-	var later roomowner.Held
-	late := interrupted{database.Pool, func() {
-		if err := owners.Release(ctx, database.Pool, room); err != nil {
-			t.Fatalf("give up the document first: %v", err)
-		}
-		later = take(t, owners, database, room)
-	}}
-	if err := owners.Release(ctx, late, room); err != nil {
-		t.Fatalf("give up the document late: %v", err)
-	}
-	requireRow(t, database, room, row{self, 2, 0, 0}, "the late give-up")
-	if !owners.Owns(room) {
-		t.Error("the process no longer knows that it owns the document it took back")
-	}
-	if err := check(t, owners, database, later); err != nil {
-		t.Fatalf("Check of the later take: %v", err)
+	cases := []string{"new fence", "own fence", "kept own fence"}
+	rooms := createDocuments(t, database, len(cases))
+	for i, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, room := testwait.Context(t), rooms[i]
+			owners := roomowner.New(self, answering(nil))
+			later := take(t, owners, database, room)
+			taken := false
+			_, err := owners.Keep(ctx, database.Pool, nil, func(string) bool {
+				taken = true
+				switch name {
+				case "new fence":
+					if err := owners.Release(ctx, database.Pool, room); err != nil {
+						t.Fatalf("give up the document first: %v", err)
+					}
+					later = take(t, owners, database, room)
+				case "own fence":
+					later = take(t, owners, database, room)
+				case "kept own fence":
+					if _, err := owners.Keep(ctx, database.Pool, []roomowner.Standing{standingOf(t, database, room)}, func(string) bool { return true }); err != nil {
+						t.Fatalf("keep the document before its give-up: %v", err)
+					}
+				}
+				return false
+			})
+			if err != nil || !taken {
+				t.Fatalf("give up the document after checking whether it is busy: took=%t, error=%v", taken, err)
+			}
+			fence := int64(1)
+			if name == "new fence" {
+				fence = 2
+			}
+			requireRow(t, database, room, row{self, fence, 0, 0}, "the late give-up")
+			if !owners.Owns(room) {
+				t.Error("the process no longer knows that it owns the document it took back")
+			}
+			if err := check(t, owners, database, later); err != nil {
+				t.Fatalf("Check of the later take: %v", err)
+			}
+		})
 	}
 }
 
@@ -735,13 +756,15 @@ func TestAReleaseSparesALaterTakeAtTheSameFence(t *testing.T) {
 			}
 
 			var later roomowner.Held
-			answered := followed{database.Pool, func() {
+			taken := false
+			if _, err := owners.Keep(ctx, database.Pool, nil, func(string) bool {
+				taken = true
 				later = takeOn(t, owners, c.answers, judge(t, owners, database, room), c.want)
-			}}
-			if err := owners.Release(ctx, answered, room); err != nil {
-				t.Fatalf("give up the take that rolled back: %v", err)
+				return false
+			}); err != nil || !taken {
+				t.Fatalf("give up the take that rolled back: took=%t, error=%v", taken, err)
 			}
-			requireRow(t, database, room, row{self, 5, 3, 7}, "the take that followed the give-up's answer")
+			requireRow(t, database, room, row{self, 5, 3, 7}, "the take that preceded the give-up's SQL")
 			if !owners.Owns(room) {
 				t.Fatal("the give-up forgot the later take that reused its fence")
 			}
@@ -1191,6 +1214,110 @@ func TestAQuestionGivesUpATakeThatRanAfterItsGiveUp(t *testing.T) {
 				t.Fatalf("give up the fence named by the next question: %v", err)
 			}
 			requireRow(t, database, room, c.want, "the question after the take ran beyond its first give-up")
+		})
+	}
+}
+
+func TestATakePassesOverAReleasingRoom(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cases := []struct {
+		name    string
+		answers store.Queryer
+		want    error
+	}{
+		{name: "answered", answers: database.Pool},
+		{name: "answer lost", answers: lostAnswers{database.Pool}, want: errLostAnswer},
+	}
+	rooms := createDocuments(t, database, 2*len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, room, unrelated := testwait.Context(t), rooms[2*i], rooms[2*i+1]
+			owners := roomowner.New(self, answering(nil))
+			take(t, owners, database, room)
+			claim := judge(t, owners, database, room)
+			refused := func() {
+				tx := begin(t, database)
+				defer rollback(t, tx)
+				if _, err := owners.Take(ctx, tx, claim); !errors.Is(err, roomowner.ErrFenced) {
+					t.Fatalf("Take during the release answered %v, want %v without waiting or sending SQL", err, roomowner.ErrFenced)
+				}
+			}
+			releasing := interrupted{followed{c.answers, refused}, func() {
+				refused()
+				take(t, owners, database, unrelated)
+			}}
+			if err := owners.Release(ctx, releasing, room); !errors.Is(err, c.want) {
+				t.Fatalf("Release answered %v, want %v", err, c.want)
+			}
+			requireRow(t, database, room, row{"", 1, 0, 0}, "the release's answer")
+			requireRow(t, database, unrelated, row{self, 1, 0, 0}, "another room's release")
+			if got := owners.Owns(room); got != (c.want != nil) {
+				t.Fatalf("Owns after the release answered %t, want the uncertain ownership kept: %t", got, c.want != nil)
+			}
+			later := take(t, owners, database, room)
+			requireRow(t, database, room, row{self, 2, 0, 0}, "the take after the release answered")
+			if err := check(t, owners, database, later); err != nil {
+				t.Fatalf("Check after the release answered: %v", err)
+			}
+		})
+	}
+}
+
+func TestAReleaseSparesATakeWhoseAnswerIsPending(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cases := []struct {
+		name       string
+		rolledBack bool
+		lost       bool
+	}{
+		{name: "own fence"},
+		{name: "own fence with a lost answer", lost: true},
+		{name: "reused fence", rolledBack: true},
+		{name: "reused fence with a lost answer", rolledBack: true, lost: true},
+	}
+	rooms := createDocuments(t, database, 2*len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			for j, conditional := range []bool{false, true} {
+				t.Run(fmt.Sprintf("conditional=%t", conditional), func(t *testing.T) {
+					ctx, room := testwait.Context(t), rooms[2*i+j]
+					putRow(t, database, room, row{"", 4, 3, 7})
+					owners := roomowner.New(self, answering(nil))
+					if c.rolledBack {
+						tx := begin(t, database)
+						takeOn(t, owners, tx, judge(t, owners, database, room), nil)
+						rollback(t, tx)
+					} else {
+						take(t, owners, database, room)
+					}
+					claim := judge(t, owners, database, room)
+					var answers store.Queryer = database.Pool
+					var want error
+					if c.lost {
+						answers, want = lostAnswers{answers}, errLostAnswer
+					}
+					pending := followed{answers, func() {
+						var err error
+						if conditional {
+							err = owners.ReleaseIf(ctx, database.Pool, room, 5)
+						} else {
+							err = owners.Release(ctx, database.Pool, room)
+						}
+						if err != nil {
+							t.Fatalf("give up while the take's answer is pending: %v", err)
+						}
+						requireRow(t, database, room, row{self, 5, 3, 7}, "the give-up during the take's answer")
+					}}
+					if _, err := owners.Take(ctx, pending, claim); !errors.Is(err, want) {
+						t.Fatalf("Take answered %v, want %v", err, want)
+					}
+					if !owners.Owns(room) {
+						t.Fatal("the process forgot the take whose answer just arrived")
+					}
+				})
+			}
 		})
 	}
 }

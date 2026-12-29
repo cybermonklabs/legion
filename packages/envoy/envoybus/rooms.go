@@ -11,7 +11,7 @@ const RoomSubjectPrefix string = bus.RoomSubjectPrefix
 
 // RoomSealWindow is how far a room message's seal time can be from its receiver's clock, on either
 // side, for the message to open.
-const RoomSealWindow = bus.RoomSealWindow
+const RoomSealWindow time.Duration = bus.RoomSealWindow
 
 const roomWriteDeadline = 5 * time.Second
 
