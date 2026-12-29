@@ -133,6 +133,12 @@ Otherwise the reader subtracts taken and queued messages from that connection's 
 An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
 Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
 
+A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
+When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
+A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
+A replacement owes this proof from just before the reader stops the retired connection's subscription, also for a minute that ends before the replacement becomes the current connection.
+One that becomes current because the other connection closed on its own owes none for a minute that had ended by then: the gap line shows that loss, and accounting still discovers any backdated losses it delivered.
+
 Both replicas can withhold the same minute, even when the hub is healthy.
 The stop alert can therefore mean that coverage is not established, rather than that a reader stopped.
 Both replicas can remain not ready and prevent the reader rollout and its dependent deployments from completing.
@@ -148,6 +154,19 @@ One or more for each disconnect, and one for each minute and cause in which even
 | `cause` | `disconnect`: no connection counted as reading; `drop`: the reader was slower than the events came; `undecoded`: an event had a form that the reader does not know |
 | `start`, `end` | the span |
 | `events_dropped` | how many events were lost; absent on a disconnect, whose count nobody knows |
+
+A disconnect's gap starts when the connection closed.
+Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
+It ends at the first event with a readable answer read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
+Where a replacement already counts as reading when the old connection closes independently, the gap ends no earlier than that close.
+Where a new connection already counts as reading when it becomes current, and the reader's first check of it then finds that it has closed again, it ends no gap: the gap goes on, and it also covers the time in which that connection read.
+
+A gap that lasts over a minute's end has a line for each part.
+The reader writes the part up to a minute's end before that minute's heartbeat, and the next part starts at the time at which that one ends.
+Where a gap starts in an earlier minute than the one in which the reader notices it, the part up to this minute's start is written at once.
+An already-known backdated loss still precedes its affected heartbeat when the connection's promotion epoch is waiting for a later minute.
+So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
+Lines of cause `disconnect` whose spans overlap are one gap too: a new connection's own gap can start before the time from which it counted as reading.
 
 ### Losses that no line shows
 

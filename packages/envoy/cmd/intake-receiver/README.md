@@ -60,6 +60,11 @@ It creates no stream, bucket or consumer.
 Bodies at or below 512 KiB are inline; larger bodies are objects acknowledged in full before the delivery is published.
 2xx follows the stream's acknowledgement, including a duplicate acknowledgement.
 
+A store error is classed by whether the store can hold the write, the same way for the body put and for the publish.
+A refusal nats.go makes before it sends anything (such as a message above the server's `max_payload`, or no room to buffer it while reconnecting), the stream's own refusal (a JetStream API error, a full store among them) and no stream answering the publish at all are answered `store_error`, or `full_store` for want of room, and delete only that attempt's object; so does a duplicate acknowledgement.
+Any other error, a timeout, a lost or closed connection or an unreadable acknowledgement, retains the object, because the store may hold the write without having acknowledged it, and is answered `store_timeout`.
+The processor owns later processing and orphan reclamation; the receiver never deletes an earlier attempt's object.
+
 ## Observations
 
 Both the public and observation ports serve:
@@ -99,6 +104,7 @@ Each delivery whose signature checks writes one `envoy.webhook` line with its ro
 No line holds a body, a header other than the event and the hook id, or a hook URL.
 A JetStream API request of the start, or of a body object's delete, whose answer carries an error code writes `envoy.jetstream_api_error` with its API family, the code and the function that handled it.
 A body object's put writes none: nats.go answers its chunk publishes and its meta read through one error, so no line could name the API answer alone.
+Every line, and a mark each minute, carries the program `intake-receiver`, the host name as its replica, the run's lifetime id and start, and its number in the run's one line sequence.
 
 ## Shutdown
 
