@@ -93,7 +93,9 @@ Move in this order, so that each program finds what it uses:
    The listeners write the presence records by which this service judges whether a role's holder is alive.
    A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
    Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
-   `envoy_listener_presence_writes_total` counts them under the `outcome` `failed`, and a holder with no record counts as gone here, except in the 5 minutes after the store of these records was made anew.
+   `envoy_listener_presence_writes_total` counts a registration's failed write under the `outcome` `failed`, and a holder with no record counts as gone here, except in the 5 minutes after the store of these records was made anew.
+   A stop's failed delete has no counter: the listener logs `listener could not delete a stopped process's presence record`, and the process counts as alive until its record is too old.
+   Both warnings together come at most once a minute.
    The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that takes no hand-overs: `0` takes them, and an image with no label does not.
    The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
 
