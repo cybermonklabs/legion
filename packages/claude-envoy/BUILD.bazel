@@ -159,6 +159,19 @@ _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 
 _CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
 
+# The write receipt's tests wait for a row, a retry and a bounded settle, so they run apart from
+# the globbed targets, whose whole budget is one minute.
+_WRITE_RECEIPT_TESTS = [
+    "tests/claude-write-receipts-server.test.ts",
+    "tests/claude-write-receipts.test.ts",
+    "tests/write-receipts.test.ts",
+]
+
+_CODEX_WRITE_RECEIPT_TESTS = [
+    "tests/codex-write-receipts-server.test.ts",
+    "tests/codex-write-receipts.test.ts",
+]
+
 _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay": "tests/codex-native-relay-recovery.test.ts",
     "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
@@ -185,7 +198,7 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + _WRITE_RECEIPT_TESTS + _CODEX_WRITE_RECEIPT_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -283,6 +296,33 @@ bun_test(
     # The channel's start tests are here because a target with a new name may give existing tests
     # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
     srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_write_receipts",
+    size = "medium",
+    srcs = _WRITE_RECEIPT_TESTS,
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = [
+        "nats_servers",
+        "tmux",
+        "zsh",
+    ],
+)
+
+bun_test(
+    name = "bun_test_codex_write_receipts",
+    size = "medium",
+    srcs = _CODEX_WRITE_RECEIPT_TESTS,
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],
