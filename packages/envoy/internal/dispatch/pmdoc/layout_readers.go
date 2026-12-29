@@ -26,29 +26,30 @@ type blockCarry struct {
 }
 
 func (c blockCarry) mentionText(own string, first bool) (string, int) {
+	context := c.frontMatterContext(own, first)
 	if !c.fence.open() {
-		if !first {
-			piece := PieceMarkdown(own)
-			return piece, len(piece) - len(own)
-		}
-		return own, 0
+		return context + own, len(context)
 	}
 	line := c.fence.line()
-	return line + "\n" + own, len(line) + 1
+	return context + line + "\n" + own, len(context) + len(line) + 1
 }
 
 func (c blockCarry) questionText(own string, first bool) string {
-	prefix := ""
-	switch {
-	case c.frontMatter:
-		prefix = "---\n"
-	case !first && (frontMatterFence(firstLine(own)) || strings.HasPrefix(own, text.ByteOrderMark)):
-		prefix = "\n"
-	}
+	prefix := c.frontMatterContext(own, first)
 	if c.questionFence.open() {
 		prefix += c.questionFence.line() + "\n"
 	}
 	return prefix + own
+}
+
+func (c blockCarry) frontMatterContext(own string, first bool) string {
+	switch {
+	case c.frontMatter:
+		return "---\n"
+	case !first && (frontMatterFence(firstLine(own)) || strings.HasPrefix(own, text.ByteOrderMark)):
+		return "\n"
+	}
+	return ""
 }
 
 func (c blockCarry) after(own string, first bool) blockCarry {
