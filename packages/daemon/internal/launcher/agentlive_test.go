@@ -189,6 +189,9 @@ func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text st
 	case ended.End.Model != agentruntest.Model:
 		t.Errorf("the turn ended with the model %q, want the one of the program that ran, %q", ended.End.Model, agentruntest.Model)
 	}
+	if said := a.log.String(); strings.Contains(said, text) {
+		t.Errorf("the launcher's log carries what the agent was told:\n%s", said)
+	}
 	shown := (&agentruntest.Agent{ConfigDir: a.configDir()}).Shown(conversation)
 	if !slices.ContainsFunc(shown, func(said string) bool { return strings.Contains(said, text) }) {
 		t.Errorf("the conversation of the program shows %q, want the prompt %q in it", shown, text)
@@ -199,6 +202,26 @@ func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text st
 func TestAnAgentProgramTakesAPromptAndItsTurnEndsAtTheDaemon(t *testing.T) {
 	t.Parallel()
 	newAgentLive(t).turnOf(t, "tester", 7, "say what you are")
+}
+
+func TestARunWhoseConversationTheProgramDoesNotKnowEndsAsAnExit(t *testing.T) {
+	t.Parallel()
+	a := newAgentLive(t)
+	const generation = 9
+	order := a.order("tester", generation)
+	order.Agent.Conversation = "a-conversation-of-an-older-pod"
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("the start of a run whose conversation the program does not know: %q; a start is answered when the program runs, and what the program says afterwards is an exit; the launcher's log:\n%s",
+			result.Error, a.log.String())
+	}
+	exit := a.conn.awaitExit(generation)
+	if exit.Code != shimwire.LauncherExitConversationUnknown {
+		t.Errorf("the run ended with the code %d, want %d, the one of a conversation the program does not know", exit.Code, shimwire.LauncherExitConversationUnknown)
+	}
+	left, err := os.ReadDir(filepath.Join(a.configDir(), "projects", "-scripted"))
+	if err == nil && len(left) > 0 {
+		t.Errorf("the program opened %d conversation(s) in the place of the one it does not know", len(left))
+	}
 }
 
 func TestAnAgentProgramInNamespacesOfItsOwnTakesAPromptThroughRoleInit(t *testing.T) {

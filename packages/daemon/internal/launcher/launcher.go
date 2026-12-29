@@ -693,6 +693,7 @@ type child struct {
 	agentRun     *shimwire.LauncherAgent
 	agentSecrets *shimwire.AgentSecretsHello
 	agentStarted chan struct{}
+	agentSpawned chan struct{}
 	agentOpened  bool
 	runEnded     chan struct{}
 	endRun       context.CancelFunc
@@ -892,6 +893,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
 	}
 	m.mu.Unlock()
+	if command.Agent != nil {
+		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
+			return refuse(err)
+		}
+	}
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
 		return refuse(err)
@@ -954,8 +960,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
-			unproven: make(chan struct{}), done: make(chan struct{}),
-			agentStarted: make(chan struct{}), runEnded: make(chan struct{})}
+			unproven: make(chan struct{}), done: make(chan struct{}), agentStarted: make(chan struct{}),
+			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
 		stopped := ctx.Err() != nil || command.Generation <= m.lastStop
 		m.mu.Unlock()
@@ -965,7 +971,15 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if m.childStarting != nil {
 			m.childStarting(mark)
 		}
-		if err := m.startAgentRun(ctx, command, env, dir, active); err != nil {
+		if err := m.startAgentRun(ctx, command, env, dir, active, mark); err != nil {
+			if active.awaitsHold() {
+				m.mu.Lock()
+				m.child = active
+				m.mu.Unlock()
+				go m.wait(active.cmd, active)
+				_ = m.state()
+				return refuse(err)
+			}
 			return abandon(err)
 		}
 		m.mu.Lock()

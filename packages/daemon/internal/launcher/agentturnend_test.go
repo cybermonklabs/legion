@@ -15,11 +15,11 @@ import (
 func TestTheEndOfATurnCarriesNoToolCallTitles(t *testing.T) {
 	t.Parallel()
 	const secret = "psql postgres://user:hunter2@db/legion -c 'select * from people'"
-	end := journal.End{
-		Turn: "turn-1", Number: 3, Reason: launcherwire.EndReasonInterrupted, At: time.Unix(1700000000, 0).UTC(),
+	debt := journal.Debt{
+		End:   journal.End{Turn: "turn-1", Number: 3, Reason: launcherwire.EndReasonInterrupted, At: time.Unix(1700000000, 0).UTC()},
 		Calls: []journal.Call{{ID: "call-1", Title: secret}},
 	}
-	line := turnEndOf(end)
+	line := turnEndOf(debt.End)
 	said := &lockedBuffer{}
 	if err := shimwire.NewWriter(said).WriteFrame(shimwire.LauncherTurnEnded{ID: "id-1", Generation: 7, Session: "ses-1", End: line}); err != nil {
 		t.Fatal(err)
