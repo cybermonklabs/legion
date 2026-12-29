@@ -1,26 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import {
   decodeHeartbeatAnswer,
-  decodeSessionMailAnswer,
   encodeHeartbeatRequest,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
 import {
   A,
   at,
-  B,
   bench,
-  C,
   digest,
-  HOUR,
-  lost,
-  numbers,
   Program,
   rightsTo,
   rules,
   SESSION,
   START,
-  TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
 
 describe("what a caller broke", () => {

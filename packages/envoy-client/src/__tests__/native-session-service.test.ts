@@ -1,34 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
-  type CanonicalScope,
   decodeHeartbeatAnswer,
   decodeSessionListAnswer,
-  decodeSessionLiveCopy,
   decodeSessionMailAnswer,
   decodeSessionReceiptAnswer,
   decodeSessionRefuseAnswer,
-  type EnvoyPresence,
   encodeHeartbeatRequest,
   encodeRoleRequestAuthority,
-  encodeSessionListRequest,
-  encodeSessionMailRequest,
-  encodeSessionReceiptRequest,
-  encodeSessionRefuseRequest,
-  type HeartbeatMailRequest,
   ROLE_AUTHORITY_HEADER,
-  type SessionListChange,
-  type SessionMailPage,
-  type SessionPlace,
-  type SessionReceiptRequest,
-  type SessionRefuseReason,
-  sessionLiveSubject,
-  sessionMailboxSubject,
   sessionServiceReplyPrefix,
   sessionServiceSubject,
-  tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { envelopeText } from "../../test/native/envelope-text";
-import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import {
   A,
   at,
@@ -36,7 +18,6 @@ import {
   bench,
   C,
   digest,
-  HOUR,
   lost,
   numbers,
   Program,
@@ -44,10 +25,7 @@ import {
   rules,
   SESSION,
   START,
-  TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
-import { SessionService } from "../../test/native/session-mail/service";
-import type { Delivery, Frame, Verb } from "../../test/native/session-mail/types";
 
 describe("the situations of the calls", () => {
   test("a start: the presence stands, a list is stored over none, and the first page is at 0", async () => {

@@ -1,24 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import {
-  decodeSessionListAnswer,
-  decodeSessionMailAnswer,
-  encodeSessionListRequest,
-} from "@legion/contracts/envoy-native";
+import { decodeSessionListAnswer } from "@legion/contracts/envoy-native";
 import {
   A,
-  at,
   B,
   bench,
   C,
-  digest,
-  HOUR,
   lost,
-  numbers,
   Program,
-  rightsTo,
-  rules,
   SESSION,
-  START,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
 

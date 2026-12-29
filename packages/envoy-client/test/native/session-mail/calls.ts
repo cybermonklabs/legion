@@ -78,12 +78,10 @@ export class Calls {
       if (request.presence?.session_id !== session) return fail({ code: "bad_request" });
       if (!this.ledger.state.settings.canWritePresence)
         return fail({ code: "unavailable", retry_after_ms: 1_000 });
-      this.ledger
-        .presences(session)
-        .set(request.presence.client_instance_id, {
-          presence: request.presence,
-          at: this.ledger.clock.now(),
-        });
+      this.ledger.presences(session).set(request.presence.client_instance_id, {
+        presence: request.presence,
+        at: this.ledger.clock.now(),
+      });
     }
     if (!this.ledger.settle(session, "end" in request ? undefined : (request.base ?? undefined)))
       return fail({ code: "unavailable", retry_after_ms: 1_000 });

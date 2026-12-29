@@ -6,14 +6,10 @@ import {
   bench,
   C,
   digest,
-  HOUR,
   lost,
   numbers,
   Program,
-  rightsTo,
-  rules,
   SESSION,
-  START,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
 

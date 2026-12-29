@@ -1,20 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
-  A,
   at,
-  B,
   bench,
-  C,
   digest,
-  HOUR,
   lost,
   numbers,
   Program,
   rightsTo,
-  rules,
   SESSION,
-  START,
-  TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
 
 describe("the receipt", () => {
