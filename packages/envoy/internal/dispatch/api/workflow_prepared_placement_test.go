@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -465,37 +466,78 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 	}
 }
 
-func TestPreparedPlacementAttachesAProducingTaskAtTheIdentityOfItsFirstConfirmation(t *testing.T) {
-	f := newPreparedPlacementFixture(t)
-	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "implementer"
+func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 	repositoryID, pullID := testPullIDs(preparedFixtureRepo, preparedPlacementNumber)
-	f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
-	f.importWorkflow(t, 1)
-	want := f.want
-	want.RepositoryID, want.PullID = repositoryID, pullID
-	binding := f.binding(t)
-	confirm := func(step string, status int) {
-		t.Helper()
-		response := wantStatus(t, step, f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1", f.daemon, binding), status)
-		if status != http.StatusOK {
-			return
-		}
-		if got := decodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != want {
-			t.Fatalf("%s: launch placement = %+v, want %+v", step, got.Placement, want)
-		}
-		f.launchCount(t, 1)
+	type identity struct{ repository, pull int64 }
+	whole, repositoryAlone := identity{repositoryID, pullID}, identity{repository: repositoryID}
+	for _, tc := range []struct {
+		name, role             string
+		imported, github, want identity
+		refused                bool
+	}{
+		{name: "GitHub answers both ids", role: "implementer", github: whole, want: whole},
+		{name: "GitHub answers the repository's id alone", role: "implementer", github: repositoryAlone, want: repositoryAlone},
+		{name: "GitHub answers neither", role: "implementer"},
+		{name: "GitHub adds the pull's id to the import's repository id", role: "implementer", imported: repositoryAlone, github: whole, want: whole},
+		{name: "GitHub answers neither of the import's ids", role: "implementer", imported: whole, want: whole},
+		{name: "GitHub answers another repository than the import's", role: "implementer", imported: identity{repository: repositoryID + 1}, github: whole, refused: true},
+		{name: "a tester's import with the repository's id alone", role: "tester", imported: repositoryAlone, want: repositoryAlone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreparedPlacementFixture(t)
+			f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = tc.role
+			f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
+			fail := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }
+			if tc.github.pull == 0 {
+				f.github.answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", preparedFixtureRepo, preparedPlacementNumber), fail)
+			}
+			if tc.github.repository == 0 {
+				f.github.answer(http.MethodGet, "/repos/"+preparedFixtureRepo, fail)
+			}
+			prepared, want := f.want, f.want
+			prepared.RepositoryID, prepared.PullID = tc.imported.repository, tc.imported.pull
+			want.RepositoryID, want.PullID = tc.want.repository, tc.want.pull
+			f.queued["prepared_placement"] = prepared
+			f.importWorkflow(t, 1)
+			binding := f.binding(t)
+			confirm := func(step string, accepted bool) {
+				t.Helper()
+				status := http.StatusConflict
+				if accepted {
+					status = http.StatusOK
+				}
+				response := wantStatus(t, step, f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1", f.daemon, binding), status)
+				if !accepted {
+					return
+				}
+				if got := decodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != want {
+					t.Fatalf("%s: launch placement = %+v, want %+v", step, got.Placement, want)
+				}
+				f.launchCount(t, 1)
+			}
+			confirm("confirm before the session starts", !tc.refused)
+			if tc.refused {
+				f.launchCount(t, 0)
+				return
+			}
+			confirm("repeat the confirmation", true)
+			binding.Session = f.worker(t, "session-prepared-identity").Token
+			confirm("attach the session", true)
+			f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &f.issue.Key, true)
+			confirm("repeat it once the pull is stored without GitHub's ids", tc.imported == identity{})
+			store := func(id identity) {
+				t.Helper()
+				seedExec(t, f.database, "store the pull's ids", `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
+					where repo = $1 and number = $2`, preparedFixtureRepo, preparedPlacementNumber, id.repository, id.pull)
+			}
+			store(whole)
+			confirm("repeat it once the pull is stored with its ids", true)
+			store(identity{repositoryID, pullID + 1})
+			confirm("repeat it once the number names another pull", tc.want.pull == 0)
+			store(identity{repositoryID + 1, pullID})
+			confirm("repeat it once the name is another repository's", tc.want.repository == 0)
+		})
 	}
-	confirm("confirm before the session starts", http.StatusOK)
-	confirm("repeat the confirmation", http.StatusOK)
-	binding.Session = f.worker(t, "session-prepared-producer").Token
-	confirm("attach the session", http.StatusOK)
-	f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &f.issue.Key, true)
-	confirm("repeat it once the pull is stored without GitHub's ids", http.StatusOK)
-	const identify = `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`
-	seedExec(t, f.database, "store the pull's ids", identify, preparedFixtureRepo, preparedPlacementNumber, repositoryID, pullID)
-	confirm("repeat it once the pull is stored with its ids", http.StatusOK)
-	seedExec(t, f.database, "store another pull's id", identify, preparedFixtureRepo, preparedPlacementNumber, repositoryID, pullID+1)
-	confirm("refuse it once the number names another pull", http.StatusConflict)
 }
 
 func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
