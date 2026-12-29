@@ -8,10 +8,14 @@ Every open pull request then crosses the move with one local command, `legion-ca
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
 
-Workers use these tools from their pinned image when its source commit includes the required operation.
-The presence of `legion-carry` alone does not prove that.
+Before you apply or carry a map that uses `module_merge`, `patches` or `bazel_format`, check that the image holds all three operations, with the private Bazel output directory that `bazel_format` needs.
+The presence of `legion-carry` alone does not prove that; any other map needs no check.
 `legion version` prints `legion (devel) commit <sha>`, where `<sha>` is the image's source commit.
-Check it with `git merge-base --is-ancestor <operation-commit> <sha>`, where `<operation-commit>` added the required operation.
+In a checkout of cybermonklabs/legion that is not shallow, run `git merge-base --is-ancestor d7cdc414e2d97284c06ee2546de4237e67c570fc <sha>`, which asks whether the image includes the commit of `main` that completed the three.
+Exit 0 means that it does: use the image's tools.
+Exit 1 means that it does not: build the tools yourself from `main`, as below.
+Any other status means the check failed and says nothing about the image.
+Exit 128 with `Not a valid commit name` means the checkout lacks one of the two commits: run `git fetch origin main <sha>` and check again.
 
 The image's `~/.bazeliskrc` sets `BAZELISK_HOME=/opt/bazelisk`, a root-owned directory that holds only the image's pinned Bazel and is not writable by workers.
 Another Bazel version cannot be downloaded there.
@@ -94,7 +98,7 @@ It requires `bazel_format: true` and is not accepted on a declaration extraction
 The carry's existing non-Go text rewrite follows each old label throughout `BUILD.bazel` and `.bzl` files, and each old name inside its package, including a kept `of = "old_test"` reference.
 List every library, binary and test whose name follows a changed last path element.
 
-For each moved package whose last path element changed, the carry then compares its Go rules with those that Gazelle writes in a fresh file.
+For each moved package whose last path element changed, the carry then compares the kinds and names of its Go rules with those that Gazelle writes in a fresh file.
 It refuses the map as `bad-move-map` where they differ, which shows a name that `bazel_renames` lacks or gets wrong.
 
 ### Formatting left pending by a patch conflict
@@ -180,6 +184,7 @@ bin=$(command -v legion-carry) || bin=
 ```
 
 If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
+In a worker pod, build it too when a map to apply or carry uses `module_merge`, `patches` or `bazel_format` and the image check in that section exits 1.
 If the selected binary refuses a map as `unsupported-kind`, refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, or refuses a map that `main` holds as `malformed-split` with a reason that says the starts name the entries in a list that holds one path twice in a row, build it the same way and run the same command again with the new `"$bin"`.
 Build at most once for one carry.
 For any other refusal, failure or conflict, follow the handling below, and do not build.
