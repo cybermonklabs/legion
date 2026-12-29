@@ -28,6 +28,9 @@ const ICON_ROWS = [
   ["icons-more", ICON_NAMES.slice(4)],
 ] as const;
 
+const LONG_CHOICE =
+  "release:read_every_build_of_the_shared_pipeline_and_each_of_its_records:with_the_artifacts_and_the_reports_each_of_them_kept";
+
 function Section({ heading, children }: { heading: string; children: ReactNode }) {
   const id = useId();
   return (
@@ -136,6 +139,15 @@ export function Page() {
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Long choices">
+        <div className="flex flex-col items-start gap-2">
+          <Checkbox label={LONG_CHOICE} />
+          <Switch label={LONG_CHOICE} />
+          <RadioGroup label="Scope">
+            <Radio label={LONG_CHOICE} value="records" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Disclosure">
         <div className={CONTROL_ROW} data-row="disclosure">
