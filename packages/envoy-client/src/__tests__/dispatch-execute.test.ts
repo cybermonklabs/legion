@@ -23031,7 +23031,7 @@ for (const value of [".", "..", "../..", "not-a-uuid", "1234"]) {
 
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain("comment must be a bare comment id");
-      expect((error as Error).message).not.toContain(noRouteSentence[tool]);
+      expect((error as Error).message).not.toMatch(noRouteSentence[tool]);
       expect(requests).toEqual([]);
     });
   }
@@ -23347,7 +23347,7 @@ for (const [tool, kind] of [
     expect((error as Error).message).toContain(
       `this Dispatch holds no ${kind} 11111111-2222-4333-8444-555555555555`
     );
-    expect((error as Error).message).not.toContain(noRouteSentence[tool]);
+    expect((error as Error).message).not.toMatch(noRouteSentence[tool]);
   });
 }
 
