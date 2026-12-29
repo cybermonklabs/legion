@@ -24,19 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-var restoreTestMasks = map[string]string{
-	"agent_read_tokens.token_hash":     `sha256(convert_to('dispatch-copy:' || id::text, 'UTF8'))`,
-	"agent_tokens.token_hash":          `sha256(convert_to('dispatch-copy:' || id::text, 'UTF8'))`,
-	"github_connections.access_token":  `case when state = 'connected' then 'gh1:dispatch-copy' end`,
-	"github_connections.refresh_token": `case when state = 'connected' and refresh_expires_at is not null then 'gh1:dispatch-copy' end`,
-	"people.refresh_token":             `case when confirmed_at is null then null else 'dispatch-copy' end`,
-}
-
 const restoreTestSecret = "gh1:production-secret"
 
 type restoreTestDump struct {
 	dir    string
-	source *store.Store
 	srcDSN string
 }
 
@@ -60,7 +51,7 @@ func restoreTestTarget(t *testing.T) string {
 	return testdb.DatabaseOn(t, admin, "", "restore_test")
 }
 
-func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
+func seedRestoreTestSource(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
 	source := storetest.Open(t)
@@ -84,119 +75,19 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 		t.Fatal(err)
 	}
 	_, server := restoreTestServer(t)
-	srcDSN := testdb.DatabaseURL(server, name)
-	src, err := newRestoreTarget(srcDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	logger := newLogger("restore-test")
-	var masked, exclude, include []string
-	for _, col := range restoreMaskedColumns {
-		table, _, _ := strings.Cut(col, ".")
-		if !slices.Contains(masked, table) {
-			masked = append(masked, table)
-			exclude = append(exclude, "--exclude-table=public."+table)
-			include = append(include, "--table=public."+table)
-		}
-	}
-	args := append([]string{"--format=custom", "--file=" + filepath.Join(dir, "dispatch.pgdump")}, exclude...)
-	if err := src.run(ctx, logger, "pg_dump", args...); err != nil {
-		t.Fatal(err)
-	}
-	for _, section := range []string{"pre-data", "post-data"} {
-		args := append([]string{"--schema-only", "--section=" + section, "--file=" + filepath.Join(dir, "masked-"+section+".sql")}, include...)
-		if err := src.run(ctx, logger, "pg_dump", args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	load := []dumpLoadStep{{Part: "masked-pre-data.sql"}, {Part: "dispatch.pgdump", Section: "pre-data"}, {Part: "dispatch.pgdump", Section: "data"}}
-	if err := os.Mkdir(filepath.Join(dir, "masked-rows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range masked {
-		cols, exprs := restoreTestMaskedSelect(t, source, table)
-		var rows bytes.Buffer
-		conn, err := source.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = conn.Conn().PgConn().CopyTo(ctx, &rows, "copy (select "+strings.Join(exprs, ", ")+" from public."+table+") to stdout")
-		conn.Release()
-		if err != nil {
-			t.Fatalf("copy the masked rows of %s: %v", table, err)
-		}
-		part := "masked-rows/" + table + ".copy"
-		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(part)), rows.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		load = append(load, dumpLoadStep{Part: part, Table: table, Columns: cols})
-	}
-	load = append(load, dumpLoadStep{Part: "masked-post-data.sql"}, dumpLoadStep{Part: "dispatch.pgdump", Section: "post-data"})
-	var lastMigration string
-	if err := source.Pool.QueryRow(ctx, `select max(version)::text from schema_migrations`).Scan(&lastMigration); err != nil {
-		t.Fatal(err)
-	}
-	writeRestoreTestPartsManifest(t, dir, snapshot, lastMigration, load)
-	return restoreTestDump{dir: dir, source: source, srcDSN: srcDSN}
+	return testdb.DatabaseURL(server, name)
 }
 
-func writeRestoreTestPartsManifest(t *testing.T, dir string, snapshot time.Time, lastMigration string, load []dumpLoadStep) {
+func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	t.Helper()
-	var parts []map[string]any
-	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(dir, path)
-		sum := sha256.Sum256(raw)
-		parts = append(parts, map[string]any{"name": filepath.ToSlash(rel), "sha256": hex.EncodeToString(sum[:]), "bytes": len(raw)})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	dump := restoreTestDump{dir: t.TempDir(), srcDSN: seedRestoreTestSource(t)}
+	if err := writeDump(context.Background(), dump.srcDSN, dump.dir, snapshot, newLogger("dump")); err != nil {
+		t.Fatalf("writeDump: %v", err)
 	}
-	manifest := map[string]any{
-		"format":         1,
-		"snapshot_time":  snapshot.UTC().Format(time.RFC3339Nano),
-		"started_at":     snapshot.Add(-time.Minute).UTC().Format(time.RFC3339),
-		"finished_at":    snapshot.Add(time.Minute).UTC().Format(time.RFC3339),
-		"source":         map[string]any{"instance": "restore-test", "database": "dispatch", "server_version": "18"},
-		"release":        map[string]any{"image": "ghcr.io/example/envoy@sha256:" + strings.Repeat("0", 64), "last_migration": lastMigration},
-		"masked_columns": restoreMaskedColumns,
-		"parts":          parts,
-		"load":           load,
-	}
-	writeRestoreTestManifest(t, dir, manifest)
-}
-
-func restoreTestMaskedSelect(t *testing.T, source *store.Store, table string) (cols, exprs []string) {
-	t.Helper()
-	rows, err := source.Pool.Query(context.Background(), `select column_name from information_schema.columns
-		where table_schema = 'public' and table_name = $1 order by ordinal_position`, table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			t.Fatal(err)
-		}
-		cols = append(cols, c)
-		if mask, ok := restoreTestMasks[table+"."+c]; ok {
-			exprs = append(exprs, mask+" as "+c)
-		} else {
-			exprs = append(exprs, c)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return cols, exprs
+	manifest := readRestoreTestManifest(t, dump.dir)
+	delete(manifest["source"].(map[string]any), "seed")
+	writeRestoreTestManifest(t, dump.dir, manifest)
+	return dump
 }
 
 func writeRestoreTestManifest(t *testing.T, dir string, manifest map[string]any) {
@@ -248,9 +139,12 @@ func restoreTestTableDigests(t *testing.T, dsn string, maskedRead bool) map[stri
 	out := map[string]string{}
 	for _, table := range tables {
 		from := "public." + table
-		if maskedRead && slices.ContainsFunc(restoreMaskedColumns, func(c string) bool { return strings.HasPrefix(c, table+".") }) {
-			_, exprs := restoreTestMaskedSelect(t, database, table)
-			from = "(select " + strings.Join(exprs, ", ") + " from public." + table + ")"
+		if maskedRead && slices.Contains(maskedDumpTables(), table) {
+			_, masked, err := maskedDumpSelect(ctx, database.Pool, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			from = "(" + masked + ")"
 		}
 		var count int64
 		var digest string
@@ -439,9 +333,12 @@ func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) 
 	if err := dumper.run(ctx, newLogger("restore-test"), "pg_dump", "--format=custom", "--statistics", "--file="+filepath.Join(dir, "bm25.pgdump")); err != nil {
 		t.Fatal(err)
 	}
-	writeRestoreTestPartsManifest(t, dir, restoreRecentSnapshot(), "0", []dumpLoadStep{
-		{Part: "bm25.pgdump", Section: "pre-data"}, {Part: "bm25.pgdump", Section: "data"}, {Part: "bm25.pgdump", Section: "post-data"},
-	})
+	if err := writeDumpManifest(dir, restoreRecentSnapshot(), time.Now(), dumpSource{Instance: "restore-test", Database: dumper.database, ServerVersion: "18"},
+		dumpRelease{Image: "none", LastMigration: "0"}, []dumpLoadStep{
+			{Part: "bm25.pgdump", Section: "pre-data"}, {Part: "bm25.pgdump", Section: "data"}, {Part: "bm25.pgdump", Section: "post-data"},
+		}); err != nil {
+		t.Fatal(err)
+	}
 	restore := func(t *testing.T) (string, string, error) {
 		t.Helper()
 		target := restoreTestTarget(t)

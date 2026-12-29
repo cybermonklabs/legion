@@ -24,6 +24,7 @@ var loadgenCommands = []struct {
 }{
 	{"proxy", "Add latency to TCP connections to Postgres or the listener", runProxy},
 	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
+	{"dump", "Write a dump of a database dispatch-seed seeded, in the form restore loads", runDump},
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
 	{"ci-lane", "Read a guarded copy's CI lane: its mode, latest control and CI record's size", func(args []string) error { return runCILaneRead(args, os.Stdout) }},
 	{"mix-fetch", "Capture a day's request and session mix", runMixFetch},

@@ -217,6 +217,7 @@ Reports are collected under `LOADTEST_VM_ROOT` on the worker; `down` stops the c
 **The copy.** A CronJob in the deployment repo dumps production's `dispatch` database at one snapshot, credentials masked, with an ordered SHA-256 manifest.
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/ --dump-stage-gib 500` loads it into the copy's Postgres pod as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), mounting only that prefix read-only via Cloud Storage FUSE CSI and copying it first onto the Job's own 500 GiB claim.
 Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, missing extensions, or dump TOCs naming no PostgreSQL version, two, or another major.minor than the copy's.
+`loadgen dump -dsn-file <file> -out <dir>` writes a dump of the same form from a database `dispatch-seed` seeded, so a small copy can prove each step first; its copy's source is of kind `seed`.
 `cluster.sh copy` multiplies each project (`--multiple`, else least reaching 10× per kind), scrubs private text, renames private keys and ranks source/copy; replicas keep workflow plans/runs.
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
 *copy.json* records renamed keys, dump/restore/ready times and the multiple's rule; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.

@@ -189,6 +189,7 @@ go_library(
         "delivery_settings.go",
         "diskstall.go",
         "dump_offsets.go",
+        "dump_write.go",
         "durable_probe.go",
         "editors.go",
         "effects.go",
@@ -1012,6 +1013,7 @@ go_test(
 # gazelle:exclude bootwork_named_test.go
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_multiple_test.go
+# gazelle:exclude dump_write_test.go
 # gazelle:exclude restore_test.go
 # keep
 go_test(
@@ -1023,6 +1025,7 @@ go_test(
         "copy_multiple_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "dump_write_test.go",
         "restore_finish_test.go",
         "restore_test.go",
         "testmain_test.go",

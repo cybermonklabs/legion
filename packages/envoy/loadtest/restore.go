@@ -67,6 +67,14 @@ type dumpSource struct {
 	Instance      string `json:"instance"`
 	Database      string `json:"database"`
 	ServerVersion string `json:"server_version"`
+	Seed          bool   `json:"seed,omitempty"`
+}
+
+func (s dumpSource) copyKind() string {
+	if s.Seed {
+		return copySourceSeed
+	}
+	return copySourceDump
 }
 
 type dumpRelease struct {
@@ -239,23 +247,31 @@ func checkBuildFresh(snapshot, buildStart time.Time) error {
 	return nil
 }
 
+func sumDumpPart(dir, name string) (string, int64, error) {
+	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(name)))
+	if err != nil {
+		return "", 0, fmt.Errorf("part %s: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, fmt.Errorf("part %s: %w", name, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
 func checkDumpParts(dir string, m *dumpManifest) (int64, error) {
 	var total int64
 	for _, p := range m.Parts {
-		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(p.Name)))
+		sum, n, err := sumDumpPart(dir, p.Name)
 		if err != nil {
-			return total, fmt.Errorf("part %s: %w", p.Name, err)
-		}
-		h := sha256.New()
-		n, err := io.Copy(h, f)
-		_ = f.Close()
-		if err != nil {
-			return total, fmt.Errorf("part %s: %w", p.Name, err)
+			return total, err
 		}
 		if n != *p.Bytes {
 			return total, fmt.Errorf("part %s holds %d bytes; the manifest says %d", p.Name, n, *p.Bytes)
 		}
-		if sum := hex.EncodeToString(h.Sum(nil)); sum != p.SHA256 {
+		if sum != p.SHA256 {
 			return total, fmt.Errorf("part %s has SHA-256 %s; the manifest says %s", p.Name, sum, p.SHA256)
 		}
 		total += n
@@ -619,7 +635,7 @@ func loadDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.
 	sum := sha256.Sum256(raw)
 	rec := restoreRecord{
 		copySource: copySource{
-			Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
+			Kind: m.Source.copyKind(), SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
 			ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration,
 		},
 		DumpServerVersion: dumpVersion, CopyServerVersion: copyVersion, Stages: stages,
@@ -755,11 +771,24 @@ func readRestoreSource(ctx context.Context, q interface {
 	return readRestoreRecord(ctx, q, restoreRecordSource)
 }
 
+func readDSNFile(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read -dsn-file: %w", err)
+	}
+	dsn := strings.TrimSpace(string(raw))
+	if dsn == "" {
+		return "", fmt.Errorf("-dsn-file %s is empty", path)
+	}
+	return dsn, nil
+}
+
 func runRestore(args []string) error {
 	flags := newCommandFlagSet("restore", "-dsn-file <file> {-dump <dir> -dump-prefix <prefix> [-jobs <n>] [-stage <dir> [-stage-readers <n>]] | -finish}",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
-build (its build_started_at). The record, loadtest_restore.source, also holds the PostgreSQL
+build (its build_started_at) and the kind dump, or seed where the manifest's source.seed is true,
+as loadgen dump writes it. The record, loadtest_restore.source, also holds the PostgreSQL
 version the dump's TOC names (dump_server_version) and the target's server_version
 (copy_server_version). The dump is one prefix of the dump's bucket, mounted or copied: its
 manifest.json and every part it lists.
@@ -816,13 +845,9 @@ records no finished load, and changes nothing where the restore was finished alr
 		return fmt.Errorf("-stage-readers must be at least 1, not %d", *readers)
 	}
 	start := time.Now().UTC()
-	raw, err := os.ReadFile(*dsnFile)
+	dsn, err := readDSNFile(*dsnFile)
 	if err != nil {
-		return fmt.Errorf("read -dsn-file: %w", err)
-	}
-	dsn := strings.TrimSpace(string(raw))
-	if dsn == "" {
-		return fmt.Errorf("-dsn-file %s is empty", *dsnFile)
+		return err
 	}
 	logger := newLogger("restore")
 	restore := func() (restoreRecord, error) {
