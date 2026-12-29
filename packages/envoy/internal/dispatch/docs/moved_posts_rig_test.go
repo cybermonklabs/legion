@@ -3,12 +3,14 @@ package docs
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -129,6 +131,27 @@ func postWindowsOf(t *testing.T, q store.Queryer, kind, id string) []postWindow 
 		t.Fatalf("read the %s windows of %s: %v", kind, id, err)
 	}
 	return windows
+}
+
+// countedEmbedder embeds every text and counts each text it was asked to embed.
+type countedEmbedder struct {
+	mu    sync.Mutex
+	texts map[string]int
+}
+
+func (e *countedEmbedder) Identity() string     { return "counted" }
+func (e *countedEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
+
+func (e *countedEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	vectors := make([][]float32, len(texts))
+	for index, text := range texts {
+		e.texts[text]++
+		vectors[index] = make([]float32, embed.Dimension)
+		vectors[index][0] = 1
+	}
+	return vectors, nil
 }
 
 func embedPendingBatch(t *testing.T, database *store.Store, embedder *countedEmbedder) int {

@@ -491,27 +491,6 @@ func TestListIssuesKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	}
 }
 
-// commentCreatedEventOf is the one comment.created event about the post id that GET
-// /api/v1/issues/{key}/events gives, failing t on any other count. A message route's post is the
-// comment with the same id, so this is a message's own event too.
-func commentCreatedEventOf(t *testing.T, handler http.Handler, issueKey, id string) model.Event {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the events of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
-	}
-	var found []model.Event
-	for _, event := range decodeBody[[]model.Event](t, response) {
-		if payload, _ := event.Payload.(map[string]any); event.Type == "comment.created" && payload["id"] == id {
-			found = append(found, event)
-		}
-	}
-	if len(found) != 1 {
-		t.Fatalf("the events of %s hold %d comment.created of %s, want one: %s", issueKey, len(found), id, response.Body.String())
-	}
-	return found[0]
-}
-
 func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
