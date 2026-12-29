@@ -10,12 +10,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
@@ -837,6 +839,7 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		t.Helper()
 		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, serverTLS, AbortedStatementBound)
 		dialing, dial := make(chan struct{}, 1), make(chan struct{})
+		releaseDial := sync.OnceFunc(func() { close(dial) })
 		pool := abortPool(t, database, func(config *pgxpool.Config) {
 			route(proxy)(config)
 			if !refused {
@@ -850,11 +853,18 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 				}
 				return next(ctx, network, address)
 			}
+			buildHandler := config.ConnConfig.BuildContextWatcherHandler
+			config.ConnConfig.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
+				return &cancelDialOnUnwatch{Handler: buildHandler(conn), release: releaseDial}
+			}
 		})
+		t.Cleanup(releaseDial)
 		warmConnections(t, pool.pool, 1)
 		before, acquired := pool.pool.Stat().NewConnsCount(), pool.pool.Stat().AcquireCount()
 		hold := holdAbortRow(t, watch, 1)
 		ended, next := make(chan struct{}, 1), make(chan struct{})
+		releaseNext := sync.OnceFunc(func() { close(next) })
+		t.Cleanup(releaseNext)
 		request := aborttest.Serve(t, func(ctx context.Context) error {
 			return after.run(ctx, pool, "select id from abort_rows where id = 1 for update /* "+marker+" */", ended, next)
 		})
@@ -863,16 +873,12 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		var held aborttest.HeldCancel
 		if refused {
 			testwait.Receive(t, "the cancel's dial", dialing)
+			proxy.Refuse(t)
 		} else {
 			held = testwait.Receive(t, "the statement's cancel at the proxy", proxy.Held)
 		}
 		if err := hold.Rollback(context.Background()); err != nil {
 			t.Fatalf("let row 1 go: %v", err)
-		}
-		if refused {
-			awaitIdle(t, watch, backend)
-			proxy.Refuse(t)
-			close(dial)
 		}
 		testwait.Receive(t, "the row's statement to end", ended)
 		if refused {
@@ -880,7 +886,7 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		} else {
 			proxy.Forward(t, held)
 		}
-		close(next)
+		releaseNext()
 		if err := request.Answer(t, "the statement that ended before its cancel did"); err != nil {
 			t.Fatalf("the statement that ended with its result before its cancel did answered %v, want its result", err)
 		}
@@ -934,6 +940,16 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 			})
 		}
 	}
+}
+
+type cancelDialOnUnwatch struct {
+	ctxwatch.Handler
+	release func()
+}
+
+func (w *cancelDialOnUnwatch) HandleUnwatchAfterCancel() {
+	w.release()
+	w.Handler.HandleUnwatchAfterCancel()
 }
 
 // TestAConnectionTheAbortGivesUpKeepsItsPlaceUntilItsBackendEnds: two clients leave while the
