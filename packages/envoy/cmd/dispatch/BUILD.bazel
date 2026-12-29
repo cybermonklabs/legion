@@ -1031,6 +1031,13 @@ _MEMORY_WRITE_LIMITS = [
 ]
 
 # keep
+_RUN_BOUNDS_MEMORY = [
+    "TestBackgroundRunsHoldNoMemory",
+    "TestRunsLeaveTheServerItsSpeed",
+    "TestTheServerHeapWithEveryRunPlaceInUse",
+]
+
+# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -1038,7 +1045,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
+        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _RUN_BOUNDS_MEMORY),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -1074,6 +1081,21 @@ go_tagged_test(
         ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
     ]
 ]
+
+# keep
+go_test_part(
+    name = "dispatch_run_bounds_memory_test",
+    size = "large",
+    timeout = "long",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        anchored(_RUN_BOUNDS_MEMORY),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_memory_test.tsv",
+    deadline = 840,
+    shared = True,
+)
 
 # keep
 go_test_part(
