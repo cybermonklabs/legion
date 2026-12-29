@@ -182,10 +182,19 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/plan-pointer-drive.XXXXXXXX")
 mkdir -p "$work/base"
 printf 'e2e-token\n' >"$work/dispatch-token"
 chmod 600 "$work/dispatch-token"
-git -C "$root" archive "$base_sha" packages/daemon packages/envoy | tar -x -C "$work/base" ||
-  fail "git archive $base_sha did not extract packages/daemon and packages/envoy"
-base_module=$work/base/packages/daemon
-[ -f "$base_module/go.mod" ] || fail "the extracted base tree holds no $base_module/go.mod"
+base_paths=(packages/daemon packages/envoy)
+base_metadata=$(git -C "$root" ls-tree --name-only "$base_sha" -- go.mod go.sum) ||
+  fail "could not read the base commit's module metadata paths"
+while IFS= read -r path; do
+  [ -z "$path" ] || base_paths+=("$path")
+done <<<"$base_metadata"
+git -C "$root" archive "$base_sha" "${base_paths[@]}" | tar -x -C "$work/base" ||
+  fail "git archive $base_sha did not extract the daemon's source and module metadata"
+base_root=$(cd -- "$work/base" && pwd -P)
+base_module=$base_root/packages/daemon
+base_mod=$(GOWORK=off go -C "$base_module" env GOMOD) &&
+  [ -f "$base_mod" ] && [[ "$base_mod" == "$base_root/"* ]] ||
+  fail "the extracted base tree holds no Go module for $base_module"
 note "work directory $work"
 note "base daemon module $base_module"
 pass
