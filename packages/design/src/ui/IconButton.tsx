@@ -11,8 +11,10 @@ interface IconCount {
 export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby"> & {
   readonly label: string;
   readonly icon: IconName;
-  readonly count?: IconCount;
-};
+} & (
+    | { readonly count: IconCount; readonly "aria-description"?: never }
+    | { readonly count?: never }
+  );
 
 export function IconButton({
   label,

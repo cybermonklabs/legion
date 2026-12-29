@@ -15,7 +15,7 @@ export function CountMark({ value }: { readonly value: number }) {
       aria-hidden="true"
       className="absolute -top-1.5 -right-2 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 font-semibold tabular-nums text-on-primary"
     >
-      {value}
+      {value > 99 ? "99+" : value}
     </span>
   );
 }

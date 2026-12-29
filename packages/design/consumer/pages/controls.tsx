@@ -9,6 +9,7 @@ import {
   Field,
   ICON_NAMES,
   IconButton,
+  type IconName,
   Input,
   Kbd,
   Radio,
@@ -23,11 +24,17 @@ import { type ReactNode, useId, useState } from "react";
 
 export const title = "Controls";
 
-const ICON_ROWS = [
-  ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4, 10)],
-  ["icons-bar", ICON_NAMES.slice(10)],
-] as const;
+const NAMED_ICON_ROWS = [
+  ["icons", ["clock", "chevron-down", "more", "order"]],
+  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
+] as const satisfies readonly (readonly [string, readonly IconName[]])[];
+
+const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
+
+const ICON_ROWS: readonly (readonly [string, readonly IconName[]])[] = [
+  ...NAMED_ICON_ROWS,
+  ["icons-bar", ICON_NAMES.filter((name) => !IN_A_NAMED_ROW.has(name))],
+];
 
 const LONG_CHOICE =
   "release:read_every_build_of_the_shared_pipeline_and_each_of_its_records:with_the_artifacts_and_the_reports_each_of_them_kept";

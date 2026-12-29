@@ -146,3 +146,79 @@ export async function measureTargets(page: Page): Promise<void> {
   }
   expect(overlaps).toEqual([]);
 }
+
+export async function targetsKeepOff(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const area = (control: Element) => {
+      const face = control.getBoundingClientRect();
+      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+      for (const side of ["::before", "::after"] as const) {
+        const drawn = getComputedStyle(control, side);
+        if (drawn.position !== "absolute" || drawn.content === "none") continue;
+        const across = Number.parseFloat(drawn.width);
+        const down = Number.parseFloat(drawn.height);
+        if (Number.isNaN(across) || Number.isNaN(down)) continue;
+        const x = face.left + face.width / 2;
+        const y = face.top + face.height / 2;
+        left = Math.min(left, x - across / 2);
+        right = Math.max(right, x + across / 2);
+        top = Math.min(top, y - down / 2);
+        bottom = Math.max(bottom, y + down / 2);
+      }
+      return { bottom, left, right, top };
+    };
+    const over = (one: DOMRect | ReturnType<typeof area>, other: DOMRect) =>
+      Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
+      Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0.5;
+    const nameOf = (control: Element) =>
+      control.getAttribute("aria-label") ??
+      (control as HTMLInputElement).labels?.[0]?.textContent ??
+      (control.textContent ?? "").trim().slice(0, 24);
+    const main = document.querySelector("main");
+    if (main === null) return ["UNKNOWN: the page draws no main"];
+    const controls = [...main.querySelectorAll("button, a[href], input, textarea, select")].filter(
+      (control) => control.getClientRects().length > 0 && !(control as HTMLInputElement).hidden
+    );
+    if (controls.length < 20) return [`UNKNOWN: only ${controls.length} controls read`];
+    const areas = controls.map((control) => ({ control, name: nameOf(control), ...area(control) }));
+    const found: string[] = [];
+    for (const [index, one] of areas.entries()) {
+      for (const other of areas.slice(index + 1)) {
+        if (one.control.contains(other.control) || other.control.contains(one.control)) continue;
+        if (over(one, other as unknown as DOMRect)) {
+          found.push(`${one.name} and ${other.name}: their press areas lie over each other`);
+        }
+      }
+      for (let at: Element | null = one.control.parentElement; at !== null; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const box = at.getBoundingClientRect();
+        if (one.left < box.left - 0.5 || one.right > box.right + 0.5) {
+          found.push(`${one.name}: its press area reaches past the side of a scroll box`);
+        }
+        break;
+      }
+    }
+    const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const words = node.textContent ?? "";
+      const parent = node.parentElement;
+      if (words.trim() === "" || parent === null) continue;
+      if (parent.closest("button, a[href], label, svg, option") !== null) continue;
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        for (const one of areas) {
+          if (one.control.contains(node)) continue;
+          if (over(one, rect)) {
+            found.push(
+              `${one.name}: its press area lies over the words "${words.trim().slice(0, 24)}"`
+            );
+          }
+        }
+      }
+    }
+    return [...new Set(found)];
+  });
+}

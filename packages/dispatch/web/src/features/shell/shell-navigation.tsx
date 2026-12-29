@@ -1,4 +1,4 @@
-import { IconButton } from "@legion/design/ui";
+import { ICONS, IconButton } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
 
 export interface ShellNavigation {
@@ -9,22 +9,30 @@ export interface ShellNavigation {
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);
 
-export function ShellNavigationButton({ className }: { className?: string }): ReactNode {
+function useHeldNavigation(): ShellNavigation | undefined {
   const navigation = useContext(ShellNavigationContext);
   const hold = navigation?.hold;
   useLayoutEffect(() => hold?.(), [hold]);
+  return navigation;
+}
+
+export function ShellNavigationButton(): ReactNode {
+  const navigation = useHeldNavigation();
   if (navigation === undefined) return null;
-  if (className === undefined) {
-    return (
-      <IconButton
-        aria-expanded={navigation.open}
-        aria-haspopup="dialog"
-        icon="menu"
-        label="Open navigation"
-        onClick={navigation.onOpen}
-      />
-    );
-  }
+  return (
+    <IconButton
+      aria-expanded={navigation.open}
+      aria-haspopup="dialog"
+      icon="menu"
+      label="Open navigation"
+      onClick={navigation.onOpen}
+    />
+  );
+}
+
+export function PageShellNavigationButton({ className }: { className: string }): ReactNode {
+  const navigation = useHeldNavigation();
+  if (navigation === undefined) return null;
   return (
     <button
       aria-expanded={navigation.open}
@@ -40,13 +48,16 @@ export function ShellNavigationButton({ className }: { className?: string }): Re
           className="inline-block size-[1em] align-middle"
           viewBox="0 0 16 16"
         >
-          <path
-            d="M2.5 4h11M2.5 8h11M2.5 12h11"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeWidth="1.5"
-          />
+          {ICONS.menu.map((path) => (
+            <path
+              d={path}
+              fill="none"
+              key={path}
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeWidth="1.5"
+            />
+          ))}
         </svg>
       </span>
     </button>

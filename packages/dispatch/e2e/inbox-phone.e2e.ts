@@ -185,6 +185,39 @@ test("the phone Inbox bar's Open navigation, Search, Close search and Options ar
   }
 });
 
+// SLOW(>=2s): two questions and a thread seeded, then the bar read with the search closed and open.
+test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search and Options are 28 px, and no press area covers another", async ({
+  browser,
+}) => {
+  await seedPhoneInbox();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 1000, width: 820 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/?type=question");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    const bar = page.locator("[data-inbox-phone-bar]");
+    const expectOwnPresses = async (names: readonly string[]) => {
+      for (const name of names) {
+        const face = await bar.getByRole("button", { exact: true, name }).boundingBox();
+        expect({ height: face?.height, width: face?.width }, name).toEqual({
+          height: 28,
+          width: 28,
+        });
+      }
+      expect(await designFindings(page, "[data-inbox-phone-bar]", "presses")).toEqual([]);
+    };
+    await expectOwnPresses(["Open navigation", "Inbox search", "Inbox options"]);
+    await bar.getByRole("button", { exact: true, name: "Inbox search" }).tap();
+    await expect(inboxSearchBox(page)).toBeFocused();
+    await expectOwnPresses(["Open navigation", "Close search", "Inbox options"]);
+  } finally {
+    await alice.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only", async ({
   browser,
