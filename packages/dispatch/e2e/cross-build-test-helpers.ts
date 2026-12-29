@@ -13,7 +13,6 @@ import {
   apiPinCookie,
   binaryB,
   type DispatchProcess,
-  entryChunkOf,
   harnessProcessCount,
   pagePinCookie,
   webDistOf,
@@ -153,32 +152,6 @@ export function proxiedRequests(): Promise<ProxiedRequest[]> {
 
 export function socketsProxied(): Promise<ProxiedSocket[]> {
   return proxySockets(baseUrl);
-}
-
-export async function expectServedBy(
-  page: Page,
-  pageProcess: DispatchProcess,
-  server: DispatchProcess,
-  opened: number,
-  what: string
-): Promise<void> {
-  await expect(
-    page.locator('head > script[type="module"][src^="/assets/"]'),
-    `${what}: the page is ${builds[pageProcess]}'s`
-  ).toHaveAttribute("src", entryChunkOf(webDistOf(pageProcess)));
-  await expect
-    .poll(
-      async () => [
-        ...new Set(
-          (await socketsProxied())
-            .slice(opened)
-            .filter((socket) => socket.path.startsWith("/ws/doc/"))
-            .map((socket) => socket.upstream)
-        ),
-      ],
-      { message: `${what}: the servers its document sockets opened on` }
-    )
-    .toEqual([server]);
 }
 
 export const savedEditText = "Written before the edits.";
