@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -43,11 +44,11 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
+	unruled, err := copyCatalogRuleFailures(ctx, database.Pool, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(unruled, []string{"copy_unruled_widgets"}) {
+	if !slices.Equal(unruled, []string{`table "copy_unruled_widgets" has no copy rule`}) {
 		t.Errorf("the tables no rule names are %v, want only copy_unruled_widgets (the partition %s takes meaning_vectors' rule)", unruled, partition)
 	}
 
@@ -63,6 +64,49 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	}
 	if steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
 		t.Errorf("the refused copy recorded %d steps past its census and left %d issues, want none and the source's 1", steps, countTable(t, ctx, database.Pool, "issues"))
+	}
+}
+
+func TestTheCopyRefusesUnclassifiedLiveColumnsBeforeWriting(t *testing.T) {
+	t.Parallel()
+	for _, image := range []bool{false, true} {
+		t.Run(fmt.Sprintf("image_migrated=%t", image), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeSmallCopySource(t, database, "COL", 1)
+			opts := copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
+			if image {
+				applyCopyBehaviorMigration(t, database)
+				installSupportedCopyLedger(t, database, 0)
+				opts = imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
+				opts.Multiple = 2
+				opts.AfterCopyFills = []string{"search_items"}
+			}
+			if _, err := database.Pool.Exec(ctx, `alter table issues add column unclassified_private_words text;
+				alter table issues add column unclassified_private_uuid uuid;
+				alter table issues add column unclassified_private_key integer`); err != nil {
+				t.Fatal(err)
+			}
+			_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+			for _, column := range []string{"unclassified_private_words", "unclassified_private_uuid", "unclassified_private_key"} {
+				if err == nil || !strings.Contains(err.Error(), `"issues"`) || !strings.Contains(err.Error(), `"`+column+`"`) {
+					t.Errorf("live column %s was not refused by table and name: %v", column, err)
+				}
+			}
+			var progress bool
+			if err := database.Pool.QueryRow(ctx, `select to_regclass('public.loadtest_copy_progress') is not null`).Scan(&progress); err != nil {
+				t.Fatal(err)
+			}
+			var steps int
+			if progress {
+				if err := database.Pool.QueryRow(ctx, `select count(*) from public.loadtest_copy_progress where step <> $1`, copyStepCensus).Scan(&steps); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if image && progress || steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
+				t.Errorf("the schema refusal wrote progress=%t and %d steps past its census, or changed the source's issue count", progress, steps)
+			}
+		})
 	}
 }
 

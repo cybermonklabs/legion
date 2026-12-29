@@ -793,3 +793,50 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 		t.Errorf("the copy of the source whose ask names no node holds %+v, want %d asks, each naming no node", got, copyTestMultiple)
 	}
 }
+
+func TestADatabaseRefusesASecondCopyIdentityWithoutChangingItsFirstCopy(t *testing.T) {
+	t.Parallel()
+	for _, finished := range []bool{false, true} {
+		t.Run(fmt.Sprintf("finished=%t", finished), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeSmallCopySource(t, database, "OWN", 1)
+			opts := copyOptions{CopyID: "first-owner", Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), StopAfterSteps: 1}
+			if finished {
+				opts.Multiple, opts.StopAfterSteps = 1, 0
+			}
+			_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+			if finished && err != nil || !finished && !errors.Is(err, errCopyStopped) {
+				t.Fatalf("first copy: %v", err)
+			}
+			fingerprint := func() string {
+				t.Helper()
+				var value string
+				if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
+					'progress', (select jsonb_agg(to_jsonb(p) order by copy_id, step, table_name, replica) from loadtest_copy_progress p),
+					'issues', (select jsonb_agg(to_jsonb(i) order by key) from issues i),
+					'indexes', (select jsonb_agg(pg_get_indexdef(indexrelid) order by indexrelid) from pg_index where indrelid = 'embeddings'::regclass),
+					'scratch', (select jsonb_agg(c.relname order by c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'loadtest_copy')
+				)::text`).Scan(&value); err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			before := fingerprint()
+			other := opts
+			other.CopyID, other.StopAfterSteps = "second-owner", 0
+			_, err = copyDatabase(ctx, newStoreTestCopyTarget(t, database), other)
+			if err == nil || !strings.Contains(err.Error(), "first-owner") || !strings.Contains(err.Error(), "second-owner") {
+				t.Errorf("second identity did not refuse with both IDs: %v", err)
+			}
+			if after := fingerprint(); after != before {
+				t.Error("second identity changed the first copy's rows, progress, indexes or scratch records")
+			}
+			other.CopyID, other.Multiple = "", opts.Multiple+1
+			_, err = copyDatabase(ctx, newStoreTestCopyTarget(t, database), other)
+			if err == nil || !strings.Contains(err.Error(), "first-owner") || !strings.Contains(err.Error(), copyIDFor(opts.RecoveryPoint, other.Multiple)) {
+				t.Errorf("changed default identity did not refuse with both IDs: %v", err)
+			}
+		})
+	}
+}
