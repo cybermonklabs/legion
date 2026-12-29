@@ -408,6 +408,45 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
   "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+const COMMENT_UNDER_RULE =
+  "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const COMMENT_UNDER_EXCLUDES = [
+  "project",
+  "artifact",
+  "quote",
+  "occurrence",
+  "reply_to",
+  "reply_to_ask",
+] as const;
+const askOwner = documentOwnerValidation(true);
+const ASK_UNDER_RULE =
+  "under places the ask in its issue's conversation tree: name no project, artifact or anchor with it.";
+const ASK_UNDER_EXCLUDES = ["project", "artifact", "anchor"] as const;
+
+function standsUnderAlone(
+  input: Readonly<Record<string, unknown>>,
+  excludes: readonly string[]
+): boolean {
+  return input["under"] === undefined || excludes.every((name) => input[name] === undefined);
+}
+
+function askProblem(value: unknown): string | undefined {
+  return brokenParts([
+    [askOwner.check(value), askOwner.message],
+    [
+      standsUnderAlone(value as Readonly<Record<string, unknown>>, ASK_UNDER_EXCLUDES),
+      ASK_UNDER_RULE,
+    ],
+  ]);
+}
+
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE}`;
+
+const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => askProblem(value) === undefined,
+  message: ASK_RULE,
+  refusal: (value) => askProblem(value) ?? ASK_RULE,
+};
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
@@ -459,11 +498,12 @@ function commentProblem(value: unknown): string | undefined {
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
     [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
+    [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -1539,6 +1579,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
           "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
         )
         .optional(),
+      under: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write the ask under that node of the issue's conversation tree."
+        )
+        .optional(),
       question: z
         .string()
         .describe(
@@ -1582,7 +1628,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
     }),
-    validation: documentOwnerValidation(true),
+    validation: askValidation,
   },
   {
     name: "dispatch_edit_ask",
@@ -1783,7 +1829,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
       "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
-      "If you omit all three selectors, the command uses LEGION_ISSUE. Explicit selectors must agree. " +
+      "If you omit all three selectors, the command uses the issue --under names, else LEGION_ISSUE. Explicit selectors must agree. " +
       "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
       "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
       WRITE_REFUSAL_RETRY,
@@ -1795,6 +1841,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .describe("Document ID, slug, or filename. A quote needs a document named here or in ref.")
         .optional(),
       ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
+      under: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+        )
+        .optional(),
       quote: z
         .string()
         .describe("Optional exact passage. Dispatch marks the quoted text.")
