@@ -253,22 +253,46 @@ export class HostAbiClient {
     );
   }
 
-  async connect(session: string): Promise<HostAbiConnection> {
+  private async dial(signal?: AbortSignal): Promise<Socket> {
+    if (signal?.aborted) {
+      throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+    }
     const socketPath = await this.resolve();
+    if (signal?.aborted) {
+      throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+    }
+
     const { promise, resolve, reject } = Promise.withResolvers<Socket>();
     const socket = createConnection(socketPath, () => resolve(socket));
     socket.once("error", reject);
-    let connected: Socket;
+
+    const onAbort = () => {
+      if (!socket.destroyed) {
+        socket.on("error", () => {});
+        socket.destroy();
+      }
+      reject(new HostAbiError("watch aborted", "NOT_CONNECTED"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
     try {
-      connected = await promise;
+      const connected = await promise;
+      connected.removeListener("error", reject);
+      return connected;
     } catch (err) {
+      if (err instanceof HostAbiError) throw err;
       this.resolvedSocket = undefined;
       if (err instanceof Error && "code" in err) {
         throw new HostAbiError(`connection failed: ${err.message}`, "NOT_CONNECTED");
       }
       throw err;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
     }
-    connected.removeListener("error", reject);
+  }
+
+  async connect(session: string): Promise<HostAbiConnection> {
+    const connected = await this.dial();
     const conn = new HostAbiConnection(connected);
     try {
       await conn.bind(session, this.major);
@@ -302,82 +326,28 @@ export class HostAbiClient {
     handler: HostAbiLifecycleHandler,
     signal?: AbortSignal
   ): Promise<{ generation: number | null; connection: HostAbiConnection }> {
-    if (signal?.aborted) {
-      throw new HostAbiError("watch aborted", "NOT_CONNECTED");
-    }
+    const connected = await this.dial(signal);
+    const conn = new HostAbiConnection(connected);
 
-    let aborted = false;
-    let sock: Socket | undefined;
-    let conn: HostAbiConnection | undefined;
-    let connectReject: ((err: Error) => void) | undefined;
-
-    const destroySock = () => {
-      if (sock !== undefined && !sock.destroyed) {
-        sock.on("error", () => {});
-        sock.destroy();
-      }
-    };
-
-    const onAbort = () => {
-      aborted = true;
-      if (conn !== undefined) {
-        conn.close();
-      } else {
-        destroySock();
-        if (connectReject !== undefined) {
-          connectReject(new HostAbiError("watch aborted", "NOT_CONNECTED"));
-        }
-      }
-    };
+    const onAbort = () => conn.close();
     signal?.addEventListener("abort", onAbort, { once: true });
-
-    const retireAbort = () => {
-      signal?.removeEventListener("abort", onAbort);
-    };
+    const retireAbort = () => signal?.removeEventListener("abort", onAbort);
+    connected.once("close", retireAbort);
 
     try {
-      const socketPath = await this.resolve();
-      if (aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
-
-      const { promise, resolve, reject } = Promise.withResolvers<Socket>();
-      connectReject = reject;
-      sock = createConnection(socketPath);
-      const onConnect = () => resolve(sock as Socket);
-      const onError = (err: Error) => reject(err);
-      const onClose = () =>
-        reject(new HostAbiError("socket closed before connect", "NOT_CONNECTED"));
-      sock.once("connect", onConnect);
-      sock.once("error", onError);
-      sock.once("close", onClose);
-
-      let connected: Socket;
-      try {
-        connected = await promise;
-      } finally {
-        (sock as Socket).removeListener("connect", onConnect);
-        (sock as Socket).removeListener("error", onError);
-        (sock as Socket).removeListener("close", onClose);
-        connectReject = undefined;
-      }
-      if (aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
-
-      conn = new HostAbiConnection(connected);
-
-      connected.once("close", retireAbort);
       conn.onLifecycle((event) => {
-        if (!aborted) handler(event);
+        if (!signal?.aborted) handler(event);
       });
 
       const result = await conn.watch(session, this.major);
-      if (aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+      if (signal?.aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
 
       return { generation: result.generation, connection: conn };
     } catch (err) {
       retireAbort();
-      if (conn !== undefined) {
-        conn.close();
-      } else {
-        destroySock();
+      conn.close();
+      if (signal?.aborted) {
+        throw new HostAbiError("watch aborted", "NOT_CONNECTED");
       }
       throw err;
     }

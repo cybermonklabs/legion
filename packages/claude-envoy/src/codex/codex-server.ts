@@ -141,7 +141,13 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
-import { beginStop, onStop, processStarted, processStartedLater } from "./codex-process-reads"
+import {
+  beginStop,
+  onStop,
+  processStarted,
+  processStartedAt,
+  processStartedLater,
+} from "./codex-process-reads"
 import {
   codexRuntime,
   codexRuntimesDirectory,
@@ -1756,7 +1762,7 @@ function startCodexThreadRuntime(
         )
       }
       if (follower === undefined && transcript !== null) {
-        follow(target.session_id, transcript)
+        follow(target.session_id, transcript, target.codex_home)
       }
       await takes.queue(
         command(),
@@ -2036,13 +2042,14 @@ function startCodexThreadRuntime(
         : statedSources(readKeptSourcesSync(rollout), session)
     }
 
-    const follow = (sessionId: string, path: string | null): void => {
+    const follow = (sessionId: string, path: string | null, codexHome: string): void => {
       follower?.stop()
       follower = undefined
       following = sessionId
       followedRollout = path
       if (path === null) return
       follower = followRollout({
+        codexHome,
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
         onEvent: (event) => {
           takes.observe(event)
@@ -2060,7 +2067,7 @@ function startCodexThreadRuntime(
     moveTo = (next) => {
       if (stopping.signal.aborted) return
       if (podSession === undefined) stream?.rebind(next.session_id)
-      follow(next.session_id, next.transcript_path)
+      follow(next.session_id, next.transcript_path, next.codex_home)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
 
@@ -2117,13 +2124,14 @@ function startCodexThreadRuntime(
         connection,
         liveView: dialled.liveView,
         sessionId: id.id,
+        startedAt: processStartedAt(codexPid, Date.now()),
         warn,
         transcriptSources,
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
       })
-      follow(bound.session_id, bound.transcript_path)
+      follow(bound.session_id, bound.transcript_path, bound.codex_home)
       if (generation !== undefined) {
         const published =
           bound.codex_started !== null &&
@@ -2240,7 +2248,7 @@ function startCodexThreadRuntime(
       })
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (following === undefined) follow(bound.session_id, bound.transcript_path)
+    if (following === undefined) follow(bound.session_id, bound.transcript_path, bound.codex_home)
 
     ready = true
     if (record.session_id !== following) moveTo(record)
