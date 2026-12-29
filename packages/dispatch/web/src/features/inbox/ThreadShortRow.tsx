@@ -121,14 +121,18 @@ export function ThreadShortRow({
   selected,
   thread,
   titleOpensRow,
+  withinIssue,
 }: InboxRowProps &
   ShortRowProps & {
     thread: MyReplyRow;
     /** Below 1280 px a plain click on the title opens the row in place, as a click anywhere
      *  else on the row does; a modified or middle click still follows the link. */
     titleOpensRow: boolean;
+    withinIssue?: string;
   }): ReactNode {
   const reference = threadReferenceRoute(thread);
+  const inIssue = withinIssue !== undefined && thread.issue?.key === withinIssue;
+  const copy = reference === undefined ? null : <CopyRefButton route={reference} />;
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
@@ -154,6 +158,7 @@ export function ThreadShortRow({
     <ShortRowFrame
       age="relative"
       {...shortRowMarks(row)}
+      context={!inIssue}
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
@@ -174,6 +179,8 @@ export function ThreadShortRow({
                 thread={thread}
               />
             );
+          case "end":
+            return inIssue ? copy : null;
           case "owner":
             return (
               <>
@@ -183,7 +190,7 @@ export function ThreadShortRow({
                   thread={thread}
                 />
                 <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {reference === undefined ? null : <CopyRefButton route={reference} />}
+                  {copy}
                   <DismissControl shown={selected} thread={thread} />
                 </div>
               </>

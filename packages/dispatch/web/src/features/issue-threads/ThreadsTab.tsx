@@ -98,6 +98,7 @@ export default function ThreadsTab({
             selected={thread.thread_id === record}
             thread={thread}
             titleOpensRow
+            withinIssue={issueKey}
           />
         );
       })}
@@ -131,7 +132,7 @@ export default function ThreadsTab({
         {opened.missing ? "That thread is not on this issue." : "Opening the thread…"}
       </p>
     ) : (
-      <ThreadPane key={opened.row.thread_id} thread={opened.row} />
+      <ThreadPane key={opened.row.thread_id} thread={opened.row} withinIssue={issueKey} />
     );
   return (
     <InboxAskWrites>
