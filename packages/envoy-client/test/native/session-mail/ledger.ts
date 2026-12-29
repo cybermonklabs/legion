@@ -103,13 +103,23 @@ export class Ledger {
     return { kind, session, mailbox_id: this.state.mailboxes.id, ...known, ...loss };
   }
 
+  /** @internal A write rests on the list in force, and the log takes it only while it holds that list. Where it does not,
+   * that list goes back in with its gap, and the writer has to try again. */
   write(
     session: string,
     list: SessionList,
     prior: Pick<StoredList, "context" | "scope" | "waiting">,
     ended = false
-  ): StoredList {
-    const { log, records } = this.state;
+  ): StoredList | undefined {
+    const { log, records, settings } = this.state;
+    const { current, isMissing } = listInForce(this.state, session, this.clock.now());
+    if (current !== undefined && isMissing) {
+      if (settings.canNoteGaps) {
+        this.noteLostList(session);
+        this.#putBack(session, current);
+      }
+      return undefined;
+    }
     const entry: StoredList = {
       ...prior,
       list: {
@@ -123,7 +133,7 @@ export class Ledger {
             : [];
         }),
       },
-      count: (this.current(session)?.count ?? 0n) + 1n,
+      count: (current?.count ?? 0n) + 1n,
       write_id: (++this.state.writeSerial).toString(16).padStart(32, "0"),
       writtenLog: log.id,
       ended,
@@ -167,15 +177,28 @@ export class Ledger {
     record.writtenAt = now;
     record.told.push(...untold.map(({ seq }) => seq));
     if (current === undefined) return true;
-    const list = isMissing
-      ? { ...current.list, log_id: log.id, list_seq: ++log.last }
-      : current.list;
-    if (isMissing) log.lastAt = now;
-    const entry = { ...current, list, writtenLog: log.id, writtenAt: now };
+    record.context = current.context;
+    if (view.isRepairDue) {
+      this.#putBack(session, current);
+      return true;
+    }
+    const entry = { ...current, writtenLog: log.id, writtenAt: now };
+    if (!isMissing) log.lists.set(session, structuredClone(entry));
+    records.lists.set(session, structuredClone(entry));
+    return true;
+  }
+
+  #putBack(session: string, current: StoredList): void {
+    const { log, records } = this.state;
+    const entry: StoredList = {
+      ...current,
+      list: { ...current.list, log_id: log.id, list_seq: ++log.last },
+      writtenLog: log.id,
+      writtenAt: this.clock.now(),
+    };
+    log.lastAt = entry.writtenAt;
     log.lists.set(session, structuredClone(entry));
     records.lists.set(session, structuredClone(entry));
-    record.context = entry.context;
-    return true;
   }
 
   place(session: string): SessionPlace {

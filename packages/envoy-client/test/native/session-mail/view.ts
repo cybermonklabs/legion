@@ -2,6 +2,8 @@ import type { SessionListChange } from "@legion/contracts/envoy-native";
 import { RETAIN_MS, type Recovery, recoveryOf } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
 
+const WHOLE_WAIT_MS = 60_000;
+
 interface ListNumber {
   readonly log_id: string;
   readonly list_seq?: bigint;
@@ -22,6 +24,9 @@ export interface ServiceView extends Recovery {
   readonly named: bigint;
   readonly wanted: SessionRecord["whole_wanted"];
   readonly isBaseLost: boolean;
+  /** @internal A list that the log lacks waits for the whole one that is asked for, a minute at most. */
+  readonly isRepairDue: boolean;
+  readonly isListLost: boolean;
   readonly takenOff: ReadonlyMap<string, readonly string[]>;
   readonly canWrite: boolean;
 }
@@ -63,7 +68,7 @@ export function serviceView(
 ): ServiceView {
   const { log, records, settings } = state;
   const { current, isMissing } = listInForce(state, session, now);
-  const recovery = recoveryOf(state, session, now, current, isMissing);
+  const recovery = recoveryOf(state, session, now, current);
   const { record, losses, isNewLog, isNewRecords, isNewMailbox } = recovery;
   let wanted = record.whole_wanted;
   const known = highest(log.id, [
@@ -82,14 +87,11 @@ export function serviceView(
   const inForce = highest(log.id, [current?.list]);
   const isLost = named > inForce && named > (wanted?.above ?? 0n);
   const isBaseLost = isLost && (wanted === undefined || wanted.above !== undefined);
-  if (isLost)
-    wanted = {
-      ...wanted,
-      log_id: log.id,
-      above: named,
-      below: wanted?.below ?? inForce,
-      since: wanted?.since ?? now,
-    };
+  if (isLost) wanted = { ...wanted, log_id: log.id, above: named, since: now };
+  const isWholeAwaited =
+    wanted?.above !== undefined && wanted.above > inForce && now - wanted.since < WHOLE_WAIT_MS;
+  const isRepairDue = isMissing && !isWholeAwaited;
+  const isListLost = isRepairDue && !isNewLog;
   return {
     ...recovery,
     current,
@@ -98,11 +100,13 @@ export function serviceView(
     named,
     wanted,
     isBaseLost,
+    isRepairDue,
+    isListLost,
     takenOff: current?.list.taken_off ?? new Map(),
     canWrite:
       log.last >= known &&
       log.last >= named &&
-      (settings.canNoteGaps || (losses.length === 0 && !isLost)),
+      (settings.canNoteGaps || (losses.length === 0 && !isLost && !isListLost)),
   };
 }
 
@@ -111,19 +115,10 @@ export function listBasis(
   { record, current, wanted }: ServiceView,
   { base, whole, new_session }: SessionListChange
 ) {
-  const isLostNewer =
-    base !== null &&
-    base.list_seq !== current?.list.list_seq &&
-    (current === undefined ||
-      base.list_seq > current.list.list_seq ||
-      (wanted?.above !== undefined &&
-        base.list_seq <= wanted.above &&
-        base.list_seq > (wanted.below ?? 0n)));
   const isNone =
     current === undefined ||
     current.ended ||
-    isLostNewer ||
-    (base === null && wanted?.every === true);
+    (base === null ? wanted?.every === true : base.list_seq > current.list.list_seq);
   const isNew =
     new_session &&
     current === undefined &&

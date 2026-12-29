@@ -307,6 +307,7 @@ Its state is plain data without a function, so a search can copy it at any momen
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both only look, and `Ledger.settle` alone writes what follows: all of it, or only the `base` that the call named where the log is too short or no gap can be noted.
+A write rests on the list in force: where the log does not hold that list, it goes back in with its gap, and the caller has to try again.
 
 ## Decisions
 
