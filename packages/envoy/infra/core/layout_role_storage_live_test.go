@@ -35,12 +35,12 @@ import (
 // out of the role account for a client there that may send any request.
 func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 	t.Parallel()
-	leases, groups, mailbox := kvStream(bus.RoleLeasesBucket), kvStream(bus.RoleGroupsBucket), topology.RoleMailStreamOf("ACME", "reviewer")
-	leaseKeys, groupKeys := "$KV."+bus.RoleLeasesBucket+".", "$KV."+bus.RoleGroupsBucket+"."
+	leases, mailbox := kvStream(bus.RoleLeasesBucket), topology.RoleMailStreamOf("ACME", "reviewer")
+	leaseKeys, groupBuckets := "$KV."+bus.RoleLeasesBucket+".", []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			sides, added := storeSides(t, natsLayout(t, step), leases, mailbox.Name(), groups, fanoutStream, kvStream(native.MarksBucket))
+			sides, added := storeSides(t, natsLayout(t, step), leases, mailbox.Name(), kvStream(bus.RoleGroupsBucket), kvStream(bus.RoleGroupsCopyBucket), fanoutStream, kvStream(native.MarksBucket))
 			probe := fixture(reviewed.IdentityReadinessProbe, natslayout.RoleAccount)
 			r := startStepRig(t, step, nil, "", append(added, probe)...)
 			side := func(stream string) *natsgo.Conn {
@@ -49,7 +49,10 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 			leaseSide := side(leases)
 			createIn(t, leaseSide, leases, leaseKeys+">")
 			mail := createIn(t, side(mailbox.Name()), mailbox.Name(), mailbox.Prefix()+">")
-			bucket := createIn(t, side(groups), groups, groupKeys+">")
+			groupStreams := map[string]jetstream.Stream{}
+			for _, bucket := range groupBuckets {
+				groupStreams[bucket] = createIn(t, side(kvStream(bucket)), kvStream(bucket), "$KV."+bucket+".>")
+			}
 			fanoutSide := side(fanoutStream)
 			createIn(t, fanoutSide, fanoutStream, fanoutKeys+">")
 			projects, err := native.ProjectsKey("owner", "ses_a")
@@ -107,21 +110,23 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				require.Zero(t, streamMsgs(t, mail))
 				requireRefusedPublish(t, c, mailbox.HoldBarrier(), "", []byte("a barrier"))
 			})
-			t.Run("groups", func(t *testing.T) {
-				key := groupKeys + bus.RoleGroupSmall
-				storeOn(t, c.Conn, key, "the last good value")
-				read := requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.MSG.GET."+groups, []byte(`{"last_by_subj":"`+key+`"}`))
-				require.Contains(t, string(read.Data), `"subject":"`+key+`"`)
-				require.Equal(t, groups, streamInfoName(t, requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.INFO."+groups, nil).Data))
-				wide := connectStatic(t, r.s.url, probe)
-				get, create := "$JS.API.DIRECT.GET."+groups+"."+key, "$JS.API.CONSUMER.CREATE."+groups+".layout"
-				body := []byte(`{"stream_name":"` + groups + `","config":{"name":"layout","ack_policy":"explicit"}}`)
-				requireRefusedPublish(t, c, get, "", nil)
-				requireRefusedPublish(t, c, create, "", body)
-				requireNoRespondersTo(t, wide.Conn, get, nil)
-				requireNoRespondersTo(t, wide.Conn, create, body)
-				require.False(t, consumerExists(t, bucket, "layout"))
-			})
+			for _, bucket := range groupBuckets {
+				t.Run(bucket, func(t *testing.T) {
+					groups, key := kvStream(bucket), "$KV."+bucket+"."+bus.RoleGroupSmall
+					storeOn(t, c.Conn, key, "the last good value")
+					read := requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.MSG.GET."+groups, []byte(`{"last_by_subj":"`+key+`"}`))
+					require.Contains(t, string(read.Data), `"subject":"`+key+`"`)
+					require.Equal(t, groups, streamInfoName(t, requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.INFO."+groups, nil).Data))
+					wide := connectStatic(t, r.s.url, probe)
+					get, create := "$JS.API.DIRECT.GET."+groups+"."+key, "$JS.API.CONSUMER.CREATE."+groups+".layout"
+					body := []byte(`{"stream_name":"` + groups + `","config":{"name":"layout","ack_policy":"explicit"}}`)
+					requireRefusedPublish(t, c, get, "", nil)
+					requireRefusedPublish(t, c, create, "", body)
+					requireNoRespondersTo(t, wide.Conn, get, nil)
+					requireNoRespondersTo(t, wide.Conn, create, body)
+					require.False(t, consumerExists(t, groupStreams[bucket], "layout"))
+				})
+			}
 			t.Run("marks", func(t *testing.T) {
 				own, err := service(t, r.s.url, natsgrant.KindRoleStorage, "", "", natsgo.ReconnectBufSize(-1))
 				require.NoError(t, err)
