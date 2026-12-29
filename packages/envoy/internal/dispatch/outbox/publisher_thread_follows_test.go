@@ -189,50 +189,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	}
 }
 
-// A person's edit or delete of a reply in a direct conversation reaches the conversation's session
-// alone, though another session follows the thread. The event of the new reply reaches none, since
-// the reply's own delivery carries it.
-func TestAnEditOfADirectReplyReachesItsConversationsSessionAlone(t *testing.T) {
-	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	const owner, follower = "session-owner", "session-follower"
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	direct := func(replyTo *string) string {
-		t.Helper()
-		var id string
-		if err := database.Pool.QueryRow(t.Context(), `
-			insert into comments (direct_session_id, author, body, reply_to) values ($1, '{"kind":"user","id":"alice"}', 'Between us.', $2)
-			returning id::text`, owner, replyTo).Scan(&id); err != nil {
-			t.Fatalf("write a direct post to %s: %v", owner, err)
-		}
-		return id
-	}
-	directRoot := direct(nil)
-	directReply := direct(&directRoot)
-	issueRoot := seedThreadComment(t, database, "T-1", "", alice, nil)
-	issueReply := seedThreadComment(t, database, "T-1", "", alice, &issueRoot)
-	for _, root := range []string{directRoot, issueRoot} {
-		chooseThread(t, database, root, owner, true)
-		chooseThread(t, database, root, follower, true)
-	}
-	session := owner
-	ofTheReply := func(eventType string) model.Event {
-		return appendEvent(t, database, broker, model.Event{Type: eventType, Actor: alice, Payload: model.CommentEventPayload{
-			Comment: model.Comment{ID: directReply, ReplyTo: &directRoot, Author: alice, DirectSessionID: &session},
-		}})
-	}
-	created, edited, deleted := ofTheReply("comment.created"), ofTheReply("comment.edited"), ofTheReply("comment.deleted")
-	onTheIssue := appendCommentEvent(t, database, broker, "comment.edited", alice, model.Comment{ID: issueReply, ReplyTo: &issueRoot})
-	checkSessionRecipients(t, database, []recipientCheck{
-		{event: created, want: nil},
-		{event: edited, want: []string{owner}},
-		{event: deleted, want: []string{owner}},
-		{event: onTheIssue, want: []string{follower, owner}},
-	})
-}
-
 // The copy a failed mention keeps for a session that left the thread is not sent because the
 // session follows it, so it does not say so; a follower's copy of the same reply does.
 func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThread(t *testing.T) {

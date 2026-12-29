@@ -566,17 +566,36 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 			comment, _ := rig.mention(t, t.Name(), "session:s-takes")
 			if _, err := rig.database.Pool.Exec(t.Context(), `
 				update comment_deliveries
-				set state = 'failed', error = $2, claimed_at = null, requested_by = case when $3 then '5'::jsonb end
+				set state = 'failed', error = $2, claimed_at = null
 				where comment_id = $1
-			`, comment, undeliverableMentionGone, unreadable); err != nil {
+			`, comment, undeliverableMentionGone); err != nil {
 				t.Fatalf("fail the attempt as the delivery sweep does: %v", err)
 			}
 			target := commentListOf(rig.issue)
 			before := commentListValidator(t, rig.handler, target, "GET "+target+" with the attempt failed")
+			// The list decodes the requester too, so the attempt has one that nobody can decode only
+			// while the relay reads it. The table's triggers would mark the list for these writes.
+			setRequester := func(requester string) {
+				t.Helper()
+				for _, statement := range []string{
+					`alter table comment_deliveries disable trigger user`,
+					`update comment_deliveries set requested_by = '` + requester + `'`,
+				} {
+					if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
+						t.Fatalf("%s: %v", statement, err)
+					}
+				}
+			}
+			if unreadable {
+				setRequester(`5`)
+			}
 			intent := intentsOf(t, rig.database, comment)[0]
 			intent.PastBound = unreadable
 			if _, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil {
 				t.Fatalf("end the intent of the failed attempt: %v", err)
+			}
+			if unreadable {
+				setRequester(`{"kind": "user", "id": "alice"}`)
 			}
 			requireMovedValidator(t, rig.handler, target, before, "the intent of the failed attempt ended")
 
