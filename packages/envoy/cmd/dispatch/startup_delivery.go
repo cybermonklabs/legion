@@ -95,6 +95,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
 				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
 				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+				delivery.WithIntakeLimits(state.intakeLimits),
 			)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
