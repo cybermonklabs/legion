@@ -86,8 +86,9 @@ class _Load:
     def _asked_by(self) -> tuple[str, ...] | None:
         """The source files of the libraries whose code asks now, below the import of the project.
         None where the host asks for itself, or a library that it calls does. Where the host only
-        runs a module for an import, as Python's own loader does, or imports one, it asks nothing."""
-        found, is_for_project, is_import, is_over = set[str](), False, False, False
+        runs a module, for an import or as the project's file, or imports one, it asks nothing. Nor
+        does it where the project's own code stands between it and the library."""
+        found, is_for_project, runs_module, is_over = set[str](), False, False, False
         frame: types.FrameType | None = sys._getframe(2)
         while frame is not None and not (is_over := frame in self.began_in):
             name = frame.f_code.co_filename
@@ -98,7 +99,7 @@ class _Load:
                         name = ""
                         break
                     name = frame.f_code.co_filename
-                if not (name.startswith(_hooks.IMPORTS) or is_import):
+                if not (name.startswith(_hooks.IMPORTS) or runs_module or is_for_project):
                     found.clear()
                 continue
             if name not in self._libraries:
@@ -108,8 +109,8 @@ class _Load:
             if (is_library := self._libraries[name]) is not None:
                 found.update([name] if is_library else [])
                 is_for_project |= not is_library
-                is_import = False
-            is_import |= name.startswith(_hooks.IMPORTS)
+                runs_module = frame.f_code.co_name == "<module>"
+            runs_module |= name.startswith(_hooks.IMPORTS)
             frame = frame.f_back
         # Of another thread nobody can tell who started it.
         return tuple(sorted(found)) if is_for_project or found or not is_over else None

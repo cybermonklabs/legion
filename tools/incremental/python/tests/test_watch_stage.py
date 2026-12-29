@@ -414,6 +414,7 @@ def test_a_name_that_it_saw_before_it_made_it_anew_is_not_its_own(
         ("os.path.exists('notes/sub/deep.txt')", {"links": ["notes/sub/deep.txt"]}),
         ("os.listdir('notes/sub')", {"dirs": ["notes/sub"]}),
         ("os.path.exists('notes')", {}),
+        ("os.path.exists('notes/sub')", {}),
         ("None", {}),
     ],
 )
