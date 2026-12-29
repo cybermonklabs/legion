@@ -477,6 +477,21 @@
         "reason": "no_right 0 is not a string"
       },
       {
+        "name": "taken_off has a reason with a space",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{\"BAD REASON\":[\"a\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}",
+        "reason": "a reason is not one lowercase word of at most 64 bytes"
+      },
+      {
+        "name": "taken_off has an empty reason",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{\"\":[\"a\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}",
+        "reason": "a reason is not one lowercase word of at most 64 bytes"
+      },
+      {
+        "name": "taken_off has a reason of 65 characters",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}",
+        "reason": "a reason is not one lowercase word of at most 64 bytes"
+      },
+      {
         "name": "a flag of the wrong type",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{},\"gaps\":0,\"given_again\":false,\"replaces_wanted\":false}}}",
         "reason": "gaps is not"
