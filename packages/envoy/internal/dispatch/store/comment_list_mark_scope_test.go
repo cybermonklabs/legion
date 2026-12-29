@@ -179,14 +179,23 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 	if _, err := tx.Exec(ctx, `select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds); err != nil {
 		t.Fatalf("mark scope with recorded calls: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from pg_temp.scope_mark_calls`); err != nil {
-		t.Fatalf("clear the warming calls: %v", err)
+	// The least of three explained calls, each after the recorder is cleared: one cache
+	// invalidation the backend takes in between statements raises at most two calls in a row
+	// (measureScopeMarkBuffers). The calls recorded are the last call's. Each call's count is
+	// logged, so a failed run shows whether one call alone read more.
+	var calls []float64
+	for range 3 {
+		if _, err := tx.Exec(ctx, `delete from pg_temp.scope_mark_calls`); err != nil {
+			t.Fatalf("clear the warming calls: %v", err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds).Scan(&raw); err != nil {
+			t.Fatalf("explain the recursive scope read with local call recording: %v", err)
+		}
+		top := explaintest.Nodes(t, explaintest.OnePlan(t, raw))[0]
+		calls = append(calls, top.SharedHitBlocks+top.SharedReadBlocks)
 	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds).Scan(&raw); err != nil {
-		t.Fatalf("explain the recursive scope read with local call recording: %v", err)
-	}
-	top := explaintest.Nodes(t, explaintest.OnePlan(t, raw))[0]
+	t.Logf("scope read with local recorder: shared hit+read buffers of three calls %v", calls)
 	rows, err := tx.Query(ctx, `select coalesce(issue_key, ''), coalesce(artifact_id::text, ''), comment_id::text from pg_temp.scope_mark_calls order by position`)
 	if err != nil {
 		t.Fatalf("read ordered mark calls: %v", err)
@@ -202,7 +211,7 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 	if !slices.Equal(got, want) {
 		t.Errorf("comment_list_mark calls = %+v; want %+v in (issue_key, artifact_id, id) order", got, want)
 	}
-	return top.SharedHitBlocks + top.SharedReadBlocks
+	return slices.Min(calls)
 }
 
 func TestCommentListMarkScopeUsesEachReachedCommentsOwner(t *testing.T) {
@@ -307,6 +316,14 @@ func growScopeUnrelatedComments(t *testing.T, database *Store, first, last int) 
 	}
 }
 
+// measureScopeMarkBuffers counts the shared buffers one call of the production scope function
+// reads once its connection's caches hold what the call needs: the least of three calls after a
+// warm-up. A call reads hundreds of catalog buffers more when its backend first takes in other
+// sessions' cache invalidations: a VACUUM or ANALYZE of a table the call writes, or the reset of
+// every cache that an overflow of the server's shared invalidation queue forces, as other tests'
+// migrations on the same server do. One such event raises at most two calls in a row: the call
+// that takes it in, and the next, which plans again what the first was running. A function whose
+// reads grow with unrelated comments reads them in every call, so the least of the three grows too.
 func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	t.Helper()
 	ctx := context.Background()
@@ -314,6 +331,11 @@ func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	seeds := []string{scopeCommentID(1)}
 	const statement = `select public.comment_list_mark_scope($1::text[]::uuid[])`
 	explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, seeds)
+	var calls []float64
+	for range 2 {
+		top := explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, seeds))[0]
+		calls = append(calls, top.SharedHitBlocks+top.SharedReadBlocks)
+	}
 	before := scopeWatermarks(t, database)
 	tx, err := connection.Begin(ctx)
 	if err != nil {
@@ -330,7 +352,9 @@ func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 		t.Fatalf("commit the measured scope marks: %v", err)
 	}
 	requireScopePublished(t, database, before, scopeCycleMarks())
-	return top.SharedHitBlocks + top.SharedReadBlocks
+	calls = append(calls, top.SharedHitBlocks+top.SharedReadBlocks)
+	t.Logf("production scope function: shared hit+read buffers of three calls %v (the last committed)", calls)
+	return slices.Min(calls)
 }
 
 func TestCommentListMarkScopeBufferObservationsRejectMissingMeasurements(t *testing.T) {
