@@ -203,35 +203,74 @@ function scan(file, text) {
   // `dirty` says that an enclosing describe's name is one the code computes, so no name under
   // it is the literal registration of a case.
   const digest = (text) => createHash("sha256").update(text).digest("hex");
-  function contextOf(node) {
-    const parts = [];
-    for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
-      const head = ts.isCallExpression(at)
-        ? at.expression
-        : ts.isIfStatement(at) ||
-            ts.isWhileStatement(at) ||
-            ts.isDoStatement(at) ||
-            ts.isSwitchStatement(at) ||
-            ts.isForOfStatement(at) ||
-            ts.isForInStatement(at) ||
-            ts.isCaseClause(at)
-          ? at.expression
-          : ts.isConditionalExpression(at)
-            ? at.condition
-            : ts.isBinaryExpression(at)
-              ? at.operatorToken
-              : ts.isFunctionDeclaration(at) ||
-                  ts.isVariableDeclaration(at) ||
-                  ts.isPropertyAssignment(at) ||
-                  ts.isMethodDeclaration(at)
-                ? at.name
-                : undefined;
-      const header = ts.isForStatement(at)
-        ? [at.initializer, at.condition, at.incrementor].map((part) => part?.getText(source) ?? "").join(";")
-        : (head?.getText(source) ?? "");
-      parts.push(`${ts.SyntaxKind[at.kind]}:${header}`);
+  function bunImport(expr) {
+    const declaration = ts.isIdentifier(expr) && symbol(expr)?.declarations?.[0];
+    if (!declaration) return null;
+    const statement = ts.isImportSpecifier(declaration)
+      ? declaration.parent.parent.parent
+      : ts.isNamespaceImport(declaration)
+        ? declaration.parent.parent
+        : null;
+    if (
+      !statement ||
+      !ts.isImportDeclaration(statement) ||
+      simple(statement.moduleSpecifier) !== "bun:test" ||
+      statement.importClause?.isTypeOnly ||
+      declaration.isTypeOnly
+    )
+      return null;
+    return ts.isNamespaceImport(declaration) ? "*" : simple(declaration.propertyName ?? declaration.name);
+  }
+  function plainCallee(expr) {
+    const own = bunImport(expr);
+    if (own && own !== "*") return own;
+    if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.name)) {
+      const left = bunImport(expr.expression);
+      if (left === "*") return expr.name.text;
+      if (left === "jest") return `jest.${expr.name.text}`;
+      if ((left === "test" || left === "it") && expr.name.text === "each") return `${left}.each`;
     }
-    return digest(parts.join("\n"));
+    return null;
+  }
+  function plainHead(node) {
+    const head = node.expression;
+    if (!ts.isCallExpression(head)) return plainCallee(head);
+    const name = plainCallee(head.expression);
+    if (!/^(?:test|it)\.each$/.test(name ?? "") || head.arguments.length !== 1) return null;
+    let table = head.arguments[0];
+    while (ts.isAsExpression(table) || ts.isParenthesizedExpression(table) || ts.isSatisfiesExpression(table))
+      table = table.expression;
+    return ts.isArrayLiteralExpression(table) && !table.elements.some(ts.isSpreadElement) ? name : null;
+  }
+  const returns = (node) =>
+    ts.isReturnStatement(node) || (!ts.isFunctionLike(node) && !!ts.forEachChild(node, returns));
+  function plainOf(node, api) {
+    for (;;) {
+      if (plainHead(node) !== api || !ts.isExpressionStatement(node.parent)) return false;
+      const block = node.parent.parent;
+      if (ts.isSourceFile(block)) return true;
+      const scope = block.parent;
+      if (
+        !ts.isBlock(block) ||
+        !(ts.isArrowFunction(scope) || ts.isFunctionExpression(scope)) ||
+        scope.body !== block ||
+        scope.parameters.length ||
+        scope.asteriskToken ||
+        scope.modifiers?.length ||
+        returns(block)
+      )
+        return false;
+      const parent = scope.parent;
+      if (
+        !ts.isCallExpression(parent) ||
+        parent.arguments.length !== 2 ||
+        parent.arguments[1] !== scope ||
+        !(ts.isStringLiteral(parent.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(parent.arguments[0]))
+      )
+        return false;
+      node = parent;
+      api = "describe";
+    }
   }
   function inspect(node, scopes = [], dirty = false) {
     if (!ts.isCallExpression(node))
@@ -360,8 +399,7 @@ function scan(file, text) {
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node),
       text: digest(node.getText(source)),
-      context: contextOf(node),
-      topLevel: ts.isExpressionStatement(node.parent) && ts.isSourceFile(node.parent.parent),
+      plain: (api === root || api === "jest.setTimeout" || (kind === "row" && api === `${root}.each`)) && plainOf(node, api),
     });
     node.arguments.forEach((arg) => {
       inspect(arg, scopes, dirty);

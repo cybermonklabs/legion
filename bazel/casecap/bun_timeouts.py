@@ -669,22 +669,22 @@ def site(call):
 
 
 def declaration(call):
-    return call["kind"], tuple(json.loads(call["key"])[:-1]), call["text"], call["context"]
+    return call["kind"], tuple(json.loads(call["key"])[:-1]), call["text"]
 
 
 def allocate_moves(added, deleted, kept, unusable=frozenset()):
     holders = defaultdict(list)
     for path, calls in sorted(deleted.items()):
         for index, call in enumerate(calls):
-            holders[declaration(call)].append((path, index))
+            holders[declaration(call)].append((path, index, call.get("plain")))
     blocked = {declaration(call) for calls in kept.values() for call in calls}
 
     def holder(call, taken):
         found = holders.get(declaration(call), [])
-        paths = {path for path, _ in found}
-        if declaration(call) in blocked or len(paths) != 1 or paths & unusable:
+        paths = {path for path, _, _ in found}
+        if not call.get("plain") or declaration(call) in blocked or len(paths) != 1 or paths & unusable:
             return None
-        return next((item for item in found if item not in taken), None)
+        return next(((path, index) for path, index, plain in found if plain and (path, index) not in taken), None)
 
     used, moves, sources = set(), {}, {}
     for path, calls in sorted(added.items()):
@@ -723,14 +723,23 @@ def moved_values(moved, target, after):
 
 
 def prior_values(calls, target):
+    def bound_of(call):
+        bound = call.get("map", {}).get(target) if call.get("map") is not None else call["literal"]
+        return call.get("resolved") if bound is None else bound
+
+    floor = min(
+        (bound_of(call) or 0 for call in calls if call["kind"] == "default" and not call.get("plain")),
+        default=None,
+    )
     timeout, values = DEFAULT_MS, []
     for call in calls:
-        bound = call.get("map", {}).get(target) if call.get("map") is not None else call["literal"]
+        bound = bound_of(call)
+        if call["kind"] == "default" and call.get("plain"):
+            timeout = bound or 0
         if bound is None:
-            bound = call.get("resolved")
-        if call["kind"] == "default" and bound is not None and call.get("topLevel"):
-            timeout = bound
-        values.append(timeout if bound is None else bound)
+            values.append(timeout if floor is None else min(timeout, floor))
+        else:
+            values.append(bound)
     return values
 
 
