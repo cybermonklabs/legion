@@ -11,18 +11,12 @@ import {
 import type { RoleHost, RoleName, SessionNotice } from "./host";
 import type { Definite } from "./lease";
 import { readRoleCopy } from "./read-copy";
-import { END_MS, isSettled, type Role } from "./role";
+import { END_MS, type EndTimes, endTimes, hasEnded } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
 const RELEASED_WITHIN_MS = END_MS + 1_000;
 
-function sharesOf(withinMs: number): { readonly host: number; readonly receipts: number } {
-  const presence = Math.min(600, withinMs * 0.4);
-  const receipts = Math.min(400, withinMs * 0.2);
-  return { host: withinMs - presence - receipts, receipts: withinMs - presence };
-}
-
-interface RoleWire {
+export interface RoleWire {
   readonly send: RoleActorOptions["send"];
   readonly beat: (end: boolean, answer: (answer: HeartbeatAnswer) => void) => () => void;
   readonly close: () => void;
@@ -53,6 +47,7 @@ export class RoleMail {
   #heartbeat = newHeartbeat();
   readonly #beats = new Map<number, () => void>();
   #cancelBeat: (() => void) | undefined;
+  #end: EndTimes | undefined;
   #closing: Promise<void> | undefined;
   #ended = false;
 
@@ -75,9 +70,11 @@ export class RoleMail {
     const actor = this.#actor(role);
     actor.on({ kind: "let-go", mode });
     const { letsGo } = actor.role;
-    return this.#until(() => actor.role.hasLetGo >= letsGo, RELEASED_WITHIN_MS).then((taken) =>
-      taken ? "taken" : "going-on"
-    );
+    const by = this.#clock.now() + RELEASED_WITHIN_MS;
+    return this.#until(
+      () => actor.role.hasLetGo >= letsGo,
+      () => (this.#ended ? this.#clock.now() : by)
+    ).then((taken) => (taken ? "taken" : "going-on"));
   }
 
   holder(role: RoleName): Promise<RoleHolder> {
@@ -115,8 +112,8 @@ export class RoleMail {
   #connected(kind: "up" | "rights"): void {
     this.#up = true;
     this.#hasRights = true;
-    const beat = this.#beat({ kind: "up" });
-    for (const actor of this.#actors.values()) actor.on({ kind, beat });
+    this.#beat({ kind: "up" });
+    for (const actor of this.#actors.values()) actor.on({ kind });
   }
 
   noRights(): void {
@@ -134,32 +131,26 @@ export class RoleMail {
   }
 
   close(withinMs = END_MS): Promise<void> {
-    this.#closing ??= this.#close(withinMs);
+    if (this.#ended) return this.#closing ?? Promise.resolve();
+    const end = endTimes(this.#clock.now(), withinMs);
+    if (this.#end === undefined || end.last < this.#end.last) {
+      this.#end = end;
+      for (const actor of this.#actors.values()) actor.on({ kind: "end" });
+      this.#look();
+    }
+    this.#closing ??= this.#close();
     return this.#closing;
   }
 
-  #close(withinMs: number): Promise<void> {
-    if (this.#hasRights && this.#heartbeat.beats > 0) return this.#sayTheEnd(withinMs);
-    this.crash();
-    return Promise.resolve();
-  }
-
-  async #sayTheEnd(withinMs: number): Promise<void> {
-    const { host, receipts } = sharesOf(withinMs);
-    const actors = [...this.#actors.values()];
-    for (const actor of actors) actor.on({ kind: "end" });
-    const settled = () => actors.every(({ role }) => isSettled(role));
-    const start = this.#clock.now();
-    const left = (ms: number) => start + ms - this.#clock.now();
-    if (!(await this.#until(settled, left(host)))) {
-      await this.#until(
-        () => actors.every(({ role }) => role.mail.endings.length === 0),
-        left(receipts)
-      );
+  async #close(): Promise<void> {
+    if (this.#hasRights && this.#heartbeat.beats > 0) {
+      const last = () => this.#end?.last ?? 0;
+      const isOver = ({ role }: RoleActor) => hasEnded(role, this.#clock.now());
+      await this.#until(() => [...this.#actors.values()].every(isOver), last);
+      for (const actor of this.#actors.values()) actor.end();
+      this.#beat({ kind: "end" });
+      await this.#until(() => this.#heartbeat.ending === "done", last);
     }
-    for (const actor of actors) actor.end();
-    this.#beat({ kind: "end" });
-    await this.#until(() => this.#heartbeat.ending === "done", left(withinMs));
     this.crash();
   }
 
@@ -172,14 +163,23 @@ export class RoleMail {
     this.#up = false;
     this.#heartbeat = { ...this.#heartbeat, ending: "done" };
     this.#dropBeats();
+    this.#look();
     this.#options.wire.close();
+  }
+
+  #log(level: "info" | "warn" | "error", text: string): void {
+    try {
+      this.#options.log(level, text);
+    } catch {
+      return;
+    }
   }
 
   #tellSession(notice: SessionNotice): void {
     try {
       this.#options.host.tellSession(notice);
     } catch (error) {
-      this.#options.log("error", `a word to the host failed: ${String(error)}`);
+      this.#log("error", `a word to the host failed: ${String(error)}`);
     }
   }
 
@@ -193,6 +193,7 @@ export class RoleMail {
       me: { session, process },
       read: (mail) => readRoleCopy(name, mail),
       random: this.#random,
+      end: () => this.#end,
       clock: this.#clock,
       host,
       send: wire.send,
@@ -201,31 +202,29 @@ export class RoleMail {
         this.#questions.delete(ask);
       },
       moved: () => this.#look(),
-      line: (line, role) => this.#line(line, role),
+      line: (line) => this.#line(line, name),
       failed: (what, error) =>
-        this.#options.log("error", `${titleOf(name)}: ${what} failed: ${String(error)}`),
+        this.#log("error", `${titleOf(name)}: ${what} failed: ${String(error)}`),
     });
     this.#actors.set(key, actor);
     if (this.#ended) actor.end();
-    else if (this.#closing !== undefined) actor.on({ kind: "end" });
+    else if (this.#end !== undefined) actor.on({ kind: "end" });
     else if (this.#up) actor.on({ kind: "up" });
     else if (!this.#hasRights) actor.on({ kind: "no-rights" });
     return actor;
   }
 
-  #line({ what, since, moves }: RoleLine, role: Role): void {
-    const epoch = role.lease.epoch === undefined ? "" : ` (epoch ${role.lease.epoch})`;
-    const title = `${titleOf(role.inputs.name)}${epoch}`;
+  #line({ what, since, moves, epoch }: RoleLine, name: RoleName): void {
+    const title = `${titleOf(name)}${epoch === undefined ? "" : ` (epoch ${epoch})`}`;
     const waited = WAITS_FOR[what];
     const from = new Date(since).toISOString();
-    if (moves)
-      this.#options.log("info", `${title} moves again. It waited for ${waited} since ${from}`);
-    else this.#options.log(LEVEL_OF[what], `${title} waits for ${waited} since ${from}`);
+    if (moves) this.#log("info", `${title} moves again. It waited for ${waited} since ${from}`);
+    else this.#log(LEVEL_OF[what], `${title} waits for ${waited} since ${from}`);
   }
 
   #endRefused(code: string): void {
     const live = SESSION_LIVE_WINDOW_MS / 1_000;
-    this.#options.log(
+    this.#log(
       "warn",
       `the service refused the end of the session's presence (${code}), so the session can look alive for ${live} seconds`
     );
@@ -235,19 +234,23 @@ export class RoleMail {
     for (const watcher of this.#watchers) watcher();
   }
 
-  #until(is: () => boolean, ms: number): Promise<boolean> {
+  #until(is: () => boolean, by: () => number): Promise<boolean> {
     if (is()) return Promise.resolve(true);
     const { promise, resolve } = Promise.withResolvers<boolean>();
-    const end = (came: boolean) => {
-      this.#watchers.delete(look);
-      cancel();
-      resolve(came);
-    };
+    let cancel = () => {};
     const look = () => {
-      if (is()) end(true);
+      const isIt = is();
+      const ms = by() - this.#clock.now();
+      cancel();
+      if (!isIt && ms > 0) {
+        cancel = this.#clock.setTimer(ms, look);
+        return;
+      }
+      this.#watchers.delete(look);
+      resolve(isIt);
     };
-    const cancel = this.#clock.setTimer(ms, () => end(false));
     this.#watchers.add(look);
+    look();
     return promise;
   }
 
@@ -287,7 +290,7 @@ export class RoleMail {
         });
         this.#beats.set(beat, drop);
       } catch (error) {
-        this.#options.log("error", `the session's heartbeat failed: ${String(error)}`);
+        this.#log("error", `the session's heartbeat failed: ${String(error)}`);
       }
     }
     for (const notice of tell) this.#tellSession(notice);

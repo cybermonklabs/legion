@@ -20,7 +20,7 @@ export interface RoleActorOptions extends RoleInputs {
   readonly send: (request: RoleRequest, answer: (answer: RoleAnswer) => void) => () => void;
   readonly holder: (ask: number, answer: Extract<RoleAct, { kind: "holder" }>["answer"]) => void;
   readonly moved: () => void;
-  readonly line: (line: RoleLine, role: Role) => void;
+  readonly line: (line: RoleLine) => void;
   readonly failed: (what: string, error: unknown) => void;
 }
 
@@ -31,6 +31,7 @@ export class RoleActor {
   #busy = false;
   #at: number | undefined;
   #cancelTimer: (() => void) | undefined;
+  #isStarting = false;
   readonly #acts: RoleAct[] = [];
   readonly #open = new Map<number, () => void>();
 
@@ -51,7 +52,8 @@ export class RoleActor {
     for (;;) {
       const act = this.#acts.shift();
       if (act !== undefined) this.#carryOut(act);
-      else if (this.#isDue()) this.#take({ kind: "time" });
+      else if (this.#dropsOne()) continue;
+      else if (this.#isDue()) this.#take({ kind: "time", isStarting: this.#isStarting });
       else break;
     }
     this.#busy = false;
@@ -75,27 +77,37 @@ export class RoleActor {
     this.#role = role;
     this.#acts.push(...acts);
     this.#at = at;
-    const open = openCalls(role);
+    this.#options.moved();
+  }
+
+  #dropsOne(): boolean {
+    const open = openCalls(this.#role);
     for (const [call, drop] of this.#open) {
       if (open.has(call)) continue;
       this.#open.delete(call);
       drop();
+      return true;
     }
-    this.#options.moved();
+    return false;
   }
 
   #setTimer(): void {
     this.#cancelTimer?.();
     this.#cancelTimer = undefined;
-    if (this.#at === undefined) return;
     const { clock } = this.#options;
-    this.#cancelTimer = clock.setTimer(this.#at - clock.now(), () => this.on({ kind: "time" }));
+    const at = this.#isStarting ? clock.now() : this.#at;
+    if (at === undefined) return;
+    this.#cancelTimer = clock.setTimer(at - clock.now(), () => {
+      this.#isStarting = false;
+      this.on({ kind: "time" });
+    });
   }
 
   #carryOut(act: RoleAct): void {
     const { host, name } = this.#options;
     switch (act.kind) {
       case "call":
+        if (!openCalls(this.#role).has(act.call)) break;
         this.#attempt(act.request.verb, () => {
           const { call } = act;
           const drop = this.#options.send(act.request, (answer) =>
@@ -110,7 +122,10 @@ export class RoleActor {
         const answer = (word: RoleWord) => this.on({ kind: "word", call, word });
         const failed = (error: unknown) => this.on({ kind: "failure", call, error });
         try {
-          host.give({ role: name, ...item, answer })?.catch(failed);
+          const going = host.give({ role: name, ...item, answer });
+          if (going === undefined) break;
+          going.catch(failed);
+          this.#isStarting = true;
         } catch (error) {
           failed(error);
         }
@@ -126,7 +141,7 @@ export class RoleActor {
         this.#options.holder(act.ask, act.answer);
         break;
       case "line":
-        this.#options.line(act, this.#role);
+        this.#options.line(act);
         break;
     }
   }
