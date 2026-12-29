@@ -208,20 +208,38 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 }
 
 func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
-	cfg, lane := *s.d.delivery, keptLane{role: s.role}
-	head, err := readKeptLaneHead(ctx, cfg.client, lane)
+	lane := keptLane{role: s.role}
+	head, err := readKeptLaneHead(ctx, s.d.delivery.client, lane)
 	if err != nil || !head.left {
 		return nil, err
 	}
-	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
-	s.searched = searched
+	next, err := s.nextOlderKept(ctx, lane, head.cursor.Kept)
 	if err != nil {
 		return nil, err
 	}
-	if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
+	if frame, err := roleframe.Read(next.stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
-	return &olderKept{stored: stored}, nil
+	return &olderKept{stored: next.stored}, nil
+}
+
+// nextOlderKept goes past a stretch that a drain gives up, since no copy of it is handed over. The drain waits at a
+// copy that the stream's leader cannot read, but the send does not, as at any other unreadable kept message.
+func (s *roleSend) nextOlderKept(ctx context.Context, lane keptLane, after uint64) (keptNext, error) {
+	for {
+		next, searched, err := nextKeptCopy(ctx, *s.d.delivery, lane, after, s.searched)
+		s.searched = searched
+		var gap *keptGap
+		var unread *keptCopyUnread
+		switch {
+		case errors.As(err, &gap):
+			after = gap.to
+		case errors.As(err, &unread):
+			return keptNext{}, fmt.Errorf("%w: %w", bus.ErrUnreadableSubject, err)
+		default:
+			return next, err
+		}
+	}
 }
 
 func (s *roleSend) passUnreadKept(err error) {

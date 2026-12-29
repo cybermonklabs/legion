@@ -49,6 +49,11 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	outboxGivenUpNotesExpired := met.NewCounter(
+		"envoy_dispatch_outbox_given_up_notes_expired_total",
+		"Stretches of a role's kept lane that a listener gave up below the read floor and that no live holder of the role took within outbox.GivenUpNoteLife (72 h): the outbox dropped their notes and logged one WARN for each role, so that role's holder was never told of them",
+	)
+	outboxGivenUpNotesExpired.Declare()
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
@@ -66,9 +71,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.KeptLanes = natsClient
 		deps.QueueUndelivered = startup.background.QueueUndelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
-		deps.PostIssueMessage = startup.background.PostSystemMessage
+		deps.PostSystemMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.GivenUpNotesExpired = outboxGivenUpNotesExpired
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
 	}

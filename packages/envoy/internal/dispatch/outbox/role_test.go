@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,6 +136,13 @@ func roleRigNow() time.Time { return fixtureTime }
 func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
 	envoybustest.Fixture(conn)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the test's connection: %v", err)
+	}
+	if err := bustest.ProvisionKeptNotices(js, 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	registry := roleresolutiontest.OpenRoleRegistry(t, conn)
 	sessions := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(roleRigNow))
 	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,

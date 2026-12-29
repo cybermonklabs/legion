@@ -76,7 +76,7 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 			t.Errorf("id %q reads as attempt %d, want 1", id, got)
 		}
 	}
-	if got, want := KeptExpiryMsgID(role, 42), "envoy.kept-expired.reviewer.42"; got != want {
+	if got, want := KeptExpiryMsgID(role, 42, "event-1"), "envoy.kept-expired.reviewer.42.event-1"; got != want {
 		t.Errorf("KeptExpiryMsgID = %q, want %q", got, want)
 	}
 	if got, want := KeptExpiredSubject(role), "notifications.envoy.kept.expired.reviewer"; got != want {

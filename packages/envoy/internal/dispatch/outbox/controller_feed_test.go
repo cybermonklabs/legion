@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -425,10 +426,14 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the repeated expiry notice: %v", err)
 	}
-	if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry")); err != nil {
+	again, err := rig.client.JS().Publish(bus.KeptNoticeExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry"))
+	if err != nil {
 		t.Fatalf("publish the same notice under a distinct message identity: %v", err)
 	}
 	outbox.passKeptExpiries(ctx, unfenced{})
+	if acked := keptNoticesAckedTo(t, rig.client, again.Sequence); acked != again.Sequence {
+		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the repeated notice's sequence %d", acked, again.Sequence)
+	}
 	if rows := expiryRows(t, rig.database, event.ID, feedRole); len(rows) != 1 || rows[0].settled {
 		t.Fatalf("the same unread copy produced expiry debt %+v, want one pending row", rows)
 	}

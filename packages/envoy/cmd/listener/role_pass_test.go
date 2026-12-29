@@ -1225,7 +1225,11 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
 		rig.send(t, request).require(t, "the first send", http.StatusAccepted)
 		rig.logsRead = rig.harness.logs.Len()
-		reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		kept, err := rig.harness.client.NextStoredMessage(testwait.Context(t), bus.KeptRoleSubject(passRole), 1)
+		if err != nil {
+			t.Fatalf("read the kept message: %v", err)
+		}
+		reads.FailSequence(kept.Sequence, -1)
 		rig.requireMaybeStored(t, "the same send again", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
 		reads.Heal()
 		rig.one(t, bus.KeptRoleSubject(passRole))

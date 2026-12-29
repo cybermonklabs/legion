@@ -68,7 +68,7 @@ func assertNoticeOf(t *testing.T, notice storedNotice, role string, held laneCop
 	if dropped := time.UnixMilli(got.DroppedAt); dropped.Before(droppedAfter.Truncate(time.Millisecond)) || dropped.After(droppedBy) {
 		t.Fatalf("the expiry notice says the copy was dropped at %s, want between %s and %s", dropped, droppedAfter, droppedBy)
 	}
-	if want := "envoy.kept-expired." + role + "." + strconv.FormatUint(held.sequence, 10); notice.stored.MsgID != want {
+	if want := "envoy.kept-expired." + role + "." + strconv.FormatUint(held.sequence, 10) + "." + held.item.EventID; notice.stored.MsgID != want {
 		t.Fatalf("the expiry notice is stored under message id %q, want %q", notice.stored.MsgID, want)
 	}
 }

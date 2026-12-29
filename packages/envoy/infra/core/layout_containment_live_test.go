@@ -793,3 +793,40 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 		})
 	}
 }
+
+// Dispatch's own connection, with a kept-notices stream that lacks Dispatch's durable, at each step:
+// the pull is refused, and Dispatch's create of the durable works at first hold, where CLIENTS
+// crosses the create to the stream's holder, and answers ErrKeptNoticesDurableUncreatable at
+// containment, where the stream is in STORE, which takes no consumer create from CLIENTS: there
+// the topology Job makes the durable, and no durable is made.
+func TestDispatchMakesItsKeptNoticesDurableAtFirstHoldAndNamesItUncreatableAtContainment(t *testing.T) {
+	t.Parallel()
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			sides, added := storeSides(t, natsLayout(t, step), topology.KeptNoticesStream)
+			r := startStepRig(t, step, nil, "", added...)
+			side := static(t, r.s.url, sides[topology.KeptNoticesStream].name, sides[topology.KeptNoticesStream].seed)
+			createIn(t, side.Conn, topology.KeptNoticesStream, topology.KeptNoticesSubjects)
+			dispatch, err := bus.Connect([]string{r.s.url}, bus.WithEnvironment(testnats.SeedOnly(r.hub.seeds[rigDispatch])), bus.WithStartHangGuard(testwait.UntilGiveUp(t)))
+			require.NoError(t, err)
+			t.Cleanup(dispatch.Close)
+			ctx := rigContext(t)
+
+			_, err = dispatch.TakeKeptNotices(ctx, 1)
+			require.ErrorIs(t, err, bus.ErrCIPullRefused, "Dispatch's pull of a durable the stream lacks")
+			err = dispatch.EnsureKeptNoticesDurable(ctx)
+			state, infoErr := dispatch.CIConsumerInfoOn(ctx, topology.KeptNoticesStream, topology.KeptNoticesDurable)
+			require.NoError(t, infoErr)
+			if step == natslayout.StepContainment {
+				require.ErrorIs(t, err, bus.ErrKeptNoticesDurableUncreatable, "Dispatch's create of its durable at containment")
+				require.False(t, state.Exists, "Dispatch made its durable at containment")
+				return
+			}
+			require.NoError(t, err, "Dispatch's create of its durable at %s", step)
+			require.True(t, state.Exists, "Dispatch's create at %s left no durable", step)
+			_, err = dispatch.TakeKeptNotices(ctx, 1)
+			require.NoError(t, err, "Dispatch's pull of the durable it made at %s", step)
+		})
+	}
+}

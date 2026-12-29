@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -78,19 +79,20 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 	if end.Sequence != through {
 		t.Fatalf("the newest kept message is at %d, want the last notice at %d", end.Sequence, through)
 	}
-	walk, err := walkKeptCopies(ctx, client, first, end)
+	cfg := listenerDeliveryHandlerConfig{client: client, logger: logging.New("test")}
+	walk, _, err := walkKeptCopies(ctx, cfg, first, end.Sequence, 1)
 	if err != nil {
 		t.Fatalf("walk the kept copies from %d through %d: %v", first, through, err)
 	}
-	if walk.end != end {
-		t.Errorf("the walk ended at %+v, want the last notice at %+v", walk.end, end)
+	if walk.read.seq != end.Sequence || !walk.read.stored.Equal(end.Stored) {
+		t.Errorf("the walk ended at %+v, want the last notice at %+v", walk.read.position(), end)
 	}
 	lanes := map[string]map[time.Duration][]uint64{}
 	for laneRole, byKeep := range walk.lanes {
 		lanes[laneRole] = map[time.Duration][]uint64{}
 		for keepFor, copies := range byKeep {
 			for _, copied := range copies {
-				lanes[laneRole][keepFor] = append(lanes[laneRole][keepFor], copied.Sequence)
+				lanes[laneRole][keepFor] = append(lanes[laneRole][keepFor], copied.seq)
 			}
 		}
 	}
@@ -98,8 +100,8 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 		role:  {0: {defaultCopy}, 30 * time.Minute: {keepTimeCopy}},
 		other: {0: {otherCopy}},
 	}
-	if walk.copies != 3 || walk.last.Sequence != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
+	if walk.copies != 3 || walk.last.seq != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
 		t.Errorf("the walk read %d copies, the newest at %d with window %s, on the lanes %v; want the three role copies, the newest at %d with window %s, on the lanes %v, and no notice of %v",
-			walk.copies, walk.last.Sequence, walk.last.window, lanes, otherCopy, roleKeepWindow, want, notices)
+			walk.copies, walk.last.seq, walk.last.window, lanes, otherCopy, roleKeepWindow, want, notices)
 	}
 }

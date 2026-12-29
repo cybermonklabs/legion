@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -138,12 +139,17 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(role), repeated, natsgo.MsgId("another-listener's-store")); err != nil {
+	again, err := rig.client.JS().Publish(bus.KeptNoticeExpiredSubject(role), repeated, natsgo.MsgId("another-listener's-store"))
+	if err != nil {
 		t.Fatalf("store the last notice under a second message id: %v", err)
 	}
 	outbox.passKeptExpiries(ctx, unfenced{})
 	outbox.scan(ctx, unfenced{})
 	outbox.passKeptExpiries(ctx, unfenced{})
+
+	if acked := keptNoticesAckedTo(t, rig.client, again.Sequence); acked != again.Sequence {
+		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the repeated notice's sequence %d", acked, again.Sequence)
+	}
 
 	if comments := undeliveredComments(t, rig.database); len(comments) != 1 {
 		t.Fatalf("the outbox's comments are %+v after a repeated notice and further passes, want the one", comments)
@@ -319,7 +325,7 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 			}
 			expire(t, rig.client, role, newestCopyOf(t, rig, role, event))
 			expire(t, rig.client, laterRole, newestCopyOf(t, rig, laterRole, later.ID))
-			next, err := rig.client.LastStoredMessage(ctx, envoybustest.KeptExpiredSubject(laterRole))
+			next, err := lastKeptNotice(ctx, rig.client, bus.KeptNoticeExpiredSubject(laterRole))
 			if err != nil {
 				t.Fatalf("read the later notice back: %v", err)
 			}
@@ -337,8 +343,8 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 			if outcome, _ := lastExpiry(t, rig.database, event, role); outcome != expiryUndelivered {
 				t.Fatalf("event %d's last expiry is settled %q, want %s", event, outcome, expiryUndelivered)
 			}
-			if cursor := expiryCursor(t, rig.database); cursor != int64(next.Sequence) {
-				t.Fatalf("the expiry cursor is %d, want it at the next event's notice %d", cursor, next.Sequence)
+			if acked := keptNoticesAckedTo(t, rig.client, next.Sequence); acked != next.Sequence {
+				t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the next event's notice %d", acked, next.Sequence)
 			}
 			if rows := expiryRows(t, rig.database, later.ID, laterRole); len(rows) != 1 {
 				t.Fatalf("the outbox recorded %+v of the next event, want its one expiry", rows)
@@ -380,7 +386,7 @@ func keptToTheLastNotice(t *testing.T, rig *roleRig, outbox *Outbox, role string
 	return event
 }
 
-func requireNeitherEndNorComment(t *testing.T, rig *roleRig, event model.Event, role string, cursor int64) {
+func requireNeitherEndNorComment(t *testing.T, rig *roleRig, event model.Event, role string, acked uint64) {
 	t.Helper()
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != maxRoleKeeps-1 {
 		t.Fatalf("the outbox recorded %+v, want the %d expiries before the last", rows, maxRoleKeeps-1)
@@ -388,8 +394,8 @@ func requireNeitherEndNorComment(t *testing.T, rig *roleRig, event model.Event, 
 	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
 		t.Fatalf("the outbox wrote %+v with no end stored, want no comment", comments)
 	}
-	if after := expiryCursor(t, rig.database); after != cursor {
-		t.Fatalf("the expiry cursor moved from %d to %d with no end stored", cursor, after)
+	if after := keptNoticesAcked(t, rig.client); after != acked {
+		t.Fatalf("Dispatch's durable acknowledged the notices through %d, then through %d with no end stored", acked, after)
 	}
 }
 
@@ -417,7 +423,7 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		event := keptToTheLastNotice(t, rig, outbox, role)
-		cursor := expiryCursor(t, rig.database)
+		acked := keptNoticesSettled(t, rig.client)
 
 		armed.Store(true)
 		outbox.passKeptExpiries(ctx, unfenced{})
@@ -425,7 +431,7 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 		if armed.Load() {
 			t.Fatal("the pass never reached a holder transaction's first read")
 		}
-		requireNeitherEndNorComment(t, rig, event, role, cursor)
+		requireNeitherEndNorComment(t, rig, event, role, acked)
 		next := holding(t, deps)
 		next.passKeptExpiries(ctx, unfenced{})
 		next.passKeptExpiries(ctx, unfenced{})
@@ -442,7 +448,7 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 		event := keptToTheLastNotice(t, rig, outbox, role)
-		cursor := expiryCursor(t, rig.database)
+		acked := keptNoticesSettled(t, rig.client)
 		if _, err := rig.database.Pool.Exec(ctx, `
 			create function refuse_comments() returns trigger language plpgsql as
 				$$ begin raise exception 'the test takes no comment'; end $$;
@@ -455,7 +461,7 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 			t.Fatal("the pass that could not write the comment did not report failed")
 		}
 
-		requireNeitherEndNorComment(t, rig, event, role, cursor)
+		requireNeitherEndNorComment(t, rig, event, role, acked)
 		if lines := logs.Lines(told); lines != "" {
 			t.Fatalf("the outbox logged a comment that it could not write:\n%s", lines)
 		}

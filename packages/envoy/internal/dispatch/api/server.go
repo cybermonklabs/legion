@@ -848,12 +848,14 @@ type Background struct {
 	// head, or at a head an open pull request has left, and of the results or the failed CI runs
 	// that the state names.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
-	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
-	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
-	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message about
+	// PostSystemMessage posts message under its own id (model.SystemMessage), written by actor, a
+	// system actor of Dispatch's own, through the one writer every message goes through
+	// (postSystemMessage, createStoredMessage), and answers the message's id; a post made again under
+	// the same id writes no second message. A message with an IssueKey is posted on that issue, and
+	// one with a Target is a direct message to that session. Dispatch's outbox posts the message about
 	// the events that an older build noted as undelivered to a role with it
-	// (internal/dispatch/outbox, postUndeliveredNotes).
+	// (internal/dispatch/outbox, postUndeliveredNotes), and the direct message that names the
+	// stretches of a role's kept lane Envoy gave up to the role's holder (postGivenUpNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// QueueUndelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that

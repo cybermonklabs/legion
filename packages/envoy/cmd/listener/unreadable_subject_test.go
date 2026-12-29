@@ -351,10 +351,10 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 		t.Fatalf("readKeptLaneHead of a lane whose last copy the leader cannot read = %+v, %v; want bus.ErrUnreadableSubject, not an empty lane", head, err)
 	}
 	var hold keptSweepHold
-	walked := []walkedKeptCopy{{KeptPosition: bus.KeptPosition{Sequence: d.kept, Stored: time.Now()}, window: roleKeepWindow}}
-	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, &hold)
-	if hold.kept.Sequence != d.kept || hold.reason != keptSweepHoldUnread {
-		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.Sequence, hold.reason, d.kept, keptSweepHoldUnread)
+	walked := []walkedKeptCopy{{seq: d.kept, stored: time.Now(), window: roleKeepWindow}}
+	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, keptOpenRange{}, passThroughAll, &hold)
+	if hold.kept.seq != d.kept || hold.reason != keptSweepHoldUnread {
+		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.seq, hold.reason, d.kept, keptSweepHoldUnread)
 	}
 	d.requireForwardedOnceReadable(t)
 }
@@ -369,12 +369,12 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 	}
 	lane := keptLane{role: role}
 	reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
-	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax)
+	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now())
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)
 	}
 	reads.Heal()
-	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now()); err != nil || !wakes {
 		t.Fatalf("the wake scan once the leader reads the lane again = %t, %v; want the copy to wake role %s", wakes, err, role)
 	}
 }
@@ -497,11 +497,10 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				if err != nil {
 					t.Fatalf("read the leader the walk mark was read from: %v", err)
 				}
-				sweep.from = stored.Sequence + 1
-				sweep.mark = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
-				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"
+				sweep.through, sweep.throughAt, sweep.from = stored.Sequence, stored.Time, stored.Sequence+1
+				kind, subject = bustest.SequenceRead, ""
 			}
-			from, mark, stream := sweep.from, sweep.mark, sweep.stream
+			mark, from, stream := sweep.through, sweep.from, sweep.stream
 			if row.fail {
 				reads.Fail(kind, subject, -1)
 			}
@@ -510,7 +509,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweepAgain(t, harness.config, sweep)
 				witnessed := false
 				for _, read := range reads.Reads()[before:] {
-					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.Sequence) {
+					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark) {
 						witnessed = true
 					}
 				}
@@ -520,9 +519,8 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 					}
 				}
 				requirePending(1 + pass)
-				if row.fail && row.mark && (sweep.from != from || sweep.mark != mark || sweep.stream != stream) {
-					t.Errorf("the unreadable walk mark moved: from %d, mark %+v, stream %q; want %d, %+v, %q",
-						sweep.from, sweep.mark, sweep.stream, from, mark, stream)
+				if row.fail && row.mark && (sweep.from != from || sweep.through != mark || sweep.stream != stream) {
+					t.Errorf("after a pass that could not read its walk mark at %d, the sweep rests at from %d through %d on %q; want from %d through %d on %q, unchanged", mark, sweep.from, sweep.through, sweep.stream, from, mark, stream)
 				}
 				if row.fail && !row.mark {
 					after, err := js.GetLastMsg(bus.Stream, blocked)
@@ -803,6 +801,11 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 
 func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, from, newest uint64) {
 	t.Helper()
+	requireUnreadableReadLine(t, output, subject, kind, ownerKey, owner, writer, "next", from, newest)
+}
+
+func requireUnreadableReadLine(t *testing.T, output, subject, kind, ownerKey, owner, writer, read string, from, newest uint64) {
+	t.Helper()
 	const line = "envoy nats the stream's leader lists a message on the subject but cannot read it"
 	lines := linesIn(output, line, nil)
 	if len(lines) != 1 {
@@ -811,7 +814,7 @@ func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, o
 	}
 	for key, want := range map[string]any{
 		"level": "ERROR", "stream": "ENVOY_NOTIFICATIONS", "subject": subject,
-		"kind": kind, ownerKey: owner, "writer": writer, "read": "next",
+		"kind": kind, ownerKey: owner, "writer": writer, "read": read,
 		"from_sequence": float64(from), "newest_sequence": float64(newest),
 	} {
 		if got := lines[0][key]; got != want {
@@ -844,31 +847,31 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	requireUnreadableOwnerMetrics(t, met, 0, 0)
 
 	before := logs.Len()
-	reads.Fail(bustest.NextRead, filter, -1)
+	reads.Fail(bustest.SequenceRead, "", -1)
 	kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
 	if err != nil || kept.sequence == 0 || kept.repeat || kept.until == 0 {
 		t.Fatalf("the first keep whose store-time read fails = %+v, %v; want its acknowledged copy and existing keep-window fallback", kept, err)
 	}
-	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 1)
 
 	before = logs.Len()
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("duplicate keep = %v; want the stored-copy validation to remain unfinished", err)
 	}
-	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 2)
 
 	before = logs.Len()
 	if _, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the late-forward withdrawal mark read = %v; want bus.ErrUnreadableSubject", err)
 	}
-	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 3)
 
 	reads.Heal()
 	before = logs.Len()
-	reads.Fail(bustest.NextRead, filter, 1)
+	reads.Fail(bustest.SequenceRead, "", 1)
 	if repeat, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil || !repeat.repeat || repeat.sequence != kept.sequence {
 		t.Fatalf("duplicate keep after one transient miss = %+v, %v; want the original acknowledged copy", repeat, err)
 	}
@@ -883,7 +886,7 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	if mark, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); err != nil || mark {
 		t.Fatalf("the healed ordinary kept-copy mark = %t, %v; want no withdrawal mark", mark, err)
 	}
-	reads.Fail(bustest.NextRead, filter, -1)
+	reads.Fail(bustest.SequenceRead, "", -1)
 	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, role, kept.sequence+1); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("the real end past the kept copy = %v; want nats.ErrMsgNotFound", err)
 	}

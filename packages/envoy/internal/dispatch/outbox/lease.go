@@ -184,14 +184,16 @@ type Outbox struct {
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
 	probeBeforeHold bool
-	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
-	// the goroutine that runs the pass reads and writes it.
-	keptStream keptStreamRead
-	unsent     *oldestUnsent
+	unsent          *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
 	keptDeliveriesPrunedAt time.Time
+	givenUpNotesPrunedAt   time.Time
+	// keptDurableUncreatable is set once the expiry pass has reported that Dispatch's kept-notices
+	// durable is missing and cannot be created on its connection (bus.ErrKeptNoticesDurableUncreatable),
+	// so the report names the topology Job once and not on every pass; a pull that succeeds clears it.
+	keptDurableUncreatable atomic.Bool
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It runs the

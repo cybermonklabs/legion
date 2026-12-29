@@ -21,6 +21,8 @@ const (
 	// fails every end read of s.
 	LastRead     ReadKind = "last"
 	SequenceRead ReadKind = "sequence"
+	// StartRead is a read of the first message stored at or after a time, on any subject.
+	StartRead ReadKind = "start"
 )
 
 // StoredRead is one stored-message read a client sent through UnreadableReads, as the client sent
@@ -42,16 +44,23 @@ type StoredRead struct {
 // read past every sequence, after every time, or of a subject the stream holds nothing on, so the
 // answer is the server's own. Every other request passes unchanged.
 type UnreadableReads struct {
-	relay  *testnats.UnansweredRelay
-	mu     sync.Mutex
-	faults map[unreadableRead]int
-	reads  []StoredRead
-	before func(StoredRead)
+	relay    *testnats.UnansweredRelay
+	mu       sync.Mutex
+	faults   map[unreadableRead]int
+	nextFrom map[string]nextFromFault
+	reads    []StoredRead
+	before   func(StoredRead)
+}
+
+type nextFromFault struct {
+	from  uint64
+	reads int
 }
 
 type unreadableRead struct {
 	kind    ReadKind
 	subject string
+	seq     uint64
 }
 
 const (
@@ -63,7 +72,7 @@ var afterEveryTime = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
-	u := &UnreadableReads{faults: map[unreadableRead]int{}}
+	u := &UnreadableReads{faults: map[unreadableRead]int{}, nextFrom: map[string]nextFromFault{}}
 	u.relay = testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.STREAM.MSG.GET."+bus.Stream, u.rewrite)
 	return u
 }
@@ -74,13 +83,30 @@ func (u *UnreadableReads) URL() string { return u.relay.URL() }
 func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.faults[unreadableRead{kind, subject}] = reads
+	u.faults[unreadableRead{kind: kind, subject: subject}] = reads
+}
+
+// FailSequence makes exact reads of seq alone answer "no message found"; a negative count lasts
+// until Heal.
+func (u *UnreadableReads) FailSequence(seq uint64, reads int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.faults[unreadableRead{kind: SequenceRead, seq: seq}] = reads
+}
+
+// FailNextFrom makes reads of the next message on subject that start at or past from answer "no
+// message found"; a negative count lasts until Heal.
+func (u *UnreadableReads) FailNextFrom(subject string, from uint64, reads int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.nextFrom[subject] = nextFromFault{from: from, reads: reads}
 }
 
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	clear(u.faults)
+	clear(u.nextFrom)
 }
 
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
@@ -114,13 +140,24 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 		read.Kind, read.Subject, read.Since = SinceRead, request.NextFor, *request.StartTime
 	case request.NextFor != "":
 		read.Kind, read.Subject = NextRead, request.NextFor
+	case request.StartTime != nil:
+		read.Kind = StartRead
 	}
 	u.mu.Lock()
-	key := unreadableRead{read.Kind, read.Subject}
+	key := unreadableRead{kind: read.Kind, subject: read.Subject}
+	if left, ok := u.faults[key]; (!ok || left == 0) && read.Kind == SequenceRead {
+		key.seq = read.Seq
+	}
 	if left, ok := u.faults[key]; ok && left != 0 {
 		read.Unread = true
 		if left > 0 {
 			u.faults[key] = left - 1
+		}
+	} else if fault, ok := u.nextFrom[read.Subject]; ok && read.Kind == NextRead && read.Seq >= fault.from && fault.reads != 0 {
+		read.Unread = true
+		if fault.reads > 0 {
+			fault.reads--
+			u.nextFrom[read.Subject] = fault
 		}
 	}
 	u.reads = append(u.reads, read)
@@ -135,7 +172,7 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	switch read.Kind {
 	case LastRead:
 		request.LastFor = contracts.LegacyAgentSubject(unreadableSubject)
-	case SinceRead:
+	case SinceRead, StartRead:
 		request.StartTime = &afterEveryTime
 	default:
 		request.Seq = pastEverySequence

@@ -50,59 +50,70 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 }
 
 type listenerDeliveryHandlerConfig struct {
-	client                     *bus.Client
-	storedReader               storedReader
-	laneRefused                *metrics.Counter
-	originCopiesTooLarge       *metrics.FixedCounter
-	originsDropped             *metrics.FixedCounter
-	formMail                   *formMail
-	edge                       *edgeGrant
-	repositoryRenames          ghrename.Renames
-	forwardRole                roleForwardStart
-	roleForwards               *roleForwarder
-	registry                   *store.Registry
-	sessions                   *session.SessionRegistry
-	followedWakes              *followedWakeMemo
-	wakesWithoutProject        *metrics.Counter
-	known                      *session.KnownSessions
-	machineID                  string
-	dedupeCache                *dedupe.Cache[bus.MsgKey]
-	attemptCache               *dedupe.Cache[bus.MsgKey]
-	logger                     *logging.Logger
-	messagesReceived           *metrics.Counter
-	messagesDelivered          *metrics.Counter
-	messagesNAKed              *metrics.Counter
-	fanoutUnresponsiveSkips    *metrics.Counter
-	deliveryDuration           *metrics.Histogram
-	roleKeptExpired            *metrics.Counter
-	roleKeptExpiredUnaccounted *metrics.Counter
-	roleDeadLetters            *metrics.Counter
-	roleReceipts               *metrics.Counter
-	roleKeptExpiryNotices      *metrics.Counter
-	roleKeptUndecodable        *metrics.Counter
-	handoversPending           *metrics.Counter
-	outcomes                   *deliveryOutcomes
-	roleKeptSweepWalked        *metrics.Counter
-	roleKeptSweepPasses        *metrics.Counter
-	roleKeptSweepHoldAge       *metrics.Gauge
-	takeoverFaults             *takeoverFaultHooks
-	consumerGrant              *consumerGrantAnswer
-	keepPublish                keptRolePublish
-	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
-	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
-	unplaceableRetryWindow     time.Duration
-	wakeStore                  wakeStore
-	consumerHold               time.Duration
-	deferredUnplaceable        *unplaceableDeferrals
-	roleKeepDrains             *roleKeepGuards
-	handoff                    *legionHandoff
-	handoffGiveUpWindow        time.Duration
-	handoffGiveUpClock         clock.Timeouts
-	now                        func() time.Time
-	clock                      clock.Clock
-	keptScanMax                int
-	placeAge                   time.Duration
-	keptDrainMax               int
+	client                      *bus.Client
+	storedReader                storedReader
+	laneRefused                 *metrics.Counter
+	originCopiesTooLarge        *metrics.FixedCounter
+	originsDropped              *metrics.FixedCounter
+	formMail                    *formMail
+	edge                        *edgeGrant
+	repositoryRenames           ghrename.Renames
+	forwardRole                 roleForwardStart
+	roleForwards                *roleForwarder
+	registry                    *store.Registry
+	sessions                    *session.SessionRegistry
+	followedWakes               *followedWakeMemo
+	wakesWithoutProject         *metrics.Counter
+	known                       *session.KnownSessions
+	machineID                   string
+	dedupeCache                 *dedupe.Cache[bus.MsgKey]
+	attemptCache                *dedupe.Cache[bus.MsgKey]
+	logger                      *logging.Logger
+	messagesReceived            *metrics.Counter
+	messagesDelivered           *metrics.Counter
+	messagesNAKed               *metrics.Counter
+	fanoutUnresponsiveSkips     *metrics.Counter
+	deliveryDuration            *metrics.Histogram
+	roleKeptExpired             *metrics.Counter
+	roleKeptExpiredUnaccounted  *metrics.Counter
+	roleDeadLetters             *metrics.Counter
+	roleReceipts                *metrics.Counter
+	roleKeptExpiryNotices       *metrics.Counter
+	roleKeptUndecodable         *metrics.Counter
+	handoversPending            *metrics.Counter
+	outcomes                    *deliveryOutcomes
+	roleKeptSweepWalked         *metrics.Counter
+	roleKeptSweepPasses         *metrics.Counter
+	roleKeptSweepRecordFailures *metrics.Counter
+	roleKeptSweepStretchReads   *metrics.Counter
+	roleKeptSweepFloorGaveUp    *metrics.Counter
+	roleKeptGivenUpCapped       *metrics.Counter
+	roleKeptNoticesUnavailable  *metrics.Counter
+	keptGivenUp                 *keptGivenUpBudget
+	roleKeptSweepHoldAge        *metrics.Gauge
+	keptIndex                   *keptLaneIndex
+	takeoverFaults              *takeoverFaultHooks
+	consumerGrant               *consumerGrantAnswer
+	keepPublish                 keptRolePublish
+	publishDeadLetter           func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+	publishExpiryNotice         func(ctx context.Context, notice bus.KeptCopyExpiry) error
+	unplaceableRetryWindow      time.Duration
+	wakeStore                   wakeStore
+	consumerHold                time.Duration
+	deferredUnplaceable         *unplaceableDeferrals
+	roleKeepDrains              *roleKeepGuards
+	handoff                     *legionHandoff
+	handoffGiveUpWindow         time.Duration
+	handoffGiveUpClock          clock.Timeouts
+	now                         func() time.Time
+	clock                       clock.Clock
+	keptScanMax                 int
+	placeAge                    time.Duration
+	keptDrainMax                int
+	keptPassReadsMax            int
+	keptReads                   *keptReadPacer
+	keptFloorAge                time.Duration
+	keptFloorBytes              uint64
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
@@ -124,6 +135,27 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 		return cfg.keptDrainMax
 	}
 	return roleKeepDrainMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptPassReadBound() int {
+	if cfg.keptPassReadsMax > 0 {
+		return cfg.keptPassReadsMax
+	}
+	return roleKeepPassReads
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptReadFloorAge() time.Duration {
+	if cfg.keptFloorAge > 0 {
+		return cfg.keptFloorAge
+	}
+	return keptCopySweepWarnAge(maxRoleKeepWindow)
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptReadBytesBound() uint64 {
+	if cfg.keptFloorBytes > 0 {
+		return cfg.keptFloorBytes
+	}
+	return keptReadBytesMax
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {

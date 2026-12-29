@@ -44,6 +44,24 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.sweep",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "envoy.kept.notices.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "envoy.kept.notices.given-up.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.resume.s1",
     "crosses": true
   },
@@ -506,6 +524,24 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.sweep",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "envoy.kept.notices.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "envoy.kept.notices.given-up.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.resume.s1",
     "crosses": true
   },
@@ -850,6 +886,24 @@
   {
     "kind": "dispatch",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.sweep",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "envoy.kept.notices.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "envoy.kept.notices.given-up.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.takeover.r1.s0.a1",
     "crosses": true
   },
@@ -1013,6 +1067,31 @@
     "kind": "dispatch",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_KEPT_NOTICES.dispatch-kept-notices",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_KEPT_NOTICES.dispatch-kept-notices",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_KEPT_NOTICES.dispatch-kept-notices",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_KEPT_NOTICES.dispatch-kept-notices.1.1.1.1.0",
     "crosses": true
   },
   {

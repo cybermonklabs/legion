@@ -301,7 +301,7 @@ func assertDeliveryNoticeOf(t *testing.T, notices []storedNotice, role string, h
 	if post, ok := bus.ParseDispatchPostEventID(got.SourceEventID); !ok || post != deliveredPost {
 		t.Fatalf("the expiry notice's source event %q names %+v (%t), want the post %+v", got.SourceEventID, post, ok, deliveredPost)
 	}
-	if want := bus.KeptExpiryMsgID(role, held.sequence); notices[0].stored.MsgID != want {
+	if want := bus.KeptExpiryMsgID(role, held.sequence, held.item.EventID); notices[0].stored.MsgID != want {
 		t.Fatalf("the expiry notice is stored under message id %q, want %q", notices[0].stored.MsgID, want)
 	}
 }

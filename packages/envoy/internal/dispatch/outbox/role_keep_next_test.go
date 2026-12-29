@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -303,106 +302,5 @@ func TestTheReadOfANamedCopyThatLeftSearchesForNoRole(t *testing.T) {
 		if read.Kind == envoybustest.NextRead && read.Subject != envoybustest.KeptTopicPrefix+">" {
 			t.Errorf("the read searched %s from %d, want no search by a role's name", read.Subject, read.Seq)
 		}
-	}
-}
-
-func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
-	ctx := context.Background()
-	lanes := startKeptLanes(t)
-	rig := newRoleRigOn(t, lanes.reads.URL(), lanes.client, testnats.Connect(t, lanes.reads.URL()))
-	const role, later, others = "expiry-read-cut", "expiry-read-cut-later", 3
-	walk := &slicedWalk{KeptLaneReader: lanes.client, reads: lanes.reads, crosses: 2 + 2*others}
-	deps := rig.deps()
-	deps.KeptLanes = walk
-	outbox := holding(t, deps)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	event := rig.routedEvent(t, "T-1", role, alice)
-	rig.routedEvent(t, "T-2", later, alice)
-	outbox.scan(ctx, unfenced{})
-	copies, laterCopies := keptLane(t, lanes.client, role), keptLane(t, lanes.client, later)
-	if len(copies) != 1 || len(laterCopies) != 1 {
-		t.Fatalf("the lanes of roles %s and %s hold %d and %d copies, want the scan's one on each", role, later, len(copies), len(laterCopies))
-	}
-	lanes.endedOnOtherRoles(t, "other", others)
-	expire(t, lanes.client, role, copies[0])
-	notice, err := lanes.client.LastStoredMessage(ctx, envoybustest.KeptExpiredSubject(role))
-	if err != nil {
-		t.Fatalf("read back role %s's expiry notice: %v", role, err)
-	}
-	expire(t, lanes.client, later, laterCopies[0])
-
-	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); !full || failed {
-		t.Fatalf("the read that ran out of time answered full %t, failed %t; want it to ask for another pass at once", full, failed)
-	}
-	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
-		t.Fatalf("the read that ran out of time recorded %+v, want nothing yet", rows)
-	}
-	before := len(lanes.reads.Reads())
-	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed {
-		t.Fatalf("the next read answered full %t, failed %t; want it to reach the notices' end", full, failed)
-	}
-	named := []uint64{copies[0].Sequence, laterCopies[0].Sequence}
-	for _, read := range lanes.reads.Reads()[before:] {
-		if read.Kind == envoybustest.NextRead && read.Subject == envoybustest.KeptTopicPrefix+">" && read.Seq < notice.Sequence && !slices.Contains(named, read.Seq) {
-			t.Errorf("the next read asked for a kept message from %d, want nothing before the notice at %d, where the first one stopped", read.Seq, notice.Sequence)
-		}
-	}
-	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 {
-		t.Fatalf("the notice left %+v, want its one record", rows)
-	}
-}
-
-func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
-	ctx := context.Background()
-	server, url := testnats.Start(t)
-	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { envoybustest.Close(t, client) })
-	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
-	const role, unread = "expiry-older", "expiry-unread"
-	outbox := holding(t, rig.deps())
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	older, newer := rig.routedEvent(t, "T-1", role, alice), rig.routedEvent(t, "T-2", unread, alice)
-	outbox.scan(ctx, unfenced{})
-	copies, unreadCopies := keptLane(t, client, role), keptLane(t, client, unread)
-	if len(copies) != 1 || len(unreadCopies) != 1 {
-		t.Fatalf("the lanes of roles %s and %s hold %d and %d copies, want the scan's one on each", role, unread, len(copies), len(unreadCopies))
-	}
-	expire(t, client, role, copies[0])
-	expire(t, client, unread, unreadCopies[0])
-	notice, err := client.LastStoredMessage(ctx, envoybustest.KeptExpiredSubject(unread))
-	if err != nil {
-		t.Fatalf("read back role %s's expiry notice: %v", unread, err)
-	}
-	keptLanes{client: client}.keep(t, "expiry-after", "1")
-	flipAndReconnect := func() {
-		t.Helper()
-		previous := client.Connection()
-		before := previous.Stats().Reconnects
-		server.FlipStored(t, testnatsstream.NotificationsStream, notice.Data)
-		testwait.Until(t, "the outbox client to reconnect after the broker restart", func() (uint64, bool) {
-			connected := client.ConnectedConn()
-			reconnects := previous.Stats().Reconnects
-			return reconnects, connected != nil && connected.IsConnected() &&
-				(connected != previous || reconnects > before)
-		})
-	}
-	flipAndReconnect()
-
-	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); !failed {
-		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
-	}
-	if rows := expiryRows(t, rig.database, older.ID, role); len(rows) != 1 {
-		t.Fatalf("with the newest notice unreadable role %s's older one left %+v, want its one record", role, rows)
-	}
-	flipAndReconnect()
-	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed {
-		t.Fatalf("the read of the notice that is whole again answered full %t, failed %t; want it to reach the notices' end", full, failed)
-	}
-	if rows := expiryRows(t, rig.database, newer.ID, unread); len(rows) != 1 {
-		t.Fatalf("role %s's notice, once whole again, left %+v, want its one record", unread, rows)
 	}
 }

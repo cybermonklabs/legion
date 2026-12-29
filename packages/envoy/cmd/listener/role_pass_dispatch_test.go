@@ -724,6 +724,63 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 	}
 }
 
+func (r *passRig) firstKept(t *testing.T) uint64 {
+	t.Helper()
+	kept, err := r.harness.client.NextStoredMessage(testwait.Context(t), bus.KeptRoleSubject(passRole), 1)
+	if err != nil {
+		t.Fatalf("read the kept event: %v", err)
+	}
+	return kept.Sequence
+}
+
+func TestAnEventWaitsForAKeptMessageBehindAStretchThatTheStreamNoLongerHolds(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	if err := rig.harness.client.PublishStoredAs(testwait.Context(t), contracts.LegacyAgentSubject(passSender), passEvent(passRole), "before-"+id.New()); err != nil {
+		t.Fatalf("store a message before the kept event: %v", err)
+	}
+	first, second := rig.keptForASilentHolder(t)
+	kept := rig.firstKept(t)
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: kept}); err != nil {
+		t.Fatalf("remove what the stream holds before the kept event: %v", err)
+	}
+	if _, from, _, err := rig.harness.client.StreamPosition(testwait.Context(t)); err != nil || from != kept || from < 2 {
+		t.Fatalf("the stream begins at %d (%v), want the kept event at %d with a stretch before it", from, err, kept)
+	}
+	release := rig.holdDrains(t)
+	rig.comesBack(t)
+	answered := rig.waitsBehindKept(t, passOf(t, passDispatch(), second))
+	release()
+	receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
+	rig.awaitLaneDrained(t)
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+}
+
+func TestAnEventDoesNotWaitForAKeptMessageThatTheSweepNamesAndTheLeaderCannotRead(t *testing.T) {
+	t.Parallel()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+	first, second := rig.keptForASilentHolder(t)
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, *rig.deps.delivery, sweep)
+	sweepAgain(t, *rig.deps.delivery, sweep)
+	kept := rig.firstKept(t)
+	if index := rig.deps.delivery.keptIndex.view(keptLane{role: passRole}); !index.ready || !slices.Contains(index.copies, kept) {
+		t.Fatalf("the sweep's index of the lane is %+v, want it to name the kept event at %d", index, kept)
+	}
+	release := rig.holdDrains(t)
+	rig.comesBack(t)
+	reads.FailSequence(kept, -1)
+	receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusOK)
+	if logged := logLines(rig.harness.logs.String(), "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it"); len(logged) != 1 {
+		t.Fatalf("the log has %d lines on the message that the leader cannot read, want 1: %v", len(logged), logged)
+	}
+	reads.Heal()
+	release()
+	rig.awaitLaneDrained(t)
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), second, first)
+}
+
 func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

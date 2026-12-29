@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -88,13 +89,14 @@ func TestARepeatOfAKeptMessageThatCannotBeReadBackIsNotAnsweredAsNoHolder(t *tes
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		fail func(reads *bustest.UnreadableReads, role string)
+		fail func(reads *bustest.UnreadableReads, role string, kept uint64)
 	}{
-		{name: "the lane's cursor", fail: func(reads *bustest.UnreadableReads, role string) {
+		{name: "the lane's cursor", fail: func(reads *bustest.UnreadableReads, role string, _ uint64) {
 			reads.Fail(bustest.LastRead, bus.KeptRoleCursorSubject(role), -1)
 		}},
-		{name: "the kept copy", fail: func(reads *bustest.UnreadableReads, _ string) {
-			reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		// A repeat reads the kept copy at the sequence the stream's duplicate answer names.
+		{name: "the kept copy", fail: func(reads *bustest.UnreadableReads, _ string, kept uint64) {
+			reads.FailSequence(kept, -1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -111,8 +113,12 @@ func TestARepeatOfAKeptMessageThatCannotBeReadBackIsNotAnsweredAsNoHolder(t *tes
 			if first, _ := publishThrough(deps, body); first.Code != http.StatusAccepted {
 				t.Fatalf("the first publish answered %d (%s), want 202: the role's lane keeps it", first.Code, first.Body.String())
 			}
+			copied, err := harness.client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
+			if err != nil {
+				t.Fatalf("read role %s's kept copy: %v", role, err)
+			}
 
-			row.fail(reads, role)
+			row.fail(reads, role, copied.Sequence)
 			repeat, _ := publishThrough(deps, body)
 			var refusal listenerwire.APIError
 			_ = json.Unmarshal(repeat.Body.Bytes(), &refusal)

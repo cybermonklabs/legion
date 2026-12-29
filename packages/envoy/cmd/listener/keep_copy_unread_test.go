@@ -100,12 +100,14 @@ func TestAKeepTheStreamKnowsIsNotRefusedWhileItsCopyOrCursorCannotBeRead(t *test
 	t.Parallel()
 	for _, route := range keepRoutes {
 		for _, unread := range []struct {
-			name    string
-			kind    bustest.ReadKind
-			subject func(role string) string
+			name string
+			fail func(reads *bustest.UnreadableReads, role string, copied uint64)
 		}{
-			{"copy", bustest.NextRead, func(string) string { return bus.KeptTopicPrefix + ">" }},
-			{"cursor", bustest.LastRead, bus.KeptRoleCursorSubject},
+			// A repeat reads the kept copy at the sequence the stream's duplicate answer names.
+			{"copy", func(reads *bustest.UnreadableReads, _ string, copied uint64) { reads.FailSequence(copied, -1) }},
+			{"cursor", func(reads *bustest.UnreadableReads, role string, _ uint64) {
+				reads.Fail(bustest.LastRead, bus.KeptRoleCursorSubject(role), -1)
+			}},
 		} {
 			t.Run(route.name+"/"+unread.name, func(t *testing.T) {
 				t.Parallel()
@@ -130,7 +132,11 @@ func TestAKeepTheStreamKnowsIsNotRefusedWhileItsCopyOrCursorCannotBeRead(t *test
 				}
 
 				first := kept("the first request")
-				reads.Fail(unread.kind, unread.subject(role), -1)
+				copied, err := harness.client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
+				if err != nil {
+					t.Fatalf("read role %s's kept copy: %v", role, err)
+				}
+				unread.fail(reads, role, copied.Sequence)
 				repeat := call()
 				var refusal listenerwire.APIError
 				_ = json.Unmarshal(repeat.Body.Bytes(), &refusal)

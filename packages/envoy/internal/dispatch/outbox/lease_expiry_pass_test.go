@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,6 +84,7 @@ func (g *passGate) requireHeld(t *testing.T) {
 
 type gatedLanes struct {
 	KeptLaneReader
+	call    string
 	subject string
 	gate    *passGate
 }
@@ -104,13 +107,38 @@ func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after u
 }
 
 func (g gatedLanes) gated(ctx context.Context, subject string, read func() error) (err error) {
-	if subject == g.subject && g.gate.takes() {
+	if g.subject != "" && subject == g.subject && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()
 		if err := g.gate.wait(ctx); err != nil {
 			return err
 		}
 	}
 	return read()
+}
+
+const (
+	gateTake     = "take"
+	gateStoredAt = "stored-at"
+)
+
+func (g gatedLanes) TakeKeptNotices(ctx context.Context, max int) (_ []bus.CIMessage, err error) {
+	if g.call == gateTake && g.gate.takes() {
+		defer func() { g.gate.ended <- err }()
+		if err := g.gate.wait(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return g.KeptLaneReader.TakeKeptNotices(ctx, max)
+}
+
+func (g gatedLanes) ReadStoredMessageAt(ctx context.Context, seq uint64) (_ envoybustest.StoredMessage, err error) {
+	if g.call == gateStoredAt && g.gate.takes() {
+		defer func() { g.gate.ended <- err }()
+		if err := g.gate.wait(ctx); err != nil {
+			return envoybustest.StoredMessage{}, err
+		}
+	}
+	return g.KeptLaneReader.ReadStoredMessageAt(ctx, seq)
 }
 
 type gatedClaims struct {
@@ -168,7 +196,13 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of the expiry notices",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: keptExpiryNotices, gate: gate}
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, call: gateTake, gate: gate}
+		},
+	},
+	{
+		name: "the read of the copy that a notice names",
+		gateOn: func(deps *Deps, gate *passGate) {
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, call: gateStoredAt, gate: gate}
 		},
 		stored: true,
 	},
@@ -208,6 +242,11 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	if js, err := testnats.Connect(t, url).JetStream(); err != nil {
+		t.Fatalf("open JetStream on the row's connection: %v", err)
+	} else if err := bustest.ProvisionKeptNotices(js, 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	row := &expiryPassRow{proxy: testnats.StartProxy(t, url), database: storetest.Open(t), counter: &sendCounter{}, recorder: recorder, gate: newPassGate(t)}
 	windows := fake
 	if !silent {
