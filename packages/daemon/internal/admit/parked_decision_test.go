@@ -466,10 +466,7 @@ func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
 				if gates, err := records.GatesOf(ctx, tx, "LEGION-ROOT"); err != nil || len(gates) != 0 {
 					t.Fatalf("gates after the re-admission = %#v, %v; want them cleared with the old generation", gates, err)
 				}
-				if approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != wantApproved || latest != wantLatest {
-					t.Fatalf("kept approval after the start = %d, %d, %v; want %d, %d, which only the start's delivery forgets",
-						approved, latest, err, wantApproved, wantLatest)
-				}
+				assertKeptApproval(t, tx, wantApproved, wantLatest)
 			})
 		})
 	}
@@ -525,8 +522,9 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 				want = 2
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
-				if approved, _, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != want {
-					t.Fatalf("kept approval after the re-admission = %d, %v; want %d", approved, err, want)
+				approvals, err := record.NewStore().ReadmittedApprovals(ctx, tx, "LEGION-ROOT")
+				if err != nil || len(approvals) > 1 || len(approvals) == 1 && approvals[0].Approved != want || len(approvals) == 0 && want != 0 {
+					t.Fatalf("kept approvals after the re-admission = %+v, %v; want version %d", approvals, err, want)
 				}
 			})
 		})
@@ -616,9 +614,7 @@ func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T
 
 			assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, tc.approved, tc.latest)
 			inTx(t, pool, func(tx pgx.Tx) {
-				if approved, _, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != tc.approved {
-					t.Fatalf("kept approval after the re-admission = %d, %v; want %d", approved, err, tc.approved)
-				}
+				assertKeptApproval(t, tx, tc.approved, tc.latest)
 			})
 		})
 	}
@@ -743,8 +739,25 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 			starts[0].Task, starts[0].Kept)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if approved, latest, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != 0 || latest != 0 {
-			t.Fatalf("kept approval after the re-admission = %d, %d, %v; want none", approved, latest, err)
-		}
+		assertKeptApproval(t, tx, 0, 0)
 	})
+}
+
+func assertKeptApproval(t *testing.T, tx pgx.Tx, approved, latest int) {
+	t.Helper()
+	approvals, err := record.NewStore().ReadmittedApprovals(t.Context(), tx, "LEGION-ROOT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want [][2]int
+	if approved != 0 {
+		want = [][2]int{{approved, latest}}
+	}
+	var got [][2]int
+	for _, approval := range approvals {
+		got = append(got, [2]int{approval.Approved, approval.Latest})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("approvals kept after the re-admission = %+v, want the versions %v", approvals, want)
+	}
 }
