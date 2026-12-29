@@ -390,7 +390,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				'rating_reason', r.rating_reason
 			) as facts
 			from listed l join workflow_task_attempts a on a.issue_key = l.key
-			join workflow_nodes p on p.kind = '`+KindPlan+`' and p.id = a.plan_id
+			left join workflow_nodes p on p.kind = '`+KindPlan+`' and p.id = a.plan_id
 				and p.attributes->>'issue' = a.issue_key and (p.attributes->>'generation')::bigint > 0
 			left join current_task_reports r on r.issue_key = a.issue_key and r.run_id = a.id
 			left join report_acceptances accepted on accepted.issue_key = a.issue_key
