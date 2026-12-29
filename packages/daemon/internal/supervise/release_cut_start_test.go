@@ -105,6 +105,29 @@ func TestALeftPodsClaimIsStoppedOnlyWithProofItsLaunchMadeNoProcess(t *testing.T
 			t.Fatalf("UnprovenLaunch after a cut that was not the release's = %q, want the runtime's refusal", got)
 		}
 	})
+
+	t.Run("a launch whose start reply was lost keeps its launch through the release's end, so the leave after a failed delete takes it as unproven", func(t *testing.T) {
+		t.Parallel()
+		h := newBareHarness(t)
+		var asked []uint64
+		h.deps.Runtime = &findingRuntime{Runtime: h.rt, find: func(_ claim.Token, generation uint64) (runtime.Locator, bool, error) {
+			asked = append(asked, generation)
+			return runtime.Locator{}, false, silent
+		}}
+		h.token = launching.Token
+		if _, err := h.store.PutClaim(h.ctx, launching); err != nil {
+			t.Fatal(err)
+		}
+		h.start(launching)
+		endErr := h.m.Handle(h.ctx, RequestEnd{Claim: launching.Token, Reason: "the project release stops it to delete its pod", CutsTurn: true, ProjectRelease: true})
+		if got := h.m.Claim(); got.State != StateLaunching || got.Locator != nil || got.ProjectReleaseStopped {
+			t.Fatalf("the release's end (%v) left the claim %s with locator %+v and projectReleaseStopped %t, want it still launching at generation %d, since its Start was sent and the runtime could not say no process runs (asked for %v)",
+				endErr, got.State, got.Locator, got.ProjectReleaseStopped, launching.Generation, asked)
+		}
+		if got := h.m.UnprovenLaunch(h.ctx); !strings.Contains(got, silent.Error()) {
+			t.Fatalf("UnprovenLaunch after the release's end and a failed delete = %q, want the runtime's refusal, so the leave stops nothing", got)
+		}
+	})
 }
 
 type cutStartClears struct {
