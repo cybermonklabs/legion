@@ -25,7 +25,7 @@ var _ = declareSettingGroup(settingGroup{
 				"holds nothing but whitespace, and a seed that is no valid user seed, naming the variable and the " +
 				"reason, never the path. It reads the seed once at start and hands it to the publisher, the agent " +
 				"conversation relay and each intake, so a file rewritten after start changes nothing for the " +
-				"running process. `redeliver-webhooks`, `ci-backfill` and `ci-lane` each read it at their own start. Dispatch reads the variable itself only when the seed file " +
+				"running process. When `redeliver-webhooks`, `ci-backfill` or `ci-lane` connects to NATS, it reads the seed once for that run. Dispatch reads the variable itself only when the seed file " +
 				"variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
 			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
