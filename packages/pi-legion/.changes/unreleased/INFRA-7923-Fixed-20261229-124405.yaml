@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A Task child keeps its ordinary prompt when its root answers the instruction-trial lookup
+    after the 1 s bound, but now journals one unverified-ancestry record without an issue or arm.
+    The record is written at the first provider request, or immediately if that request has
+    already gone out. No-trial answers and unanswered lookups write no record. Shutdown, a
+    session change or replacement of a run that sent no request closes the lookup.
+time: 2026-12-29T12:44:05Z
+custom:
+    Issue: INFRA-7923
