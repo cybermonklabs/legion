@@ -342,16 +342,22 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			mu.Unlock()
 			item = fixtureAssistant("done")
 
+		case strings.Contains(latest, "tv-warmup"):
+			item = fixtureAssistant("ready")
+
 		case strings.Contains(latest, "tv-tools"):
-			if body.output("root_subscribe") != "" {
-				t.Log("tools phase: envoy_subscribe result received")
+			if body.output("root_probe") != "" {
 				item = fixtureAssistant("tools ready")
 			} else {
-				item = codexFixtureCall(body, "root_subscribe", "envoy_subscribe", "mcp__envoy__envoy_subscribe", map[string]any{"topics": []string{"notifications.guard.test"}})
+				t.Logf("tools phase tools: %s", body.toolNames())
+				// Any tool call triggers the PostToolUse hook. Use the Codex
+				// built-in exec_command, which does not depend on a plugin MCP
+				// server. codexFixtureCall falls back to Code Mode exec when
+				// exec_command is not a function tool.
+				item = codexFixtureCall(body, "root_probe", "exec_command", "exec_command", map[string]any{"cmd": "/bin/true", "workdir": workspace})
 				if item == nil {
-					t.Fatalf("tools phase: envoy_subscribe not offered; available tools: %s", body.toolNames())
+					t.Fatalf("tools phase: no callable tool; available: %s", body.toolNames())
 				}
-				t.Log("tools phase: envoy_subscribe call sent")
 			}
 
 		case strings.Contains(latest, "tv-spawn"):
@@ -439,6 +445,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	marker := readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))
 	sessionID := marker["threadId"]
 	t.Logf("session_id=%s", sessionID)
+
+	// A warm-up turn lets the Codex CLI finish starting MCP servers and
+	// discovering tools. Without this, the first model request may arrive
+	// before Code Mode or plugin tools are registered.
+	rig.start("warmup", "tv-warmup")
+	rig.end("warmup", "completed")
 
 	rig.start("tools", "tv-tools generation 1")
 	rig.end("tools", "completed")
