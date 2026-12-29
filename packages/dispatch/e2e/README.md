@@ -454,6 +454,16 @@ names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`),
 archive into its own directory, so a run neither creates a cluster nor migrates one.
 In Bazel, every target whose `data` holds `:layout_postgres_template` starts so.
 The archive's write-ahead log has segments of 1 MiB, so no stack writes 16 MiB files that hold next to nothing.
+An archive records the window of its own build (`dispatch-e2e-archive-clock`), and at each start,
+before any server connects, the harness moves every stored time inside that window, in every
+database of the restored cluster, to the restoring run's clock. A Bazel cache can hand back an
+archive built days before, or on a machine whose clock stands ahead of this one's, and Dispatch
+reads stored times against its own clock: the age that retires a dashboard build, the span that
+refills the embedding token bucket, the age that ends a going run. The move takes every timestamp
+column of every table, so a migration that adds one needs no change, and a start whose archive
+leaves one of its own times behind, or whose archive records no window, fails with that column
+named. The event sequence needs no move: a process raises it to the database's clock before it
+writes its first event (`internal/dispatch/events/raise_ids.go`).
 Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its

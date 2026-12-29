@@ -33,6 +33,7 @@ import {
   Supervisor,
   watchOutput,
 } from "./local-instance-support";
+import { withDatabase } from "./pg-url";
 import { stackDatabaseName as databaseName, migratedDatabaseName, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
@@ -217,6 +218,195 @@ async function untar(
     signal?.removeEventListener("abort", abort);
     await extract.stop(2_000);
   }
+}
+
+/** The file that e2e/build-layout-postgres.sh writes into the cluster it archives. */
+const archiveClockFile = "dispatch-e2e-archive-clock";
+const archiveClockStamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const archiveClockReport = "dispatch_e2e_archive_clock";
+
+interface ArchiveWindow {
+  readonly from: string;
+  readonly to: string;
+}
+
+/**
+ * The window the archive's build recorded: it read the clock before initdb and again after the
+ * server stopped, so every time the build stored lies between the two.
+ */
+function archiveWindow(archive: string, data: string): ArchiveWindow {
+  const refuse = (why: string): never => {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: the PostgreSQL archive ${archive} ${why}, so the ` +
+        "harness cannot move the times it stored to this run's clock."
+    );
+  };
+  let recorded: string;
+  try {
+    recorded = readFileSync(join(data, archiveClockFile), "utf8");
+  } catch (error) {
+    return refuse(
+      `holds no ${archiveClockFile} (${error instanceof Error ? error.message : String(error)})`
+    );
+  }
+  const [from, to, ...rest] = recorded.trim().split("\n");
+  if (
+    rest.length > 0 ||
+    from === undefined ||
+    to === undefined ||
+    !archiveClockStamp.test(from) ||
+    !archiveClockStamp.test(to) ||
+    from > to
+  ) {
+    return refuse(
+      `records the build window ${JSON.stringify(recorded)}, not two UTC times in order`
+    );
+  }
+  return { from, to };
+}
+
+/**
+ * The move and the check it must leave true, in one statement, so that no Dispatch process can
+ * read the database between them. The move is what makes a restored cluster decide as a fresh one
+ * does: Dispatch reads stored times against its own clock, for the age that retires a dashboard
+ * build (api/dashboard_builds.go), the span that refills the embedding token bucket
+ * (embedqueue/claim.go), the age that ends a going run (api/going.go) and the time of the next
+ * graph write (graphstore/objects.go). The archive is a Bazel output, so a cache hit can restore
+ * one built days before, or on a machine whose clock is ahead of this one's; the move runs in
+ * both directions. It takes every timestamp column of every table rather than a list of columns,
+ * so a migration that adds one needs no change here.
+ */
+function rebaseStatements(window: ArchiveWindow): string[] {
+  return [
+    `do $$
+declare
+  built_from constant timestamptz := '${window.from}';
+  built_to constant timestamptz := '${window.to}';
+  move_by constant interval := clock_timestamp() - built_to;
+  -- After the move, a time the build stored stands at most the build's own span behind the
+  -- clock. The minute covers the rest of this start: the move runs before the first server.
+  stale_after constant interval := (built_to - built_from) + interval '1 minute';
+  -- A time more than a day before the build is a constant the schema chose, not a clock read.
+  oldest_read constant timestamptz := built_from - interval '1 day';
+  target record;
+  moved bigint;
+  total bigint := 0;
+  columns_read int := 0;
+  values_read bigint := 0;
+  stale bigint := 0;
+  found bigint;
+  read_here bigint;
+  where_stale text := '';
+  migrated bigint := 0;
+begin
+  -- The move repairs stored times; it is no write of the application's. No trigger runs on it,
+  -- since a trigger would store times and rows of its own.
+  perform set_config('session_replication_role', 'replica', true);
+  -- A column with no time zone is read in UTC, the zone the build wrote it in.
+  perform set_config('timezone', 'UTC', true);
+  for target in
+    select format('%I.%I', schemas.nspname, relations.relname) as relation,
+           columns.attname as name, relations.relkind as kind
+    from pg_attribute columns
+      join pg_class relations on relations.oid = columns.attrelid
+      join pg_namespace schemas on schemas.oid = relations.relnamespace
+    where relations.relkind in ('r', 'p', 'm') and not relations.relispartition
+      and schemas.nspname <> 'information_schema' and schemas.nspname !~ '^pg_'
+      and columns.attnum > 0 and not columns.attisdropped and columns.attgenerated = ''
+      and columns.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype)
+    order by 1, 2
+  loop
+    columns_read := columns_read + 1;
+    -- A materialized view holds no row of its own to move. The check below still reads it, so a
+    -- view that holds the build's times stops the start rather than passing them to a server.
+    if target.kind <> 'm' then
+      execute format('update %s set %I = %I + $1 where %I between $2 and $3',
+        target.relation, target.name, target.name, target.name)
+        using move_by, built_from, built_to;
+      get diagnostics moved = row_count;
+      total := total + moved;
+    end if;
+    execute format(
+      'select count(%I), count(*) filter (where %I >= $1 and %I < clock_timestamp() - $2) from %s',
+      target.name, target.name, target.name, target.relation)
+      into read_here, found using oldest_read, stale_after;
+    values_read := values_read + read_here;
+    if found > 0 then
+      stale := stale + found;
+      where_stale := where_stale || format('%s.%s (%s); ', target.relation, target.name, found);
+    end if;
+  end loop;
+  if stale > 0 then
+    raise exception '% stored time(s) stand more than % behind the clock after the move, so '
+      'this database would answer on the archive''s age and not on this run''s: %',
+      stale, stale_after, where_stale;
+  end if;
+  if to_regclass('public.schema_migrations') is not null then
+    execute 'select count(*) from public.schema_migrations' into migrated;
+  end if;
+  if migrated > 0 and total = 0 then
+    raise exception 'no stored time of this migrated database lies in the archive''s build '
+      'window % .. %, over % timestamp columns: the move read the wrong window or the wrong '
+      'columns, and the database would answer on the archive''s age',
+      built_from, built_to, columns_read;
+  end if;
+  create temp table ${archiveClockReport} (
+    moved bigint, columns_read int, values_read bigint, seconds double precision);
+  insert into ${archiveClockReport}
+    values (total, columns_read, values_read, extract(epoch from move_by));
+end
+$$`,
+    `select format('%s of %s times in %s columns, moved by %s s',
+       moved, values_read, columns_read, round(seconds::numeric, 3)) from ${archiveClockReport}`,
+  ];
+}
+
+/**
+ * Moves every time the archive's build stored to this run's clock, in each database of the
+ * restored cluster, before any Dispatch process connects, and refuses the start when one is left
+ * behind. Only an archive this tree builds (build-layout-postgres.sh) records the window it
+ * needs; the archive of an earlier release does not, and restorePreviousPostgres leaves its times
+ * as the release wrote them.
+ */
+async function rebaseArchiveClock(
+  archive: string,
+  data: string,
+  admin: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const since = Date.now();
+  const statements = rebaseStatements(archiveWindow(archive, data));
+  const listed = await sqlAt(
+    admin,
+    [`select datname, datallowconn from pg_database where datname <> 'template0' order by 1`],
+    signal
+  );
+  const reports: string[] = [];
+  for (const row of listed.split("\n").filter((line) => line !== "")) {
+    const [name, connectable] = row.split("|");
+    if (name === undefined || !/^[a-z_][a-z0-9_]*$/.test(name) || connectable === undefined) {
+      throw new Error(
+        `The Dispatch e2e harness cannot start: it cannot read the restored cluster's databases ` +
+          `from ${JSON.stringify(listed)}`
+      );
+    }
+    // dispatch_e2e_migrated takes no connection, so that a copy of it never waits for one. The
+    // move needs one, and it runs before any test asks for that copy.
+    if (connectable === "f") {
+      await sqlAt(admin, [`alter database ${name} with allow_connections true`], signal);
+    }
+    try {
+      reports.push(`${name}: ${await sqlAt(withDatabase(admin, name), statements, signal)}`);
+    } finally {
+      if (connectable === "f") {
+        await sqlAt(admin, [`alter database ${name} with allow_connections false`], signal);
+      }
+    }
+  }
+  console.error(
+    `e2e/harness-postgres.ts: moved the archive's stored times to this run's clock in ` +
+      `${Date.now() - since} ms (${reports.join(", ")})`
+  );
 }
 
 function socketUrl(user: string, database: string, socketDirectory: string): string {
@@ -699,6 +889,12 @@ function binariesProvider(
                 server,
                 signal
               );
+              await rebaseArchiveClock(
+                templateArchive,
+                privateData,
+                withDatabase(db.url, "postgres"),
+                signal
+              );
             } else {
               await stall?.built();
               const initialize = new Supervisor();
@@ -761,6 +957,14 @@ function binariesProvider(
         const url = socketUrl("postgres", databaseName, stackDir);
         try {
           await ready(url, what, postmasterGone(data), signal);
+          if (templateArchive !== undefined) {
+            await rebaseArchiveClock(
+              templateArchive,
+              data,
+              socketUrl("postgres", "postgres", stackDir),
+              signal
+            );
+          }
         } catch (error) {
           await stop().catch(() => {});
           throw error;
