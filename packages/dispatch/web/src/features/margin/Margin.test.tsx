@@ -4413,7 +4413,9 @@ test.each(["the comment's own read is refused too", "another pinned read has no 
 
       await page.answerComments();
       expect(screen.queryByText(PINNED_ERROR)).toBeNull();
-      expect(screen.getAllByRole("button", { name: "Unpin" })).toContain(document.activeElement);
+      expect(screen.getAllByRole("button", { name: "Unpin" })).toContain(
+        document.activeElement as HTMLElement
+      );
     } finally {
       page.restore();
     }

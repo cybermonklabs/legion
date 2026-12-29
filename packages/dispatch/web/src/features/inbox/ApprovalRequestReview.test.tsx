@@ -85,6 +85,7 @@ function approvalRow(version = 4): InboxRow {
 const currentRead: PageRead = {
   ended: { error: null },
   fetchStatus: "idle",
+  hash: "document",
   kind: "current",
   refetch: () => Promise.reject(new Error("a current read is not asked again")),
   replaced: false,

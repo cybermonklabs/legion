@@ -22,9 +22,11 @@ export function useErrorControl(
     const before = replaced.current;
     replaced.current = new Set(reads.flatMap((read) => (read.replaced ? [read.hash] : [])));
     const oneMore = [...replaced.current].some((hash) => !before.has(hash));
+    const went = goes.current;
+    goes.current = false;
     if (!oneMore) return;
-    if (drawn.current === null) oweFocusOfReplaced(goes.current);
-    else takeFocusOfReplaced(drawn.current, goes.current);
+    if (drawn.current === null) oweFocusOfReplaced(went);
+    else takeFocusOfReplaced(drawn.current, went);
   });
   return useCallback(
     (control: HTMLElement | null) => {
