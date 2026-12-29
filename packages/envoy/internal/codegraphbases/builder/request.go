@@ -4,34 +4,41 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
-	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 )
 
 var (
-	commitID = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	sha256ID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	commitID    = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	sha256ID    = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	bundleRunID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 )
 
 // SourceBundle identifies one shallow Git bundle staged for the Job.
 type SourceBundle struct {
-	Bucket string `json:"bucket"`
-	Object string `json:"object"`
+	Bucket       string `json:"bucket"`
+	Object       string `json:"object"`
+	RepositoryID int64  `json:"repositoryId"`
+	Generation   int64  `json:"generation,omitempty"`
+	Size         int64  `json:"size,omitempty"`
+	CRC32C       uint32 `json:"crc32c,omitempty"`
 }
 
 // Request is the non-secret Job payload passed from the scheduler to the builder.
 type Request struct {
 	Repo               string                    `json:"repo"`
+	RepositoryID       int64                     `json:"repositoryId"`
 	Attempt            int                       `json:"attempt"`
 	Engine             codegraphbases.Engine     `json:"engine"`
 	Sources            codegraphbases.Sources    `json:"sources"`
 	Buckets            codegraphbases.BucketPair `json:"buckets"`
 	Test               bool                      `json:"test,omitempty"`
-	TestBuckets        codegraphbases.BucketPair `json:"testBuckets,omitempty"`
-	ProductionBuckets  codegraphbases.BucketPair `json:"productionBuckets,omitempty"`
+	TestBuckets        codegraphbases.BucketPair `json:"testBuckets"`
+	ProductionBuckets  codegraphbases.BucketPair `json:"productionBuckets"`
 	DefaultBranch      string                    `json:"defaultBranch,omitempty"`
 	Commit             string                    `json:"commit,omitempty"`
 	Run                string                    `json:"run,omitempty"`
@@ -44,11 +51,12 @@ type Request struct {
 	BrokerURL          string                    `json:"brokerURL,omitempty"`
 	BrokerProfile      string                    `json:"brokerProfile,omitempty"`
 	MeasureCompression bool                      `json:"measureCompression,omitempty"`
+	RequiredDiskBytes  int64                     `json:"-"`
 }
 
 // Validate checks the inputs needed by kind before any builder client starts.
 func (r Request) Validate(kind jobspec.Kind) error {
-	if _, err := codegraphbases.IndexObjectName(r.Repo, r.Engine.Hash); err != nil {
+	if _, err := codegraphbases.IndexObjectName(r.Repo, r.RepositoryID, r.Engine.Hash); err != nil {
 		return fmt.Errorf("repository and engine: %w", err)
 	}
 	if r.Attempt < 1 {
@@ -57,23 +65,8 @@ func (r Request) Validate(kind jobspec.Kind) error {
 	if err := validateBrokerProfile(r.BrokerProfile); err != nil {
 		return err
 	}
-	regions := r.Buckets.Regions()
-	if len(regions) != 2 || regions[0] == "" || r.Buckets[regions[0]] == "" ||
-		r.Buckets[regions[1]] == "" || r.Buckets[regions[0]] == r.Buckets[regions[1]] {
-		return errors.New("a Job needs two distinct buckets in named regions")
-	}
-	if r.Test || kind == jobspec.FetchProbe {
-		if err := testguard.ValidateTargets(r.Buckets, r.TestBuckets, r.ProductionBuckets); err != nil {
-			return err
-		}
-		if r.ProductionBuckets[regions[0]] == r.ProductionBuckets[regions[1]] {
-			return errors.New("the configured production pair needs two distinct buckets")
-		}
-		for _, region := range regions {
-			if r.Buckets[region] != r.TestBuckets[region] || r.ProductionBuckets[region] == "" {
-				return fmt.Errorf("region %q must use its configured test bucket and have a configured production bucket", region)
-			}
-		}
+	if err := r.validateBucketPairs(r.Test || kind == jobspec.FetchProbe); err != nil {
+		return err
 	}
 
 	switch kind {
@@ -87,12 +80,16 @@ func (r Request) Validate(kind jobspec.Kind) error {
 		if r.Predecessor != "" && !canonicalUUID(r.Predecessor) {
 			return errors.New("predecessor must be a canonical UUID")
 		}
-		if r.Bundle != nil && (r.Bundle.Bucket == "" || r.Bundle.Object == "") {
-			return errors.New("a source bundle needs a bucket and object name")
+		if err := r.validateSource(true); err != nil {
+			return err
 		}
 	case jobspec.FetchProbe:
-		if !commitID.MatchString(r.Commit) || r.BrokerURL == "" || r.Bundle != nil {
-			return errors.New("fetch probe needs a full commit id and broker URL")
+		if !r.Test || !commitID.MatchString(r.Commit) || (r.BrokerURL == "") == (r.Bundle == nil) ||
+			r.Bundle != nil && r.BrokerProfile != "" {
+			return errors.New("fetch probe needs a test Job, full commit id and exactly one source transport")
+		}
+		if err := r.validateSource(false); err != nil {
+			return err
 		}
 	case jobspec.Withdraw:
 		if !canonicalUUID(r.WithdrawGeneration) {
@@ -101,6 +98,93 @@ func (r Request) Validate(kind jobspec.Kind) error {
 	case jobspec.List, jobspec.BucketGC, jobspec.Retire:
 	default:
 		return fmt.Errorf("unknown builder kind %q", kind)
+	}
+	return r.validateSourceBundle()
+}
+
+func (r Request) validateBucketPairs(test bool) error {
+	regions := r.Buckets.Regions()
+	if len(regions) != 2 || regions[0] == "" {
+		return errors.New("a Job needs two bucket targets in named regions")
+	}
+	if len(r.TestBuckets) != 2 || len(r.ProductionBuckets) != 2 {
+		return errors.New("a Job needs exactly two configured test buckets and two configured production buckets")
+	}
+	targets, role := r.ProductionBuckets, "production"
+	if test {
+		targets, role = r.TestBuckets, "test"
+	}
+	seen := make(map[string]bool, 4)
+	for _, region := range regions {
+		configured := [2]string{r.TestBuckets[region], r.ProductionBuckets[region]}
+		for _, bucket := range configured {
+			if bucket == "" {
+				return fmt.Errorf("region %q needs a configured test bucket and production bucket", region)
+			}
+			if seen[bucket] {
+				return fmt.Errorf("configured bucket %q is repeated across the test and production pairs", bucket)
+			}
+			seen[bucket] = true
+		}
+		if r.Buckets[region] != targets[region] {
+			return fmt.Errorf("region %q must target its configured %s bucket %q, got %q", region, role, targets[region], r.Buckets[region])
+		}
+	}
+	return nil
+}
+
+func (r Request) validateSource(checkBranch bool) error {
+	if _, err := sourceRepository(r.Repo); err != nil {
+		return err
+	}
+	found := false
+	for _, source := range r.Sources.Sources {
+		if source.Repo != r.Repo || source.RepositoryID != r.RepositoryID {
+			continue
+		}
+		if checkBranch && source.DefaultBranch != r.DefaultBranch {
+			return fmt.Errorf("default branch %q differs from sealed source branch %q", r.DefaultBranch, source.DefaultBranch)
+		}
+		found = true
+	}
+	if !found {
+		return fmt.Errorf("sealed source list does not contain repository %q with ID %d", r.Repo, r.RepositoryID)
+	}
+	return nil
+}
+
+func (r Request) validateSourceBundle() error {
+	if r.Bundle == nil {
+		return nil
+	}
+	if r.Bundle.RepositoryID != r.RepositoryID {
+		return fmt.Errorf("source bundle repository ID %d differs from request repository ID %d", r.Bundle.RepositoryID, r.RepositoryID)
+	}
+	if r.Bundle.Bucket == "" {
+		return errors.New("a source bundle needs a bucket")
+	}
+	if !bundleRunID.MatchString(r.Run) {
+		return errors.New("source bundle run must be one safe object name component")
+	}
+	prefix, err := codegraphbases.RepositoryObjectPrefix("", r.Repo, r.RepositoryID)
+	if err != nil {
+		return err
+	}
+	accepted := "acceptance/" + r.Run + "/" + prefix + "source.bundle"
+	if r.Bundle.Object == accepted {
+		if !r.Test {
+			return errors.New("acceptance bundles can only target the verified test pair")
+		}
+		return nil
+	}
+	attemptPrefix := "codegraph-source/" + prefix + r.Run + "/" + strconv.Itoa(r.Attempt) + "/"
+	leaf, inAttempt := strings.CutPrefix(r.Bundle.Object, attemptPrefix)
+	digest, isBundle := strings.CutSuffix(leaf, ".bundle")
+	if !inAttempt || !isBundle || !sha256ID.MatchString(digest) || !canonicalUUID(r.Run) {
+		return errors.New("source bundle key does not match the sealed repository and attempt")
+	}
+	if r.Bundle.Generation <= 0 || r.Bundle.Size <= 0 {
+		return errors.New("scheduler source bundle needs a positive object generation and size")
 	}
 	return nil
 }

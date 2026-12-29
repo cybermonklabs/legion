@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
@@ -25,6 +26,7 @@ type jobStorage struct {
 	stderr       io.Writer
 	scratch      string
 	measurements *measurementReport
+	job          *buildJob
 }
 
 type preparedBuild struct {
@@ -33,35 +35,32 @@ type preparedBuild struct {
 	trace      string
 }
 
-func (b jobStorage) operations(kind jobspec.Kind, generation, jobName string) jobOperations {
+func (b jobStorage) operations(kind jobspec.Kind, generation, jobName, podUID string) jobOperations {
 	return jobOperations{
 		writeSources: func(ctx context.Context, bucket string) error {
 			_, err := b.store.PublishSources(ctx, bucket, b.request.Sources)
 			return err
 		},
-		fetchProbe: func(ctx context.Context) error {
-			_, err := b.fetch(ctx)
-			return err
-		},
+		fetchProbe: b.fetch,
 		build: func(ctx context.Context, job *buildJob) (preparedBuild, error) {
 			return b.build(ctx, job, generation)
 		},
 		publish: func(ctx context.Context, bucket string, prepared preparedBuild) (codegraphbases.BucketResult, int64, error) {
-			return b.publish(ctx, bucket, jobName, prepared)
+			return b.publish(ctx, bucket, jobName, podUID, prepared)
 		},
 		maintain: func(ctx context.Context, bucket string) error {
 			now := time.Now().UTC()
 			switch kind {
 			case jobspec.Withdraw:
-				return b.store.Withdraw(ctx, bucket, b.request.Repo, b.request.Engine, b.request.WithdrawGeneration)
+				return b.store.Withdraw(ctx, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, b.request.WithdrawGeneration)
 			case jobspec.BucketGC:
-				remaining, err := BucketGC(ctx, b.store, bucket, b.request.Repo, b.request.Engine, now)
+				remaining, err := BucketGC(ctx, b.store, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, now)
 				if err == nil {
 					fmt.Fprintf(b.stderr, "bucket gc %s: %d generation objects remain\n", bucket, remaining)
 				}
 				return err
 			case jobspec.Retire:
-				return Retire(ctx, b.store, bucket, b.request.Repo, b.request.Engine, now)
+				return Retire(ctx, b.store, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, now)
 			default:
 				return nil
 			}
@@ -73,22 +72,26 @@ func (b jobStorage) fetch(ctx context.Context) (int64, error) {
 	input := SourceInputs{
 		Repo: b.request.Repo, Commit: b.request.Commit, Dir: filepath.Join(b.scratch, "source"), BrokerURL: b.request.BrokerURL,
 		BrokerProfile: b.request.BrokerProfile,
+		RepositoryID:  b.request.RepositoryID,
 	}
 	var bytes int64
-	if bundle := b.request.Bundle; bundle != nil {
+	if b.request.Bundle != nil {
 		input.BundlePath = filepath.Join(b.scratch, "source.bundle")
-		reader, err := b.store.Client.Bucket(bundle.Bucket).Object(bundle.Object).NewReader(ctx)
+		var err error
+		bytes, err = b.stageSourceBundle(ctx, input.BundlePath)
 		if err != nil {
-			return 0, fmt.Errorf("read source bundle: %w", err)
+			return bytes, err
 		}
-		defer reader.Close()
-		file, err := os.OpenFile(input.BundlePath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
-		if err != nil {
+	} else {
+		if err := b.job.phase(ctx, "resolve-source", func() error {
+			resolved, err := ResolveSource(ctx, input)
+			if err == nil {
+				b.job.sourceResolution = &resolved
+				input.Repo = resolved.ResolvedName
+			}
+			return err
+		}); err != nil {
 			return 0, err
-		}
-		bytes, err = io.Copy(file, reader)
-		if err := errors.Join(err, file.Close()); err != nil {
-			return 0, fmt.Errorf("stage source bundle: %w", err)
 		}
 	}
 	return bytes, CheckoutSource(ctx, input)
@@ -100,8 +103,8 @@ type parentCandidate struct {
 }
 
 type parentStore interface {
-	ReadIndex(context.Context, string, string, string) (codegraphbases.Index, int64, error)
-	Download(context.Context, string, string, string, codegraphbases.Entry, string) (int64, error)
+	ReadIndex(context.Context, string, string, int64, string) (codegraphbases.Index, int64, error)
+	Download(context.Context, string, string, int64, string, codegraphbases.Entry, string) (int64, error)
 }
 
 func installParent(ctx context.Context, store parentStore, req Request, scratch, engineStore string) (*codegraphbases.RunParent, int64, error) {
@@ -113,7 +116,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		reads.Go(func() {
 			readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			indexes[i], _, errs[i] = store.ReadIndex(readCtx, req.Buckets[region], req.Repo, req.Engine.Hash)
+			indexes[i], _, errs[i] = store.ReadIndex(readCtx, req.Buckets[region], req.Repo, req.RepositoryID, req.Engine.Hash)
 		})
 	}
 	reads.Wait()
@@ -135,7 +138,10 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			}
 			return 1
 		}
-		return cmp.Compare(b.entry.RunSequence, a.entry.RunSequence)
+		if sequence := cmp.Compare(b.entry.RunSequence, a.entry.RunSequence); sequence != 0 {
+			return sequence
+		}
+		return b.entry.PublishedAt.Compare(a.entry.PublishedAt)
 	})
 	transfers := make(map[string]context.Context, len(regions))
 	for _, candidate := range candidates {
@@ -157,7 +163,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			return nil, 0, err
 		}
 		bucket := req.Buckets[candidate.region]
-		bytes, err := store.Download(transfer, bucket, req.Repo, req.Engine.Hash, candidate.entry, stage)
+		bytes, err := store.Download(transfer, bucket, req.Repo, req.RepositoryID, req.Engine.Hash, candidate.entry, stage)
 		if err != nil {
 			if clear := os.RemoveAll(stage); clear != nil {
 				return nil, 0, errors.Join(err, clear)
@@ -186,7 +192,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 
 func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (preparedBuild, error) {
 	var engine *Codegraph
-	if err := j.phase("engine", func() error {
+	if err := j.phase(ctx, "engine", func() error {
 		var err error
 		engine, err = PrepareEngine(ctx, EngineInputs{
 			ReleaseBaseURL: cmp.Or(b.request.ReleaseBaseURL, forkReleases), Release: b.request.Engine.Release,
@@ -200,7 +206,7 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		}
 		return preparedBuild{}, err
 	}
-	if err := j.phase("fetch", func() error {
+	if err := j.phase(ctx, "fetch", func() error {
 		bytes, err := b.fetch(ctx)
 		j.result.Bytes += bytes
 		return err
@@ -211,9 +217,10 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 	input := BuildInputs{
 		Store: filepath.Join(b.scratch, "store"), Repo: b.request.Repo, Branch: b.request.DefaultBranch,
 		SourceClone: filepath.Join(b.scratch, "source"), Commit: b.request.Commit, Generation: generation,
+		RepositoryID: b.request.RepositoryID, observePhase: j.recordEnginePhase,
 	}
 	if j.kind == jobspec.Update {
-		if err := j.phase("parent", func() error {
+		if err := j.phase(ctx, "parent", func() error {
 			parent, bytes, err := installParent(ctx, b.store, b.request, b.scratch, input.Store)
 			j.result.Parent = parent
 			j.result.Bytes += bytes
@@ -228,7 +235,7 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		fmt.Fprintf(b.stderr, "full build predecessor: %s\n", b.request.Predecessor)
 	}
 	var output BuildOutput
-	if err := j.phase(string(j.kind), func() error {
+	if err := j.phase(ctx, string(j.kind), func() error {
 		var err error
 		output, err = engine.Build(ctx, input)
 		if err != nil {
@@ -257,7 +264,7 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 
 func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutput, tracePath string) (preparedBuild, error) {
 	var prepared preparedBuild
-	err := j.phase("compress", func() error {
+	err := j.phase(ctx, "compress", func() error {
 		var err error
 		prepared.generation, err = codegraphbases.PrepareGenerationWithCompressor(ctx, filepath.Dir(output.ManifestPath), CompressDatabaseStream)
 		if err != nil {
@@ -265,7 +272,8 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 		}
 		manifest := prepared.generation.Manifest()
 		prepared.entry = codegraphbases.Entry{
-			Generation: manifest.Generation, Parent: manifest.Parent, Commit: manifest.Commit, Tree: manifest.Tree,
+			RepositoryID: manifest.RepositoryID,
+			Generation:   manifest.Generation, Parent: manifest.Parent, Commit: manifest.Commit, Tree: manifest.Tree,
 			Created: j.now().UTC(), Run: b.request.Run, RunSequence: b.request.RunSequence, Kind: string(j.kind),
 		}
 		if tracePath == "" {
@@ -275,7 +283,7 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 		return CompressDatabase(ctx, tracePath, prepared.trace)
 	})
 	if err == nil && b.measurements != nil {
-		err = j.phase("measure-compression", func() error {
+		err = j.phase(ctx, "measure-compression", func() error {
 			measurements, err := MeasureCompression(ctx, output.DatabasePath, b.scratch)
 			if err != nil {
 				return err
@@ -287,16 +295,18 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 	return prepared, err
 }
 
-func (b jobStorage) publish(ctx context.Context, bucket, jobName string, prepared preparedBuild) (codegraphbases.BucketResult, int64, error) {
+func (b jobStorage) publish(ctx context.Context, bucket, jobName, podUID string, prepared preparedBuild) (codegraphbases.BucketResult, int64, error) {
 	var bytes int64
+	var traceWritten bool
 	var trace func(context.Context) error
 	if prepared.trace != "" {
 		trace = func(ctx context.Context) error {
-			object, err := codegraphbases.ParseTraceObjectName(b.request.Repo, b.request.Engine.Hash, jobName)
+			object, err := codegraphbases.ParseTraceObjectName(b.request.Repo, b.request.RepositoryID, b.request.Engine.Hash, jobName, podUID)
 			if err != nil {
 				return err
 			}
 			bytes, err = b.uploadTrace(ctx, bucket, object, prepared.trace)
+			traceWritten = err == nil
 			return err
 		}
 	}
@@ -304,11 +314,16 @@ func (b jobStorage) publish(ctx context.Context, bucket, jobName string, prepare
 	if err != nil {
 		return codegraphbases.BucketResult{}, bytes, err
 	}
+	if trace != nil && !traceWritten {
+		if err := trace(ctx); err != nil {
+			return codegraphbases.BucketResult{}, bytes, err
+		}
+	}
 	if status == "ok" {
 		bytes += entry.Manifest.Size + entry.Database.Size
 		retentionCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := Prune(retentionCtx, b.store, bucket, b.request.Repo, b.request.Engine, time.Now().UTC()); err != nil {
+		if err := Prune(retentionCtx, b.store, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, time.Now().UTC()); err != nil {
 			fmt.Fprintf(b.stderr, "prune %s after publication: %v\n", bucket, err)
 		}
 	}
@@ -321,7 +336,7 @@ func (b jobStorage) uploadTrace(ctx context.Context, bucket, object, path string
 		return 0, err
 	}
 	defer file.Close()
-	writer := b.store.Client.Bucket(bucket).Object(object).NewWriter(ctx)
+	writer := b.store.Client.Bucket(bucket).Object(object).If(storage.Conditions{DoesNotExist: true}).NewWriter(ctx)
 	writer.ContentType = "application/zstd"
 	bytes, err := io.Copy(writer, file)
 	if err != nil {

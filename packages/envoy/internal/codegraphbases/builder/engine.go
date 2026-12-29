@@ -50,14 +50,16 @@ type Codegraph struct {
 }
 
 type BuildInputs struct {
-	Store       string
-	Repo        string
-	Branch      string
-	SourceClone string
-	Commit      string
-	Parent      string
-	Generation  string
-	TracePath   string
+	Store        string
+	Repo         string
+	Branch       string
+	SourceClone  string
+	Commit       string
+	Parent       string
+	Generation   string
+	TracePath    string
+	RepositoryID int64
+	observePhase func(context.Context, enginePhase) error
 }
 
 type BuildOutput struct {
@@ -286,9 +288,9 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 		return BuildOutput{}, err
 	}
 	if !filepath.IsAbs(in.Store) || !filepath.IsAbs(in.SourceClone) || in.Branch == "" ||
-		!commitID.MatchString(in.Commit) || !canonicalUUID(in.Generation) ||
+		in.RepositoryID <= 0 || !commitID.MatchString(in.Commit) || !canonicalUUID(in.Generation) ||
 		(in.Parent != "" && (!canonicalUUID(in.Parent) || in.Parent == in.Generation)) {
-		return BuildOutput{}, errors.New("base build requires absolute store and source paths, a branch, a full commit and a new generation UUID")
+		return BuildOutput{}, errors.New("base build requires absolute store and source paths, a repository ID, a branch, a full commit and a new generation UUID")
 	}
 	generationDir := filepath.Join(in.Store, in.Repo, "bases", in.Generation)
 	if _, err := os.Lstat(generationDir); !errors.Is(err, os.ErrNotExist) {
@@ -304,8 +306,10 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 	defer os.RemoveAll(private)
 	config := filepath.Join(private, "shared.json")
 	cfg, err := json.Marshal(map[string]any{
-		"store":        in.Store,
-		"repositories": []map[string]string{{"repo": in.Repo, "defaultBranch": in.Branch, "sourceClone": in.SourceClone}},
+		"store": in.Store,
+		"repositories": []map[string]any{{
+			"repo": in.Repo, "repositoryId": in.RepositoryID, "defaultBranch": in.Branch, "sourceClone": in.SourceClone,
+		}},
 	})
 	if err != nil {
 		return BuildOutput{}, err
@@ -345,7 +349,16 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 		cmd.Env = append(cmd.Env, "CODEGRAPH_TRACE_PARSE="+in.TracePath)
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	runErr := cmd.Run()
+	var runErr error
+	if in.observePhase != nil {
+		var traceErr error
+		runErr, traceErr = runTracedEngine(ctx, cmd, filepath.Join(private, "shared-phases.jsonl"), in.observePhase)
+		if traceErr != nil {
+			return BuildOutput{}, traceErr
+		}
+	} else {
+		runErr = cmd.Run()
+	}
 	if ctx.Err() != nil {
 		return BuildOutput{}, ctx.Err()
 	}
@@ -372,12 +385,14 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 		var reported struct {
 			Repo, Generation, Commit string
 			Parent                   *string
+			RepositoryID             int64
 		}
 		if err := decodeEngineOutput(reader, &reported); err != nil {
 			return err
 		}
-		if reported.Generation != in.Generation || reported.Repo != in.Repo || reported.Commit != in.Commit ||
-			(reported.Parent == nil && in.Parent != "") || (reported.Parent != nil && *reported.Parent != in.Parent) {
+		if reported.Generation != in.Generation || reported.Repo != in.Repo || reported.RepositoryID != in.RepositoryID ||
+			reported.Commit != in.Commit || (reported.Parent == nil && in.Parent != "") ||
+			(reported.Parent != nil && *reported.Parent != in.Parent) {
 			return errors.New("manifest is for a different build")
 		}
 		return nil

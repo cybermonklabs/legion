@@ -26,11 +26,15 @@ import (
 	"google.golang.org/api/option"
 )
 
+const publicationRepositoryID int64 = 123456789
+
 const (
-	publicationRepo       = "github.com/example/widget"
-	publicationWest       = "example-bases-west"
-	publicationCentral    = "example-bases-central"
-	publicationEngineJSON = `{"cli":"1.0.0","extraction":9,"schema":8,"search":1,"resolutionInputs":3,"overlay":2,"ambiguousNameCeiling":64,"parseTimeoutMs":1000,"valueReferences":true}`
+	publicationRepo         = "github.com/example/widget"
+	publicationEnginePrefix = "v1/github.com/example/widget/repositories/123456789/engines/"
+	publicationRunPrefix    = "runs/v1/github.com/example/widget/repositories/123456789/"
+	publicationWest         = "example-bases-west"
+	publicationCentral      = "example-bases-central"
+	publicationEngineJSON   = `{"cli":"1.0.0","extraction":9,"schema":8,"search":1,"resolutionInputs":3,"overlay":2,"ambiguousNameCeiling":64,"parseTimeoutMs":1000,"valueReferences":true}`
 )
 
 type publicationKey struct {
@@ -74,7 +78,7 @@ func newPublicationStore(t *testing.T) (*publicationStorage, *codegraphbases.Sto
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	return fake, &codegraphbases.Store{Client: client}
+	return fake, &codegraphbases.Store{Client: client, Now: fake.now}
 }
 
 func (f *publicationStorage) serve(w http.ResponseWriter, r *http.Request) {
@@ -295,11 +299,11 @@ func publicationEngine() codegraphbases.Engine {
 }
 
 func publicationIndex(engine codegraphbases.Engine) string {
-	return "v1/" + publicationRepo + "/engines/" + engine.Hash + "/index.json"
+	return publicationEnginePrefix + engine.Hash + "/index.json"
 }
 
 func publicationObject(engine codegraphbases.Engine, generation, leaf string) string {
-	return "v1/" + publicationRepo + "/engines/" + engine.Hash + "/generations/" + generation + "/" + leaf
+	return publicationEnginePrefix + engine.Hash + "/generations/" + generation + "/" + leaf
 }
 
 func publicationGeneration(id int) string {
@@ -308,7 +312,8 @@ func publicationGeneration(id int) string {
 
 func publicationEntry(id, sequence int, created time.Time) codegraphbases.Entry {
 	return codegraphbases.Entry{
-		Generation: publicationGeneration(id), Commit: fmt.Sprintf("%040x", id), Tree: strings.Repeat("b", 40),
+		RepositoryID: publicationRepositoryID,
+		Generation:   publicationGeneration(id), Commit: fmt.Sprintf("%040x", id), Tree: strings.Repeat("b", 40),
 		Created: created, Run: fmt.Sprintf("cgb-full-%d", sequence), RunSequence: int64(sequence), Kind: "full",
 	}
 }
@@ -316,8 +321,12 @@ func publicationEntry(id, sequence int, created time.Time) codegraphbases.Entry 
 func preparePublicationFixture(t *testing.T, entry codegraphbases.Entry, database string) *codegraphbases.PreparedGeneration {
 	t.Helper()
 	dir := t.TempDir()
-	manifest := fmt.Sprintf(`{"repo":%q,"generation":%q,"parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
-		publicationRepo, entry.Generation, entry.Commit, entry.Tree, publicationEngineJSON)
+	parent := "null"
+	if entry.Parent != nil {
+		parent = strconv.Quote(*entry.Parent)
+	}
+	manifest := fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":%q,"parent":%s,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
+		publicationRepo, entry.RepositoryID, entry.Generation, parent, entry.Commit, entry.Tree, publicationEngineJSON)
 	for name, data := range map[string]string{"manifest.json": manifest, "codegraph.db": database} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0400); err != nil {
 			t.Fatal(err)
@@ -356,12 +365,13 @@ func (f *publicationStorage) seedEntry(t *testing.T, bucket string, engine codeg
 	entry.Manifest = newRef("manifest.json")
 	entry.Database = newRef("codegraph.db.zst")
 	entry.Raw = codegraphbases.Digest{Size: int64(len(body)), SHA256: sha}
+	entry.PublishedAt = entry.Created.UTC()
 	f.putJSON(bucket, publicationIndex(engine), codegraphbases.Index{Engine: engine, Entries: []codegraphbases.Entry{entry}}, entry.Created)
 }
 
 func readPublicationIndex(t *testing.T, store *codegraphbases.Store, bucket string, engine codegraphbases.Engine) codegraphbases.Index {
 	t.Helper()
-	index, _, err := store.ReadIndex(t.Context(), bucket, publicationRepo, engine.Hash)
+	index, _, err := store.ReadIndex(t.Context(), bucket, publicationRepo, publicationRepositoryID, engine.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
