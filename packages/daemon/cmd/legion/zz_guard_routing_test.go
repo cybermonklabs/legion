@@ -129,25 +129,38 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 	// discover the actual data directory without guessing the CLI's naming.
 	wrapper := filepath.Join(pluginDir, "dist", "data-probe-wrapper.sh")
 	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
-if [ -n "$GUARD_DATA_PROBE" ] && [ -n "$PLUGIN_DATA" ]; then
-  printf '%s' "$PLUGIN_DATA" > "$GUARD_DATA_PROBE"
+if [ -n "$GUARD_DATA_PROBE" ]; then
+  if [ -n "$PLUGIN_DATA" ]; then
+    printf '%s' "$PLUGIN_DATA" > "$GUARD_DATA_PROBE"
+  else
+    printf 'NO_PLUGIN_DATA' > "$GUARD_DATA_PROBE"
+  fi
 fi
 exec bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js" "$@"
 `), 0o700); err != nil {
 		t.Fatalf("write data-probe wrapper: %v", err)
 	}
+	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
+	wrappedCmd := `"${PLUGIN_ROOT}/dist/data-probe-wrapper.sh"`
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
 	hooksData, err := os.ReadFile(hooksPath)
 	if err != nil {
 		t.Fatalf("read hooks.json for wrapping: %v", err)
 	}
-	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
-	const wrappedCmd = `"${PLUGIN_ROOT}/dist/data-probe-wrapper.sh"`
-	if !strings.Contains(string(hooksData), originalCmd) {
-		t.Fatalf("hooks.json does not contain the expected PostToolUse command to wrap")
+	// The JSON file escapes internal quotes, so match the serialized form.
+	serializedOrig, _ := json.Marshal(originalCmd)
+	serializedWrap, _ := json.Marshal(wrappedCmd)
+	raw := string(hooksData)
+	count := strings.Count(raw, string(serializedOrig))
+	if count != 1 {
+		t.Fatalf("hooks.json: expected exactly 1 PostToolUse command to wrap, found %d", count)
 	}
-	hooksData = []byte(strings.Replace(string(hooksData), originalCmd, wrappedCmd, 1))
-	if err := os.WriteFile(hooksPath, hooksData, 0o600); err != nil {
+	raw = strings.Replace(raw, string(serializedOrig), string(serializedWrap), 1)
+	var check json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &check); err != nil {
+		t.Fatalf("hooks.json is not valid JSON after wrapping: %v", err)
+	}
+	if err := os.WriteFile(hooksPath, []byte(raw), 0o600); err != nil {
 		t.Fatalf("write wrapped hooks.json: %v", err)
 	}
 	return pluginDir
@@ -165,11 +178,15 @@ func createMutantPlugin(t *testing.T, srcPlugin, destRoot string) (string, int) 
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o700)
 		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, 0o600)
+		return os.WriteFile(target, data, info.Mode())
 	}); err != nil {
 		t.Fatalf("copy plugin for mutant: %v", err)
 	}
@@ -430,8 +447,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if pluginData == "" {
-		t.Fatal("PostToolUse hook never ran: data-probe wrapper did not record PLUGIN_DATA")
+	switch pluginData {
+	case "":
+		t.Fatal("PostToolUse hook never ran: data-probe wrapper was not called")
+	case "NO_PLUGIN_DATA":
+		t.Fatal("PostToolUse hook ran but Codex CLI did not set PLUGIN_DATA")
 	}
 	t.Logf("PLUGIN_DATA=%s (from data-probe)", pluginData)
 
