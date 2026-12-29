@@ -49,8 +49,6 @@ const (
 	linesReleasedRole = "lines-released"
 )
 
-var linesOwnLanes = []string{"envoy_kept", "envoy_resume", "envoy_takeover"}
-
 func eventLinesBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{

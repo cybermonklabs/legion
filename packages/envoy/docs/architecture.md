@@ -1293,6 +1293,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   An answer settles only its own message: what lies before it can still have left unseen.
 
 - **When the listener asks about the consumer:** in each presence cycle for the sessions that it runs and whose record something can change, after the last answer to old mail, and before the consumer's delete.
+  Before each window of position reads, the cycle checks that this pod still owns the receive term.
+  A listener without a delivery lease still owns its receive term and makes these judgements.
   No answer waits for that question: the listener writes the answer and acknowledges the message first, and asks beside it, one question at a time for each session (`sessionRelays.judgeAfterAnswer`).
   A registration asks nothing about it, and neither does a relay's start: the server answers such a question only once its search for the session's next message has ended, so the question would hold that message back.
   A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
@@ -1306,7 +1308,16 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   So can one that stopped following a topic, where a message on it had been unread for over 48 hours by then and expires later.
 
 - **Two listeners in a rolling deploy:** two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
-  Each judges by its own copy whether an answer has anything to write, and it brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
+  Only a pod that owns its receive term can acquire or advance the expiry walk.
+  A standby still reads the stream's state and the next message for the expiry metrics, and warns once when those reads start to fail, but it writes no walk place.
+  Only an active walk diagnoses and reports a message that the server counts but cannot load.
+  A pass captures its receive term once and stops its reads and recipient windows when that term ends, even if the pod owns a new term before a held read returns.
+  Progress that the old term completed can still be saved.
+  While no pod receives, this machine's walk pauses; an active listener of another machine can acquire it under the existing walk lease.
+  Each pod judges by its own copy whether a registration answer has anything to write, and brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
+  The active pod's copy can miss that a standby has just told a session of a loss.
+  A later loss is then told at the session's next answer or at its return: late, and never dropped.
+  Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
 - **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
@@ -1785,9 +1796,11 @@ The line's `stream_seq` is the message's sequence in the durable's own stream: `
 A give-up writes one `give_up` line and no `ack` line, whether the program acknowledges the message to the server, as Dispatch and the listener do, or terms it, as the daemon does.
 Each program builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
 
-- The listener, on its own durable, `listener-<machineID>` (`bus.ListenerDurable`): `jetStreamDeliveryHandler`'s acknowledgements and `finalize` and `finalizeAfter` (`cmd/listener/delivery.go`) write `ack` and `nak`, each only where the client sent the answer (`deliveryMessage.answered`).
-  A message of which a session's wake cannot be stored at its last delivery is acknowledged to end it, and writes `give_up` and no `ack` (`reportNoRecordWake` for an agent message, `reportFollowedWakes` for a followed topic's), also where its other followers took it.
-  A nak at the last delivery is a `nak`.
+- The listener, on its own durable, `listener-<machineID>` (`bus.ListenerDurable`): every answer goes through `publishDurableAnswer` (`cmd/listener/delivery.go`), which writes one line for each answer the client sent.
+  The delivery handler's acknowledgements write `ack`; its send-backs write `nak`, as does each unhandled message that a stop, a lost lease or a hand-back to the standby pod sends back (`receiveTerm.publishAnswer`).
+  A message whose delivery still fails at its last try is acknowledged to end it, and writes `give_up` and no `ack` (`retryFailed`).
+  A message of which a session's wake cannot be stored at that try does the same (`reportNoRecordWake` for an agent message, `reportFollowedWakes` for a followed topic's), also where its other followers took it.
+  The progress notes that keep a message in hand from being delivered again write no line.
   An answer on a session's consumer (`takeOverFrame`) writes none.
   On `listener-ci-repairs` (`bus.ListenerCIRepairsDurable`), whose messages are Dispatch's repair answers, `ciRepairs.pull` (`cmd/listener/ci_repairs.go`) writes one line for each answer the client sent, by what `fold` made of the message.
   A failed write of the CI record writes `nak`.
@@ -2028,7 +2041,8 @@ A socket upgraded while the listener stops, before it is attached, records the l
 A `process` record is written every 60 seconds while the process runs, from a ticker that starts with the process (a test build sets the interval with `-X main.censusProcessRecordIntervalBuild=<d>`).
 Its `record_seq` is the latest the process has used, so a gap between kept records shows even when no registration comes, and the record bounds a tail after the last kept record while the process runs.
 
-On a graceful shutdown, the process writes a `stopping` record after the shutdown's other steps: the relay sockets' stop, the relays' stop, the HTTP server's `Shutdown`, the consumer deletes still in flight, the delivery drain, and the drains of the role lane, the caches' watchers and the NATS client after them.
+On a graceful shutdown, the process writes a `stopping` record after the shutdown's other steps: the receiver's stop and lease release, the relays' stop, the relay sockets' stop, the HTTP server's `Shutdown`, the consumer deletes still in flight, the delivery drain, and the drains of the role lane, the caches' watchers and the NATS client after them.
+The lease owner's connection closes alongside the NATS client drain, within that drain's existing bound; a reopen already dialling finishes under the same owner lock, so the close takes that new connection too and refuses every later reopen.
 The lines and records add three bounded waits.
 With its other background loops, and within the HTTP server's shutdown grace (`listenerStopHTTPGrace`), the stop waits for the `listener-ci-repairs` reader to end, so that an answer the reader has sent has its line.
 Before the stopping record, the stop waits for the process-record ticker's goroutine to end, so that a record write in progress has finished; that write only hands a record to the `Log`'s queue, which drops an entry it has no room for and never blocks, so this wait is short.
