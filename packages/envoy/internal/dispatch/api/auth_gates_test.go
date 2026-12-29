@@ -35,9 +35,9 @@ import (
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
 		"api.(*server).githubAccount", "api.(*server).issueChildBranch", "api.(*server).issueCoverage", "api.(*server).issueEventBasis",
-		"api.(*server).readEventPage", "api.(*server).readGoingRunWithPlan", "api.(*server).readIssueDetails",
+		"api.(*server).readDuplicateCandidates", "api.(*server).readEventPage", "api.(*server).readGoingRunWithPlan", "api.(*server).readIssueDetails",
 		"api.(*server).readIssueParts", "api.(*server).readOwnerAskRows", "api.(*server).readPersonNodes", "api.(*server).relatedSearch", "api.(*server).resolveCheck",
-		"api.(*server).undoGoingEffects", "api.WaitingPairs", "api.readIssueWriteRows", "api.sendAskDetails",
+		"api.(*server).undoGoingEffects", "api.WaitingPairs", "api.readIssueWriteRows", "api.relatedMatchKeywords", "api.sendAskDetails",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.IssueDescendants", "refs.loadArtifactNodes", "refs.loadCommentNodes",
 		"refs.readLinkRows",
@@ -70,11 +70,11 @@ var unmarkedGates = []string{
 	"select project_key from issues where key = $1",
 	"repeated_observations",
 	"select exists (select 1 from projects where key = $1 and ",
+	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
 	goneNodeUnderIssueQuery,
 	projectNamedPeopleSQL,
-	projectsNameRepositoryQuery,
 	ownedPodSessionsStatement,
 	documentProjectsByID,
 }
@@ -214,7 +214,7 @@ var namedByTheirCaller = []string{
 	"api.(*server).goingSignInStands", "api.goingSignInCurrent", "api.(*server).goingMembershipStands",
 	"api.currentGoingMembership", "identity.(*Membership).ConfirmCurrent",
 	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "api.(*server).readHeldV2", "api.(*server).sendStage", "api.projectNamedPeople", "goingrun.Read",
-	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository",
+	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
 }
 
 var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)
@@ -287,6 +287,7 @@ func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 		{"a GitHub snippet", snippetGateRows},
 		{"a limited member in one project", limitedMemberGateRows},
 		{"a CI job's results", resultsTokenGateRows},
+		{"a repeated create", keptAnswerGateRows},
 	} {
 		t.Run(world.name, func(t *testing.T) {
 			rows := world.rows(t, gates)
@@ -632,6 +633,37 @@ func resultsTokenGateRows(t *testing.T, gates *gateReads) []gateRow {
 	return []gateRow{
 		{"a job's result for the project of its repository", "api.(*server).recordSpecCheckResult", http.StatusCreated, func() *httptest.ResponseRecorder {
 			return rig.post(t, specResultsProject, token, passOf(probeCheck))
+		}},
+	}
+}
+
+func keptAnswerGateRows(t *testing.T, gates *gateReads) []gateRow {
+	options := nearCopyVerdictOptions(t)
+	options.metrics, options.tracer, options.serve = metrics.New(), gates, gates.serve
+	handler, database, deps := newTestServer(t, options)
+	seedMember(t, database, deps, "bob", "full", "")
+	fixture := newDuplicateVocabulary(t, handler, "KEPT", 1)
+	create := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": fixture.project, "title": fixture.title, "spec": fixture.spec, "force": true,
+		}, "bob", "a-kept-near-copy")
+	}
+	names := func(response *httptest.ResponseRecorder) bool {
+		matches := createdSuggestions(t, response).TitleMatches
+		return len(matches) > 0 && matches[0].Key == fixture.candidate.Key
+	}
+	first := create()
+	namedPersonStatus(t, "a create beside its near copy", first, http.StatusCreated)
+	if replayed(first) || !names(first) {
+		t.Fatalf("the first create (replayed %t) names no near copy %s: %s", replayed(first), fixture.candidate.Key, first.Body.String())
+	}
+	return []gateRow{
+		{"a person's repeat of a create whose kept answer names a near copy", "api.readableKeptNames", http.StatusCreated, func() *httptest.ResponseRecorder {
+			again := create()
+			if !replayed(again) || !names(again) {
+				t.Errorf("the repeat (replayed %t) is not the kept answer that names %s: %s", replayed(again), fixture.candidate.Key, again.Body.String())
+			}
+			return again
 		}},
 	}
 }

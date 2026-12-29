@@ -168,10 +168,11 @@ func (r linkCompletionRig) startAt(t *testing.T, origin string, cookies []*http.
 	}
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, request)
-	location, err := url.Parse(response.Header().Get("Location"))
+	_, host, _ := strings.Cut(origin, "://")
+	location := onwardAddress(t, response, host)
 	cookie := flowCookieOf(response)
-	if response.Code != http.StatusSeeOther || err != nil || cookie == nil {
-		t.Fatalf("the link start at %s: %d %s", origin, response.Code, response.Body.String())
+	if cookie == nil {
+		t.Fatalf("the link start at %s sets no flow cookie", origin)
 	}
 	return startedFlow{cookie: cookie, state: location.Query().Get("state"), challenge: location.Query().Get("code_challenge")}
 }

@@ -38,17 +38,16 @@ import (
 )
 
 const (
-	drivePerson            = "ada@example.com"
-	driveSession           = "ses_d71e0a5b3c9f"
-	driveUntiedSession     = "ses_4a8c2e6f0b1d"
-	driveProject           = "DRV"
-	driveRelatedProject    = "RELB"
-	precheckRelatedProject = "RELA"
-	driveRepo              = "acme/widgets"
-	driveSpecRepo          = "legion/arch"
-	driveWindowRepo        = "acme/gadgets"
-	driveWindowCap         = 2
-	driveSessionsJSON      = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
+	drivePerson         = "ada@example.com"
+	driveSession        = "ses_d71e0a5b3c9f"
+	driveUntiedSession  = "ses_4a8c2e6f0b1d"
+	driveProject        = "DRV"
+	driveRelatedProject = "RELB"
+	driveRepo           = "acme/widgets"
+	driveSpecRepo       = "legion/arch"
+	driveWindowRepo     = "acme/gadgets"
+	driveWindowCap      = 2
+	driveSessionsJSON   = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 )
 
@@ -205,31 +204,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
-	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
-	if err != nil {
-		return fmt.Errorf("read the projects whose statistics may be refreshing: %w", err)
-	}
-	var projects []string
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			rows.Close()
-			return err
-		}
-		projects = append(projects, project)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, project := range projects {
-		select {
-		case <-s.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+
 	return s.detached.WaitContext(ctx)
 }
 
@@ -487,13 +462,13 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	alice := "alice"
 	repoOwner, repoName := driveRepository(i)
 	repo := repoOwner + "/" + repoName
-	related, precheck, suffix := driveRelatedProject, precheckRelatedProject, ""
+	related, suffix := driveRelatedProject, ""
 	if i != 0 {
 		seedPeople(t, w.raw, ada)
-		related, precheck, suffix = fmt.Sprintf("RELB%02d", i), "", fmt.Sprintf("-%02d", i)
+		related, suffix = fmt.Sprintf("RELB%02d", i), fmt.Sprintf("-%02d", i)
 	}
 	w.values["session"], w.values["person"], w.values["project"] = session, ada, project
-	w.values["relatedProject"], w.values["precheckProject"] = related, precheck
+	w.values["relatedProject"] = related
 	w.values["githubOwner"], w.values["githubRepo"] = repoOwner, repoName
 	windowOwner, windowName := driveWindowRepository(i)
 	windowRepo := windowOwner + "/" + windowName
@@ -503,10 +478,8 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 		w.values["historySession"] = fmt.Sprintf("01a0e090-4848-7473-acc5-%012x", i)
 	}
 
-	for _, key := range []string{project, related, precheck} {
-		if key != "" {
-			w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
-		}
+	for _, key := range []string{project, related} {
+		w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
 	}
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": ada}, http.StatusOK)

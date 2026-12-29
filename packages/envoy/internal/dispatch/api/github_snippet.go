@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -75,9 +77,9 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, name, err := githubRepoPath(r)
+	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, errorf(apicode.InvalidRepository, "%v", err))
 		return
 	}
 	query := v2Query[gitHubSnippetQuery](r)
@@ -97,9 +99,8 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var named bool
 	stop := authTimeOf(r.Context()).span()
-	err = pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, repository).Scan(&named)
+	named, err := issues.ProjectsNameRepository(r.Context(), pool, viewer.Sees, repository)
 	stop()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -173,10 +174,6 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(contracts.GitHubSnippetValidityMSHeader, strconv.FormatInt(grant.Validity(authority.Now).Milliseconds(), 10))
 	WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.commit, Path: file.path, Lines: lines}})
 }
-
-const projectsNameRepositoryQuery = `
-	select exists (select from projects p where p.key = any($1::text[]) and p.default_repo = $2::text)
-		or exists (select from issues i where i.repo = $2::text and i.project_key = any($1::text[]))`
 
 func gitHubSnippetLinesOf(content string, first, last int) ([]string, bool) {
 	if last > len(content) {
