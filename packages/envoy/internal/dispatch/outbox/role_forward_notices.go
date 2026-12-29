@@ -88,12 +88,20 @@ func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerw
 	if err != nil || !held {
 		return nil, false, err
 	}
+	if attempts.laterRelease {
+		if err := recordKeptDeliveryForward(ctx, tx, post, notice); err != nil {
+			return nil, false, err
+		}
+		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role reached the role's session; the later release wrote the post, so its forward is recorded and its attempts are left to that release",
+			"kind", post.Kind, "post", post.ID, "role", notice.Role, "session", notice.Session, "envelope_id", notice.EventID,
+			"copy_sequence", notice.Sequence)
+		return nil, true, nil
+	}
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return nil, false, err
 	}
-	forwarded := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryForward(ctx, tx, forwarded, notice.Session); err != nil {
-		return nil, false, fmt.Errorf("record the forward of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+	if err := recordKeptDeliveryForward(ctx, tx, post, notice); err != nil {
+		return nil, false, err
 	}
 	settled, err := attempts.deliver(ctx, tx, notice.EventID, notice.Session)
 	if err != nil {
@@ -122,4 +130,12 @@ func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerw
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "session", notice.Session, "envelope_id", notice.EventID,
 		"copy_sequence", notice.Sequence, "settled", len(receipts))
 	return receipts, true, nil
+}
+
+func recordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyForwarded) error {
+	forwarded := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
+	if err := store.RecordKeptDeliveryForward(ctx, tx, forwarded, notice.Session); err != nil {
+		return fmt.Errorf("record the forward of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+	}
+	return nil
 }

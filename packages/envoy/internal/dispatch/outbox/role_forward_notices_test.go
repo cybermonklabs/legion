@@ -401,6 +401,61 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 	}
 }
 
+// TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts holds the settle of a forward notice
+// (settleKeptForward) to the rule the settle of an expiry notice keeps (settleKeptDelivery): on a
+// post the later release wrote (model.LaterReleasePostSQL), this build records the forward, settles
+// no attempt and appends no receipt, and the record outlives the retention by which the prune
+// deletes every other post's, so the release that wrote the post reads it and settles its own
+// attempts (internal/dispatch/api, keptDeliveryEnded).
+func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
+	t.Parallel()
+	const laterRole, ownRole = "kept-forward-later-release", "kept-forward-this-release"
+	const holder = "ses_kept_forward_later_holder"
+	rig := newRoleRig(t)
+	seedIssue(t, rig.database, "T-1", nil)
+	later := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, laterRole)
+	laterExec(t, rig.database, "the post the later release carried into comments", `
+		insert into messages (id, issue_key, author, body, target)
+		select id, issue_key, author, body, $2 from comments where id = $1
+	`, later.ID, "role:"+laterRole)
+	own := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, ownRole)
+
+	laterKept, ownKept := keepDelivery(t, rig, laterRole, later), keepDelivery(t, rig, ownRole, own)
+	laterQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, laterKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+	ownQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, ownKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+	seedRoleAttempts(t, rig.database, later, laterRole, laterQueued)
+	seedRoleAttempts(t, rig.database, own, ownRole, ownQueued)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	forward(t, rig.client, laterRole, holder, laterKept)
+	forward(t, rig.client, ownRole, holder, ownKept)
+	passExpiries(t, outbox)
+
+	if got := roleAttempts(t, rig.database, later); !slices.Equal(got, []roleAttempt{laterQueued}) {
+		t.Errorf("the later release's post has the attempts %+v after its forward notice, want its queued one as it stood, %+v", got, laterQueued)
+	}
+	if receipts := deliveryReceipts(t, rig.database, later); len(receipts) != 0 {
+		t.Errorf("the later release's post took %d receipts from its forward notice, want none", len(receipts))
+	}
+	settled := ownQueued
+	settled.state, settled.session, settled.failure = model.DeliveryStateSent, holder, sqlNull
+	if got := roleAttempts(t, rig.database, own); !slices.Equal(got, []roleAttempt{settled}) {
+		t.Errorf("this build's own post has the attempts %+v after its forward notice, want its queued one sent to %s", got, holder)
+	}
+	records := map[string]string{envelopeOf(t, laterKept).EventID: holder, envelopeOf(t, ownKept).EventID: holder}
+	if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, records) {
+		t.Fatalf("the forward records are %v, want both copies recorded reaching %s: %v", got, holder, records)
+	}
+
+	laterExec(t, rig.database, "the 74 hours since each forward was recorded",
+		`update kept_delivery_forwards set recorded_at = recorded_at - interval '74 hours'`)
+	if _, err := deleteKeptDeliveryForwards(context.Background(), rig.database.Pool, outbox.instance); err != nil {
+		t.Fatalf("prune the records of forwarded kept deliveries: %v", err)
+	}
+	if got, want := forwardRecords(t, rig.database), (map[string]string{envelopeOf(t, laterKept).EventID: holder}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the forward records past their retention are %v, want only the later release's post's, %v", got, want)
+	}
+}
+
 // TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder holds the settle of a forward notice
 // (settleKeptForward) to the lock order written on api/inbox_read.go's markInboxReadThreads. It is
 // a store write call site graphstoretest's StoreWriteCallSites lists: in the batch that appends

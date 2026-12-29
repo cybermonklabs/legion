@@ -310,11 +310,12 @@ func MentionAbandonedSQL(row string) string {
 // kept_delivery_expiries row of post kind message at the bound whatever its post
 // (internal/dispatch/outbox, pruneKeptDeliveryExpiries).
 //
-// The prune keeps a kept_delivery_expiries row of post kind comment whose post this is true of
-// past the row's retention: the expiry pass records there, with no owner lock and no settle, the
-// end of that post's kept copy, which the later release reads to settle the attempts the copy
-// carried (internal/dispatch/outbox, settleKeptDelivery and pruneKeptDeliveryExpiries), so a
-// rollback that leaves no process of that release for longer loses no record.
+// The prune keeps a kept_delivery_expiries or kept_delivery_forwards row of post kind comment
+// whose post this is true of past the row's retention: the expiry and forward passes record there,
+// with no owner lock and no settle, the end or the holder of that post's kept copy, which the
+// later release reads to settle the attempts the copy carried (internal/dispatch/outbox,
+// settleKeptDelivery, settleKeptForward and pruneKeptDeliveryRecords), so a rollback that leaves
+// no process of that release for longer loses no record.
 func LaterReleasePostSQL(id string) string {
 	return `(coalesce((select ` + OwnerlessCommentSQL("later_post") + `
 			from comments later_post where later_post.id = ` + id + `), false)
