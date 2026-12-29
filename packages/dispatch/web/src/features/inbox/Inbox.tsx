@@ -4944,6 +4944,9 @@ function InboxBody({
         className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
         data-inbox-show-more="done"
         {...heldPress(threads.showingMore, threads.showMore)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.preventDefault();
+        }}
         type="button"
       >
         {threads.showingMore ? "Loading…" : "Show more"}
