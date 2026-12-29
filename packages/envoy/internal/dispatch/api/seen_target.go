@@ -16,11 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// withinSeenTarget holds a request for the ask, or for a comment's create the issue, that its path
-// names to what its caller sees, the rule withinSeenDocument holds a document to: one its caller
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	seen, hidden := s.seenTargetOf(route, handler)
-	if seen == nil {
+	hides, hidden := s.seenTargetOf(route, handler)
+	if hides == nil {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -38,11 +36,11 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 			return
 		}
-		found, sees, err := seen(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
+		hide, err := hides(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
 		switch {
 		case err != nil:
 			s.writeHandlerError(w, r, err)
-		case found && !sees:
+		case hide:
 			hidden(w, r)
 		default:
 			handler(w, r)
@@ -57,21 +55,23 @@ var (
 		access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2")
 )
 
-type seenResolver func(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (found, sees bool, err error)
+type hidingResolver func(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, error)
 
-func seenAsk(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
-	return readAskSeen(ctx, q, path.PathValue("id"), viewer)
+func askUnseen(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, error) {
+	found, sees, err := readAskSeen(ctx, q, path.PathValue("id"), viewer)
+	return found && !sees, err
 }
 
-func seenMarkedAsk(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
+func markedAskUnseen(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, error) {
 	if kind := path.PathValue("kind"); kind != "ask" && kind != "thread" {
-		return false, false, nil
+		return false, nil
 	}
-	return seenAsk(ctx, q, path, viewer)
+	return askUnseen(ctx, q, path, viewer)
 }
 
-func seenIssue(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
-	return scanSeen(q.QueryRow(ctx, seenIssueStatement, path.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+path.PathValue("key"))
+func issueMissingOrUnseen(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, error) {
+	found, sees, err := scanSeen(q.QueryRow(ctx, seenIssueStatement, path.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+path.PathValue("key"))
+	return !found || !sees, err
 }
 
 func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
@@ -89,26 +89,25 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
-// withinSeenTarget holds it to, and what the route answers a request for one its caller does not
-func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
+func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (hidingResolver, http.HandlerFunc) {
 	switch {
 	case route.Method == http.MethodPost && (strings.HasSuffix(route.Pattern, "/issues/{key}/comments") || strings.HasSuffix(route.Pattern, "/issues/{key}/notice-comments")):
-		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
+		return issueMissingOrUnseen, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return seenAsk, markedByID(handler, missingAskAnswer(route))
+		return askUnseen, markedByID(handler, missingAskAnswer(route))
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))
+		return markedAskUnseen, markedByID(handler, missingAskAnswer(route))
 	}
 	return nil, nil
 }
 
 func (s *server) seenStepTarget(ctx context.Context, q queryer, route *apiRoute, path pathValues, viewer model.Viewer) (context.Context, error) {
-	seen, _ := s.seenTargetOf(*route, nil)
-	if seen == nil || access.SeesEveryRow(viewer) {
+	hides, _ := s.seenTargetOf(*route, nil)
+	if hides == nil || access.SeesEveryRow(viewer) {
 		return ctx, nil
 	}
-	found, sees, err := seen(asof.WithoutCut(ctx), q, path, viewer)
-	if err != nil || !found || sees {
+	hide, err := hides(asof.WithoutCut(ctx), q, path, viewer)
+	if err != nil || !hide {
 		return ctx, err
 	}
 	if id, named := postgresUUID(path.PathValue("id")); named {
@@ -117,14 +116,11 @@ func (s *server) seenStepTarget(ctx context.Context, q queryer, route *apiRoute,
 	return withHidden(ctx, nil, []string{path.PathValue("key")}), nil
 }
 
-// heldByTheHiddenTargetCheck reports whether withinSeenTarget holds route (seenTargetOf), the one
 func (s *server) heldByTheHiddenTargetCheck(route apiRoute) bool {
-	seen, _ := s.seenTargetOf(route, nil)
-	return seen != nil
+	hides, _ := s.seenTargetOf(route, nil)
+	return hides != nil
 }
 
-// for a route whose handler reads that object by its id: the hidden answer of withinSeenTarget and
-// withinSeenDocument. A path {id} the mark cannot read as a uuid, which no resolver finds an object
 func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if marked, ok := markPathIDHidden(r); ok {
