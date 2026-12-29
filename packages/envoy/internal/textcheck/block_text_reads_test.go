@@ -45,7 +45,6 @@ var blockTextsUses = map[string][]tableUse{
 		{"from document_block_texts", "the fixture checks that rollback restores the physical texts"},
 		{"from document_block_texts", "the fixture checks a save after another upgrade"},
 		{"from document_block_texts", "the fixture checks that a corrupt version leaves both marks"},
-		{"from document_block_texts", "the fixture checks that a partial mark prevents the rename"},
 		{"from document_block_texts", "the fixture checks that a stopped rollback committed one batch"},
 		{"from document_block_texts", "the fixture checks that an unpaused pass prevents rollback"},
 		{"from document_block_texts", "the fixture checks that a bad batch size changes no row"},
