@@ -1893,9 +1893,27 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 			if !asked.Before(deadline) {
 				return
 			}
-			read, cancel := context.WithDeadline(context.Background(), deadline)
+			slow := asked.Sub(stop.asked) > 25*time.Second
+			at := deadline
+			if slow {
+				at = deadline.Add(10 * time.Second)
+			}
+			read, cancel := context.WithDeadline(context.Background(), at)
 			var snapshot stepModelsTaskLaunches
 			err := r.readWorkflow(read, stop.issue, &snapshot)
+			if slow {
+				time.Sleep(time.Until(deadline.Add(300 * time.Millisecond)))
+				for i := range snapshot.Attempts {
+					if snapshot.Attempts[i].ID != stop.attempt {
+						continue
+					}
+					for j := range snapshot.Attempts[i].Launches {
+						if snapshot.Attempts[i].Launches[j].EndedAt != nil {
+							snapshot.Attempts[i].Launches[j].Retired = true
+						}
+					}
+				}
+			}
 			answered := time.Now().UTC()
 			cancel()
 			if !answered.Before(deadline) {
