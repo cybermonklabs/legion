@@ -11,7 +11,6 @@ const winner = { ...list, log_id: "l2", list_seq: 3n, topics: ["U"] };
 const changed = { status: "changed", context_id: "c", list: winner } as const;
 const restored = { topic: "T", reason: "changed_elsewhere" } as const;
 
-/** The host has no saved list, the service none either, and another program's whole list came first. */
 function race(...words: readonly TopicChange[]) {
   const host = new SessionRecord({ changes: [], isNew: false });
   const rig = host.start().answer("list", { status: "no_list" });
@@ -20,7 +19,6 @@ function race(...words: readonly TopicChange[]) {
   return { host, rig };
 }
 
-/** The sign-in on the winner's list, and then the changes that still wait. */
 function finish(host: SessionRecord, rig: ReturnType<SessionRecord["start"]>): void {
   expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
   rig.answer("list", { ...STORED, list: { ...winner, list_seq: 4n } }).answer("mail", page());

@@ -48,8 +48,7 @@ export type {
   SessionRequest,
 } from "./session-state";
 
-/** What the ends of the presence and of the list keep of the time that the host gives an ending. */
-const ENDS_MS = 2_000;
+const TIME_FOR_ENDS_MS = 2_000;
 
 export function newSession(inputs: {
   readonly session: string;
@@ -331,7 +330,7 @@ function take(turn: Turn, event: SessionEvent): void {
     case "close":
     case "end": {
       const last = Math.min(turn.state.end?.last ?? Infinity, turn.now + event.withinMs);
-      const sendAt = Math.max(turn.now, last - ENDS_MS);
+      const sendAt = Math.max(turn.now, last - TIME_FOR_ENDS_MS);
       const end = turn.state.end;
       update(turn, {
         end:

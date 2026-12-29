@@ -15,7 +15,6 @@ import { named, idle as rest, sent } from "../native/session-waits";
 const silences = (rig: Rig) =>
   rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent");
 
-/** The first try of a call has its answer, and the repeat that went out meanwhile never gets one. */
 function answerFirst(rig: Rig, verb: "list" | "mail" | "receipt", result: unknown): void {
   const { call } = rig.last(verb);
   rig.advance(rig.now + 5_000);

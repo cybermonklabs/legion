@@ -19,7 +19,6 @@ import type { SessionEvent } from "../native/session-state";
 
 const MINUTE = 60_000;
 
-/** The times at which a call went out while the clock goes on second by second. */
 function times(rig: Rig, verb: "list" | "mail" | "receipt" | "refuse", until: number): number[] {
   const at: number[] = [];
   while (rig.now < until) {
@@ -143,7 +142,6 @@ for (const what of ["host", "answer"] as const) {
   });
 }
 
-/** An idle session that wants one call of `verb` and hears nothing. */
 function unanswered(verb: "list" | "mail" | "receipt"): Rig {
   const rig = idle();
   if (verb === "list")
