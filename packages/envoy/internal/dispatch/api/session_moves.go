@@ -25,11 +25,6 @@ import (
 
 const sessionMoveLife = 15 * time.Minute
 
-var sessionMoveWatchRoutes = []string{
-	http.MethodPost + " /api/v2/session-moves/consume",
-	http.MethodPost + " /api/v2/session-moves/assign",
-}
-
 type sessionMoveCurrent struct {
 	sandbox    string
 	person     string
