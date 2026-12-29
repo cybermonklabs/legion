@@ -2,10 +2,18 @@ import { describe, expect, test } from "bun:test";
 import {
   type ConfirmedOutcome,
   createRecordProjection,
+  encodeRecords,
   type HostRecord,
   projectRecords,
 } from "./records";
-import { type NativeSession, type NativeSessionPayload, replacedChain } from "./records-native";
+import {
+  type MissingMailFacts,
+  type MissingSince,
+  missingSince,
+  type NativeSession,
+  type NativeSessionPayload,
+  replacedChain,
+} from "./records-native";
 import {
   BINDING,
   completion,
@@ -94,15 +102,17 @@ describe("one record for the follows and the native step", () => {
     expect(savedFollows(both)).toEqual(savedFollows(alone));
   });
 
-  test("the same record written twice does not bring back a topic that was ended", () => {
+  test("a record written twice counts once, and both copies keep their bytes", () => {
     const list = optional(BINDING, "list", "follow-change", { ...follows, native });
     const ended = optional(BINDING, "ended", "follow-change", {
       operation: "change",
       added: {},
       removed: { topics: follows.topics },
     });
-    const view = found(projectRecords(BINDING, [list, ended, list]));
+    const lines = [list, ended, list].map((record) => `${JSON.stringify(record)}\n`);
+    const view = found(projectRecords(BINDING, lines));
     expect(savedFollows(view).state?.topics).toEqual([]);
+    expect(encodeRecords(view)).toBe(lines.join(""));
   });
 });
 
@@ -216,10 +226,23 @@ test("the library's record of projects comes back exactly as the newest one was 
   expect(nativeOf().projectRecord).toBeUndefined();
 });
 
+test("the newest path change that was saved is the one that counts", () => {
+  const { pathChangeSaved } = nativeOf(
+    news("first", { pathChangeSaved: "move-1" }),
+    news("newest", { pathChangeSaved: "move-2" }),
+    news("other", { answered: ["a"] })
+  );
+  expect(pathChangeSaved).toBe("move-2");
+});
+
 describe("the sessions that this one replaced", () => {
   const handled = (
     id: string,
-    logStoredAt?: number,
+    times: {
+      readonly logStoredAt?: number;
+      readonly oldestOpenStoredAt?: number;
+      readonly listConfirmedAt?: number;
+    },
     outcome: ConfirmedOutcome = { kind: "passed-over", shown: false, reason: "late" }
   ): HostRecord<"completion"> => {
     const record = completion(
@@ -227,11 +250,11 @@ describe("the sessions that this one replaced", () => {
       outcome,
       id
     );
-    return { ...record, payload: { ...record.payload, logStoredAt } };
+    return { ...record, payload: { ...record.payload, ...times } };
   };
 
   test("the next session gets this one first, and each earlier one with its answer", () => {
-    const held = { session: "answered", answer: "held", by: "another", since: T0 } as const;
+    const held = { answer: "held", by: "another", since: T0 } as const;
     const view = found(
       projectRecords(BINDING, [
         news("replaces", {
@@ -243,39 +266,83 @@ describe("the sessions that this one replaced", () => {
         }),
         news("connected", { connectedAt: T0 - HOUR }),
         news("connected-again", { connectedAt: T0 }),
-        handled("newer", T0 + 2 * HOUR),
-        handled("older", T0 + HOUR),
-        handled("not-its-own-mailbox"),
-        news("answer", { replaced: [held] }),
+        handled("newer", { logStoredAt: T0 + 2 * HOUR }),
+        handled("older", { logStoredAt: T0 + HOUR, listConfirmedAt: T0 + HOUR }),
+        handled("not-its-own-mailbox", { oldestOpenStoredAt: T0 }),
+        news("answer", { replaced: [{ session: "answered", ...held }] }),
       ])
     );
-    expect(view.native.replaced.map(({ session, answer }) => [session, answer?.by])).toEqual([
-      ["earlier", undefined],
-      ["answered", "another"],
-      ["oldest", undefined],
-    ]);
-    const { replaces, replaced } = replacedChain(view, "native");
-    expect(replaces).toEqual([
+    expect(replacedChain(view, "native")).toEqual([
       {
         session: BINDING.sessionId,
         path: "native",
         connectedAt: T0 - HOUR,
         lastHandledStoredAt: T0 + 2 * HOUR,
+        oldestOpenStoredAt: T0,
+        listConfirmedAt: T0 + HOUR,
       },
       { session: "earlier", path: "native", connectedAt: T0 - 5 * HOUR },
-      { session: "answered", path: "native" },
+      { session: "answered", path: "native", answer: held },
       { session: "oldest", path: "relay" },
     ]);
-    expect(replaced).toEqual([held]);
   });
 
   test("a refused message does not move the time of the last one that it handled", () => {
     const refused = { kind: "refused", shown: false, reason: "not for this session" } as const;
     const { lastHandledStoredAt } = nativeOf(
-      handled("own", T0 + HOUR),
-      handled("refused", T0 + 3 * HOUR, refused)
+      handled("own", { logStoredAt: T0 + HOUR }),
+      handled("refused", { logStoredAt: T0 + 3 * HOUR }, refused)
     );
     expect(lastHandledStoredAt).toBe(T0 + HOUR);
+  });
+
+  const MINUTE = HOUR / 60;
+  const connected = { connectedAt: T0 - HOUR, listConfirmedAt: T0 + 4 * HOUR };
+  type Facts = MissingMailFacts & { readonly nothingMissingAt?: number };
+  const times: readonly [string, Facts, MissingSince][] = [
+    [
+      "the oldest open message",
+      { ...connected, lastHandledStoredAt: T0 + 2 * HOUR, oldestOpenStoredAt: T0 },
+      { since: T0 - 5 * MINUTE, orEarlier: false },
+    ],
+    [
+      "the newest handled message where none is open",
+      { ...connected, lastHandledStoredAt: T0 + 2 * HOUR },
+      { since: T0 + 2 * HOUR - 5 * MINUTE, orEarlier: false },
+    ],
+    [
+      "the confirmed list where a direct message came after it",
+      { ...connected, lastHandledStoredAt: T0 + 11 * MINUTE, listConfirmedAt: T0 },
+      { since: T0 - 5 * MINUTE, orEarlier: false },
+    ],
+    [
+      "the last answer that showed nothing missing",
+      { ...connected, lastHandledStoredAt: T0, nothingMissingAt: T0 + 3 * HOUR },
+      { since: T0 + 3 * HOUR - 5 * MINUTE, orEarlier: false },
+    ],
+    [
+      "the first connection where nothing was handled",
+      connected,
+      { since: T0 - HOUR, orEarlier: false },
+    ],
+    [
+      "an open message from before the first connection",
+      { ...connected, oldestOpenStoredAt: T0 - 2 * HOUR },
+      { since: T0 - 2 * HOUR, orEarlier: false },
+    ],
+    [
+      "a time or earlier without a confirmed list",
+      { connectedAt: T0 - HOUR, lastHandledStoredAt: T0 },
+      { since: T0 - 5 * MINUTE, orEarlier: true },
+    ],
+    [
+      "a time or earlier after a lost record",
+      { ...connected, connectedAt: "not-known", lastHandledStoredAt: T0 },
+      { since: T0 - 5 * MINUTE, orEarlier: true },
+    ],
+  ];
+  test.each(times)("mail may be missing since %s", (_name, facts, since) => {
+    expect(missingSince(facts)).toEqual(since);
   });
 
   test("a further replacement keeps each earlier session with its saved answer", () => {
@@ -290,15 +357,15 @@ describe("the sessions that this one replaced", () => {
         )
       );
     };
-    const held = { session: "a", answer: "held", by: "elsewhere", since: T0 } as const;
+    const held = { answer: "held", by: "elsewhere", since: T0 } as const;
     const a = session("a", { connectedAt: T0 });
     const b = session(
       "b",
-      replacedChain(a, "native"),
+      { replaces: replacedChain(a, "native") },
       { connectedAt: T0 + HOUR },
-      { replaced: [held] }
+      { replaced: [{ session: "a", ...held }] }
     );
-    const { replaced } = session("c", replacedChain(b, "native")).native;
+    const { replaced } = session("c", { replaces: replacedChain(b, "native") }).native;
     expect(replaced).toEqual([
       { session: "b", path: "native", connectedAt: T0 + HOUR },
       { session: "a", path: "native", connectedAt: T0, answer: held },
@@ -307,23 +374,25 @@ describe("the sessions that this one replaced", () => {
     expect(unanswered.map((earlier) => earlier.session)).toEqual(["b"]);
   });
 
-  test("the next session gets at most the newest thousand, and only their answers", () => {
+  test("the next session gets at most the newest thousand, each of them once", () => {
     const replaces = Array.from({ length: 1_000 }, (_, index) => ({
       session: `earlier-${index}`,
       path: "native" as const,
+      answer: { answer: "taken" as const },
     }));
-    const replaced = replaces.map(({ session }) => ({ session, answer: "taken" as const }));
-    const view = found(projectRecords(BINDING, [news("switch", { replaces, replaced })]));
-    const chain = replacedChain(view, "native");
-    expect(chain.replaces.map(({ session }) => session)).toEqual([
-      BINDING.sessionId,
-      ...replaces.slice(0, 999).map(({ session }) => session),
+    const twice = replaces.flatMap((earlier) => [
+      earlier,
+      { ...earlier, answer: { answer: "later" as const } },
     ]);
-    expect(chain.replaced).toEqual(replaced.slice(0, 999));
+    const view = found(projectRecords(BINDING, [news("switch", { replaces: twice })]));
+    expect(replacedChain(view, "native")).toEqual([
+      { session: BINDING.sessionId, path: "native" },
+      ...replaces.slice(0, 999),
+    ]);
   });
 
   test("a session that never connected is told apart from one whose first connection is lost", () => {
-    const { replaces } = replacedChain(
+    const chain = replacedChain(
       found(
         projectRecords(BINDING, [
           news("replaces", {
@@ -339,23 +408,27 @@ describe("the sessions that this one replaced", () => {
       ),
       "native"
     );
-    expect(replaces.map(({ connectedAt }) => connectedAt)).toEqual([
-      "not-known",
-      undefined,
-      "not-known",
-    ]);
+    expect(chain.map(missingSince)).toEqual(["not-known", undefined, "not-known"]);
   });
 
-  test("a switch that is written twice keeps the answer that has come", () => {
-    const replaces = [{ session: "old", path: "native" as const }];
-    const copied = { session: "old", answer: "later" as const };
-    const answer = { session: "old", answer: "taken" as const };
+  test("the newest answer counts, also when the switch is written again", () => {
+    const old = { session: "old", path: "native" } as const;
+    const replaces = [{ ...old, answer: { answer: "later" } }] as const;
     const { replaced } = nativeOf(
-      news("switch", { replaces, replaced: [copied] }),
-      news("answer", { replaced: [answer] }),
-      news("switch-again", { replaces, replaced: [copied] })
+      news("switch", { replaces }),
+      news("answer", { replaced: [{ session: "old", answer: "held", by: "another" }] }),
+      news("newer", { replaced: [{ session: "old", answer: "taken" }] }),
+      news("switch-again", { replaces })
     );
-    expect(replaced).toEqual([{ session: "old", path: "native", answer }]);
+    expect(replaced).toEqual([{ ...old, answer: { answer: "taken" } }]);
+  });
+
+  test("a replaced session whose answer cannot be read is refused", () => {
+    const line = JSON.stringify({
+      ...news("switch", {}),
+      payload: { replaces: [{ session: "old", path: "native", answer: "taken" }] },
+    });
+    expect(createRecordProjection(BINDING).prepare([line]).kind).toBe("unavailable");
   });
 });
 
@@ -387,7 +460,7 @@ test("a copy that an operator gives again counts once for each time that he give
   );
 });
 
-test("a refusal keeps its case, and a refused input is not saved without one", () => {
+test("a refusal keeps its case, and only a refused input has one", () => {
   const refused = (refusal: object): string => {
     const record = completion(PERSON, { kind: "refused", shown: false, reason: "not for it" });
     const outcome = { ...record.payload.outcome, refusal };
@@ -396,7 +469,9 @@ test("a refusal keeps its case, and a refused input is not saved without one", (
   const refusal = { kind: "agent_input_refused", case: "other_session" };
   const { completions } = found(projectRecords(BINDING, [refused(refusal)]));
   expect(completions[0]?.outcome).toMatchObject({ kind: "refused", refusal });
-  for (const broken of [{ kind: refusal.kind }, { ...refusal, case: "" }])
+  const other = { kind: "invalid_message" };
+  expect(createRecordProjection(BINDING).prepare([refused(other)]).kind).toBe("found");
+  for (const broken of [{ kind: refusal.kind }, { ...refusal, case: "" }, { ...refusal, ...other }])
     expect(createRecordProjection(BINDING).prepare([refused(broken)]).kind).toBe("unavailable");
 });
 

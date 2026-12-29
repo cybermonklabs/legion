@@ -134,6 +134,8 @@ export type CompletionPayload = {
   readonly identity: HandledIdentity;
   readonly messageId?: string | undefined;
   readonly logStoredAt?: number | undefined;
+  readonly oldestOpenStoredAt?: number | undefined;
+  readonly listConfirmedAt?: number | undefined;
 } & (
   | { readonly confirmation: "confirmed"; readonly outcome: ConfirmedOutcome | ImportedOutcome }
   | { readonly confirmation: "unconfirmed-host"; readonly outcome: UnconfirmedOutcome }
@@ -444,7 +446,9 @@ const answerOutcomes = [
         refusal: z
           .object({ kind: text, case: text.optional() })
           .passthrough()
-          .refine((refusal) => refusal.kind !== "agent_input_refused" || refusal.case !== undefined)
+          .refine(
+            (refusal) => (refusal.kind === "agent_input_refused") === (refusal.case !== undefined)
+          )
           .optional(),
       })
       .passthrough()
@@ -494,6 +498,8 @@ const completionFields = {
   identity: HandledIdentitySchema,
   messageId: text.optional(),
   logStoredAt: time.optional(),
+  oldestOpenStoredAt: time.optional(),
+  listConfirmedAt: time.optional(),
 };
 export const CompletionPayloadSchema = z.discriminatedUnion("confirmation", [
   z
@@ -1080,10 +1086,11 @@ export function createRecordProjection(binding: Binding): RecordProjection {
               reason: "Record projection changed after batch preparation",
             };
           for (const { decoded, repeated } of batch) {
-            records.push(decoded.preserved);
+            const { raw, record } = decoded.preserved;
+            records.push(repeated ? { raw, record: undefined } : decoded.preserved);
             if (repeated) continue;
             ids.set(decoded.head.id, decoded.canonical);
-            if (decoded.preserved.record !== undefined) apply(decoded.preserved.record);
+            if (record !== undefined) apply(record);
           }
           revision += 1;
           committed = view();

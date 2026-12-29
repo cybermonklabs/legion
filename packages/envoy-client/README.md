@@ -299,10 +299,11 @@ On the native path a session takes its mail straight from Envoy. No session is o
 number in Envoy's log (`at`), the sessions that it replaced, the library's own record of projects,
 and the notices that the agent has not read.
 
-When another session replaces this one, the host writes both fields of `replacedChain` into one
-`native-session` record of the new session. They name this session and those before it, the newest
-first and at most 1,000 together, each with the answer that Envoy gave for it.
-Only a new session replaces another, at its own first start. A resumed session replaces nothing.
+When another session replaces this one, the host writes the list of `replacedChain` as `replaces`
+into a `native-session` record of the new session. It names this session and those before it, the
+newest first and at most 1,000 together, each with the answer that Envoy gave for it. An answer that
+comes later goes into `replaced`, and the newest one counts. Only a new session replaces another, at
+its own first start. A resumed session replaces nothing.
 
 A host writes all that the library gives in one `save` as one record, so a crash keeps the whole
 step or none of it. That record is a `native-session`. Where the step changes what the session
@@ -312,9 +313,21 @@ the follows. `at` and `projectRecord` come back as they were given, and nothing 
 the time of a copy that an operator gave again.
 
 A completion holds the time at which Envoy stored the message (`logStoredAt`) only for mail of the
-session's own mailbox, and not for mail that it took over from a session that it replaced. A notice
-about messages that may be missing starts at the newest of these times. A refused message does not
-move it.
+session's own mailbox, and not for mail that it took over from a session that it replaced. It also
+holds that time for the oldest message of the own mailbox that is still open (`oldestOpenStoredAt`),
+and leaves it out where none is. `listConfirmedAt` is the time at which Envoy last confirmed the
+session's own list, as the library's `status()` gives it. The library has none from a restart until
+the first answer without a gap. So the newest one that any completion saved counts, and a completion
+without it erases nothing. For `oldestOpenStoredAt` only the last completion counts.
+
+`missingSince` makes one time of these facts, for this session and for each that it replaced: the
+earliest of the newest handled message, the oldest open one and the confirmed list, less five
+minutes. For this session alone, while the program runs, the host also gives it the two times of
+`status()`: the newer `listConfirmedAt`, and `nothingMissingAt`. The second can move the result
+forward, but not past the confirmed list, and it is never saved. They say nothing about the mailbox
+of a replaced session, so only the times in its own entry count for that. A session that has handled
+none has the time of its first connection instead. A refused message does not count as handled
+there. `orEarlier` is true where the first connection or the confirmed list is not known.
 
 A session takes over no record of another. A fork starts with a copy of the first session's entries,
 so a store that keeps its records there leaves those out, and the projection refuses any that reach
