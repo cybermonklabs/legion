@@ -52,14 +52,29 @@ type deploysResponse struct {
 }
 
 type deploysQuery struct {
-	Repo string `query:"repo" required:"true"`
-	deployKeyQuery
+	Repo               string `query:"repo" required:"true"`
+	Program            string `query:"program"`
+	OriginRepositoryID string `query:"origin_repository_id"`
+	RunID              string `query:"run_id"`
+	RunAttempt         string `query:"run_attempt"`
+	RecordKey          string `query:"record_key"`
 }
 
 type deploysV2Query struct {
 	pageQuery
-	Repo string `query:"repo"`
-	deployKeyQuery
+	Repo               string `query:"repo"`
+	Program            string `query:"program"`
+	OriginRepositoryID string `query:"origin_repository_id"`
+	RunID              string `query:"run_id"`
+	RunAttempt         string `query:"run_attempt"`
+	RecordKey          string `query:"record_key"`
+}
+
+func (q deploysV2Query) key() deployKeyQuery {
+	return deployKeyQuery{
+		Program: q.Program, OriginRepositoryID: q.OriginRepositoryID,
+		RunID: q.RunID, RunAttempt: q.RunAttempt, RecordKey: q.RecordKey,
+	}
 }
 
 func deployWriterOf(actor model.Actor) model.Actor {
@@ -232,7 +247,7 @@ func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[deploysV2Query](r)
-	_, deploys, err := s.deploysIn(r.Context(), query.Repo, query.deployKeyQuery)
+	_, deploys, err := s.deploysIn(r.Context(), query.Repo, query.key())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
