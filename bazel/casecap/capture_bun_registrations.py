@@ -199,6 +199,8 @@ def public_targets(graph, only, packages):
             continue
         rule = graph.rules[label]
         args = graph.values(label, "args")
+        if "bun-case-cap" not in tags and not (BUN in args and "--junit" in args):
+            continue
         runner = label
         if rule.kind == "timed_service_test" and BUN in args:
             service = graph.values(label, "service")
@@ -207,9 +209,6 @@ def public_targets(graph, only, packages):
             runner = service[0]
         runner_attrs = graph.rules[runner].attrs
         env = {row["key"]: row["value"] for row in runner_attrs.get("env", {}).get("stringDictValue", ())}
-        if ("bun-case-cap" not in tags and PUBLIC_LABEL not in env
-                and not (BUN in args and "--junit" in args)):
-            continue
         options = ()
         if BUN in args:
             start = args.index(BUN) + 3
@@ -390,6 +389,22 @@ def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tr
     }
 
 
+def read_saved_graph(path, reader, *, side, snapshot):
+    data = path.read_bytes()
+    if snapshot is not None:
+        attestation = f"{snapshot} {sha256(data).hexdigest()} //...\n"
+        try:
+            recorded = path.with_suffix(".snapshot").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            recorded = None
+        if recorded != attestation:
+            raise CaptureError(f"saved rule graph does not identify the {side} snapshot")
+    graph = reader(line for line in data.decode().splitlines() if line.strip())
+    if not graph.tests():
+        raise CaptureError(f"the {side} rule graph contains no runnable tests")
+    return graph
+
+
 def capture(args):
     root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
     base, head = (git_id(root, revision, "commit") for revision in (args.base, args.head))
@@ -426,9 +441,9 @@ def capture(args):
                     graphs.append(query_packages(reader, tree, startup, packages_at(root, commit) & packages,
                                                  work / f"{side}.query"))
             else:
-                for path in (args.base_rules, args.head_rules):
-                    with path.open(encoding="utf-8") as stream:
-                        graphs.append(reader(line for line in stream if line.strip()))
+                for (side, commit, _), path in zip(sides, (args.base_rules, args.head_rules), strict=True):
+                    snapshot = git_id(root, commit, "tree") if args.target is None else None
+                    graphs.append(read_saved_graph(path, reader, side=side, snapshot=snapshot))
             if args.changed_packages_out is not None:
                 known = tuple(packages_at(root, commit) for _, commit, _ in sides)
                 packages = changed_packages(root, base, head, known, graphs)

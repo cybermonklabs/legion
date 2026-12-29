@@ -190,7 +190,7 @@ def site_anchor(record, anchors):
     if record.get("caller") is None:
         return site
     caller = anchors.get(tuple(record["caller"]))
-    return (site, caller) if site is not None and caller is not None else None
+    return (site, caller) if site is not None and caller is not None else site
 
 
 def row_name(row):
@@ -307,20 +307,21 @@ def registration_key(row, path, hooks):
     return row["entry"], row["preload"], path, row_name(row), evidence_key(row, hooks)
 
 
-def process_wrapper_move(row, candidates, before_anchors, head_anchors):
+def process_wrapper_donors(row, candidates, before_anchors, head_anchors):
     scope = row["suite"]
     if (row["kind"] != "row" or len(scope) != 1 or scope[0]["title"] != ""
             or not row["site"] or row["site"][0] != PROCESS_ROW):
-        return False
+        return []
     wrapper = head_anchors.get(source_site(scope[0]))
     if not wrapper or json.loads(wrapper)[:3] != [PROCESS_ROW, [["processRowWithSetup", 1]], ["describe"]]:
-        return False
+        return []
     anchor = head_anchors.get(source_site(row))
     if anchor is None:
-        return False
+        return []
     path, context, callee, arguments = json.loads(anchor)
     if [path, context, callee] != [PROCESS_ROW, [["processRow", 1]], ["test"]]:
-        return False
+        return []
+    donors = []
     for prior in candidates:
         declaration = before_anchors.get(source_site(prior))
         if declaration is None:
@@ -331,8 +332,9 @@ def process_wrapper_move(row, candidates, before_anchors, head_anchors):
         rebound_guard = [["startGuard" if token == "useRowGuard" else token for token in argument]
                          for argument in old_arguments]
         if arguments == old_arguments or arguments == rebound_guard:
-            return True
-    return False
+            donors.append(prior)
+    return sorted(donors, key=ceiling)
+
 
 def ceiling(row):
     return row["timeout"] or 2**32
@@ -428,6 +430,7 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
             family, maximum, _ = grant
             prior_granted[family] = min(prior_granted.get(family, maximum), ceiling(row))
     groups = defaultdict(list)
+    process_moves = defaultdict(list)
     ambiguous_rows = []
     for row in new_rows:
         grant = hook_grant(row, head_grants)
@@ -456,13 +459,31 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
             continue
         if path is None:
             root = registration_key(row, (), head_hooks)
-            if process_wrapper_move(row, previous.get(root, ()), before_anchors, head_anchors):
-                path = ()
+            donors = process_wrapper_donors(row, previous.get(root, ()), before_anchors, head_anchors)
+            if donors:
+                process_moves[root].append((row, donors))
+                continue
         key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks)
         groups[key].append(row)
     consumed = set()
+    # Reserve the least sufficient declaration budget for each move before matching root rows.
+    for root, moves in process_moves.items():
+        surplus = len(moves) + len(groups.get(root, ())) - len(previous[root])
+        for row, donors in sorted(moves, key=lambda move: ceiling(move[0]), reverse=True):
+            requested = ceiling(row)
+            available = [donor for donor in donors if id(donor) not in consumed]
+            donor = next((old for old in available if ceiling(old) >= requested), available[-1] if available else None)
+            limit = ceiling(donor) if donor is not None else default
+            if donor is None or (surplus > 0 and requested <= default < limit):
+                surplus -= 1
+                limit = default
+            else:
+                consumed.add(id(donor))
+            if requested > limit:
+                problems.append(finding(row, target, limit))
+
     for key, records in groups.items():
-        budgets = [(ceiling(row), id(row)) for row in previous.get(key, ())]
+        budgets = [(ceiling(row), id(row)) for row in previous.get(key, ()) if id(row) not in consumed]
         budgets.extend([(default, None)] * (len(records) - len(budgets)))
         ordered = sorted(records, key=ceiling, reverse=True)
         for row, (limit, donor) in zip(ordered, sorted(budgets, key=lambda budget: budget[0], reverse=True)):

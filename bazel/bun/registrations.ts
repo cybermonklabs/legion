@@ -61,7 +61,6 @@ function prepare(args: string[]): void {
   const config = existsSync(pathname) ? Bun.TOML.parse(readFileSync(pathname, "utf8")) : {};
   const test = (config.test ??= {}) as {
     preload?: string[] | string;
-    timeout?: number;
     root?: string;
     pathIgnorePatterns?: string[] | string;
   };
@@ -71,9 +70,9 @@ function prepare(args: string[]): void {
     fail("invalid [test].preload in the action's bunfig.toml");
   }
   const inherited = process.env.LEGION_BUN_REGISTRATION_TIMEOUT;
-  const defaultTimeout = inherited ? Number(inherited) : (test.timeout ?? bunDefault);
+  const defaultTimeout = inherited ? Number(inherited) : bunDefault;
   if (!Number.isInteger(defaultTimeout) || defaultTimeout < 1 || defaultTimeout > maxU32) {
-    fail("invalid command or configured Bun timeout");
+    fail("invalid command Bun timeout");
   }
 
   const discovery = join(directory, "discovery");

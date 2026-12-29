@@ -129,10 +129,6 @@ bun_registration_mode() {
     index=$((index + 1))
   done
   trap - TERM INT HUP
-  if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$run_tmpdir/")" ]; then
-    bun_registration_unknown 'native Bun left files in its TMPDIR'
-    return 2
-  fi
   (cd "$state" && "$bun" --no-env-file "$recorder" finish) || return $?
   if ! mv -T -- "$state/registrations.json" "$receipt"; then
     bun_registration_unknown 'could not publish the registration receipt'

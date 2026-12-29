@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from casecap.registrations import compare_target, read_bundle, source_positions
+from casecap.registrations import PROCESS_ROW, compare_target, read_bundle, source_positions
 
 
 TARGET = "//pkg:test"
@@ -98,6 +98,54 @@ class RegistrationComparisonTest(TestCase):
         head = receipt(current, scopes=head_scopes)
         return compare_target(before, head, default, default, before_anchors or {}, head_anchors or {})
 
+    def compare_process_move(self, retained_limit, inline_limit, moved_limit, *, root_limit=None,
+                             another_retained_limit=None, default=5000):
+        prior_site = [PROCESS_ROW, 14, 3]
+        head_site = [PROCESS_ROW, 18, 3]
+        wrapper_site = [PROCESS_ROW, 32, 3]
+        inline_site = [PROCESS_ROW, 48, 5]
+        prior = [{**row(retained_limit), "site": prior_site}]
+        if another_retained_limit is not None:
+            prior.append({**row(another_retained_limit), "site": prior_site})
+        if inline_limit is not None:
+            prior.append({**row(inline_limit), "site": inline_site})
+        scope = [{**suite("", 1, 32), "site": wrapper_site}]
+        current = [{**row(moved_limit, scope), "site": head_site}]
+        if root_limit is not None:
+            current.insert(0, {**row(root_limit), "site": head_site})
+        before_anchors = {
+            tuple(prior_site): json.dumps([PROCESS_ROW, [["processRow", 1]], ["test"], [["name"], ["useRowGuard"]]]),
+            tuple(inline_site): json.dumps([PROCESS_ROW, [["inlined", 1]], ["test"], [["name"], ["startGuard"]]]),
+        }
+        head_anchors = {
+            tuple(head_site): json.dumps([PROCESS_ROW, [["processRow", 1]], ["test"], [["name"], ["startGuard"]]]),
+            tuple(wrapper_site): json.dumps([PROCESS_ROW, [["processRowWithSetup", 1]], ["describe"], [[], []]]),
+        }
+        return self.compare(prior, current, default=default, before_anchors=before_anchors, head_anchors=head_anchors)
+
+    def test_process_wrapper_only_spends_the_retained_declarations_budget(self):
+        for default in (5000, 30000):
+            with self.subTest(default=default):
+                problems = self.compare_process_move(5000, 20000, 20000, default=default)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"{PROCESS_ROW}:18: Bun case  > case", problems[0])
+                self.assertIn("5000 to 20000", problems[0])
+
+    def test_process_wrapper_preserves_the_retained_high_budget_after_a_move(self):
+        self.assertEqual(self.compare_process_move(20000, 5000, 20000), [])
+
+    def test_process_wrapper_and_root_row_share_prior_budgets_once(self):
+        problems = self.compare_process_move(20000, None, 20000, root_limit=20000)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{PROCESS_ROW}:18: Bun case case", problems[0])
+        self.assertIn("5000 to 20000", problems[0])
+        self.assertEqual(self.compare_process_move(20000, None, 20000, root_limit=20000,
+                                                   another_retained_limit=20000), [])
+        self.assertEqual(self.compare_process_move(5000, None, 5000, root_limit=20000,
+                                                   another_retained_limit=20000), [])
+        self.assertEqual(self.compare_process_move(20000, None, 5000, root_limit=20000), [])
+        self.assertEqual(self.compare_process_move(1000, None, 1000, root_limit=5000), [])
+
     def test_same_title_rows_in_different_suites_do_not_share_budgets(self):
         north = [suite("north", 1, 10)]
         south = [suite("south", 1, 20)]
@@ -127,6 +175,31 @@ class RegistrationComparisonTest(TestCase):
         problems = self.compare(before, after, before_anchors=anchors, head_anchors=anchors)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(f"{ENTRY}:40: Bun case same > case", problems[0])
+        self.assertIn("5000 to 20000", problems[0])
+
+    def test_repeated_suites_keep_known_sites_when_callers_are_unresolved(self):
+        first = [suite("same", 1, 10)]
+        second = [suite("same", 2, 10)]
+        before = [{**row(20000, first, line=30), "caller": location(99)},
+                  {**row(5000, second, line=40), "caller": location(99)}]
+        after = [{**row(5000, first, line=30), "caller": location(99)},
+                 {**row(20000, second, line=40), "caller": location(99)}]
+        anchors = {tuple(location(10)): "shared suite site", tuple(location(30)): "high row site",
+                   tuple(location(40)): "low row site"}
+        problems = self.compare(before, after, default=30000, before_anchors=anchors, head_anchors=anchors)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{ENTRY}:40: Bun case same > case", problems[0])
+        self.assertIn("5000 to 20000", problems[0])
+
+    def test_repeated_suites_keep_known_callers_at_a_shared_site(self):
+        first = [suite("same", 1, 10)]
+        second = [suite("same", 2, 10)]
+        before = [{**row(20000, first), "caller": location(11)}, {**row(5000, second), "caller": location(12)}]
+        after = [{**row(5000, first), "caller": location(11)}, {**row(20000, second), "caller": location(12)}]
+        anchors = {tuple(location(10)): "shared suite site", tuple(location(30)): "shared row site",
+                   tuple(location(11)): "high caller", tuple(location(12)): "low caller"}
+        problems = self.compare(before, after, default=30000, before_anchors=anchors, head_anchors=anchors)
+        self.assertEqual(len(problems), 1, problems)
         self.assertIn("5000 to 20000", problems[0])
 
     def test_ambiguous_repeated_suite_rows_each_consume_a_budget(self):

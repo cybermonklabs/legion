@@ -175,6 +175,37 @@ console.log("wrapped implicit global registration recorded");
 '
 }
 
+native_defaults() (
+  export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/native-defaults
+  export LEGION_BUN_REGISTRATIONS=1 LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//pkg:recorder
+  export TEST_UNDECLARED_OUTPUTS_DIR=$TEST_TMPDIR/outputs XML_OUTPUT_FILE=$TEST_TMPDIR/junit.xml
+  mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR" "$pkg/defaults"
+  printf '[test]\ntimeout = 20\n' > "$pkg/defaults/bunfig.toml"
+  cat > "$pkg/defaults/inherited.test.ts" <<'EOF'
+import { afterAll, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+const path = mkdtempSync(join(tmpdir(), "registered-cleanup-"));
+afterAll(() => rmSync(path, { recursive: true }));
+test("inherited", () => { throw new Error("body ran"); });
+EOF
+  bash "$runner" bun - pkg/defaults --junit --tmpdir-left-empty \
+    --case-cap-checker check - _main/bazel/bun/case-caps.ts \
+    -- bun test ./inherited.test.ts
+  RECEIPT="$TEST_UNDECLARED_OUTPUTS_DIR/registrations.json" "$runfiles/bun" --no-env-file -e '
+import assert from "node:assert/strict";
+const {rows} = await Bun.file(process.env.RECEIPT).json();
+assert.deepEqual(rows.map((row) => [row.name, row.default, row.timeout]),
+  [["afterAll", 5000, 5000], ["inherited", 5000, 5000]]);
+'
+)
+
+if [ "${1:-}" = --native-defaults ]; then
+  native_defaults
+  exit
+fi
+
 if [ "${1:-}" = --implicit-global ]; then
   implicit_global_capture
   exit
@@ -223,6 +254,7 @@ run one-parallel-entry --parallel=2 ./b.test.cjs
 run one-worker --parallel=1 ./a.test.ts ./b.test.cjs
 run empty ./empty.test.ts
 implicit_global_capture
+native_defaults
 
 REGISTRATION_HARNESS_SCRATCH="$scratch" "$runfiles/bun" --no-env-file -e '
 import assert from "node:assert/strict";

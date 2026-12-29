@@ -132,6 +132,9 @@ capture_graph() {
   local tree=$1 output=$2
   (cd "$tree" && python3 -I - "$scratch/base-graph-reader.py" "$output") <<'PY'
 import runpy
+import hashlib
+from pathlib import Path
+import subprocess
 import sys
 
 reader = runpy.run_path(sys.argv[1])["RuleGraph"]
@@ -139,6 +142,11 @@ reader.FLAGS = tuple(flag + ",local" if flag.startswith("--proto:output_rule_att
                      for flag in reader.FLAGS)
 if not reader.load(sys.argv[2]).tests():
     raise SystemExit("the rule graph contains no runnable tests")
+graph = Path(sys.argv[2])
+snapshot = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+with graph.open("rb") as stream:
+    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+graph.with_suffix(".snapshot").write_text(f"{snapshot} {digest} {reader.QUERY}\n", encoding="utf-8")
 PY
 }
 
