@@ -4,7 +4,7 @@ title: Keyed writes
 ## Keyed writes
 
 A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it until Dispatch stores a refusal, which only a new key gets past, and new for every new one.
-On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already.
+On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber: each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
 A repeat that is answered from a stored answer does not run the handler again.
 A refusal that the route's caller gate gives comes before the key is claimed, so Dispatch keeps nothing for it and judges a repeat under the same key again.
 What a repeat answers on most routes, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
@@ -14,7 +14,6 @@ A replay of a stored success of a command run's plan review or reversal checks o
 A replay of a status change leaves out of `changed` each issue that the present caller may not see, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of such a write keeps its code, and its text names only issues that the present caller may see.
 Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer.
-`KEY_REUSED` names the first request, but not where its path names an issue that the present caller may not see.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
 

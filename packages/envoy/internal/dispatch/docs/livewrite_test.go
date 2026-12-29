@@ -79,7 +79,7 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "typed"))
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	close(resume)
@@ -98,9 +98,28 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	}
 }
 
+var errCommitAnswerLost = errors.New("commit outcome unknown")
+
+type lostCommitAnswerTx struct {
+	pgx.Tx
+}
+
+func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
+	if err := tx.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	return errCommitAnswerLost
+}
+
 func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	failed := make(chan struct{})
+	service.beforeFailedEviction = func(room string) {
+		if room == artifactID {
+			close(failed)
+		}
+	}
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -108,17 +127,14 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 		t.Fatalf("begin edit transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
+	joined, ledger := service.Join(ctx, lostCommitAnswerTx{Tx: tx})
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
-	if err := ledger.runQueue(ctx, ledger.recordSettlementCredit); err != nil {
-		t.Fatalf("run the edit's write phase: %v", err)
+	if err := ledger.Commit(ctx); !errors.Is(err, errCommitAnswerLost) {
+		t.Fatalf("commit = %v, want its lost answer", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit edit transaction: %v", err)
-	}
-	ledger.fail(errors.New("commit outcome unknown"))
+	testwait.Receive(t, "the write's room to fail, since the commit may have landed", failed)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "after\n" {
 		t.Fatalf("document after failing its live write = %q (%v), want the committed text", got, err)
 	}
@@ -190,7 +206,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	ledger.publish()
@@ -237,12 +253,12 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 			return fmt.Errorf("snapshot the document: %w", err)
 		}
 		tx, _ := txFromContext(ctx)
-		head, err := transactionHead(ctx, tx, artifactID)
+		stored, err := transactionHistoryHead(ctx, tx, artifactID)
 		if err != nil {
 			return fmt.Errorf("read the transaction's head: %w", err)
 		}
-		if head <= held {
-			return fmt.Errorf("the snapshot stored nothing of the room's held update: the transaction's head is %d, the stored head was %d", head, held)
+		if stored.head <= held {
+			return fmt.Errorf("the snapshot stored nothing of the room's held update: the transaction's head is %d, the stored head was %d", stored.head, held)
 		}
 		if through := cursor.heldThrough(); through != held {
 			return fmt.Errorf("the room's cursor stands at %d inside the transaction, want %d: the snapshot's versions are not committed", through, held)
@@ -303,6 +319,33 @@ func TestJoinedClosePreparationRollsBackWithoutPublishing(t *testing.T) {
 	}
 	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) || asksOn(t, service, artifactID) != 0 || latestVersionNumber(t, service, artifactID) != version || latestEventID(t, service.store) != event {
 		t.Fatal("rollback left close-generated document, ask, version or event changes")
+	}
+}
+
+func TestJoinedClosePreparationRefusesARoomThatFailedUnderItsFork(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Context.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	editAsBrowserPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "pending-author"},
+		appendBlockWithCraftedID(t, ":::ask{urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n", "bad\x00id"))
+	waitForLandedAppends(t, service, artifactID)
+	evict := make(chan struct{})
+	service.beforeFailedEviction = func(string) { <-evict }
+	testcleanup.Add(t, func() { close(evict) })
+	service.afterForkRead = onFirst(artifactID, func() { service.failRoom(artifactID, errors.New("the settlement's commit failed")) })
+	_, ledger := joinProbe(t, service)
+	_, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	if !errors.Is(err, ErrServiceUnavailable) {
+		t.Errorf("prepare from a failed room's fork = %v, want %v", err, ErrServiceUnavailable)
+	}
+	var deferrable *ClosePreparationError
+	if errors.As(err, &deferrable) {
+		t.Errorf("prepare = %v, which a retry would leave out of the close; want a refusal it repeats", err)
+	}
+	if markdown, version, prepared := ledger.PreparedDocumentMarkdown(artifactID); prepared {
+		t.Errorf("the close holds version %d of a text that no transaction stored:\n%s", version, markdown)
 	}
 }
 

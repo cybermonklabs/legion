@@ -454,7 +454,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on `POST` and `PATCH` routes
  * and on `/api/v2`'s `PUT` and `DELETE`, unless the route declares `NoRequestKey`. `/api/v1`
- * keeps `PUT` and `DELETE` unkeyed. A repeat with the same key and request, once the first has
+ * keeps `PUT` and `DELETE` unkeyed, since they are idempotent already, except its `DELETE` of a
+ * subscriber: each call stores an unsubscribe request of its own, so a caller that repeats one uses
+ * `/api/v2` and a key. A repeat with the same key and request, once the first has
  * finished, is answered with the first's stored status and body and
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
@@ -468,6 +470,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * A repeat of a failed sync of a project's architecture sources imports what the first attempt did
+ * not, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST

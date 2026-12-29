@@ -242,14 +242,6 @@ func issueKeysIn(text string) []string {
 	return keys
 }
 
-func (s *server) namesHiddenIssue(ctx context.Context, text string) bool {
-	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, issueKeysIn(text))
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: read whether a refusal names a hidden issue", "route", routeName(ctx), "error", err)
-	}
-	return err != nil || len(hidden) > 0
-}
-
 func (details keptRefusalDetails) hidesIssue(hides func(string) bool) bool {
 	return slices.ContainsFunc(details.issues, func(issue keptRefusalIssue) bool { return hides(issue.Key) })
 }

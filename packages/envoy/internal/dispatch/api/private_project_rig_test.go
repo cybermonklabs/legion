@@ -776,31 +776,6 @@ func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
 	}
 }
 
-func TestAReusedKeyDoesNotNameTheRequestOfAHiddenIssue(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	visible := rig.issue(t, brokerTestProject, "Public issue", nil)
-	hidden := rig.issue(t, privateTestProject, "Private issue", nil)
-	rig.makePrivate(t)
-	key := uuid.NewString()
-	body := map[string]any{"state": "todo"}
-	requireTaken(t, "the person's write of the private issue",
-		keyedRequest(t, rig.handler, http.MethodPut, issueStatePath(hidden), body, brokerTestPerson, key), http.StatusOK)
-	request := rig.caller.presenting(t, http.MethodPut, issueStatePath(visible), scopedToken, body)
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	scoped := rig.serve(request)
-	own := keyedRequest(t, rig.handler, http.MethodPut, issueStatePath(visible), body, brokerTestPerson, key)
-	for _, response := range []*httptest.ResponseRecorder{scoped, own} {
-		requireRefused(t, response, http.StatusUnprocessableEntity, "KEY_REUSED")
-	}
-	if strings.Contains(scoped.Body.String(), hidden) {
-		t.Errorf("the refusal names the private issue: %s", scoped.Body)
-	}
-	if !strings.Contains(own.Body.String(), issueStatePath(hidden)) {
-		t.Errorf("the person's own refusal does not name the first request: %s", own.Body)
-	}
-}
-
 func TestKeptIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 	t.Parallel()
 	lost := &failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}
