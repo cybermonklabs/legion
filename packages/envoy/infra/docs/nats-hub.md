@@ -1254,7 +1254,7 @@ The release that grants Dispatch its reply prefix adds the subscribe
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
 a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release that adds the [session-access service](nats-permissions.md#dispatch-session-access-service)
+The release that adds the session-access service
 adds the leader read of `envoy_privacy_answer` to every set built on the listener grant, the
 request and its replies to `ListenerPermissions`, `ListenerHostPermissions`,
 `WebhookListenerHostPermissions` and `EdgePermissions`, both ends and the bucket's key write to

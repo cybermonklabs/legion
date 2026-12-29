@@ -868,6 +868,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
   It goes on a core NATS subject of the listener's kind: every listener in the cluster asks on one, and each edge listener on its own, which its grant alone publishes.
   Dispatch reads who asks from that subject and never from the request, because an edge server stands at a public address and whoever breaks into it can write any request.
+  NATS checks the connection and the subjects, not the credential that a request names, so Dispatch trusts a listener in the cluster to name the one the session registered with.
+  A broken-in edge can learn whether any person may read an event and report a use of any session, but gets no content.
   The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
   The question, and each read and write of the stored privacy answer, goes out with a reply address of its own and takes only the message that has that address for its subject.
   nats.go's shared inbox gives whatever the server delivers there to the one request that waits, so a host user could answer a listener's read with a message that it stored.
@@ -875,6 +877,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So no user of a session or a host sees an address of the stored answer that Dispatch or a listener in the cluster asks on.
   A listener under a host's user has only the ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
   An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
+  The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials

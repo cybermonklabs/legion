@@ -465,7 +465,7 @@ A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch,
 No server of this release reads or writes it.
 A listener that reads it must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
 
-1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../infra/docs/nats-permissions.md#dispatch-session-access-service).
+1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../ARCHITECTURE.md#session-access).
    A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
 
 2. Run `envoy-infra topology apply`.
@@ -473,7 +473,8 @@ A listener that reads it must hold Dispatch's messages while the hub refuses tha
 3. Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
 
 Rely on the answer for a private project only once the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
-Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../infra/docs/nats-permissions.md#dispatch-session-access-service)).
+Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
+Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 
 ### Restoring Dispatch's database
 
