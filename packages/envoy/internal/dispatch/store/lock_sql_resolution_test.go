@@ -134,6 +134,7 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	if err := control.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
+	wire := observeSessionLockWire(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +146,15 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	}
 	defer conn.Release()
 	pid := conn.Conn().PgConn().PID()
+	wire.reset()
+	err = ExecSessionLockWait(ctx, conn.Conn(), sessionSQL)
+	if sent := wire.snapshot(); err == nil || errors.As(err, &pgErr) || len(sent) != 0 || conn.Conn().IsClosed() {
+		t.Fatalf("the unknown field must refuse before send and preserve its session: error=%v, closed=%t, wire=%x", err, conn.Conn().IsClosed(), sent)
+	}
+	var still uint32
+	if err := conn.QueryRow(ctx, `select pg_catalog.pg_backend_pid()`).Scan(&still); err != nil || still != pid {
+		t.Fatalf("the refused session must remain usable on backend %d: backend=%d, error=%v", pid, still, err)
+	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

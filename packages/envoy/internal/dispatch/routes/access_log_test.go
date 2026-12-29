@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,8 +27,8 @@ func routeLines(logged *logBuffer, route string) []string {
 
 func routeLinesIn(written, route string) []string {
 	var lines []string
-	for _, line := range strings.Split(written, "\n") {
-		if strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, " route="+route+" ") {
+	for _, line := range accesslogtest.Lines(written) {
+		if accesslogtest.Field(line, "route") == route {
 			lines = append(lines, line)
 		}
 	}
@@ -40,10 +39,21 @@ func captureAccessLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
+func carries(t *testing.T, line string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		key, value, _ := strings.Cut(w, "=")
+		if got := accesslogtest.Field(line, key); got != value {
+			t.Errorf("access-log line %q has %s = %q, want %q", line, key, got, value)
+		}
+	}
+}
+
+//nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
 func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
 	for _, request := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/does-not-exist"},
@@ -61,11 +71,7 @@ func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("an unknown API path wrote %d access-log lines", len(lines))
 			}
-			for _, want := range []string{`method=` + request.method, `path=` + request.path, `host=A.Example.Test:8443 `, `status=404`, `caller_kind=anonymous`} {
-				if !strings.Contains(lines[0], want) {
-					t.Errorf("access-log line %q does not carry %q", lines[0], want)
-				}
-			}
+			carries(t, lines[0], `method=`+request.method, `path=`+request.path, `host=A.Example.Test:8443`, `status=404`, `caller_kind=anonymous`)
 		})
 	}
 }
@@ -85,11 +91,7 @@ func TestARoutesLineNamesTheHostItWasSentTo(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one whoami wrote %d access-log lines", len(lines))
 	}
-	for _, want := range []string{`host=B.Example.Test:8443 `, `caller_kind=user`, `caller=sami@d.example`, `status=200`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `host=B.Example.Test:8443`, `caller_kind=user`, `caller=sami@d.example`, `status=200`)
 }
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
@@ -111,11 +113,7 @@ func TestASignInCallbackNamesThePersonItSignedIn(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one callback wrote %d access-log lines", len(lines))
 	}
-	for _, want := range []string{`caller_kind=user`, `caller=` + rigEmail, `host=dispatch.test `, `user_agent=sign-in-browser/1.0`, `status=302`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `caller_kind=user`, `caller=`+rigEmail, `host=dispatch.test`, `user_agent=sign-in-browser/1.0`, `status=302`)
 	named := 0
 	for _, line := range strings.Split(logged.String(), "\n") {
 		if strings.Contains(line, rigEmail) {
@@ -150,11 +148,7 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the refused request wrote %d refused lines:\n%s", len(lines), logged.String())
 	}
-	for _, want := range []string{`path=/auth/whoami `, `host=B.Example.Test:8443 `, `address=127.0.0.1 `, `caller_kind=anonymous`, `status=400`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `path=/auth/whoami`, `host=B.Example.Test:8443`, `address=127.0.0.1`, `caller_kind=anonymous`, `status=400`)
 	if strings.Contains(lines[0], "198.51.100.8") {
 		t.Errorf("the refused request's line %q names the entry its X-Forwarded-For wrote", lines[0])
 	}
@@ -232,10 +226,10 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 			shares := accesslog.NewShares(metrics.New(), clock.Real())
 			var mu sync.Mutex
 			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
+			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
 				mu.Lock()
 				defer mu.Unlock()
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
 			})
 			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 				if row.configure != nil {
@@ -247,21 +241,18 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, row.request(t))
 			lines := accesslogtest.Lines(logged.String())
-			if len(lines) != 1 || !strings.Contains(lines[0], " route="+row.route+" ") {
+			if len(lines) != 1 || accesslogtest.Field(lines[0], "route") != row.route {
 				t.Fatalf("the request (answered %d) wrote the access-log lines\n%s\nwant one with route=%s", response.Code, strings.Join(lines, "\n"), row.route)
 			}
-			caller := " address=" + row.key + " "
 			if row.kind == "person" {
-				caller = " caller_kind=user caller=" + row.key + " "
-			}
-			if !strings.Contains(lines[0], caller) {
-				t.Fatalf("the line %q does not name %q, the key the row charges", lines[0], strings.TrimSpace(caller))
+				carries(t, lines[0], "caller_kind=user", "caller="+row.key)
+			} else {
+				carries(t, lines[0], "address="+row.key)
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Milliseconds: accesslogtest.Timings(t, lines[0])[0]}}
-			if !slices.Equal(charges, want) {
-				t.Fatalf("the request (answered %d) charged %+v, want %+v; its line: %s", response.Code, charges, want, lines[0])
+			if len(charges) != 1 || charges[0].Kind != row.kind || charges[0].Key != row.key || charges[0].Spent.Milliseconds() != accesslogtest.Timings(t, lines[0])[0] {
+				t.Fatalf("the request (answered %d) charged %+v, want one charge to %s %q of the time its line writes as db_ms; its line: %s", response.Code, charges, row.kind, row.key, lines[0])
 			}
 		})
 	}

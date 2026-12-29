@@ -340,7 +340,7 @@ func readOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (r
 	readErr = read(tx)
 	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
 	_, err := tx.Exec(ctx, end)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
@@ -520,16 +520,12 @@ func (s *server) movedApprovalRequestAdvice(
 }
 
 func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger, artifactID string) (*movedApprovalRequest, error) {
-	ask, queued := ledger.PendingApproval(artifactID)
-	if !queued {
-		stored, err := docs.OpenApprovalAsk(ctx, q, artifactID)
-		if err != nil {
+	ask := ledger.Asks.Approval(artifactID)
+	if ask == nil {
+		var err error
+		if ask, err = docs.OpenApprovalAsk(ctx, q, artifactID); err != nil || ask == nil {
 			return nil, err
 		}
-		if stored == nil {
-			return nil, nil
-		}
-		ask = *stored
 	}
 	if ask.State != "open" || ask.Approval == nil {
 		return nil, nil

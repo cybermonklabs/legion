@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -42,7 +44,7 @@ func isDispatchJudge(r *http.Request) bool {
 	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func (admission *JudgeAdmission) admits(r *http.Request) bool {
+func judgeAdmits(admission *JudgeAdmission, r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
 		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
@@ -145,16 +147,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	verified, err := s.deps.BrokerTokens.VerifyHeld(r.Context(), r)
 	if err != nil {
-		return model.Actor{}, false, s.verifyRefusal(err)
+		return model.Actor{}, false, s.verifyRefusal(r.Context(), err)
 	}
 	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
-		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
-		if err != nil {
-			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
-		}
-		if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
-			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
+		if err := checkBrokerSessionAssignment(r.Context(), s.deps.Store.Pool, caller); err != nil {
+			return model.Actor{}, false, err
 		}
 	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
@@ -163,13 +160,58 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 
 	caller, keptUntil, err := s.deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
-		return model.Actor{}, false, s.verifyRefusal(err)
+		return model.Actor{}, false, s.verifyRefusal(r.Context(), err)
 	}
 
 	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
 		kept.set(keptUntil)
 	}
 
+	actor := brokerSessionActor(caller)
+	writer := caller.Person
+	switch {
+	case caller.ResultsOnly:
+		writer = caller.Session
+	case writer == "":
+		writer = serviceLoginPrefix + caller.Service
+	}
+	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
+	return actor, false, nil
+}
+
+func checkBrokerSessionAssignment(ctx context.Context, q queryer, caller ciphertoken.Caller) error {
+	if !caller.PersonPod || caller.Session == "" {
+		return nil
+	}
+	current, err := currentSessionMove(ctx, q, caller.Session)
+	if err != nil {
+		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
+	}
+	if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
+		return errorf(apicode.BrokerTokenNotASession,
+			"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
+	}
+	return nil
+}
+
+func (s *server) recheckBrokerWriter(r *http.Request, q queryer, prior model.Actor) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return nil
+	}
+	if s.deps.BrokerTokens == nil || prior.Credential == nil {
+		return errNoBrokerConfigured()
+	}
+	caller, err := s.deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
+	if err != nil {
+		return s.verifyRefusal(r.Context(), err)
+	}
+	if !reflect.DeepEqual(brokerSessionActor(caller), prior) {
+		return errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
+	return checkBrokerSessionAssignment(r.Context(), q, caller)
+}
+
+func brokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
@@ -226,15 +268,14 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		project := caller.Projects[0]
 		actor.Project = &project
 	}
-	writer := caller.Person
-	switch {
-	case caller.ResultsOnly:
-		writer = caller.Session
-	case writer == "":
-		writer = serviceLoginPrefix + caller.Service
+	return actor
+}
+
+func notedSession(session string, credential *model.Credential) string {
+	if credential != nil && credential.Delegated {
+		return credential.ActingSession
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
-	return actor, false, nil
+	return session
 }
 
 func brokerTokenRefusal(err error) (*apiError, bool) {
@@ -260,7 +301,7 @@ func brokerTokenRefusal(err error) (*apiError, bool) {
 	return nil, false
 }
 
-func (s *server) verifyRefusal(err error) error {
+func (s *server) verifyRefusal(ctx context.Context, err error) error {
 	if refusal, refused := brokerTokenRefusal(err); refused {
 		return refusal
 	}
@@ -271,7 +312,7 @@ func (s *server) verifyRefusal(err error) error {
 		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(ctx, err))
 	refusal := errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.retryAfter = 1
@@ -336,11 +377,11 @@ func (records *sessionRecords) remember(session string) *sessionRecord {
 	return record
 }
 
-func proofStoreFault(err error) string {
+func proofStoreFault(ctx context.Context, err error) string {
 	var refused *pgconn.PgError
 	var unconnected *pgconn.ConnectError
 	switch {
-	case errors.Is(err, context.Canceled):
+	case store.ClientLeft(ctx, err):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
 		return "timeout"

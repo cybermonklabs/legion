@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -208,7 +207,7 @@ func (s *server) duplicateGate(
 	defer cancel()
 	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
-	reason := nearCopyNotMadeReason(err)
+	reason := nearCopyNotMadeReason(ctx, err)
 	switch reason {
 	case "":
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
@@ -392,18 +391,18 @@ func nearCopyDecimal(number float64) string {
 	return strconv.FormatFloat(number, 'f', -1, 64)
 }
 
-func nearCopyBoundHit(err error) bool {
+func nearCopyBoundHit(ctx context.Context, err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+	return store.ReadCancellation(ctx, err) == store.TimedOut
 }
 
-func nearCopyNotMadeReason(err error) string {
+func nearCopyNotMadeReason(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
+	case nearCopyBoundHit(ctx, err) || store.ClientLeft(ctx, err):
 		return nearCopyNotMadeBound
 	default:
 		return nearCopyNotMadeFailed

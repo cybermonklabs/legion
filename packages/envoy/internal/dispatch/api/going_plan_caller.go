@@ -160,7 +160,11 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return denied("this row is not approved for execution")
 	}
 	if err := a.s.confirmGoingApproval(ctx, guard, request.Run, plan.Number, caller.actor.ID); err != nil {
-		return denied("the reviewer's sign-in is no longer current")
+		var ended *apiError
+		if goingApprovalDenied(err) || errors.As(err, &ended) {
+			return denied("the reviewer's sign-in is no longer current")
+		}
+		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved row")
 	}
 	for _, earlier := range plan.Rows[:row.Number] {
 		if earlier.State == "approved" {
@@ -421,7 +425,7 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 }
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {
-	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
+	ctx = withGoingCaller(ctx, caller)
 	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {

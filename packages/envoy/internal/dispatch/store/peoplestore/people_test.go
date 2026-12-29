@@ -121,8 +121,7 @@ func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
 			t.Fatalf("the statement recorder could not read what the store sent: %v", blind)
 		}
 		got := slices.DeleteFunc(sent.Statements()[before:], func(statement storetest.SentStatement) bool {
-			sql := strings.TrimSpace(statement.SQL)
-			return sql == storetest.PoolPing || statement.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery
+			return strings.TrimSpace(statement.SQL) == storetest.PoolPing || statement.ConnectHook()
 		})
 		if len(got) != 1 {
 			t.Errorf("%s sent %d statements, want one: %v", write.name, len(got), got)

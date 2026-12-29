@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -41,13 +40,7 @@ const (
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	s, owners := openOwnerLockStore(t)
-	var name string
-	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
-	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, lockWaitRoleDefault)); err != nil {
-		t.Fatalf("give the role a default statement_timeout of %s: %v", lockWaitRoleDefault, err)
-	}
+	setLockWaitRoleDefault(t, s, lockWaitRoleDefault)
 	opened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
 	if err != nil {
 		t.Fatalf("open a pool at the role's default: %v", err)
@@ -163,13 +156,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	ctx := context.Background()
 	s, owners := openOwnerLockStore(t)
-	var name string
-	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
-	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, RoleStatementTimeout)); err != nil {
-		t.Fatalf("give the role a default statement_timeout of %s: %v", RoleStatementTimeout, err)
-	}
+	setLockWaitRoleDefault(t, s, RoleStatementTimeout)
 	opened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
 	if err != nil {
 		t.Fatalf("open a pool at the role's default: %v", err)
@@ -286,17 +273,14 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 // prepared: ExecLockWait and a LockBatch's QueueLockWait sent through SendBatch. A write phase
 // queues two table-naming locks in the same lifted part, whose prepares both outwait the default
 // before either lock executes. An advisory wait before a row-lock wait does not protect that
-// row-lock's prepare until its own lift ends the unlifted part. Each wait answers nil, both write-phase
+// row-lock's prepare until its own lift ends the unlifted part. The session-level row names no
+// relation and waits behind an advisory lock instead. Each wait answers nil, both write-phase
 // rows are locked afterwards, and the bound afterwards is the role's default.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 	ctx := context.Background()
 	s, owners := openOwnerLockStore(t)
-	var name string
-	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
 	if _, err := s.Pool.Exec(ctx, `
 		create table lock_wait_prepare (id int primary key); insert into lock_wait_prepare values (1);
 		create table lock_wait_prepare_second (id int primary key); insert into lock_wait_prepare_second values (1);
@@ -305,9 +289,7 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2)) $$`); err != nil {
 		t.Fatalf("create the tables the holders lock: %v", err)
 	}
-	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, lockWaitRoleDefault)); err != nil {
-		t.Fatalf("give the role a default statement_timeout of %s: %v", lockWaitRoleDefault, err)
-	}
+	setLockWaitRoleDefault(t, s, lockWaitRoleDefault)
 	opened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
 	if err != nil {
 		t.Fatalf("open a pool at the role's default: %v", err)
@@ -433,6 +415,62 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a session-level lock wait (ExecSessionLockWait)", func(t *testing.T) {
+		holding, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow)
+		testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
+			lockWaitQueued(t, tx, 0)
+			return nil
+		})
+		holder := beginLockWaitSide(t, holding, "hold the advisory lock")
+		const lock = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dispatch-test-session-wait'))`
+		const unlock = `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`
+		if _, err := holder.Exec(ctx, lock); err != nil {
+			t.Fatalf("hold the session's lock: %v", err)
+		}
+		exited := make(chan struct{})
+		waited := make(chan error, 1)
+		go func() {
+			defer close(exited)
+			waited <- ExecSessionLockWait(ctx, waiting.Conn(), lock)
+		}()
+		t.Cleanup(func() {
+			_ = holding.Conn().Close(context.Background())
+			<-exited
+			_ = waiting.Conn().Close(context.Background())
+		})
+		testwait.Until(t, "the session-level waiter to queue behind the holder", func() (bool, bool) {
+			select {
+			case err := <-waited:
+				t.Fatalf("the session-level wait answered %v before it queued behind the holder", err)
+			default:
+			}
+			queued := lockWaitQueued(t, holder, waiting.Conn().PgConn().PID())
+			return queued, queued
+		})
+		testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
+		select {
+		case err := <-waited:
+			t.Fatalf("the session-level wait answered %v while its holder kept the lock past the role's default", err)
+		default:
+		}
+		var unlocked bool
+		if err := holder.QueryRow(ctx, unlock).Scan(&unlocked); err != nil || !unlocked {
+			t.Fatalf("free the holder's session lock: %t, %v", unlocked, err)
+		}
+		if err := testwait.Receive(t, "the session-level wait to take the freed lock", waited); err != nil {
+			t.Fatalf("take the session's lock after its holder released it: %v", err)
+		}
+		if err := waiting.QueryRow(ctx, unlock).Scan(&unlocked); err != nil || !unlocked {
+			t.Fatalf("free the waiter's session lock: %t, %v", unlocked, err)
+		}
+		var milliseconds int64
+		if err := waiting.QueryRow(ctx, boundInForce).Scan(&milliseconds); err != nil {
+			t.Fatalf("read the session's statement_timeout after the wait: %v", err)
+		}
+		if after := time.Duration(milliseconds) * time.Millisecond; after != lockWaitRoleDefault {
+			t.Fatalf("statement_timeout = %s on the session after the wait, want the role's default %s: the lift outlived the wait", after, lockWaitRoleDefault)
+		}
+	})
 	t.Run("two lock waits of a write phase (WriteBatch.QueueLockWait)", func(t *testing.T) {
 		holdingFirst, holdingSecond, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow), lockWaitConnection(t, slow)
 		for _, holding := range []*pgxpool.Conn{holdingFirst, holdingSecond} {
@@ -490,70 +528,6 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 	})
 }
 
-// A GitHub GraphQL request waits for its installation's slot past the role's default
-// statement_timeout (Pool.TakeGraphQLSlot): a request of another process keeps the slot until it
-// has processed GitHub's response. Each side takes the slot through a pool of its own, as two
-// processes do, since a second request of one pool waits at a local gate and sends no statement.
-// The holder lets go lockWaitPastTheDefault after the other side's session queued behind it, and
-// that side then holds the slot.
-//
-//nolint:paralleltest // each statement of both sides runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
-func TestAGraphQLSlotWaitsPastTheRolesDefault(t *testing.T) {
-	ctx := context.Background()
-	const installation = int64(7287)
-	s := openEmptyTestStore(t)
-	var name string
-	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
-	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, lockWaitRoleDefault)); err != nil {
-		t.Fatalf("give the role a default statement_timeout of %s: %v", lockWaitRoleDefault, err)
-	}
-	holding, waiting := legacyBindingPool(t, s, false), legacyBindingPool(t, s, false)
-	lane, err := waiting.githubGraphQLPool(false)
-	if err != nil {
-		t.Fatalf("open the waiter's lane: %v", err)
-	}
-	var milliseconds int64
-	if err := lane.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
-		t.Fatalf("read the lane's statement_timeout: %v", err)
-	}
-	if before := time.Duration(milliseconds) * time.Millisecond; before != lockWaitRoleDefault {
-		t.Fatalf("a session of the lane starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
-	}
-
-	release, err := holding.TakeGraphQLSlot(ctx, installation, false)
-	if err != nil {
-		t.Fatalf("hold the slot: %v", err)
-	}
-	letGo := sync.OnceFunc(release)
-	t.Cleanup(letGo)
-	waited := make(chan error, 1)
-	go func() {
-		taken, err := waiting.TakeGraphQLSlot(ctx, installation, false)
-		if err == nil {
-			taken()
-		}
-		waited <- err
-	}()
-	testwait.UntilBeforeAnswer(t, "the other side to queue behind the held slot", "TakeGraphQLSlot", waited, func() (bool, bool) {
-		var queued bool
-		if err := s.Pool.QueryRow(ctx, `
-			select exists (select from pg_locks where locktype = 'advisory' and not granted
-				and database = (select oid from pg_database where datname = current_database()))
-		`).Scan(&queued); err != nil {
-			t.Fatalf("read whether the other side queued behind the held slot: %v", err)
-		}
-		return queued, queued
-	})
-	testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
-	letGo()
-	if err := testwait.Receive(t, "the other side to take the slot once it was let go", waited); err != nil {
-		t.Fatalf("TakeGraphQLSlot answered %v after waiting %s past the role's default of %s, want nil: the wait lifts the session's default statement_timeout",
-			err, lockWaitPastTheDefault, lockWaitRoleDefault)
-	}
-}
-
 func beginLockWaitSide(t *testing.T, connection *pgxpool.Conn, side string) pgx.Tx {
 	t.Helper()
 	tx, err := connection.Begin(context.Background())
@@ -590,6 +564,18 @@ func releasePastTheDefault(t *testing.T, holder pgx.Tx, pid uint32, waited <-cha
 	}
 }
 
+func setLockWaitRoleDefault(t *testing.T, s *Store, d time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	var name string
+	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read the test's database: %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, d)); err != nil {
+		t.Fatalf("give the role a default statement_timeout of %s: %v", d, err)
+	}
+}
+
 func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 	t.Helper()
 	var milliseconds int64
@@ -609,13 +595,7 @@ func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing.T) {
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
-	var name string
-	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
-	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, lockWaitRoleDefault)); err != nil {
-		t.Fatalf("give the role a default statement_timeout of %s: %v", lockWaitRoleDefault, err)
-	}
+	setLockWaitRoleDefault(t, s, lockWaitRoleDefault)
 	opened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
 	if err != nil {
 		t.Fatalf("open a pool at the role's default: %v", err)
@@ -705,11 +685,6 @@ func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing
 func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T) {
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
-	var name string
-	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
-
 	const (
 		beforeDefault = 200 * time.Millisecond
 		afterDefault  = 300 * time.Millisecond
@@ -717,9 +692,7 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 		ownBound      = 150 * time.Millisecond
 		lockSQL       = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-role-default-change'))`
 	)
-	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, beforeDefault)); err != nil {
-		t.Fatalf("give the role its first default statement_timeout of %s: %v", beforeDefault, err)
-	}
+	setLockWaitRoleDefault(t, s, beforeDefault)
 	firstOpened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
 	if err != nil {
 		t.Fatalf("open the pool before the role default changes: %v", err)
@@ -745,9 +718,7 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 		t.Fatalf("%s on a connection opened at 0 = %q, want \"0\"", defaultStatementTimeout, zeroRecorded)
 	}
 
-	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, afterDefault)); err != nil {
-		t.Fatalf("give the role its second default statement_timeout of %s: %v", afterDefault, err)
-	}
+	setLockWaitRoleDefault(t, s, afterDefault)
 	secondOpened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
 	if err != nil {
 		t.Fatalf("open the pool after the role default changes: %v", err)

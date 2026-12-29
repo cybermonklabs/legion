@@ -3,6 +3,7 @@ title: Database limits
 ---
 
 Dispatch bounds how many connections its processes hold, how long a statement runs and how long a migration waits for a lock.
+It also shows which callers spend the database's time.
 This page says what each bound does and what an operator sees when one is reached.
 The [operating limits](/legion/dispatch/reference/limits/) list the size of each pool.
 
@@ -36,7 +37,7 @@ With neither setting it checks nothing and logs `dispatch: no connection budget 
 It never compares the budget with the `max_connections` of Postgres.
 Before you raise a budget, make sure that Postgres has room for the budgets of all role entries and for everything else that connects to it.
 
-The product leaves out three kinds of connection:
+The product leaves out four kinds of connection:
 
 - The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
@@ -47,6 +48,9 @@ The product leaves out three kinds of connection:
 
 - The connection of an index build that still runs when its server stops.
   Postgres keeps that session until the build ends, also after the server has exited.
+
+- A connection whose statement still runs 15 seconds after its connection closed, because the request that sent it ended.
+  The pool counts it until then, and can open another one after that.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
 Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.
@@ -64,10 +68,63 @@ Most [lock waits](#lock-waits) of the server pass the default.
 The setting reaches only the sessions that start after it.
 A connection that a server opened before the migration ran keeps no default until it closes at the end of its lifetime.
 
-To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database, and run an image from before the migration.
-The `.down.sql` also deletes the migration's version row, so the next migration run of a release that carries the migration sets the default again.
+To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database.
+It also deletes the migration's version row, so the next migration run sets the default again.
+Every release that the [rollback floor](/legion/dispatch/server/processes/) permits carries the migration, so no image that you can run leaves the default out.
 A session that is open when you run it keeps the 30 seconds until it ends.
 A rollback of the image alone keeps the default.
+
+## Caller share of database time
+
+Dispatch charges the database time of a request to one caller as the request ends.
+It builds the request's access-log line at the same time.
+If the log's queue is full and drops that line, the charge stays.
+Requests for which Dispatch builds no line, such as checks on `/healthz`, scrapes of `/metrics` and the dashboard's pages and files, are charged to no one.
+It only measures: it refuses no request for the time its caller spent.
+The caller is the first of these that applies:
+
+- `person`: a signed-in person, by login.
+  A read or an approved command-bar write that an agent makes for a person's command run is charged to that person, and so is the run's reversal, which the person starts.
+
+- `session`: an agent session, by session id.
+  It is the session that the token proves and, with a delegated token, the session that acts.
+  With a token that proves no session, it is the session that the request names, if the server accepts that session as the one that makes the request.
+  Most writes name it in `actor`.
+  A request that acts for the token's person can also name it in its session parameter.
+
+- `token`: a personal token or a service-account token, by the token's own id and not its owner.
+
+- `address`: the client's address, for every other request, such as one with the shared token and no session.
+
+A session that the server does not accept as the one that makes the request, or that the route does not read, changes nothing: the request is charged as if it did not name that session.
+
+Dispatch can answer a repeated keyed request without running it, for example with the result of its first run, with `KEY_COMMITTED` if that run's write was committed and its result was lost, or with `KEY_IN_FLIGHT` if that run has not stored its result.
+When a run of the request commits a write or stores its result, Dispatch stores with the key the session that the request names and that this run accepted, or none, in place of what the key held.
+If the key holds a session, a repeat that Dispatch answers without running it is charged to that session, provided that it is sent with a token that proves no session, and that Dispatch has read the repeat and found it the same.
+Every other repeat that Dispatch does not run is charged as its own sender's request.
+A release from before migration `20261229043957` does not write the session.
+So during a roll, a key that such a process runs again keeps the session of an earlier run, and a repeat is charged to that session.
+
+The time shows in two places:
+
+- The counter `envoy_dispatch_caller_database_seconds_total` holds the seconds for each `caller_kind`.
+  It has no series for a single caller.
+
+- The log line `dispatch: caller share` names each caller that held more than a tenth of the time charged in the minute that ended, the largest first.
+  A minute with no such caller logs nothing.
+
+```text
+level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
+```
+
+`db_ms` is the time charged to the caller in that minute, and `process_db_ms` is the time charged to all callers.
+`share` is the caller's part of that total, worked out before both times are cut to whole milliseconds.
+A request is charged when it ends, so its time counts in that minute.
+A statement that still runs at that point, as one of the server's own can after the client leaves, is charged to no one.
+Each process reports its own minute, so a share is a share of the process that served the caller.
+A process that is told to stop reports each minute that ends before it exits.
+The minute in which it exits has no line, and only the counter holds its time.
+The server's background work is charged to no one, so a low `process_db_ms` does not show that the database is idle.
 
 ## Lock waits
 

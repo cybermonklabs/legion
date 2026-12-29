@@ -70,11 +70,13 @@ async function start(
     linked = true,
     inPane = false,
     unread = 0,
+    turnEnd,
     runCommand = async () => "",
   }: {
     readonly linked?: boolean
     readonly inPane?: boolean
     readonly unread?: number
+    readonly turnEnd?: Promise<void>
     readonly runCommand?: () => Promise<string>
   } = {},
 ) {
@@ -93,6 +95,7 @@ async function start(
   const rows: string[] = []
   const turns: string[] = []
   const cards: string[] = []
+  const heldRows: string[] = []
   let reads = 0
 
   const answers: { [N in ModCallName]?: (args: ModCallArguments[N]) => Promise<unknown> } = {
@@ -101,7 +104,7 @@ async function start(
     "command.run": async () => ({ text: await runCommand() }),
     "session.message": async ({ message }) => {
       const isRow = message.kind === "status"
-      ;(isRow ? rows : turns).push(message.text)
+      ;(isRow ? (inPane ? heldRows : rows) : turns).push(message.text)
       return isRow ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
     },
   }
@@ -129,6 +132,7 @@ async function start(
   })
   const pane: ChannelNotifier = {
     notification: async ({ content }) => {
+      await turnEnd
       cards.push(content)
       return "taken"
     },
@@ -173,7 +177,7 @@ async function start(
   })
   jest.useFakeTimers()
   return {
-    cards,
+    heldRows,
     identity,
     reads: () => reads,
     rows,
@@ -333,26 +337,46 @@ for (const { host, shown, outcome } of [
   })
 }
 
-for (const { linked, gets, shown } of [
-  { linked: true, gets: "a row, which starts no turn", shown: { rows: 1, cards: 0 } },
-  { linked: false, gets: "a queued card", shown: { rows: 0, cards: 1 } },
-]) {
-  test(`a Claude Code pane with ${linked ? "a" : "no"} link to the mod gets the notice as ${gets}`, async () => {
+for (const linked of [true, false]) {
+  const pane = `Claude Code pane with ${linked ? "a" : "no"} link to the mod`
+
+  test(`an idle ${pane} gets the notice as a queued card, once`, async () => {
     const standIn = directReplyStandIn(() => "older build")
-    const { cards, rows, take, told } = await start("Claude Code", standIn, {
+    const { heldRows, take, told } = await start("Claude Code", standIn, {
       inPane: true,
       linked,
     })
 
     take(SIDE_QUESTION)
     await throughRouteWaits(standIn, 1, () => expect(told()).toEqual([]))
-    await turnsUntil("the notice", () => told().length > 0)
+    await turnsUntil("the notice", () => told().length + heldRows.length > 0)
     await noMore()
 
-    expect({ rows: rows.length, cards: cards.length }).toEqual(shown)
     expect(told()).toEqual([expect.stringContaining("did not store")])
+    expect(heldRows).toEqual([])
   })
 }
+
+test("a Claude Code pane gets the notice of an answer lost during a turn once, when the bridge hands it over after the turn", async () => {
+  const standIn = directReplyStandIn(() => "older build")
+  const running = Promise.withResolvers<void>()
+  const { heldRows, take, told } = await start("Claude Code", standIn, {
+    inPane: true,
+    turnEnd: running.promise,
+  })
+
+  take(SIDE_QUESTION)
+  await throughRouteWaits(standIn, 1)
+  await throughRouteWaits(standIn, 5)
+  await noMore()
+  expect({ told: told(), heldRows }).toEqual({ told: [], heldRows: [] })
+
+  running.resolve()
+  await turnsUntil("the notice", () => told().length > 0)
+  await noMore()
+  expect(told()).toEqual([expect.stringContaining("did not store")])
+  expect(heldRows).toEqual([])
+})
 
 const second = () => jest.advanceTimersByTime(1_000)
 
@@ -444,6 +468,7 @@ for (const { post, error, settlement, notice } of [
         router: {
           prepare: async () => undefined,
           observe: () => undefined,
+          answersPosted: async () => undefined,
           idle: async () => undefined,
         },
         state,

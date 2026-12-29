@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -100,7 +101,7 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			}
 			change := asks.Answered(answer)
 			change.Who, change.At, change.Held = actor, answer.At, held
-			settled, err := ledger.PlanSettle(ctx, ask.ID, change)
+			settled, err := ledger.Asks.PlanSettle(ctx, ask.ID, change)
 			if err != nil {
 				return model.Ask{}, err
 			}
@@ -271,6 +272,9 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		return reviewEvents, nil
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -302,11 +306,14 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, noted, ok := s.sessionOrPerson(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
+	if actor.Kind == "session" && actsAsPerson(r) && !s.requireAskReads(w, r) {
+		return
+	}
+	if actor, ok = s.askCloser(w, r, actor, noted, input.Actor, func() (model.Actor, error) {
 		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 		return ask.Author, err
 	}); !ok {
@@ -319,7 +326,9 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
 }
 
-func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
+func (s *server) askCloser(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, noted string, supplied *model.Actor, author func() (model.Actor, error),
+) (model.Actor, bool) {
 	if actor.Kind != "session" || !actsAsPerson(r) {
 		return actor, true
 	}
@@ -329,9 +338,33 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.A
 		return model.Actor{}, false
 	}
 	if asker.SameAs(actor) {
+		noteActorSession(r, noted, supplied)
 		return actor, true
 	}
 	return s.personWithAgent(w, r, supplied)
+}
+
+func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, noted string, ok bool) {
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, "", false
+	}
+	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, "", false
+	}
+	named := ""
+	if actsAsPerson(r) {
+		named = requestSession(r)
+	}
+	if named == "" || named == strings.TrimSpace(noted) {
+		noteActorSession(r, noted, supplied)
+	}
+	if named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
+	}
+	return actor, noted, true
 }
 
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
@@ -360,6 +393,9 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		return model.Ask{}, false
 	}
 	pod := credential.PersonPod
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
@@ -438,6 +474,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
+		return model.Ask{}, false
+	}
+	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
@@ -614,7 +653,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
-	if err := ledger.QueueAskReads(b, canonical); err != nil {
+	if err := ledger.Asks.QueueReads(b, canonical); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
