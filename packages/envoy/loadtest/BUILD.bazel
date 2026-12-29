@@ -762,6 +762,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+# gazelle:exclude listed_read_failures_test.go
 # gazelle:exclude rosterfront_test.go
 # gazelle:exclude roster_sessions_test.go
 # gazelle:exclude roster_source_test.go
@@ -772,6 +773,7 @@ go_test(
     srcs = [
         "copy_source_test.go",
         "mix_fixture_test.go",
+        "listed_read_failures_test.go",
         "roster_sessions_test.go",
         "rosterfront_test.go",
         "roster_source_test.go",
