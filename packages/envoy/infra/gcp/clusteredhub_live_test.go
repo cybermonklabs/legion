@@ -140,6 +140,7 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args.DiskSizeGb = pulumi.IntRef(12)
 	args.MaxFileStoreGb = pulumi.IntRef(8)
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	args.NatsComputeClassName = pulumi.StringRef("example-class")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{
 			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
@@ -369,6 +370,11 @@ func TestClusteredNatsHubChart(t *testing.T) {
 		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
 	}, annotations, "the values nats-server cannot reload, and the render's denies, roll the pods")
 	require.Equal(t, s.PriorityClassName, dig(t, pod, "spec", "priorityClassName"))
+	require.Equal(t, map[string]any{"cloud.google.com/compute-class": "example-class"}, dig(t, pod, "spec", "nodeSelector"))
+	require.Equal(t, map[string]any{
+		"httpGet":             map[string]any{"path": "/healthz", "port": "monitor"},
+		"initialDelaySeconds": 10, "timeoutSeconds": 5, "periodSeconds": 10, "successThreshold": 1, "failureThreshold": 540,
+	}, r.container(t, "nats")["startupProbe"])
 
 	require.Equal(t, s.AuthConf, r.authConf, "the ConfigMap's auth.conf is the hub's rendering")
 	require.Regexp(t, `(?m)^\s*include auth\.conf;$`, r.natsConf)

@@ -86,7 +86,7 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if actor, ok = actSessionFromBody(w, r, actor, input.Actor); !ok {
+	if actor, ok = s.actSessionFromBody(w, r, actor, input.Actor); !ok {
 		return
 	}
 	if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {

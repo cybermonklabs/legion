@@ -27,7 +27,7 @@ Test prompt, skill and task-agent behavior, not their wording.
 
 - **Daemon API change:** Add one contract entry for the pull request. Run `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
 
-- **Changelog fragment:** For each changed package listed in `.github/changelog-packages`, add a fragment under its `.changes/unreleased/`. Leave `CHANGELOG.md` unedited.
+- **Changelog fragment:** Add the fragments that `CONTRIBUTING.md` asks for. Leave `CHANGELOG.md` unedited.
 
 - When replacing a pull request, put `Replaces #N` in the new body. Put `Superseded by #N` in the old closing comment.
 

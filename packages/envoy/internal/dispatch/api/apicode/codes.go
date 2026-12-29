@@ -69,9 +69,8 @@ var (
 
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
-	EnvoyRefilling         = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
-	EnvoyUnavailable       = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
-	EnvoyUnsubscribeFailed = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway)
+	EnvoyRefilling   = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
+	EnvoyUnavailable = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
 	//carry:part asks_codes.go
 	//carry:part issues_codes.go
 	FeatureOff = both("FEATURE_OFF", http.StatusNotFound)

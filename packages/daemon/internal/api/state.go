@@ -433,7 +433,6 @@ type Issue struct {
 	PhaseEntryRole        claim.Role                     `json:"phaseEntryRole,omitempty"`
 	EntryQueuedAt         *time.Time                     `json:"entryQueuedAt,omitempty"`
 	EntryConfirmedAt      *time.Time                     `json:"entryConfirmedAt,omitempty"`
-	ArchitectStalls       []record.ArchitectStallArm     `json:"architectStalls,omitempty"`
 	TreeMovedAt           *time.Time                     `json:"treeMovedAt,omitempty"`
 	QuietHours            *float64                       `json:"quietHours,omitempty"`
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
@@ -448,10 +447,10 @@ type Issue struct {
 	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
-	Tasks                 []TaskView             `json:"tasks,omitempty"`
-	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+	Tasks                 []TaskView `json:"tasks,omitempty"`
 
 	branchRefusedForCaller bool
+	pullRequestsForCaller  bool
 }
 
 type TaskView struct {
@@ -561,8 +560,8 @@ type CloseWaitPullRequestView struct {
 	Since  time.Time `json:"since"`
 }
 
-// CloseWaitHeadView is a task head an open pull request of the issue still holds. No merge holds it
-// yet and it is no reason of a change: the close waits until a read classifies it.
+// CloseWaitHeadView carries a supplied close-wait entry for a task head held by an open pull request.
+// The API serves this history as supplied. Dispatch owns the evidence used to decide an issue's close.
 type CloseWaitHeadView struct {
 	Task  string    `json:"task,omitempty"`
 	Head  string    `json:"head"`
@@ -665,6 +664,24 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	}
 	if !i.branchRefusedForCaller {
 		out.BranchRefused = nil
+	}
+	if !i.pullRequestsForCaller {
+		out.PullRequest, out.PullRequests, out.MergeWait, out.CloseWait, out.SubmittedReviews = nil, nil, nil, nil, nil
+		if len(out.Tasks) > 0 {
+			out.Tasks = slices.Clone(out.Tasks)
+			for place := range out.Tasks {
+				out.Tasks[place].PullRequest, out.Tasks[place].MergeWait = nil, nil
+			}
+		}
+		if i.CloseWait != nil && len(i.CloseWait.InFlight) > 0 {
+			type closeWait struct {
+				InFlight []CloseWaitHeadView `json:"inFlight,omitempty"`
+			}
+			return json.Marshal(struct {
+				wire
+				CloseWait closeWait `json:"closeWait"`
+			}{wire: out, CloseWait: closeWait{InFlight: i.CloseWait.InFlight}})
+		}
 	}
 	return json.Marshal(out)
 }

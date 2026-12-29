@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,7 +51,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := bearerSessionActor(r, actor, input.Actor)
+	actor, err := s.bearerSessionActor(r, actor, input.Actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -62,19 +61,9 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.Body == nil {
-		writeError(w, r, apicode.HandoffInput, "body is required: the handoff, one JSON object")
-		return
-	}
-	text := pmdoc.LineFeeds(*input.Body)
-	body := []byte(text)
-	if length := len(body); length > contracts.DispatchHandoffBodyMax {
-		writeError(w, r, apicode.CapExceededTooLarge,
-			fmt.Sprintf("body is %d bytes over the %d-byte limit (%d/%d)", length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax))
-		return
-	}
-	if !json.Valid(body) || !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
-		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+	text, err := handoffBodyText(input.Body)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
@@ -83,6 +72,21 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 	WriteJSON(w, http.StatusCreated, handoff)
+}
+
+func handoffBodyText(body *string) (string, error) {
+	if body == nil {
+		return "", errorf(apicode.HandoffInput, "body is required: the handoff, one JSON object")
+	}
+	text := pmdoc.LineFeeds(*body)
+	if length := len(text); length > contracts.DispatchHandoffBodyMax {
+		return "", errorf(apicode.CapExceededTooLarge, "body is %d bytes over the %d-byte limit (%d/%d)",
+			length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax)
+	}
+	if !json.Valid([]byte(text)) || !strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") {
+		return "", errorf(apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+	}
+	return text, nil
 }
 
 func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplied *string) (*string, error) {

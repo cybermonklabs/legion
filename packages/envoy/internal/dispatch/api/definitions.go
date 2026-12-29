@@ -179,7 +179,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
-	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -363,7 +362,10 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
+	message := model.Message{
+		ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
+		Deliveries: []model.MessageDelivery{},
+	}
 	encoded, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`

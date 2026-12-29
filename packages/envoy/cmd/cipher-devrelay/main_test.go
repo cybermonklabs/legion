@@ -172,6 +172,23 @@ func TestATokenFileItCannotUseSendsNothing(t *testing.T) {
 	}
 }
 
+func TestABrokerAtASpellingOfLocalhostThatGoSendsToAProxyIsRefused(t *testing.T) {
+	const proxied, good = "http://LOCALHOST:8443", "https://broker.example.test"
+	command := []string{"machine-approve", "--code", "KQ7M-X4PZ", "--account-token-file", tokenFile(t, "account-token"), "--login", testApprover}
+	for name, given := range map[string]struct {
+		environment string
+		args        []string
+	}{"the flag": {good, append(command, "--broker", proxied)}, "the environment": {proxied, command}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AGENT_SECRETS_URL", given.environment)
+			var stdout, stderr bytes.Buffer
+			if code := run(given.args, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HTTP_PROXY") {
+				t.Fatalf("exit %d, stderr %q; want 1 naming the proxy", code, stderr.String())
+			}
+		})
+	}
+}
+
 func TestABrokerItCannotReachNamesNoCredentialTheURLCarries(t *testing.T) {
 	token := tokenFile(t, "caller-token")
 	np := `"` + redact.NotPrinted + `": `

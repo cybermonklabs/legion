@@ -225,7 +225,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
 	verifyFilter := ".$KV." + bus.CIStateBucket + "." + verifyRequestKeys
 
-	relayed := testnats.Connect(t, droppingDeliveries(t, serverURL(t)))
+	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
 	base := dispatchWriter(t, relayed).store.kv()
 	watches := &watchCount{KeyValue: base.WatchHandle()}
@@ -345,7 +345,7 @@ func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testi
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), stalledRequestSHA)
-	relayed := testnats.Connect(t, droppingDeliveries(t, serverURL(t)))
+	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}

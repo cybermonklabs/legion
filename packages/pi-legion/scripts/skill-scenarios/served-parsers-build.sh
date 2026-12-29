@@ -31,7 +31,8 @@ for served in "$@"; do
   mkdir -p "$work/sources/$name/packages"
   if [ "$name" = repository ]; then
     tar -c -h -T "$files" -f - | tar -x -C "$work/sources/$name" -f -
-    export GOWORK=$work/sources/$name/go.work
+    export GOWORK=off
+    if [ -f "$work/sources/$name/go.work" ]; then export GOWORK=$work/sources/$name/go.work; fi
   else
     cp -RL "$source/packages/envoy" "$work/sources/$name/packages/envoy"
     chmod -R u+w "$work/sources/$name"

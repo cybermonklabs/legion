@@ -35,6 +35,7 @@ go_test(
     size = "small",
     srcs = [
         "anthropic_test.go",
+        "enroll_test.go",
         "load_test.go",
         "main_test.go",
     ],

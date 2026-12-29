@@ -71,12 +71,10 @@ type execer interface {
 // repository's name, matched by refs.PullRequestURLPattern), once each, in one statement. The
 // pattern costs far more than the comparison of a link with a head's own URL, so it judges only the
 // links that comparison leaves: in a plain condition Postgres may judge every link. It runs where
-// the record's answer at every head may change with no fact of a head: after each bind of the
-// delivery durable and of the CI intake's (delivery's openHeadMarks), which covers a settlement a
-// holder before acknowledged with no mark, as a build before these marks does; at each attach of
-// the CI record watch (delivery's recordWatch.watch); and at a lane control that applies
-// (MarkOwed). Its cost is one settle of each such issue; a settle that finds a state unchanged
-// publishes nothing.
+// the record's answer at every head may change with no fact of a head. A bind is such a place: the
+// holder before may have acknowledged a settlement with no mark, as a build before these marks
+// does. Its cost is one settle of each such issue; a settle that finds a state unchanged publishes
+// nothing.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 	if _, err := q.Exec(ctx, `
 		with named as materialized (

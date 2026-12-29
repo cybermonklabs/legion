@@ -20,7 +20,7 @@ type renameMergeGitHub struct {
 	calls int
 }
 
-func (g *renameMergeGitHub) MergeStates(_ context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+func (g *renameMergeGitHub) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
 	for _, p := range pulls {
 		if p.Owner != "cybermonklabs" || p.Repo != "legion" {
@@ -29,6 +29,8 @@ func (g *renameMergeGitHub) MergeStates(_ context.Context, pulls []mergestate.Pu
 	}
 	return conflictingRead(pulls, "head"), nil
 }
+
+func oneInstallation(context.Context, string, string) (int64, error) { return 1, nil }
 
 func conflictingRead(pulls []mergestate.PullRequest, head string) mergestate.Read {
 	read := mergestate.Read{Answers: map[mergestate.PullRequest]mergestate.Answer{}, Sent: true}
@@ -79,7 +81,7 @@ func formerNameNotice(t *testing.T, current string) {
 	}
 	gh := &renameMergeGitHub{t: t}
 	canonical := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
-	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Installation: oneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
 		return func(_ context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 			if p.Owner != "cybermonklabs" || p.Repo != "legion" {
 				return nil, fmt.Errorf("catalog has no former repository %s/%s", p.Owner, p.Repo)
@@ -90,7 +92,7 @@ func formerNameNotice(t *testing.T, current string) {
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	reader.Pass(t.Context())
+	reader.ResolveTopics(t.Context())
 	reader.Pass(t.Context())
 	now = now.Add(mergestate.ConfirmWait)
 	reader.Pass(t.Context())
@@ -133,5 +135,40 @@ func formerNameNotice(t *testing.T, current string) {
 	}
 	if len(subscriptions) != 1 || subscriptions[0].Owner != canonical.Owner || !slices.Equal(subscriptions[0].Sessions, []string{"ses_rename"}) {
 		t.Fatalf("renamed discoveries=%+v", subscriptions)
+	}
+}
+
+// A rename alias names its former repository in the letter case it was configured with. A session's
+// topic that spells another installed repository, whose name matches the alias's former name only
+// without regard to letter case, keeps naming that repository, so discovery finds it.
+func TestMergeStateRenameAliasLeavesAnotherRepositoryInAnotherCaseAlone(t *testing.T) {
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	topic := "notifications.github.acme.site_io.pr.1.merge_state"
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_site", MachineID: "machine-1"}, []string{topic}); err != nil {
+		t.Fatal(err)
+	}
+	renames, err := ghrename.Parse("Acme/Site.IO=acme/newrepo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := &mergeStateSubscribers{renames: renames}
+	subs.set(registry)
+	subscriptions, err := subs.Subscriptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := mergestate.PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	if len(subscriptions) != 1 || subscriptions[0].PullRequest != want || !slices.Equal(subscriptions[0].Sessions, []string{"ses_site"}) {
+		t.Fatalf("the subscription to %s became %+v, want %+v for ses_site", topic, subscriptions, want)
+	}
+	if got := subs.Sessions(mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "1"}); len(got) != 0 {
+		t.Fatalf("the renamed repository acme/newrepo#1 found the sessions %v, want none", got)
 	}
 }
