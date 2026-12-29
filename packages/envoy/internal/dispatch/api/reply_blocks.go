@@ -5,16 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func replyBlockOwner(nodeID string) refs.ItemKind {
@@ -90,7 +94,7 @@ type replyRowPlan struct {
 }
 
 func (s *server) planReplyBlock(
-	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
+	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID string, commentAuthor model.Actor, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *namedBlock, error) {
 	repair, err := refs.PlanItemIfOwed(ctx, tx, kind, itemID, s.deps.Origins)
@@ -110,13 +114,13 @@ func (s *server) planReplyBlock(
 	if quote == nil {
 		return repair, block, nil
 	}
-	var text string
+	var stored string
 	if repair.Owed() {
-		text, _ = repair.BlockText(blockID)
-	} else if text, err = refs.CurrentItemBlockText(ctx, tx, kind, node); err != nil {
+		stored, _ = repair.BlockText(blockID)
+	} else if stored, err = refs.CurrentItemBlockText(ctx, tx, kind, node); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
-	if err := block.setQuote(text, quote, occurrence); err != nil {
+	if err := block.setQuote(stored, shownCommentBody(ctx, commentAuthor, stored), quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	return repair, block, nil
@@ -136,21 +140,45 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 	return nil
 }
 
-func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
+func (block *namedBlock) document(markdown string) (*pmdoc.Node, error) {
 	if itemBodyBlock(block.kind) {
-		text = pmdoc.PieceMarkdown(text)
+		markdown = pmdoc.PieceMarkdown(markdown)
 	}
-	doc, err := pmdoc.Parse(text)
+	doc, err := pmdoc.Parse(markdown)
 	if err != nil {
-		return fmt.Errorf("read the text of block %s of %s %s: %w", block.id, block.kind, block.item, err)
+		return nil, fmt.Errorf("read the text of block %s of %s %s: %w", block.id, block.kind, block.item, err)
 	}
-	_, err = pmdoc.NewQuoteFinder(doc).FindPlain(*quote, occurrence)
+	return doc, nil
+}
+
+func (block *namedBlock) setQuote(stored, shown string, quote *string, occurrence *int) error {
+	doc, err := block.document(shown)
+	if err != nil {
+		return err
+	}
+	place, err := pmdoc.NewQuoteFinder(doc).FindPlain(*quote, occurrence)
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	var missing *pmdoc.ErrQuoteNotFound
 	switch {
 	case err == nil:
 		if occurrence == nil {
 			occurrence = new(0)
+		}
+		if shown != stored {
+			whole, err := block.document(stored)
+			if err != nil {
+				return err
+			}
+			kept, held, err := keptOccurrence(doc, whole, *quote, place)
+			if err != nil {
+				return fmt.Errorf("find the quote in block %s of %s %s: %w", block.id, block.kind, block.item, err)
+			}
+			if !held {
+				return errorf(apicode.TargetNotFound,
+					"quote %q holds words of block %s of %s %s that stand for an issue you may not see; quote other words, or leave quote out to answer the whole block",
+					*quote, block.id, block.kind, block.item)
+			}
+			occurrence = &kept
 		}
 		block.quote, block.occurrence = lineFeedsOf(quote), occurrence
 		return nil
@@ -166,6 +194,93 @@ func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) e
 		return errorf(apicode.TargetNotFound, "quote %q is not in the text of block %s of %s %s", *quote, block.id, block.kind, block.item)
 	}
 	return fmt.Errorf("find the quote in block %s of %s %s: %w", block.id, block.kind, block.item, err)
+}
+
+type neutralPlace struct {
+	pmdoc.Range
+	grows int
+}
+
+func keptOccurrence(shown, stored *pmdoc.Node, quote string, place pmdoc.Range) (occurrence int, held bool, err error) {
+	moved := place
+	for _, neutral := range neutralPlaces(nil, shown, stored, 0) {
+		switch {
+		case neutral.To <= place.From:
+			moved.From += neutral.grows
+			moved.To += neutral.grows
+		case neutral.From < place.To:
+			return 0, false, nil
+		}
+	}
+	found, err := pmdoc.NewQuoteFinder(stored).FindPlain(quote, nil)
+	var ambiguous *pmdoc.ErrTargetAmbiguous
+	switch {
+	case errors.As(err, &ambiguous):
+		occurrence = slices.IndexFunc(ambiguous.Candidates, func(candidate pmdoc.Candidate) bool { return candidate.Range == moved })
+		return occurrence, occurrence >= 0, nil
+	case errors.Is(err, pmdoc.ErrTargetNotFound):
+		return 0, false, nil
+	}
+	return 0, found == moved, err
+}
+
+func neutralPlaces(places []neutralPlace, shown, stored *pmdoc.Node, from int) []neutralPlace {
+	inside := from
+	if shown.Type != "doc" {
+		inside++
+	}
+	switch words, whole := inlineText(shown), inlineText(stored); {
+	case words != "" || whole != "":
+		return neutralWords(places, words, whole, inside)
+	case len(shown.Children) != len(stored.Children):
+		size := pmdoc.Size(shown)
+		return append(places, neutralPlace{pmdoc.Range{From: from, To: from + size}, pmdoc.Size(stored) - size})
+	}
+	for index, child := range shown.Children {
+		places = neutralPlaces(places, child, stored.Children[index], inside)
+		inside += pmdoc.Size(child)
+	}
+	return places
+}
+
+func inlineText(node *pmdoc.Node) string {
+	if !slices.ContainsFunc(node.Children, func(child *pmdoc.Node) bool { return child.Type == "text" }) {
+		return ""
+	}
+	var inline strings.Builder
+	for _, child := range node.Children {
+		if child.Type == "text" {
+			inline.WriteString(child.Text)
+		} else {
+			inline.WriteString(strings.Repeat("\n", pmdoc.Size(child)))
+		}
+	}
+	return inline.String()
+}
+
+func neutralWords(places []neutralPlace, shown, stored string, at int) []neutralPlace {
+	intro := strings.HasPrefix(stored, contracts.DispatchStatusCommentIntroPrefix)
+	for shown != stored {
+		start, shownEnd, storedEnd := 0, len(shown), len(stored)
+		if intro {
+			same := 0
+			for same < len(shown) && same < len(stored) && shown[same] == stored[same] {
+				same++
+			}
+			if strings.HasPrefix(shown[same:], contracts.DispatchStatusCommentHiddenIssue) {
+				start, shownEnd = same, same+len(contracts.DispatchStatusCommentHiddenIssue)
+				if key := strings.IndexAny(stored[same:], contracts.DispatchStatusCommentIntroDelimiters); key >= 0 {
+					storedEnd = same + key
+				}
+			}
+		}
+		at += text.Units16(shown[:start])
+		units := text.Units16(shown[start:shownEnd])
+		places = append(places, neutralPlace{pmdoc.Range{From: at, To: at + units}, text.Units16(stored[start:storedEnd]) - units})
+		at += units
+		shown, stored = shown[shownEnd:], stored[storedEnd:]
+	}
+	return places
 }
 
 func (block *namedBlock) nodeID() *string {

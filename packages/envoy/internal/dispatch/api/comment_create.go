@@ -301,7 +301,7 @@ func (s *server) normalizeCommentThreadTarget(
 		if err != nil || input.ReplyToBlock == nil {
 			return target, err
 		}
-		target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemComment, parent.ID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+		target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemComment, parent.ID, parent.Author, *input.ReplyToBlock, input.Quote, input.Occurrence)
 		if err != nil {
 			return commentThreadTarget{}, err
 		}
@@ -320,7 +320,7 @@ func (s *server) normalizeCommentThreadTarget(
 	if err != nil || input.ReplyToBlock == nil {
 		return target, err
 	}
-	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, *input.AskID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, *input.AskID, model.Actor{}, *input.ReplyToBlock, input.Quote, input.Occurrence)
 	if err != nil {
 		return commentThreadTarget{}, err
 	}
@@ -328,10 +328,10 @@ func (s *server) normalizeCommentThreadTarget(
 }
 
 func (s *server) namedReplyBlock(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, kind refs.ItemKind, itemID, blockID string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, kind refs.ItemKind, itemID string, commentAuthor model.Actor, blockID string,
 	quote *string, occurrence *int,
 ) (*namedBlock, error) {
-	repair, block, err := s.planReplyBlock(ctx, tx, who, kind, itemID, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
+	repair, block, err := s.planReplyBlock(ctx, tx, who, kind, itemID, commentAuthor, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
 	if err != nil {
 		return nil, err
 	}

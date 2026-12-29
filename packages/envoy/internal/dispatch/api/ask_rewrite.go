@@ -45,6 +45,7 @@ type askRewriteRun struct {
 	askID, run   string
 	started      time.Time
 	person       model.Actor
+	viewer       model.Viewer
 	instructions string
 	model        reviewer.Model
 	waiting      *waitingSideQuestion
@@ -108,7 +109,11 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	if err != nil {
 		return askRewriteStart{}, project, true, err
 	}
-	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, instructions: instructions, model: chosen}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return askRewriteStart{}, project, true, err
+	}
+	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, viewer: viewer, instructions: instructions, model: chosen}
 	if run.waiting, err = s.waitingAskRewriteQuestion(ctx, tx, ask.ID); err != nil {
 		return askRewriteStart{}, project, true, err
 	}
@@ -265,7 +270,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Warn("dispatch: read an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
-	subject.Reader = run.person.ID
+	subject.Reader, subject.Viewer = run.person.ID, run.viewer
 	record, err := reviewer.BuildRecord(ctx, s.deps.Store, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")

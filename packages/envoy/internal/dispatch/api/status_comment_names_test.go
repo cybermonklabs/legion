@@ -12,8 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
@@ -351,6 +354,61 @@ func TestAStatusCommentInAThreadIsReadAsItsReaderSeesIt(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t)}},
+	)
+	rig := newPrivateProjectRig(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	parent := rig.issue(t, brokerTestProject, "Parent of the change", nil)
+	hidden := rig.issue(t, privateTestProject, "Other issue of the change", nil)
+	body := "Dispatch reopened " + parent + " because " + hidden + " is still open.\n\n- " + hidden + " moved from `icebox` to `todo`"
+	rig.makePrivate(t)
+	for _, login := range []string{brokerTestPerson, "bob"} {
+		t.Run(login, func(t *testing.T) {
+			ask := rig.openAsk(t, parent)
+			seedExec(t, rig.database, "the status comment in the ask's thread",
+				`insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)`,
+				parent, parentStatusRuleActor, body, ask)
+			as := func(method, path string, input any) *httptest.ResponseRecorder {
+				return rig.serve(withPerson(brokerRequest(t, method, path, input, "", ""), login))
+			}
+			before := len(stand.Requests())
+			response := as(http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
+			requireTaken(t, "define the ask's words", response, http.StatusCreated)
+			id := decodeBody[definitionRead](t, response).ID
+			testwait.Until(t, "the definition to finish", func() (definitionRead, bool) {
+				read := as(http.MethodGet, "/api/v1/definitions/"+id, nil)
+				requireTaken(t, "read the definition", read, http.StatusOK)
+				defined := decodeBody[definitionRead](t, read)
+				return defined, defined.State != definitionDefining
+			})
+			rewrite := as(http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil)
+			requireTaken(t, "rewrite the ask", rewrite, http.StatusAccepted)
+			waitAskRewrite(t, rig.database, ask, "rewritten")
+			calls := stand.Requests()[before:]
+			if len(calls) != 2 {
+				t.Fatalf("Define and Rewrite made %d model calls, want one each", len(calls))
+			}
+			shown := "Dispatch reopened " + parent + " because an issue is still open.\n\n- an issue moved (`include_children`)"
+			if login == brokerTestPerson {
+				shown = body
+			}
+			for _, call := range calls {
+				if !strings.Contains(call.Text, shown) {
+					t.Errorf("the model did not get the thread text %q: %s", shown, call.Text)
+				}
+				if login != brokerTestPerson && (strings.Contains(call.Text, hidden) || strings.Contains(call.Text, "icebox")) {
+					t.Errorf("the model got words the person asking may not see: %s", call.Text)
+				}
+			}
+		})
 	}
 }
 
