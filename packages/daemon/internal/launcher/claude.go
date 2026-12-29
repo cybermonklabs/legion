@@ -5,11 +5,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,19 +29,16 @@ import (
 
 const SavedMarkerSuffix = ".legion-saved"
 
-// SourcesSuffix ends the name of the list that claude-envoy keeps beside a transcript, of the other sessions whose words it
-// holds (packages/claude-envoy/src/transcript-sources.ts).
-const SourcesSuffix = ".envoy-sources.ndjson"
-
 const saveInterval = 2 * time.Second
 
 const saveTimeout = 10 * time.Second
 
 const tailWindow = 4096
 
-const wholeFile = math.MaxInt64
-
 const resumeLookupTimeout = 30 * time.Second
+
+var errRecordChanged = errors.New("the local file no longer holds the saved record at its start, so nothing is saved over the record until it does; " +
+	"the next start of the session puts the saved record back")
 
 type resumeLookup struct {
 	timeout time.Duration
@@ -130,10 +128,20 @@ type claudeKeeper struct {
 	session               string
 	conn                  *ompsessions.Conn
 	tablesOff             bool
+	resumes               bool
 	transcript, sources   *keptFile
-	record                *keptFile
-	readRow               rowRead
+	record, hostRecords   *keptFile
 	appendRow, replaceRow rowWrite
+	fence                 *ompsessions.KeeperFence
+	unfenced              *ompsessions.UnfencedWrite
+	claimed               map[string]ompsessions.KeeperRow
+	locals                map[string]localFile
+	sourcesPending        bool
+	rewrites              uint64
+	reopened              int
+	stale                 bool
+	listener              net.Listener
+	requests              chan keeperCall
 	ctx                   context.Context
 	interrupt             context.CancelFunc
 	quit                  chan struct{}
@@ -142,7 +150,10 @@ type claudeKeeper struct {
 	clock                 clock.Clock
 }
 
-type rowRead func(ctx context.Context, conn *ompsessions.Conn, path string) (content []byte, ok bool, err error)
+type localFile struct {
+	content []byte
+	written time.Time
+}
 
 type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
 
@@ -151,26 +162,40 @@ type keptFile struct {
 	lines   bool
 	marker  bool
 	list    bool
-	lost    bool
 	seen    []byte
+	grows   bool
 	extends bool
+	recheck bool
+	changed bool
 	keptState
-	pending []pendingSave
-	stopped bool
+	pending   []pendingSave
+	stopped   bool
+	confirmed confirmedPrefix
+}
+
+type confirmedPrefix struct {
+	end    int64
+	digest hash.Cloner
 }
 
 type pendingSave struct {
-	saved, from int64
-	sum         [sha256.Size]byte
-	dev, ino    uint64
+	state keptState
+	from  int64
+	sum   [sha256.Size]byte
 }
 
 type keptState struct {
-	saved    int64
-	dev, ino uint64
-	tail     []byte
-	size     int64
-	mtime    time.Time
+	saved, source int64
+	spans         []keptSpan
+	dev, ino      uint64
+	tail          []byte
+	digest        hash.Cloner
+	size          int64
+	mtime         time.Time
+}
+
+type keptSpan struct {
+	start, end, stored int64
 }
 
 func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*claudeKeeper, error) {
@@ -193,12 +218,14 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session,
+	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session, resumes: resume != "",
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
-		readRow:   ompsessions.Read, appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
-		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
-		sources:    &keptFile{list: true, keptState: keptState{saved: ompsessions.Absent}},
-		record:     &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}}
+		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
+		requests:    make(chan keeperCall, keeperRequestQueue),
+		transcript:  &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
+		sources:     &keptFile{list: true, keptState: keptState{saved: ompsessions.Absent}},
+		record:      &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}},
+		hostRecords: &keptFile{path: filepath.Join(configDir, "envoy-host-records-"+session+".ndjson"), lines: true, grows: true, keptState: keptState{saved: ompsessions.Absent}}}
 	if resume != "" {
 		id, err := claudelaunch.ResumeSession(configDir, resume)
 		if err != nil {
@@ -214,8 +241,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 }
 
 func (k *claudeKeeper) nameTranscript(path string) {
-	k.transcript.path = path
-	k.sources.path = strings.TrimSuffix(path, ".jsonl") + SourcesSuffix
+	k.transcript.path, k.sources.path = path, ompsessions.KeeperSourcesPath(path)
 }
 
 func (k *claudeKeeper) takeSeams(cfg Config) {
@@ -225,31 +251,61 @@ func (k *claudeKeeper) takeSeams(cfg Config) {
 	k.sessions.lookup, k.saved = cfg.resumeLookup, cfg.keeperSaved
 }
 
+func (k *claudeKeeper) files() [4]*keptFile {
+	return [...]*keptFile{k.transcript, k.record, k.hostRecords, k.sources}
+}
+
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
 	if k == nil {
 		closeSessions(conn)
 		return nil
 	}
+	k.readLocals()
 	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
 	defer cancel()
-	if conn != nil && k.ensureTables(ctx, conn) != nil {
+	var refused error
+	ready := func(ctx context.Context, conn *ompsessions.Conn) error {
+		if err := k.ensureTables(ctx, conn); err != nil {
+			return err
+		}
+		err := k.acquire(ctx, conn)
+		if errors.Is(err, ompsessions.ErrStaleKeeper) || errors.Is(err, ompsessions.ErrKeeperFiles) {
+			refused = err
+			return nil
+		}
+		return err
+	}
+	if conn != nil && ready(ctx, conn) != nil {
 		closeSessions(conn)
 		conn = nil
 	}
 	if conn == nil {
 		var err error
-		if conn, err = k.sessions.dial(ctx, k.ensureTables); err != nil {
+		if conn, err = k.sessions.dial(ctx, ready); err != nil {
+			if k.resumes {
+				return fmt.Errorf("resume session %s: %w: %v", k.transcript.path, shimwire.SessionStoreUnreachable, err)
+			}
 			return fmt.Errorf("keep Claude Code session %s: %v", k.session, err)
 		}
 	}
-	k.conn = conn
-	if k.transcript.path == "" {
+	k.conn, k.locals = conn, nil
+	if refused != nil {
+		return fmt.Errorf("keep Claude Code session %s: %w", k.session, refused)
+	}
+	if k.fence == nil && k.transcript.path == "" {
 		return nil
 	}
-	for _, f := range [...]*keptFile{k.transcript, k.sources, k.record} {
-		if err := k.restore(ctx, f); err != nil {
-			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
+	for _, f := range [...]*keptFile{k.sources, k.transcript, k.record, k.hostRecords} {
+		if f.path == "" {
+			continue
 		}
+		if err := k.restore(ctx, f); err != nil {
+			return fmt.Errorf("keep Claude Code session %s: restore %s: %w", k.session, f.path, err)
+		}
+	}
+	k.claimed = nil
+	if k.transcript.path == "" {
+		return nil
 	}
 	return writeMarker(k.transcript.path)
 }
@@ -266,7 +322,11 @@ func (k *claudeKeeper) connect(ctx context.Context) error {
 		closeSessions(conn)
 		return err
 	}
-	k.conn = conn
+	k.conn, k.reopened = conn, 0
+	k.sources.recheck = true
+	for _, f := range k.files() {
+		f.confirmed = confirmedPrefix{}
+	}
 	return nil
 }
 
@@ -275,58 +335,142 @@ func (k *claudeKeeper) ensureTables(ctx context.Context, conn *ompsessions.Conn)
 }
 
 func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
-	row, ok, err := k.readRow(ctx, k.conn, f.path)
-	if err == nil && f.list {
-		return k.restoreList(f, row, ok)
+	if f.list && k.fence == nil {
+		return nil
 	}
-	if err != nil || !ok {
-		return err
-	}
-	f.saved, f.tail = int64(len(row)), lastWindow(row)
-	local, err := readHead(f.path, len(row)+1)
-	switch {
-	case errors.Is(err, os.ErrNotExist) || err == nil && len(local) < len(row) && bytes.HasPrefix(row, local):
-		if err := writeRestored(f.path, row); err != nil {
+	row, ok := k.claimed[f.path]
+	if k.fence == nil {
+		var err error
+		if row.Content, ok, err = k.readRow(ctx, f.path); err != nil {
 			return err
 		}
-	case err != nil:
-		return err
-	case !bytes.HasPrefix(local, row):
+	}
+	if f.list {
+		return k.restoreList(f, row)
+	}
+	if f == k.transcript && k.resumes && blank(row.Content) {
+		return shimwire.SessionGone
+	}
+	if !ok {
 		return nil
+	}
+	f.saved = int64(len(row.Content))
+	local, written, err := readHead(f.path, f.saved+1)
+	if err == nil && !bytes.HasPrefix(local, row.Content) {
+		local, written, err = readHead(f.path, math.MaxInt64)
+	}
+	missing := errors.Is(err, os.ErrNotExist)
+	switch {
+	case err != nil && !missing:
+		return err
+	case missing && f == k.record && string(bytes.TrimRight(row.Content, "\n")) == ompsessions.KeeperEmptyPhase:
+		return nil
+	case missing || !bytes.HasPrefix(local, row.Content):
+		rest, agrees := f.behind(row.Content, local)
+		if !agrees {
+			if k.fence == nil {
+				if row.Written, _, err = ompsessions.Written(ctx, k.conn, f.path); err != nil {
+					return err
+				}
+			}
+			localWins, taken := !f.grows && written.UnixMilli() >= row.Written.UnixMilli(), "saved row"
+			if localWins {
+				taken = "local file"
+			}
+			k.logf("%s holds %d bytes, written %s, and its saved row %d bytes, written %s; neither begins with the other: the %s is taken",
+				f.path, len(local), stamp(written), len(row.Content), stamp(row.Written), taken)
+			if localWins {
+				return nil
+			}
+		}
+		if f == k.transcript && k.fence == nil {
+			if err := os.Remove(k.sources.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		if err := writeRestored(f.path, row.Content, rest); err != nil {
+			return err
+		}
 	}
 	info, err := os.Lstat(f.path)
 	if err != nil {
 		return err
 	}
-	f.extends = true
+	f.extends, f.confirmed = true, confirmedPrefix{}
+	f.source, f.tail, f.digest = f.saved, lastWindow(row.Content), digestOf(row.Content)
+	f.spans = []keptSpan{{end: f.source}}
 	f.dev, f.ino = fileID(info)
 	return nil
 }
 
-func (k *claudeKeeper) restoreList(f *keptFile, row []byte, ok bool) error {
-	if !ok && k.transcript.saved == ompsessions.Absent {
-		return nil
+func stamp(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z") }
+
+func (k *claudeKeeper) readLocals() {
+	if k.fence == nil {
+		return
 	}
-	if ok {
-		f.saved, f.tail, f.seen, f.lost = int64(len(row)), row, row, len(row) == 0
-	}
-	if len(row) > 0 {
-		local, err := readHead(f.path, len(row)+1)
-		if err != nil && !errors.Is(err, os.ErrNotExist) || bytes.HasPrefix(local, row) {
-			return err
+	path := cmp.Or(k.transcript.path, k.find())
+	sources := ompsessions.KeeperSourcesPath(path)
+	k.locals = make(map[string]localFile)
+	for _, path := range []string{path, sources, k.hostRecords.path} {
+		limit := int64(math.MaxInt64)
+		if path == sources {
+			limit = ompsessions.KeeperSourcesMaxBytes + 1
 		}
-		info, err := os.Lstat(k.transcript.path)
-		if err == nil && k.transcript.extends && info.Size() == k.transcript.saved && bytes.HasPrefix(row, local) {
-			return writeRestored(f.path, row)
+		content, written, err := readHead(path, limit)
+		if err == nil {
+			k.locals[path] = localFile{content: content, written: written}
 		}
-		f.lost = true
 	}
-	err := os.Remove(f.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+}
+
+func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
+	local, there := k.locals[path]
+	if !there {
+		return nil, time.Time{}
 	}
-	f.lost = true
-	return err
+	f := k.transcript
+	if path == k.hostRecords.path {
+		f = k.hostRecords
+	}
+	rest, agrees := f.behind(row, local.content)
+	if !agrees || bytes.Equal(row, local.content) {
+		return nil, time.Time{}
+	}
+	return storable(f.complete(rest)), local.written
+}
+
+func storable(lines []byte) []byte {
+	end := 0
+	for line := range bytes.Lines(lines) {
+		if !utf8.Valid(line) || bytes.IndexByte(line, 0) >= 0 {
+			break
+		}
+		end += len(line)
+	}
+	return lines[:end]
+}
+
+func (f *keptFile) behind(row, local []byte) (rest []byte, agrees bool) {
+	if !f.lines {
+		return nil, bytes.HasPrefix(bytes.TrimRight(row, "\n"), bytes.TrimRight(local, "\n"))
+	}
+	for {
+		row, local = bytes.TrimLeft(row, "\n"), bytes.TrimLeft(local, "\n")
+		if len(row) == 0 || len(local) == 0 {
+			return local, true
+		}
+		saved, savedRest, _ := bytes.Cut(row, []byte{'\n'})
+		line, lineRest, ended := bytes.Cut(local, []byte{'\n'})
+		if !bytes.Equal(saved, line) {
+			return nil, !ended
+		}
+		row, local = savedRest, lineRest
+	}
+}
+
+func (f *keptFile) holdsRecords() bool {
+	return f.grows && f.extends && (f.source > int64(len(f.tail)) || !blank(f.tail))
 }
 
 func (k *claudeKeeper) run() {
@@ -344,6 +488,9 @@ func (k *claudeKeeper) run() {
 		select {
 		case <-k.quit:
 			return
+		case call := <-k.requests:
+			k.serve(call)
+			continue
 		case <-ticker.C():
 			ticker.Took()
 		}
@@ -380,55 +527,63 @@ func (k *claudeKeeper) close() {
 	if k == nil {
 		return
 	}
+	if k.listener != nil {
+		_ = k.listener.Close()
+	}
 	k.interrupt()
 	closeSessions(k.conn)
 }
 
 func (k *claudeKeeper) save(ctx context.Context) {
-	if k.transcript.path == "" {
-		if path := k.find(); path != "" {
-			k.nameTranscript(path)
+	if k.stale {
+		return
+	}
+	if err := k.bind(ctx, k.transcript); err != nil {
+		k.saveFailure(k.transcript, err)
+	} else if k.transcript.stopped {
+		if !k.sources.stopped && k.sources.path != "" {
+			k.saveFailure(k.sources, k.saveList(ctx, k.sources))
 		}
+	} else {
+		k.keep(ctx, k.transcript)
 	}
-	length := int64(0)
-	if info, err := os.Lstat(k.transcript.path); err == nil {
-		length = info.Size()
+	if k.stale {
+		return
 	}
-	if k.keep(ctx, k.sources, wholeFile) {
-		k.keep(ctx, k.transcript, length)
+	k.keep(ctx, k.record)
+	if !k.stale {
+		k.keep(ctx, k.hostRecords)
 	}
-	k.keep(ctx, k.record, wholeFile)
 }
 
-func (k *claudeKeeper) keep(ctx context.Context, f *keptFile, upTo int64) (settled bool) {
-	if f.stopped || f.path == "" {
-		return true
+func (k *claudeKeeper) keep(ctx context.Context, f *keptFile) {
+	if !f.stopped && f.path != "" {
+		k.saveFailure(f, k.saveFile(ctx, f))
 	}
-	err := k.saveFile(ctx, f, upTo)
+}
+
+func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	var moved *ompsessions.MovedError
+	logged := f.changed
+	f.changed = errors.Is(err, errRecordChanged)
+	if errors.Is(err, ompsessions.ErrStaleKeeper) {
+		k.stale = true
+		k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
+		return
+	}
+	if errors.As(err, &moved) && moved.Path == k.sources.path {
+		k.sources.recheck = true
+		k.logf("could not save %s: %v; the source list is reconciled before the next transcript save", f.path, err)
+		return
+	}
 	if errors.As(err, &moved) {
-		if err = k.markIncomplete(ctx, f); err == nil {
-			f.stopped = true
-			k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, moved)
-			return true
-		}
+		f.stopped = true
+		k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, moved)
+		return
 	}
-	if err != nil {
-		k.logf("could not save %s: %v; it is tried again at the next save", f.path, err)
+	if err != nil && !(f.changed && logged) {
+		k.logf("could not save %s: %v; it is tried again at the next save", cmp.Or(f.path, "the transcript"), err)
 	}
-	return err == nil
-}
-
-func (k *claudeKeeper) markIncomplete(ctx context.Context, f *keptFile) error {
-	if !f.list || k.transcript.stopped {
-		return nil
-	}
-	row, ok, err := k.readRow(ctx, k.conn, f.path)
-	mark := fmt.Appendf(nil, "{\"session\":%q,\"complete\":false,\"sources\":[]}\n", k.session)
-	if err != nil || !ok || bytes.Contains(row, mark) {
-		return err
-	}
-	return k.appendRow(ctx, k.conn, f.path, int64(len(row)), mark, time.Now())
 }
 
 func (k *claudeKeeper) find() string {
@@ -446,10 +601,10 @@ func (k *claudeKeeper) find() string {
 	return ""
 }
 
-func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile, upTo int64) error {
-	err := k.saveChanges(ctx, f, upTo)
+func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
+	err := k.saveChanges(ctx, f)
 	var moved *ompsessions.MovedError
-	if !errors.As(err, &moved) {
+	if !errors.As(err, &moved) || moved.Path != f.path {
 		return err
 	}
 	adopted, readErr := k.adopt(ctx, f, moved.Held)
@@ -457,18 +612,15 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile, upTo int64) er
 	case readErr != nil:
 		return fmt.Errorf("read the row it moved to: %w", readErr)
 	case adopted:
-		return k.saveChanges(ctx, f, upTo)
+		return k.saveChanges(ctx, f)
 	}
 	return err
 }
 
-func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64) error {
-	if f.list {
-		return k.saveList(ctx, f)
-	}
+func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return k.saveSources(ctx, f)
 	}
 	if err != nil {
 		return err
@@ -478,109 +630,103 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64)
 	if err != nil {
 		return err
 	}
-	dev, ino := fileID(info)
-	size := min(info.Size(), upTo)
-	same := f.extends && dev == f.dev && ino == f.ino
-	if same && size == f.size && info.ModTime().Equal(f.mtime) {
-		return nil
+	state := keptState{size: info.Size(), mtime: info.ModTime()}
+	state.dev, state.ino = fileID(info)
+	same := state.dev == f.dev && state.ino == f.ino
+	if f.extends && same && !f.recheck && state.size == f.size && state.mtime.Equal(f.mtime) {
+		return k.saveCaptured(ctx, f, f.keptState, true, nil)
 	}
-	if err := k.connect(ctx); err != nil {
-		return err
-	}
-	state := keptState{saved: f.saved, dev: dev, ino: ino, tail: f.tail, size: size, mtime: info.ModTime()}
-	if same && size >= f.saved {
-		from := f.saved - int64(len(f.tail))
-		window := make([]byte, size-from)
-		if _, err := file.ReadAt(window, from); err != nil {
+	if f.extends && state.size >= f.source {
+		window := make([]byte, state.size-f.source+int64(len(f.tail)))
+		if _, err := file.ReadAt(window, f.source-int64(len(f.tail))); err != nil {
 			return err
 		}
-		if bytes.Equal(window[:len(f.tail)], f.tail) {
-			added := window[len(f.tail):]
-			if f.lines {
-				added = added[:bytes.LastIndexByte(added, '\n')+1]
+		keeps := bytes.Equal(window[:len(f.tail)], f.tail)
+		if keeps && (f.recheck || !same) {
+			prefix := sha256.New()
+			if _, err := io.Copy(prefix, io.NewSectionReader(file, 0, f.source)); err != nil {
+				return err
 			}
+			if keeps = bytes.Equal(prefix.Sum(nil), f.digest.Sum(nil)); keeps {
+				f.recheck = false
+			}
+		}
+		if keeps {
+			added := f.complete(window[len(f.tail):])
+			state.saved, state.source = f.saved+int64(len(added)), f.source+int64(len(added))
+			state.tail, state.digest, state.spans = f.tail, f.digest, f.spans
 			if len(added) == 0 {
-				k.hold(f, state)
-				return nil
+				return k.saveCaptured(ctx, f, state, true, nil)
 			}
-			state.saved = f.saved + int64(len(added))
 			state.tail = lastWindow(window[:len(f.tail)+len(added)])
-			return k.saveRow(ctx, f, state, true, added)
+			if state.digest, err = f.digest.Clone(); err != nil {
+				return err
+			}
+			_, _ = state.digest.Write(added)
+			state.spans = extendSpans(f.spans, keptSpan{start: f.source, end: state.source, stored: f.saved})
+			return k.saveCaptured(ctx, f, state, true, added)
 		}
 	}
-	content := make([]byte, size)
+	if f.holdsRecords() {
+		return errRecordChanged
+	}
+	content := make([]byte, state.size)
 	if _, err := file.ReadAt(content, 0); err != nil {
 		return err
 	}
-	if f.lines {
-		content = content[:bytes.LastIndexByte(content, '\n')+1]
+	if f.extends && f == k.transcript {
+		k.rewrites++
 	}
-	if len(content) == 0 {
-		return nil
+	f.extends, f.recheck, f.confirmed = false, false, confirmedPrefix{}
+	if content = f.complete(content); len(content) == 0 {
+		return k.saveSources(ctx, f)
 	}
-	state.saved, state.tail = int64(len(content)), lastWindow(content)
-	return k.saveRow(ctx, f, state, false, content)
+	state.saved, state.source = int64(len(content)), int64(len(content))
+	if k.fence != nil {
+		state.saved = max(state.saved, f.saved+1)
+	}
+	state.tail, state.digest, state.spans = lastWindow(content), digestOf(content), []keptSpan{{end: state.source}}
+	return k.saveCaptured(ctx, f, state, false, content)
 }
 
-func (k *claudeKeeper) saveList(ctx context.Context, f *keptFile) error {
-	list, written, err := readList(f.path)
-	unread := err != nil && !errors.Is(err, os.ErrNotExist)
-	switch {
-	case f.lost:
-	case unread:
-		k.logf("cannot read %s: %v; the table keeps no list in its place", f.path, err)
-	case bytes.HasPrefix(list, f.seen):
-		f.seen = list
-	case !bytes.HasSuffix(list, []byte("\n")) || !bytes.HasPrefix(f.seen, list):
-		f.lost = true
-		k.logf("%s does not go on from what it held; the table keeps an empty list for this session from now on", f.path)
-	}
-	var want []byte
-	if !f.lost && !unread && wholeLines(f.seen) {
-		want = f.seen
-	}
-	if bytes.Equal(want, f.tail) && len(f.pending) == 0 {
-		return nil
-	}
-	if err := k.connect(ctx); err != nil {
+func (k *claudeKeeper) saveCaptured(ctx context.Context, f *keptFile, state keptState, appended bool, content []byte) error {
+	if err := k.saveSources(ctx, f); err != nil {
 		return err
 	}
-	added, appended := want, len(want) > len(f.tail) && f.saved != ompsessions.Absent
-	if appended {
-		added = want[len(f.tail):]
+	if appended && len(content) == 0 {
+		k.hold(f, state)
+		return nil
 	}
-	return k.saveRow(ctx, f, keptState{saved: int64(len(want)), tail: want, mtime: written}, appended, added)
+	return k.saveRow(ctx, f, state, appended, content)
 }
 
-func readList(path string) (list []byte, written time.Time, err error) {
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
-	if err != nil {
-		return nil, time.Now(), err
+func (k *claudeKeeper) saveSources(ctx context.Context, f *keptFile) error {
+	if f == k.transcript && k.sources.path != "" && !k.sources.stopped {
+		return k.saveList(ctx, k.sources)
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, time.Now(), err
-	}
-	if list, err = io.ReadAll(file); err != nil {
-		return nil, time.Now(), err
-	}
-	return list, info.ModTime(), nil
+	return nil
 }
 
-func wholeLines(content []byte) bool {
-	if !utf8.Valid(content) || !bytes.HasSuffix(content, []byte("\n")) {
-		return false
+func (f *keptFile) complete(content []byte) []byte {
+	if f.lines {
+		return content[:bytes.LastIndexByte(content, '\n')+1]
 	}
-	for line := range bytes.Lines(content) {
-		if !json.Valid(line) {
-			return false
-		}
+	return content
+}
+
+func extendSpans(spans []keptSpan, added keptSpan) []keptSpan {
+	extended := slices.Clone(spans)
+	if last := len(extended) - 1; last >= 0 && extended[last].stored+extended[last].end-extended[last].start == added.stored {
+		extended[last].end = added.end
+		return extended
 	}
-	return true
+	return append(extended, added)
 }
 
 func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState, appended bool, content []byte) error {
+	if err := k.connect(ctx); err != nil {
+		return err
+	}
 	write, from := k.replaceRow, int64(0)
 	if appended {
 		write, from = k.appendRow, f.saved
@@ -590,46 +736,53 @@ func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState
 	switch {
 	case err == nil:
 		k.commit(f, state)
-	case errors.Is(err, ompsessions.ErrOpeningMetadata):
+	case errors.Is(err, ompsessions.ErrOpeningMetadata), errors.Is(err, ompsessions.ErrStaleKeeper):
 		return err
 	case !errors.As(err, &moved):
-		pending := pendingSave{saved: state.saved, from: from, sum: sha256.Sum256(content), dev: state.dev, ino: state.ino}
-		if !slices.Contains(f.pending, pending) {
-			f.pending = append(f.pending, pending)
+		padding := max(0, int(state.saved-from)-len(content))
+		sum := sha256.Sum256(slices.Concat(content, bytes.Repeat([]byte{'\n'}, padding)))
+		if !slices.ContainsFunc(f.pending, func(p pendingSave) bool {
+			return p.state.saved == state.saved && p.from == from && p.sum == sum
+		}) {
+			f.pending = append(f.pending, pendingSave{state: state, from: from, sum: sum})
 		}
 	}
 	return err
 }
 
 func (k *claudeKeeper) adopt(ctx context.Context, f *keptFile, held int64) (bool, error) {
-	if !slices.ContainsFunc(f.pending, func(p pendingSave) bool { return p.saved == held }) {
+	if !slices.ContainsFunc(f.pending, func(p pendingSave) bool { return p.state.saved == held }) {
 		return false, nil
 	}
-	row, ok, err := k.readRow(ctx, k.conn, f.path)
+	row, ok, err := k.readRow(ctx, f.path)
 	if err != nil || !ok {
 		return false, err
 	}
+	return k.adoptRow(f, row), nil
+}
+
+func (k *claudeKeeper) adoptRow(f *keptFile, row []byte) bool {
 	for _, p := range f.pending {
-		if p.saved == int64(len(row)) && sha256.Sum256(row[p.from:]) == p.sum {
-			tail := row
-			if !f.list {
-				tail = lastWindow(row)
-			}
-			k.commit(f, keptState{saved: p.saved, dev: p.dev, ino: p.ino, tail: tail, size: -1})
-			return true, nil
+		if p.state.saved == int64(len(row)) && sha256.Sum256(row[p.from:]) == p.sum {
+			p.state.size = -1
+			k.commit(f, p.state)
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 func (k *claudeKeeper) commit(f *keptFile, state keptState) {
 	f.pending = nil
 	k.hold(f, state)
+	if f.list && k.fence != nil {
+		k.sourcesPending = false
+	}
 }
 
 func (k *claudeKeeper) hold(f *keptFile, state keptState) {
 	f.keptState, f.extends = state, true
-	if f.marker && f.saved > 0 {
+	if f.marker && f.source > 0 {
 		if err := writeMarker(f.path); err != nil {
 			k.logf("could not mark %s saved: %v; it is tried again at the next save", f.path, err)
 			f.size = -1
@@ -654,7 +807,7 @@ func writeMarker(transcript string) error {
 	return marker.Close()
 }
 
-func writeRestored(path string, content []byte) error {
+func writeRestored(path string, row, rest []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -662,7 +815,12 @@ func writeRestored(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = staged.Write(content)
+	if _, err = staged.Write(row); err == nil {
+		_, err = staged.Write(rest)
+	}
+	if err == nil {
+		err = staged.Sync()
+	}
 	if closeErr := staged.Close(); err == nil {
 		err = closeErr
 	}
@@ -675,18 +833,31 @@ func writeRestored(path string, content []byte) error {
 	return err
 }
 
-func readHead(path string, limit int) ([]byte, error) {
+func readHead(path string, limit int64) (head []byte, written time.Time, err error) {
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer file.Close()
-	return io.ReadAll(io.LimitReader(file, int64(limit)))
+	info, err := file.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	head, err = io.ReadAll(io.LimitReader(file, limit))
+	return head, info.ModTime(), err
 }
 
 func lastWindow(content []byte) []byte {
 	return bytes.Clone(content[max(0, len(content)-tailWindow):])
 }
+
+func digestOf(content []byte) hash.Cloner {
+	digest := sha256.New().(hash.Cloner)
+	_, _ = digest.Write(content)
+	return digest
+}
+
+func blank(row []byte) bool { return len(bytes.Trim(row, "\n")) == 0 }
 
 func fileID(info os.FileInfo) (dev, ino uint64) {
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {

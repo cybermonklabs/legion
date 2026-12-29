@@ -875,6 +875,31 @@ test("a list whose last line was cut off names what it holds, and is not whole",
   })
 })
 
+test.each([{ sessions: [] }, { sessions: ["3f1d6a52-8c47-4e0b-9d35-71c2b8a4e6f0"] }])(
+  "a source list keeps its known sessions through two keeper takeovers: %j",
+  async ({ sessions }) => {
+    const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+    const [first] = starts
+    const id = first.session_id
+    await begin(first, { argv: first.argv.slice(1) })
+    const file = keptOf(transcriptOf(id))
+    await writeFile(file, `${JSON.stringify({ session: id, complete: true, sources: sessions })}\n`)
+    const stated = () => claudeTranscriptSources(config)(id, id)
+    const want = sessions.length === 0 ? NONE : { kind: "sessions", sessions }
+    expect(stated()).toEqual(want)
+
+    for (let owner = 0; owner < 2; owner += 1) {
+      await writeFile(file, `\n${await readFile(file, "utf8")}\n\n`)
+      expect(stated()).toEqual(want)
+      await begin({ ...first, source: "resume" }, { argv: pane.resumed.slice(1), bridged: id })
+      expect(stated()).toEqual(want)
+    }
+
+    await writeFile(file, `\n${JSON.stringify({ session: id, complete: false, sources: sessions })}\n\n`)
+    expect(stated()).toEqual({ kind: "incomplete", sessions })
+  },
+)
+
 test("a list that a pod's launcher marked is not whole, whatever a later start proves", async () => {
   const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
   const [first] = starts
@@ -909,7 +934,7 @@ test("a kept list that is empty or cannot be read is no statement that nothing i
   const stated = () => claudeTranscriptSources(config)(first.session_id, first.session_id)
   expect(stated()).toEqual({ kind: "none" })
 
-  for (const text of ['{"complete":true,"sess', ""]) {
+  for (const text of ['{"complete":true,"sess', "", "\n\n\n"]) {
     await writeFile(keptOf(transcriptOf(first.session_id)), text)
     expect(stated()).toEqual({ kind: "incomplete", sessions: [] })
   }

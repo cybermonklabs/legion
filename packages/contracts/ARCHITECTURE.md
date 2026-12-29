@@ -48,8 +48,10 @@ The side that defines a shape holds its source; the other side is generated from
   `PANE_OPTIONS` in `packages/claude-envoy/src/claude-launch.ts` copies by hand the options of it that the plugin accepts from Legion's bridge alone: `--append-system-prompt-file`, `--input-format` and `--thinking-display`.
   `fixtures/claude-pane/argv.json` holds a fresh and a resumed start: a Go test compares both with what it builds, and the plugin's tests read both, so an option that the plugin does not know fails them.
 
-- The list of sources beside a transcript is the plugin's (`packages/claude-envoy/src/transcript-sources.ts`), and a pod's launcher writes one line of it by hand, the one that says that sources may be missing (`markIncomplete` in `packages/daemon/internal/launcher/claude.go`).
+- The list of sources beside a transcript is the plugin's (`packages/claude-envoy/src/transcript-sources.ts`), and a pod's launcher writes one line of it by hand, the one that says that sources may be missing (`KeeperIncompleteSources` in `packages/daemon/internal/ompsessions/keeper_sources.go`).
   `fixtures/claude-pane/moved-sources.ndjson` holds a list with that line: a Go test compares it with what the session table and a new disk get, and a test of the plugin reads it as `incomplete`.
+  The keeper fences each owner by adding empty lines, which the plugin skips; empty lines alone prove no list.
+  A missing last newline or an entry with `complete: false` still makes the list `incomplete`, retaining each known source.
 
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/launcher.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.

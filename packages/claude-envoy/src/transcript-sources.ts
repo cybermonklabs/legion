@@ -28,7 +28,10 @@ function parseKept(text: string): KeptSources | undefined {
   const lines = text.split("\n")
   const cutOff = lines.pop() !== ""
   try {
-    const starts = lines.map((line) => StartSchema.parse(JSON.parse(line))).reverse()
+    const starts = lines
+      .filter((line) => line !== "")
+      .map((line) => StartSchema.parse(JSON.parse(line)))
+      .reverse()
     if (starts.length === 0) return undefined
     return {
       complete: !cutOff && starts.every(({ complete }) => complete),
