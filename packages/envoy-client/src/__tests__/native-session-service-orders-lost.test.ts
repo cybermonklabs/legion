@@ -233,9 +233,9 @@ const ORDERS = [
     start:
       "At time 1800000000000 save the empty log, sign in with ACME-1 as list 1 and save the records. Restore the empty log, grow it to 1, and let a write find that the log lacks the list, which goes back as list 2. Save the log and store a message as number 3.",
     events:
-      "Restore the saved log and records with their ids and heartbeat twice. Confirm the gap and heartbeat again.",
+      "Restore the saved log and records with their ids, send a change on log-1/2 twice and heartbeat. Confirm the gap and heartbeat again.",
     wants:
-      "Each heartbeat names list 2. The first notes one open_start gap, the second changes nothing, and after the receipt no gap is left although the log stays at 2.",
+      "Both changes are unavailable for 1000 milliseconds, since the log has not reached 3. The first notes one open_start gap, and nothing after it changes that one. Each heartbeat names list 2, and after the receipt no gap is left although the log stays at 2.",
     calls: "Part 3, gaps: a receipt ends the one that it names, and none is shown twice.",
     play: async () => {
       const { service, program, store } = bench();
@@ -249,9 +249,12 @@ const ORDERS = [
       const { log } = service.moment();
       store(1);
       service.restore({ log, records });
-      expect(await program.known()).toMatchObject({ list_seq: 2n, gaps: true });
+      const second = { log_id: base.log_id, list_seq: 2n };
+      expect(await program.list({ start: false, base: second })).toEqual(TRY_AGAIN);
       const gaps = service.gaps(SESSION);
       expect(gaps).toEqual([openLost(0)]);
+      expect(await program.list({ start: false, base: second })).toEqual(TRY_AGAIN);
+      expect(service.gaps(SESSION)).toEqual(gaps);
       expect(await program.known()).toMatchObject({ list_seq: 2n, gaps: true });
       expect(service.gaps(SESSION)).toEqual(gaps);
       await program.receipt({ gaps });
