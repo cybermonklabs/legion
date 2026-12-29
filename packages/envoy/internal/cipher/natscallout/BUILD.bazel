@@ -26,6 +26,15 @@ CLUSTER = [
     "TestTheReleasedOperatorReadsAndBacksUp",
 ]
 
+# keep
+CLOSED = [
+    "TestClosedOperatorCopiesReaderAtItsPosition",
+    "TestClosedOperatorMakesEachDeclaredStore",
+    "TestOneAuthServiceAnswersAServingAndAClosedHub",
+    "TestReleasedOperatorReadsBothMirrorConsumerStates",
+    "TestTheOperatorIsRefusedEveryOtherCallOfAReader",
+]
+
 go_library(
     name = "natscallout",
     srcs = [
@@ -80,6 +89,7 @@ go_test(
         "answerkeys_test.go",
         "callout_test.go",
         "clickhouse_test.go",
+        "closed_operator_test.go",
         "consumer_drill_test.go",
         "deadline_test.go",
         "decide_test.go",
@@ -125,7 +135,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER),
+        anchored(GO_LIST + POSTGRES + CLUSTER + CLOSED),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]),
@@ -681,6 +691,19 @@ go_test_part(
         "-test.run",
         anchored(CLUSTER),
         "-test.parallel=%d" % len(CLUSTER),
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_closed_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(CLOSED),
+        "-test.parallel=%d" % len(CLOSED),
     ],
     race = "on",
 )

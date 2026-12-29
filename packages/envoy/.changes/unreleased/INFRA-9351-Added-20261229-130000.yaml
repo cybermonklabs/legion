@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The operator can prepare a new hub's stores before the hold that moves them. While a hub's servers
+  carry the tag `closed`, the auth service lets in the operator's entry of `BROKER_NATS_SERVICES` alone
+  and refuses every other sign-in `hub_closed`. It answers the operator's users as while the hold's row
+  reads `held`, whatever the row says. Each user of a store account can then also create and update each
+  store of its account. For `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS`, which a mirror copies, it can
+  create, reset and delete every consumer, but not pull from, acknowledge or pause one. No hub of this
+  release carries the tag, and a hold on a hub in use gives none of these rights.
+
+  Before a hold, on a hub without a layout step, the operator's user `service` can also list and read
+  the consumers of these two streams, without a message.
+
+  In Go, `natsgrant.Grants` and `natsgrant.Builders` have an entry `OperatorClosedIn` more, which
+  `natsgrant.ProtectedFamilies` names as a writer of the hold's barriers and the agent-input cut, and
+  `natslayout.Move` says by its `Method` how a store moves.
+time: 2026-12-29T13:00:00Z
+custom:
+    Issue: INFRA-9351
