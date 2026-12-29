@@ -46,6 +46,7 @@ go_library(
         "responsetimer.go",
         "routed_subscription.go",
         "serverwrite.go",
+        "shifted_times.go",
         "snapshot.go",
         "socket_buffer.go",
         "socketqueues.go",
@@ -189,6 +190,7 @@ go_test(
         "header_block_test.go",
         "login_limit_test.go",
         "pipe_test.go",
+        "shifted_times_test.go",
     ],
     data = [],  # keep
     race = "on",  # keep

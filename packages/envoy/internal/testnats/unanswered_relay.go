@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -28,6 +29,7 @@ type UnansweredRelay struct {
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
 	writes                    sync.Mutex
+	shift                     func(time.Time) time.Time
 }
 
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
@@ -292,6 +294,7 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			if _, err := io.ReadFull(reader, payload); err != nil {
 				return
 			}
+			line, payload = r.shifted(line, payload)
 		}
 		if _, err := io.WriteString(client, line); err != nil {
 			return
