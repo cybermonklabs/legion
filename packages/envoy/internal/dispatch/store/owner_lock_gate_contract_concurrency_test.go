@@ -126,7 +126,12 @@ func TestTheOwnerLockGateContractOverlapsThePreviousReleasesFleetOperations(t *t
 	runner := &Store{locking: database.locking}
 	runner.Pool = tracedProcessPool(t, database, 1, statementEnd(func(sql string) {
 		if sql == keyUnlock {
-			attestationErr = migrationConn.QueryRow(ctx, `select current_setting('dispatch.owner_lock_gate_drained', true) is not distinct from 'on'`, pgx.QueryExecModeExec).Scan(&attestationLeaked)
+			var leaked bool
+			err := migrationConn.QueryRow(ctx, `select current_setting('dispatch.owner_lock_gate_drained', true) is not distinct from 'on'`, pgx.QueryExecModeExec).Scan(&leaked)
+			attestationLeaked = attestationLeaked || leaked
+			if attestationErr == nil {
+				attestationErr = err
+			}
 			checked = true
 		}
 	}))
