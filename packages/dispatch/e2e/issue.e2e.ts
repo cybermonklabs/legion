@@ -1163,7 +1163,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
   }
 });
 
-// SLOW(>=2s): a cold issue load and the reload the row proves the indicator survives, with a
+// SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
 test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
   browser,
 }) => {
@@ -1199,6 +1199,7 @@ test("on a touch screen 1280 px wide, the version picker takes a tap just over i
   }
 });
 
+// SLOW(>=2s): a cold issue load and the reload the row proves the indicator survives, with a
 test("issue header flips between Waiting on you and Waiting on agents as the newest reply changes", async ({
   browser,
 }) => {

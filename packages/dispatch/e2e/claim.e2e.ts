@@ -88,6 +88,7 @@ test("Release beside the claim on today's issue header frees the issue", async (
   }
 });
 
+// SLOW(>=2s): a cold issue load, and a release the page and the server both show
 test("on a touch screen 1440 px wide, a tap just under Release releases the claim and leaves the issue open", async ({
   browser,
 }) => {
