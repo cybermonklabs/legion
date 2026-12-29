@@ -3,8 +3,9 @@ import type { ReactNode, Ref } from "react";
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
 import { useLastError } from "../api/page-error";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { errorRetryGoes } from "./focus-place";
 import { useRefusal } from "./RefusableButton";
-import { type ButtonRead, ownRead, useReadButton } from "./read-button";
+import { attach, type ButtonRead, ownRead, useReadButton } from "./read-button";
 
 export interface QueryErrorProps {
   alert?: boolean;
@@ -44,7 +45,14 @@ export function QueryError({
   const retry = useReadButton({
     held: refusal !== null,
     reads: reads ?? [ownRead(retrying)],
-    ref: retryRef,
+    ref: (control) => {
+      if (control === null) return undefined;
+      const detach = attach(retryRef, control);
+      return () => {
+        detach();
+        errorRetryGoes(control);
+      };
+    },
     start: () => onRetry?.(),
     words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
   });

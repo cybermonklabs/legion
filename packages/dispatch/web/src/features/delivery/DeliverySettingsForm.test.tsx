@@ -1372,23 +1372,38 @@ test.each(
   }
 );
 
-test.each([
-  ["503", () => new ApiError(503, { error: "down" })],
-  ["403", refusal],
-])(
-  "an error of the form in sight gives the focus to the form's own Save, not to a nearer button of another section, once the read after a %s answers",
-  async (_status, failure) => {
+const BACK_IN_THE_FORM = {
+  "a 503, with Save in the window": { failure: "503", pressed: false, saveTop: 600 },
+  "a 403, with Save in the window": { failure: "403", pressed: false, saveTop: 600 },
+  "a 503, with Save below the window": { failure: "503", pressed: false, saveTop: 5_000 },
+  "a 503 and a press on Retry, with Save in the window": {
+    failure: "503",
+    pressed: true,
+    saveTop: 600,
+  },
+  "a 503 and a press on Retry, with Save below the window": {
+    failure: "503",
+    pressed: true,
+    saveTop: 5_000,
+  },
+} as const;
+
+test.each(Object.entries(BACK_IN_THE_FORM))(
+  "an error of the form in sight gives the focus to the form's Save in the window, else to the page's main area, and never to a nearer button of another section: %s",
+  async (_order, { failure, pressed, saveTop }) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const saved = { ...record, updated_at: "2026-10-10T00:00:00Z" };
+    const next = Promise.withResolvers<DeliverySettings>();
     const getDeliverySettings = spyOn(api, "getDeliverySettings")
       .mockResolvedValueOnce(record)
-      .mockRejectedValueOnce(failure());
+      .mockRejectedValueOnce(failure === "403" ? refusal() : new ApiError(503, { error: "down" }))
+      .mockReturnValue(next.promise);
     const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
     const tops: Record<string, number> = {
       Outside: 100,
       Retry: 200,
-      "Save delivery settings": 600,
+      "Save delivery settings": saveTop,
     };
     const boxOf = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element
@@ -1397,6 +1412,7 @@ test.each([
         ? new DOMRect(0, tops[this.textContent ?? ""] ?? 200, 100, 40)
         : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
     });
+    const click = jest.fn();
     try {
       const client = renderForm({ inMain: true, outside: true });
       await screen.findByDisplayValue("acme/widgets");
@@ -1404,12 +1420,23 @@ test.each([
       await user.keyboard("{Enter}");
       const retry = await screen.findByRole("button", { name: "Retry" });
       await waitFor(() => expect(retry).toHaveFocus());
-      getDeliverySettings.mockResolvedValue(saved);
-      await act(async () => client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      if (pressed) await user.keyboard("{Enter}");
+      else await act(async () => void client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      await act(async () => next.resolve(saved));
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
-      expect(screen.getByRole("button", { name: "Save delivery settings" })).toHaveFocus();
+      if (saveTop === 600) {
+        expect(screen.getByRole("button", { name: "Save delivery settings" })).toHaveFocus();
+        return;
+      }
+      expect(screen.getByRole("main")).toHaveFocus();
+      document.addEventListener("click", click, true);
+      await user.keyboard("{Enter} ");
+      expect(click).not.toHaveBeenCalled();
+      expect(putDeliverySettings).toHaveBeenCalledTimes(1);
     } finally {
+      document.removeEventListener("click", click, true);
       boxOf.mockRestore();
       cleanup();
       stopFocusFixup();

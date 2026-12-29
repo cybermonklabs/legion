@@ -73,7 +73,7 @@ function unanswered({ ended, error }: ButtonRead): boolean {
   return last != null && !isReadRefusal(last);
 }
 
-function attach(ref: Ref<HTMLButtonElement> | undefined, control: HTMLElement): () => void {
+export function attach(ref: Ref<HTMLButtonElement> | undefined, control: HTMLElement): () => void {
   if (ref == null) return () => undefined;
   if (typeof ref === "function") {
     const detach = ref(control as HTMLButtonElement);

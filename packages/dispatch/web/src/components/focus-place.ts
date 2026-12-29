@@ -274,7 +274,7 @@ export function useFocusPlace(
         candidates.length === 0 && stop === null
           ? held.around === null
             ? null
-            : walkBackInRegion(held.element, held.around)
+            : walkBackInRegion(held.element, held.around, wayBackOfError.get(held.element))
           : landFirstInSight(candidates);
       if (target === null && (candidates.length > 0 || stop !== null)) {
         const region = stop ?? handOffRegionOf(held);
@@ -332,7 +332,7 @@ function handOffHeldControl(control: Element, place: RegionPlace): boolean {
     if (handle !== undefined) handle.placingIn = place.region;
     let landing: HTMLElement | null;
     try {
-      landing = walkBackInRegion(control, place);
+      landing = walkBackInRegion(control, place, wayBackOfError.get(control));
     } finally {
       if (handle !== undefined) handle.placingIn = undefined;
     }
@@ -971,6 +971,10 @@ interface FocusGiven {
 let focusGiven: FocusGiven | null = null;
 const wayBackOfError = new WeakMap<Element, "part" | "region">();
 
+export function errorRetryGoes(retry: Element): void {
+  if (!wayBackOfError.has(retry)) wayBackOfError.set(retry, "part");
+}
+
 function dropFocusGiven(): void {
   focusGiven?.watching.abort();
   focusGiven = null;
@@ -1360,8 +1364,6 @@ function watchHeldControl(pressed: Element) {
       resolved.result = outOfSight(control) ? "yielded" : "unhandled";
     } else if (owner?.() === true) {
       resolved.result = focusOnDocument() ? "pending" : "handled";
-    } else if (wayBackOfError.has(control)) {
-      resolved.result = "unhandled";
     } else if (outOfSight(control)) {
       resolved.result = "yielded";
     } else {
@@ -1972,9 +1974,9 @@ export function giveFocusBack(control: HTMLElement, answered: () => boolean): vo
     if (from.path !== window.location.pathname) return;
     from.back(to);
     const { activeElement } = document;
-    if (!(activeElement instanceof HTMLElement) || focusLost()) return;
-    if (press !== null && press.followed === control) press.follow(activeElement);
-    else noteFocusGiven(activeElement, from.until);
+    if (activeElement instanceof HTMLElement && !focusLost()) {
+      noteFocusGiven(activeElement, from.until);
+    }
   });
 }
 
