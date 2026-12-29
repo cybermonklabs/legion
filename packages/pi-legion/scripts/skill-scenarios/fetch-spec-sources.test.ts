@@ -6,6 +6,7 @@ import {
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
 } from "@legion/contracts";
+import { projectDocumentPage } from "@legion/envoy-client/test/project-document-page";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { main } from "./fetch-spec-sources";
@@ -19,7 +20,7 @@ const DISPATCH_URL = "http://dispatch.test";
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
 const documentRef = "dispatch://ACME/artifact/requested-slug";
-const projectArtifacts = "/api/v1/projects/ACME/artifacts";
+const projectInventory = "/api/v2/projects/ACME/artifacts";
 const metadataPath = "/api/v1/projects/ACME/artifacts/requested-slug";
 const textPath = "/api/v1/artifacts/45679a5e-8008-4fd4-b47a-3c4068255d29/text";
 
@@ -120,7 +121,7 @@ function projectDocument(
       }
       return response;
     }
-    if (pathname === projectArtifacts) return Response.json(retired ? [] : [artifact]);
+    if (pathname === projectInventory) return projectDocumentPage(url, retired ? [] : [artifact]);
     if (pathname === textPath || pathname === `${metadataPath}/text`) {
       const markdown =
         pathname === textPath && slug === "requested-slug"
