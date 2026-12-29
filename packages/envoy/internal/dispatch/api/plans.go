@@ -389,9 +389,9 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 	} else {
-		var ok bool
-		project, ok = s.lockRecordedIssue(w, r, tx, key)
-		if !ok {
+		project, err = lockRecordedIssue(ctx, tx, key)
+		if err != nil {
+			s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 			return
 		}
 		if err := s.refuseLegacyPlanWrite(r, tx, key, project, input.Actor); err != nil {
