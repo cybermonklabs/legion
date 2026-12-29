@@ -65,7 +65,7 @@ type Publisher interface {
 	// WindowUntil starts one batch's sends: each is sent without waiting for NATS's answer, all on
 	// one connection or not at all, in no order of its own, and none written at or past deadline,
 	// which a send past it answers bus.ErrWindowDeadline (bus.Client.WindowUntil); sendChains keeps
-	// the order per owner and destination, and sends a lane's run of topic publishes as one fast
+	// the order per owner and destination, and sends a chain's run of plain publishes as one fast
 	// batch of the window, which the stream stores in order and never past a missing message. A
 	// nil deadline is none.
 	WindowUntil(deadline func() time.Time) bus.Sender
@@ -161,7 +161,7 @@ type Deps struct {
 	// alerts on publish failures.
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
-	// LaneWindow is how many of one lane's topic publishes go in one fast batch; 0 is
+	// LaneWindow is how many of one chain's plain publishes go in one fast batch; 0 is
 	// DefaultLaneWindow, and 1 sends each one at a time.
 	LaneWindow int
 	// Windows counts each run handed to a fast batch by how it went, label outcome: batch,
@@ -412,9 +412,9 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // an owner's window (deferPastWindow) and is reported blocked.
 //
 // Before it settles its events, and so before the owner's lane goes back, the batch notes each event
-// of which it handed a topic send to NATS (priorSends, chainSend.sent), and its record takes back
-// those it marks published: any other noted event may be on the stream already, so the next batch
-// that reads it sends it alone (laneRun). An event none of whose topic sends reached NATS, held back
+// of which it handed a send to NATS (priorSends, chainSend.sent), and its record takes back those it
+// marks published: any other noted event may be on the stream already, so the next batch that reads
+// it sends it alone (chainSend.batchable). An event none of whose sends reached NATS, held back
 // behind a failed send or behind a fast batch's unanswered first message, still goes in a run.
 //
 // An owner is settled, recorded and released as soon as the last chain of its own has finished
