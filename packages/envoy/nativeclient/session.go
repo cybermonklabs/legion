@@ -291,6 +291,9 @@ func (s *Session) SetRights(rights Rights) {
 	}
 	s.mu.Unlock()
 	if !same {
+		for _, h := range s.holders() {
+			h.row.stop()
+		}
 		s.nudge()
 	}
 }
@@ -477,10 +480,10 @@ func (s *Session) down(l *link, lasted bool) {
 	s.link = nil
 	s.mu.Unlock()
 	l.stop()
-	l.conn.Close()
 	for _, h := range s.holders() {
 		h.post(func() { h.disconnected(lasted) })
 	}
+	l.conn.Close()
 	l.work.Wait()
 }
 

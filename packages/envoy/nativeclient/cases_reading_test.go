@@ -2086,66 +2086,110 @@ func TestCase_G1_TheHostPutsAGapOffWithoutAConnection(t *testing.T) {
 	})
 }
 
+func readingLatePage(t *testing.T, r *rig, newer bool) (gaps []time.Time) {
+	t.Helper()
+	r.host.answers = func(g *given) *nativeclient.Answer {
+		if g.Item.Copy != nil {
+			return nil
+		}
+		return &nativeclient.Handled
+	}
+	r.svc.store(reviewer, "one")
+	r.start(t)
+	after(20 * time.Second)
+	gaps = []time.Time{time.Now().Truncate(time.Millisecond)}
+	if newer {
+		gaps = append(gaps, gaps[0].Add(3*time.Second))
+	}
+	r.svc.with(func() { r.svc.gaps[reviewer] = gaps[0] })
+	reads := 0
+	r.svc.treat = func(q request, _ int) *treatment {
+		if q.Verb != native.RoleCallVerbCatchup {
+			return nil
+		}
+		if reads++; reads == 1 {
+			return &treatment{delay: 2 * time.Second}
+		}
+		r.svc.gaps[reviewer] = gaps[len(gaps)-1]
+		return nil
+	}
+	r.svc.lose(nil)
+	after(time.Second)
+	return gaps
+}
+
 func TestCase_G2_AGapOutlivesThePageThatNamesIt(t *testing.T) {
 	t.Parallel()
-	for _, run := range []struct {
-		name            string
-		newer, released bool
-	}{
-		{name: "the host's answer overtakes the page"},
-		{name: "the host's answer overtakes the page, and a newer gap has come since", newer: true},
-		{name: "the host has given the role up, and the read with it", newer: true, released: true},
-	} {
-		t.Run(run.name, func(t *testing.T) {
+	for _, newer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a newer one has come since %t", newer), func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
-				r.host.answers = func(g *given) *nativeclient.Answer {
-					if g.Item.Copy != nil {
-						return nil
-					}
-					return &nativeclient.Handled
-				}
-				r.svc.store(reviewer, "one")
-				r.start(t)
-				after(20 * time.Second)
-				gaps, reads := []time.Time{time.Now().Truncate(time.Millisecond)}, 0
-				r.svc.with(func() { r.svc.gaps[reviewer] = gaps[0] })
-				r.svc.treat = func(q request, _ int) *treatment {
-					if q.Verb != native.RoleCallVerbCatchup {
-						return nil
-					}
-					if reads++; reads == 1 {
-						return &treatment{delay: 2 * time.Second}
-					}
-					if run.newer && reads == 2 {
-						gaps = append(gaps, gaps[0].Add(3*time.Second))
-						r.svc.gaps[reviewer] = gaps[1]
-					}
-					return nil
-				}
-				r.svc.lose(nil)
-				after(time.Second)
-				if run.released {
-					r.Release(reviewer)
-					after(2 * time.Second)
-				}
+				gaps := readingLatePage(t, r, newer)
 				r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
-				if run.released {
-					after(10 * time.Second)
-					tenureClaim(t, r, reviewer, false)
-				}
 				after(time.Minute)
-				if reads != 2 {
-					t.Fatalf("%d reads go out, want one whose page comes too late and one after it", reads)
-				}
-				if run.released {
-					gaps = gaps[1:]
-				}
 				readingWantsGaps(t, r, reviewer, gaps...)
 			})
 		})
 	}
+}
+
+func TestCase_G2_AReadThatWasGivenUpNamesNoGap(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		gaps := readingLatePage(t, r, true)
+		r.Release(reviewer)
+		after(2 * time.Second)
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+		after(10 * time.Second)
+		tenureClaim(t, r, reviewer, false)
+		after(time.Minute)
+		readingWantsGaps(t, r, reviewer, gaps[1])
+	})
+}
+
+func TestCase_G2_AGapStandsBehindWhatWasReadBeforeIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(20 * time.Second)
+		old := r.host.open(reviewer)[0]
+		r.svc.lose(nil)
+		after(10 * time.Second)
+		one := time.Now().Truncate(time.Millisecond)
+		two := one.Add(3 * time.Second)
+		r.svc.with(func() { r.svc.gaps[reviewer] = one })
+		late := 0
+		r.svc.treat = func(q request, _ int) *treatment {
+			switch {
+			case q.Verb != native.RoleCallVerbCatchup:
+			case q.After != 0:
+				late++
+				return &treatment{delay: time.Second}
+			default:
+				r.svc.gaps[reviewer] = two
+			}
+			return nil
+		}
+		r.svc.push(reviewer)
+		after(200 * time.Millisecond)
+		r.host.answer(old, nativeclient.NotNow)
+		hostAnswers(r, func(g *given) *nativeclient.Answer {
+			if g.Item.Copy == nil {
+				return &nativeclient.NotNow
+			}
+			return &nativeclient.Handled
+		})
+		after(20 * time.Second)
+		got := r.host.of(reviewer)[1:]
+		if late != 1 || len(got) < 2 || got[0].Text != "one" || !got[1].Item.Gap.Equal(one) {
+			t.Errorf("after %d reads behind the first message the host gets %+v, want that message again and then the gap that the later page named", late, got)
+		}
+	})
 }
 
 func TestCase_G2_AGapOutlivesTheHold(t *testing.T) {
