@@ -254,7 +254,7 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 // counts events alone, since the list filters the rows of its whole project's issues. Nor does a list
 // by priority read more of them once two parents that did change, one above the other, have thousands
 // more children, or once issues reach a changed parent that it does not list from another height: it
-// builds each parent once.
+// builds each parent once. Nor does the filter by priority build an issue that changed a second time.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -326,6 +326,22 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		children = 5
 		vacuumCutTables(t, database)
 	})
+
+	cutBulk{project: project, first: next, count: 2000, title: `'An issue that changes after the cut ' || n`, states: []cutBulkState{
+		{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
+		{at: cut.Literal() + ` + interval '1 second'`, parent: `null`, blocked: `'{}'::text[]`},
+	}}.write(t, database, template)
+	vacuumCutTables(t, database)
+	every := recorder.readAtTheCut(t, handler, database, lists+"&limit=50", cut, "events")
+	if every.rows < 2000 {
+		t.Fatalf("a list of a project where 2,000 issues changed since the cut read %.0f rows of events, want each of them built", every.rows)
+	}
+	for _, filter := range []string{"&priority=2&limit=50", "&priority=2&open=true&limit=50"} {
+		if filtered := recorder.readAtTheCut(t, handler, database, lists+filter, cut, "events"); filtered.rows > every.rows {
+			t.Errorf("the list with %s read %.0f rows of events and the list without %.0f: it builds an issue that changed more than once\n%s",
+				filter, filtered.rows, every.rows, strings.Join(filtered.scans, "\n"))
+		}
+	}
 }
 
 func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {

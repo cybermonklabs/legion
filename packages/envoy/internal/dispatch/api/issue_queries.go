@@ -118,7 +118,7 @@ func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters in
 func listingQueryAtCut(filters, projectFilter, order string, paged bool) string {
 	param := nextParameters(issueListFiltersParameters)
 	cut := param() + `::timestamptz`
-	rows := asof.IssueRowsAtCut(cut)
+	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
 	listed, pageTerms, inPage, total := "matched", "", "", ""
 	if paged {
 		listed, inPage = "listed", `, listed.in_page`
@@ -134,7 +134,7 @@ func listingQueryAtCut(filters, projectFilter, order string, paged bool) string 
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -414,6 +414,23 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 				join ` + relations + ` up on up.key = a.above` + upJoin + aboveSeen + `
 				where a.key = r.key` + upWhere + `
 			)
+	)`
+}
+
+const listingChangedAtCut = "changed_issues"
+
+func listingChangedTermAtCut(cut, projectFilter string) string {
+	const byPriority = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
+	return listingChangedAtCut + ` as materialized (
+		select i.key, i.project_key, i.status, i.rank, i.created_at,
+		       case when $5::text[] <> '{}' then i.labels else '{}' end as labels,
+		       case when ` + byPriority + ` then i.priority end as priority,
+		       case when ` + byPriority + ` or $3 <> '' then i.parent_key end as parent_key,
+		       case when $4::timestamptz is not null then i.updated_at end as updated_at,
+		       case when $6::boolean then i.closed_at is null end as open,
+		       case when $9::timestamptz is not null or $10::timestamptz is not null then i.closed_at end as closed_at
+		from issues i
+		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + projectFilter + `
 	)`
 }
 
