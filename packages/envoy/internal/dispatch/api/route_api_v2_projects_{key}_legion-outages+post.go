@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Replay:    replayKeptOrRecovered(s, s.replayOutage),
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, projectMissingRefusal, projectInputRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
 			{Condition: apicode.OutageIssueWithoutGrant, Code: apicode.IssueCreateScopeRequired},
