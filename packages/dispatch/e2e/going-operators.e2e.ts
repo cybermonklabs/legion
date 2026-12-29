@@ -187,8 +187,11 @@ test("each chip narrows the same list and reads back in the words the person cho
       .click();
     await expect(options).toHaveCount(3);
 
-    await narrow.getByLabel("Author").fill("alice");
-    await narrow.getByLabel("Author").press("Enter");
+    await narrow.getByRole("button", { exact: true, name: "Author" }).click();
+    await page
+      .getByRole("listbox", { name: "Author options" })
+      .getByRole("option", { exact: true, name: "alice" })
+      .click();
     await expect(options).toHaveCount(2);
 
     await narrow.getByLabel("Updated since").fill(since.value);
@@ -206,7 +209,9 @@ test("each chip narrows the same list and reads back in the words the person cho
 
     await narrow.getByRole("button", { name: "Remove Author alice filter" }).click();
     await expect(options).toHaveCount(2);
-    await expect((await openFilterPanel(page, dialog)).getByLabel("Author")).toBeVisible();
+    await expect(
+      (await openFilterPanel(page, dialog)).getByRole("button", { exact: true, name: "Author" })
+    ).toBeVisible();
   } finally {
     await context.close();
   }

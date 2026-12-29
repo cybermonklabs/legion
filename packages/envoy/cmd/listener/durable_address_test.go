@@ -240,7 +240,7 @@ func TestAListenerOfTheReleaseBeforeBindsTheMovedDurable(t *testing.T) {
 
 			before := &taken{confirms: every}
 			testwait.Until(t, "the listener of the release before to bind the durable where it is", func() (error, bool) {
-				_, err := r.before.Subscribe("", before.take, natsgo.Bind(bus.Stream, physical), natsgo.ManualAck())
+				_, err := r.before.Subscribe("", bus.Stream, physical, before.take, natsgo.ManualAck())
 				return err, err == nil
 			})
 			r.requireAddress(t, physical, addressPrefix)
