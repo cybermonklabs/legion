@@ -157,7 +157,18 @@ export async function hookTakes(directory: string, name: string): Promise<readon
 }
 
 export async function forgetHookTakes(directory: string, name: string): Promise<void> {
-  await rm(join(directory, "takes", name), { recursive: true, force: true })
+  const takes = join(directory, "takes")
+  const notes = await namesIn(join(takes, name))
+  await rm(join(takes, name), { recursive: true, force: true })
+  const others = await Promise.all(
+    (await namesIn(takes)).map((other) => namesIn(join(takes, other))),
+  )
+  const used = new Set(others.flat())
+  await Promise.all(
+    notes
+      .filter((note) => !used.has(note))
+      .map((note) => rm(join(directory, "finished", note), { force: true })),
+  )
 }
 
 export async function itemsWithHooks(
@@ -212,7 +223,8 @@ export async function takeInbox(
     name: string,
     item: CodexInboxItem,
   ) => Promise<void | false | (() => Promise<void>)>,
-  returnTake?: (name: string, item: CodexInboxItem) => Promise<void>,
+  returnTake: (name: string, item: CodexInboxItem) => Promise<void> = async (name) =>
+    retryHookTake(directory, name),
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -225,7 +237,6 @@ export async function takeInbox(
   const destination = join(directory, TAKEN_DIRECTORY[taker])
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
-  const releases = prepareTake === undefined ? undefined : new Map<string, () => Promise<void>>()
   for (const name of names) {
     let release: (() => Promise<void>) | undefined
     if (maxContextBytes !== undefined || prepareTake !== undefined || taker === "server") {
@@ -273,7 +284,6 @@ export async function takeInbox(
         typeof (parsed as CodexInboxItem).content === "string"
       ) {
         taken.push({ item: parsed as CodexInboxItem, name })
-        if (release !== undefined) releases?.set(name, release)
       }
     } catch {}
   }
@@ -287,13 +297,7 @@ export async function takeInbox(
       const reason = error instanceof Error ? error.message : String(error)
       process.stderr.write(`envoy: codex inbox: a hook context's record was not kept: ${reason}\n`)
       const returned = await Promise.allSettled(
-        taken.map(async ({ name, item }) => {
-          if (returnTake !== undefined) await returnTake(name, item)
-          else {
-            retryHookTake(directory, name)
-            await releases?.get(name)?.()
-          }
-        }),
+        taken.map(({ name, item }) => returnTake(name, item)),
       )
       if (returned.some(({ status }) => status === "rejected")) {
         process.stderr.write("envoy: could not requeue or release the full Codex hook batch\n")
@@ -391,8 +395,15 @@ function digestOf(text: string): string {
 }
 
 function readRecord(file: string): unknown {
+  let text: string
   try {
-    return JSON.parse(readFileSync(file, "utf8"))
+    text = readFileSync(file, "utf8")
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  }
+  try {
+    return JSON.parse(text)
   } catch {
     return undefined
   }
@@ -421,7 +432,9 @@ export function recordQueued(
   const own =
     identity?.person === undefined ? undefined : { runId: runId ?? randomUUID(), identity }
   const sent: SentRecord[] = [
-    ...(Array.isArray(kept) ? (kept as SentRecord[]) : []),
+    ...(Array.isArray(kept) ? (kept as SentRecord[]) : []).filter(
+      (entry) => runId === undefined || entry?.runId !== runId,
+    ),
     {
       at,
       ...(clientId === undefined ? {} : { clientId }),
@@ -587,5 +600,20 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
         ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
       }
     },
+  }
+}
+
+export function viewDeliveries(directory: string): CodexDeliveries {
+  const kept = inboxDeliveries(directory)
+  const orNone = <Value>(read: () => Value | undefined): Value | undefined => {
+    try {
+      return read()
+    } catch {
+      return undefined
+    }
+  }
+  return {
+    context: (text) => orNone(() => kept.context(text)),
+    queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
   }
 }

@@ -1007,7 +1007,7 @@ export async function confirmCodexHookTake(
   return withPhaseNews(source, (database) => {
     const result = database.run(
       `UPDATE phase_input SET host_confirmed = 1
-       WHERE claim_token = ? AND sequence = ? AND reservation = ? AND output_digest = ?`,
+       WHERE claim_token = ? AND sequence = ? AND reservation = ? AND output_digest IS ?`,
       [source.claimToken, receipt.sequence, receipt.reservation, receipt.outputDigest],
     )
     return result.changes === 1

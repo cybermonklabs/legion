@@ -56,7 +56,7 @@ import { readCodexThreadMarker } from "../src/legion/codex-role-binding"
 import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markVersionedUpdateAnswered, readUpdateAnsweredMark } from "../src/update-answered-marker"
-import { FakeNats, sessionOptions } from "./channel-session-harness"
+import { FakeNats, optionsWithRecords } from "./channel-session-harness"
 import { codexWrites, inputRows } from "./codex-record-fixture"
 import { recordedTakes } from "./codex-recorded-takes"
 import { collected } from "./row-deadline"
@@ -674,6 +674,7 @@ Database.prototype.run = function (query, ...args) {
         },
         hold: () => runtime?.hold,
         process: () => ({ pid: process.pid }),
+        standing: () => ({ isPod: true, role: "held" }),
         signal: stopping.signal,
       })
       const inbox = codexInboxDirectory(home, threadId)
@@ -681,10 +682,12 @@ Database.prototype.run = function (query, ...args) {
       const nativeWithoutKey: string[] = []
       const hookConfirmations: { entry: string; confirmed: boolean }[] = []
       const delivery = createCodexDelivery({
+        answer: async () => "wait",
         inboxDirectory: (sessionId) => codexInboxDirectory(home, sessionId),
         sessionId: () => threadId,
-        async managedHookTaken(sessionId, directory, entry) {
-          const source = { home, sessionID: sessionId, retryLockedUntil: neverEnds }
+        prepareManagedHandoff: async (proposed, item) => ({ ...proposed, item, stage: true }),
+        async managedHandoffTaken({ inbox: directory, entry }) {
+          const source = { home, sessionID: threadId, retryLockedUntil: neverEnds }
           const confirmed = await hasConfirmedCodexHookTake(source, directory, entry)
           hookConfirmations.push({ entry, confirmed })
           return confirmed
@@ -759,7 +762,7 @@ Database.prototype.run = function (query, ...args) {
         const session = await settled(
           "the Codex relay session to register",
           startChannelSession(
-            sessionOptions(new SessionIdentity(threadId, home), home, {
+            optionsWithRecords(new SessionIdentity(threadId, home), home, {
               connection: nats,
               dispatch,
               notifier,
@@ -1549,9 +1552,9 @@ Bun.write = async (destination, value, ...options) => {
               }
             }
 
-            const recoverUnconfirmedHook = async () => {
+            const resumeWithUnconfirmedHook = async () => {
               active = { ...registration, generation: 4, secret: fixtureSecret("resumed") }
-              const preload = join(home, "check-hook-recovery-at-ready.ts")
+              const preload = join(home, "check-hook-take-at-ready.ts")
               const waitingPath = join(inbox, "waiting", entry)
               const takenPath = join(inbox, "taken", entry)
               await writeFile(
@@ -1560,8 +1563,8 @@ Bun.write = async (destination, value, ...options) => {
 import { existsSync } from "node:fs"
 const write = process.stdout.write.bind(process.stdout)
 process.stdout.write = (chunk, ...args) => {
-  if (chunk === "ready\\n" && (!existsSync(${JSON.stringify(waitingPath)}) || existsSync(${JSON.stringify(takenPath)}))) {
-    throw new Error("The interrupted hook handoff was not restored before lifecycle readiness")
+  if (chunk === "ready\\n" && (existsSync(${JSON.stringify(waitingPath)}) || !existsSync(${JSON.stringify(takenPath)}))) {
+    throw new Error("The lifecycle gave back a hook's take, whose row it does not look for")
   }
   return write(chunk, ...args)
 }
@@ -1569,12 +1572,12 @@ process.stdout.write = (chunk, ...args) => {
               )
               role = await launch(threadId, undefined, preload)
               await role.handled()
-              expect(await Bun.file(waitingPath).json()).toMatchObject({
+              expect(await Bun.file(takenPath).json()).toMatchObject({
                 dispatchMessageId,
                 content: dispatchAcceptedBody,
                 take: { sessionId: threadId, messageId: dispatchMessageId },
               })
-              expect(await takenBy(inbox, entry)).toBeUndefined()
+              expect(await takenBy(inbox, entry)).toBe("hook")
               expect(await hasConfirmedCodexHookTake(hookSource, inbox, entry)).toBe(false)
               await expectHookUnacknowledged(reply)
               await role.send({ event: "probe" })
@@ -1604,7 +1607,7 @@ process.stdout.write = (chunk, ...args) => {
               expect(await takenBy(inbox, entry)).toBe("hook")
               await expectHookUnacknowledged(reply)
               await role.close()
-              await recoverUnconfirmedHook()
+              await resumeWithUnconfirmedHook()
               return
             }
 
@@ -1717,7 +1720,7 @@ process.stdout.write = (chunk, ...args) => {
                 expect(await role.kill("SIGKILL")).toBe("SIGKILL")
               }
               expect(await hasConfirmedCodexHookTake(hookSource, inbox, entry)).toBe(false)
-              await recoverUnconfirmedHook()
+              await resumeWithUnconfirmedHook()
               return
             }
 

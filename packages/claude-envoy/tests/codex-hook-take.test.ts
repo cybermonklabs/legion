@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
-import { existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
@@ -28,6 +36,7 @@ import { procStat } from "../src/session-identity"
 import {
   codexConversations,
   hookContextRow,
+  inputRows,
   type RolloutRow,
   TOOL_USE,
   toolCallRow,
@@ -87,22 +96,26 @@ async function fixture() {
     steps: hostFileSteps(),
   })
   const stopping = new AbortController()
-  const accepted = await records.append(binding, [
-    {
-      format: 1,
-      required: true,
-      ...binding,
-      id: crypto.randomUUID(),
-      recordedAt: Date.now(),
-      kind: "acceptance-attempt",
-      payload: { identity: personIdentity, acceptedAt: Date.now() },
-    },
-  ])
-  expect(accepted.kind).toBe("committed")
+  const accept = async (identity: HandledIdentity): Promise<void> => {
+    const accepted = await records.append(binding, [
+      {
+        format: 1,
+        required: true,
+        ...binding,
+        id: crypto.randomUUID(),
+        recordedAt: Date.now(),
+        kind: "acceptance-attempt",
+        payload: { identity, acceptedAt: Date.now() },
+      },
+    ])
+    expect(accepted.kind).toBe("committed")
+  }
+  await accept(personIdentity)
   return {
     home,
     rollout,
     records,
+    accept,
     inbox: codexInboxDirectory(home, THREAD),
     takes: (store: CodexHostRecords = records) =>
       codexTakes(home, () => undefined, {
@@ -110,6 +123,7 @@ async function fixture() {
         of: () => store,
         hold: () => undefined,
         process: () => ({ pid: process.pid }),
+        standing: () => ({ isPod: false, role: "none" }),
         signal: stopping.signal,
       }),
     async marked(item: CodexInboxItem): Promise<CodexInboxItem> {
@@ -182,61 +196,61 @@ interface HookEnd {
 }
 
 const script = [toolCallRow("call_script"), toolResultRow("done", "call_script")] as const
-const hookEnds: readonly (readonly [string, HookEnd, "waiting" | "lost"])[] = [
-  ["a hook that still runs", { hook: "running", rows: [toolCallRow(), turnEnded] }, "waiting"],
+const hookEnds: readonly (readonly [string, HookEnd, "wait" | "again"])[] = [
+  ["a hook that still runs", { hook: "running", rows: [toolCallRow(), turnEnded] }, "wait"],
   [
     "a hook that still runs after its note",
     { hook: "running", finishedAgo: TEN_MINUTES, rows: [toolCallRow(), turnEnded] },
-    "waiting",
+    "wait",
   ],
-  ["a hook that ended without its note", { hook: "ended" }, "lost"],
-  ["an ended hook that nobody collected, without its note", { hook: "uncollected" }, "lost"],
-  ["a hook whose process ID is another's now, without its note", { hook: "replaced" }, "lost"],
-  ["a finished hook whose Codex ended", { hook: "ended", codex: "ended", finishedAgo: 0 }, "lost"],
+  ["a hook that ended without its note", { hook: "ended" }, "again"],
+  ["an ended hook that nobody collected, without its note", { hook: "uncollected" }, "again"],
+  ["a hook whose process ID is another's now, without its note", { hook: "replaced" }, "again"],
+  ["a finished hook whose Codex ended", { hook: "ended", codex: "ended", finishedAgo: 0 }, "again"],
   [
     "a finished hook whose Codex nobody collected",
     { hook: "ended", codex: "uncollected", finishedAgo: 0 },
-    "lost",
+    "again",
   ],
   [
     "a finished hook whose Codex's process ID is another's now",
     { hook: "ended", codex: "replaced", finishedAgo: 0 },
-    "lost",
+    "again",
   ],
   [
     "a finished hook whose turn still runs, with the call answered",
     { hook: "ended", finishedAgo: TEN_MINUTES, rows: [toolCallRow(), toolResultRow("done")] },
-    "waiting",
+    "wait",
   ],
   [
     "a finished hook when only another turn ended",
     { hook: "ended", finishedAgo: TEN_MINUTES, rows: [toolCallRow(), laterTurnEnded] },
-    "waiting",
+    "wait",
   ],
   [
     "a finished hook of a call in the rollout, once the turn ended",
     { hook: "ended", finishedAgo: 0, rows: [toolCallRow(), turnEnded] },
-    "lost",
+    "again",
   ],
   [
     "a finished hook of a call in the rollout, once Escape ended the turn",
     { hook: "ended", finishedAgo: 0, rows: [toolCallRow(), turnInterrupted] },
-    "lost",
+    "again",
   ],
   [
     "a finished hook of a tool inside a script, just before ten minutes",
     { hook: "ended", finishedAgo: TEN_MINUTES - 1, rows: [...script, turnEnded] },
-    "waiting",
+    "wait",
   ],
   [
     "a finished hook of a tool inside a script, after ten minutes",
     { hook: "ended", finishedAgo: TEN_MINUTES, rows: [...script, turnEnded] },
-    "lost",
+    "again",
   ],
   [
     "a finished hook of a tool inside a script that Escape ended, after ten minutes",
     { hook: "ended", finishedAgo: TEN_MINUTES, rows: [...script, turnInterrupted] },
-    "lost",
+    "again",
   ],
 ]
 
@@ -258,10 +272,10 @@ test.each(hookEnds)("the message of %s", async (_name, end, expected) => {
       await noteHookFinished(f.inbox, id, now - end.finishedAgo)
     }
     const takes = f.takes()
-    const notes = await hookTakes(f.inbox, "1.json")
-    expect(await takes.hookTaken(THREAD, person, notes)).toBe(expected)
+    const held = { thread: THREAD, item: person, takes: await hookTakes(f.inbox, "1.json") }
+    expect(await takes.answer(THREAD, held)).toBe(expected)
     f.rollout.append(hookContextRow(inboxContext([person])))
-    expect(await takes.hookTaken(THREAD, person, notes)).toBe("shown")
+    expect(await takes.answer(THREAD, held)).toBe("shown")
   } finally {
     clock.mockRestore()
     await f.close()
@@ -281,9 +295,9 @@ test("a hook that was killed before it could take gives nothing back of the hook
         toolUseId: TOOL_USE,
       })
     }
-    const notes = await hookTakes(f.inbox, "1.json")
-    expect(notes).toHaveLength(2)
-    expect(await f.takes().hookTaken(THREAD, person, notes)).toBe("waiting")
+    const held = { thread: THREAD, item: person, takes: await hookTakes(f.inbox, "1.json") }
+    expect(held.takes).toHaveLength(2)
+    expect(await f.takes().answer(THREAD, held)).toBe("wait")
   } finally {
     await f.close()
   }
@@ -335,7 +349,7 @@ function deliverInTurn(f: Fixture, item: CodexInboxItem, records = f.records) {
     sessionId: () => THREAD,
     inboxDirectory: () => f.inbox,
     heldByHook: (item) => takes.heldByHook(item),
-    hookTaken: (thread, item, notes) => takes.hookTaken(thread, item, notes),
+    answer: (current, held) => takes.answer(current, held),
     queue: async () => {
       throw new Error("nothing goes to Codex's queue while the turn runs")
     },
@@ -471,7 +485,7 @@ test("a new server gives a message again once the hook that has it can bring no 
   try {
     await after.behind()
     f.rollout.append(turnEnded)
-    expect(await after.place()).toBe("given again")
+    await until("the message given again", async () => (await after.place()) === "given again")
     expect(contextOf((await runHook(f)).stdout)).toBe(inboxContext([person, STATUS]))
   } finally {
     await after.close()
@@ -617,11 +631,11 @@ test("a take that a later hook made during the look stays with that hook", async
   const delivery = createCodexDelivery({
     sessionId: () => THREAD,
     inboxDirectory: () => f.inbox,
-    hookTaken: async () => {
+    answer: async () => {
       const [name = ""] = filesIn(f, "taken")
       retryHookTake(f.inbox, name)
       retaken = contextOf((await runHook(f)).stdout)
-      return "lost"
+      return "again"
     },
     queue: async () => undefined,
     warn: () => undefined,
@@ -644,6 +658,77 @@ test("a take that a later hook made during the look stays with that hook", async
   }
 })
 
+test("while a hook's index cannot be read, the second message of its output is neither shown nor lost", async () => {
+  const f = await fixture()
+  const identity: HandledIdentity = {
+    sessionId: THREAD,
+    source: "dispatch",
+    person: {
+      resource: "message",
+      id: "second",
+      target: `session:${THREAD}`,
+      mode: "steer",
+      attempt: 1,
+    },
+  }
+  const second = { ...person, content: "Tag it.", dispatchMessageId: "second", identity }
+  try {
+    await f.accept(identity)
+    f.rollout.append(turnStarted, toolCallRow())
+    await putInbox(f.inbox, person)
+    const name = await putInbox(f.inbox, second)
+    const context = contextOf((await runHook(f)).stdout)
+    expect(context).toBe(inboxContext([person, second]))
+    const [index = ""] = filesIn(f, "contexts")
+    const file = join(f.inbox, "contexts", index)
+    const kept = join(f.home, index)
+    renameSync(file, kept)
+    mkdirSync(file)
+    f.rollout.append(hookContextRow(context), turnEnded)
+
+    expect((await f.records.whereShown(identity, THREAD)).kind).toBe("unavailable")
+    const held = { thread: THREAD, item: second, takes: await hookTakes(f.inbox, name) }
+    const answer = f.takes().answer(THREAD, held)
+    rmSync(file, { recursive: true })
+    renameSync(kept, file)
+    expect(await answer).toBe("shown")
+  } finally {
+    await f.close()
+  }
+})
+
+test("a hook that takes only a status line keeps no notes", async () => {
+  const f = await fixture()
+  try {
+    f.rollout.append(turnStarted, toolCallRow())
+    const name = await putInbox(f.inbox, STATUS)
+    expect(contextOf((await runHook(f)).stdout)).toBe(inboxContext([STATUS]))
+    expect(await hookTakes(f.inbox, name)).toEqual([])
+    expect(filesIn(f, "takes")).toEqual([])
+    expect(filesIn(f, "finished")).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
+
+test("a later delivery clears the notes of a row that was already found", async () => {
+  const f = await fixture()
+  try {
+    f.rollout.append(turnStarted, toolCallRow())
+    const name = await putInbox(f.inbox, person)
+    const context = contextOf((await runHook(f)).stdout)
+    const [take] = await hookTakes(f.inbox, name)
+    if (take === undefined) throw new Error("the hook did not record its take")
+    f.rollout.append(hookContextRow(context), turnEnded)
+
+    expect(await f.takes().heldByHook(card)).toBeUndefined()
+    expect(await hookTakes(f.inbox, name)).toEqual([])
+    expect(await hookFinishedAt(f.inbox, take.id)).toBeUndefined()
+  } finally {
+    await f.close()
+  }
+})
+
 test.each([
   ["a session", false],
   ["a managed worker", true],
@@ -660,13 +745,77 @@ test.each([
     rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
     const context = await run.postToolUse(env)
     expect(context.split("Ship it.")).toHaveLength(2)
-    if (managed) await run.confirmHookTakes()
     journal.append(hookContextRow(context))
     await run.until("the shown message's answer", () => sent.answers().includes("done"))
     expect(run.queuedRuns()).toBe(0)
     expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
   },
 )
+
+test.each([
+  ["after the turn's end, as from a tool inside a script", [turnStarted], true],
+  ["just before its process is killed", [turnStarted, toolCallRow()], false],
+] as const)(
+  "a managed worker's message whose row comes %s shows once over the next generation",
+  async (_, begun, isLate) => {
+    const run = openConversation(THREAD, { managed: true })
+    const journal = run.rollout({ made: 1 })
+    journal.append(...begun)
+    const queue = run.nativeQueue()
+    const env = { ...run.managedRole(journal), ...queue }
+    await run.start(journal, { env })
+    const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
+    const sent = run.send(message)
+    const context = await run.postToolUse(env)
+    expect(context).toContain("Ship it.")
+    if (isLate) {
+      journal.append(turnEnded, hookContextRow(context))
+      await run.until("the answer by the late row", () => sent.answers().includes("done"))
+    } else journal.append(hookContextRow(context), turnEnded)
+    await run.kill()
+
+    await run.start(journal, { env: { ...run.managedRole(journal, 2), ...queue } })
+    const again = run.send(message)
+    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
+    expect((await run.nextNativeRun()).message).toContain("Tag it.")
+    await run.until("the answer of the next generation", () => again.answers().includes("done"))
+    expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
+  },
+)
+
+test("the notice of a gap whose hook ended without its note is told again, and only its row confirms the gap", async () => {
+  const run = openConversation(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted, toolCallRow())
+  run.reportGap({ stream_id: "stream-1", sequence: 101 })
+  await run.start(journal)
+  expect(await run.postToolUse()).toContain("messages may be missing")
+  rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
+  const context = await run.postToolUse()
+  expect(context).toContain("messages may be missing")
+  expect(run.confirmedGaps).toEqual([])
+  journal.append(hookContextRow(context))
+  await run.until("the gap to be confirmed", () => run.confirmedGaps.length > 0)
+  expect(run.queuedRuns()).toBe(0)
+})
+
+test("the notice of a gap whose finished hook's output Codex dropped is told again after the turn, and only its row confirms the gap", async () => {
+  const run = openConversation(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted, toolCallRow())
+  run.reportGap({ stream_id: "stream-1", sequence: 101 })
+  await run.start(journal)
+  expect(await run.postToolUse()).toContain("messages may be missing")
+  journal.append(turnEnded)
+  const queued = await run.nextRun()
+  expect(queued.message).toContain("messages may be missing")
+  queued.end()
+  queued.take()
+  expect(run.confirmedGaps).toEqual([])
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the gap to be confirmed", () => run.confirmedGaps.length > 0)
+  expect(run.queuedRuns()).toBe(1)
+})
 
 test("a card that comes again after only the server started again shows once, by the row of its first hook", async () => {
   const run = openConversation(THREAD)

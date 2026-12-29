@@ -56,6 +56,7 @@ import { codexRoleFixture, registration, threadId } from "./codex-role-fixture"
 import { codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
+import { takenIsShown } from "./taken-is-shown"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const { scratch } = codexRoleFixture()
@@ -290,12 +291,12 @@ test("each step of the lifecycle that meets a locked phase database is done afte
   expect((await readManagedCodexHandoff(source, inbox, "consumed.json"))?.admission).toBe(
     "accepted",
   )
-  expect((await readCodexPhaseNews(source, true)).hooks).toEqual(
-    [taken, untaken].map(({ entry }) => expect.objectContaining({ entry, reservation: null })),
-  )
-  for (const { entry } of [taken, untaken]) {
-    expect(await hookTakeState(inbox, entry)).toBe("waiting")
-  }
+  expect((await readCodexPhaseNews(source, true)).hooks).toEqual([
+    expect.objectContaining({ entry: taken.entry, reservation: taken.reservation }),
+    expect.objectContaining({ entry: untaken.entry, reservation: null }),
+  ])
+  expect(await hookTakeState(inbox, taken.entry)).toBe("hook")
+  expect(await hookTakeState(inbox, untaken.entry)).toBe("waiting")
   expect(await locked.opens()).toBeGreaterThan(20)
 })
 
@@ -412,7 +413,7 @@ test("a second return of a hook's take leaves the take of a later hook alone", a
   ])
 })
 
-test("the end of a turn gives back a take without a note, and leaves a noted one to the delivery", async () => {
+test("the end of a turn leaves each take of a hook to the delivery, with a note or without one", async () => {
   const home = scratch()
   const source = sourceIn(home)
   const inbox = codexInboxDirectory(home, threadId)
@@ -438,7 +439,7 @@ test("the end of a turn gives back a take without a note, and leaves a noted one
     { event: "turn-ended", turnId, lastAssistantText: "Done." },
   )
   await role.handled()
-  expect(await hookTakeState(inbox, older.entry)).toBe("waiting")
+  expect(await hookTakeState(inbox, older.entry)).toBe("hook")
   expect(await hookTakeState(inbox, noted.entry)).toBe("hook")
   expect(await role.close()).toBe("")
 })
@@ -631,6 +632,7 @@ test("a stop at a lock asks the phase database for a waiting message once more, 
   const messageId = crypto.randomUUID()
   let checks = 0
   const delivery = createCodexDelivery({
+    answer: takenIsShown,
     sessionId: () => threadId,
     inboxDirectory: () => inbox,
     async prepareManagedHandoff(proposed, item) {

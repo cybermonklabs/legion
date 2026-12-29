@@ -51,7 +51,8 @@ export function openTake(
 function holds({ text, isCut }: UnnamedLine, words: string): boolean {
   const held = spokenWords(text)
   const sought = spokenWords(words)
-  return held.includes(sought) || (isCut === true && sought.startsWith(held))
+  const isWhole = sought === "" || `\n${held}\n`.includes(`\n${sought}\n`)
+  return isWhole || (isCut === true && sought.startsWith(held))
 }
 
 export async function mayHoldTaken(

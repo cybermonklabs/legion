@@ -143,7 +143,8 @@ test.each([
   ["an input holds its words", TOLD, BEFORE + line(WORDS, TAKEN_AT + 1)],
   ["an input just before it holds its words", TOLD, line(WORDS, TAKEN_AT - 1_000)],
   ["a running turn took its words", TOLD, line(MID_TURN, TAKEN_AT + 1)],
-  ["an input holds its words among others", TOLD, line(`Then: ${WORDS} Soon.`, TAKEN_AT + 1)],
+  ["an input holds its words among others", SHOWS, line(`Then: ${WORDS} Soon.`, TAKEN_AT + 1)],
+  ["an input holds its line", TOLD, line(`First this.\n${WORDS}\nThen that.`, TAKEN_AT + 1)],
   ["an input holds Dispatch's present words", TOLD, line(CORRECTED, TAKEN_AT + 1)],
   ["an input came without its words", TOLD, line("", TAKEN_AT + 1, WORDLESS)],
   ["a line cannot be parsed", TOLD, `{"type":\n${BEFORE}`],
@@ -160,6 +161,15 @@ test.each([
 test("a short prompt with the message's own words keeps its copy hidden and tells the person", async () => {
   const transcript = line("Continue.", TAKEN_AT + 1)
   expect(await comesAgain(await upgraded(transcript), { body: "Continue." })).toEqual(TOLD)
+})
+
+test.each([
+  ["a longer line holds its one word", "deploy", "Do not deploy yet", SHOWS],
+  ["its two lines stand together", "Run it.\nTag it.", "First:\nRun it.\nTag it.\nBye.", TOLD],
+  ["its two lines stand apart", "Run it.\nTag it.", "Run it.\nWait.\nTag it.", SHOWS],
+] as const)("where %s, a copy of a marked message ends as told", async (_, body, typed, fate) => {
+  const transcript = line(typed, TAKEN_AT + 1)
+  expect(await comesAgain(await upgraded(transcript), { body })).toEqual(fate)
 })
 
 test("a marked message with a picture is known by its words", async () => {

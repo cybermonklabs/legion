@@ -562,7 +562,7 @@ function writesRows(
   }
 }
 
-export function sessionOptions(
+export function optionsWithRecords(
   identity: SessionIdentity,
   stateDirectory: string,
   extra: Partial<RecordedOptions> = {},
@@ -584,8 +584,14 @@ export function optionsWithoutRecords(
   return { ...baseOptions(identity, stateDirectory), ...extra }
 }
 
+export function sessionOptions(
+  ...args: Parameters<typeof optionsWithoutRecords>
+): UnrecordedOptions {
+  return optionsWithoutRecords(...args)
+}
+
 export const PATHS = [
-  ["with records", sessionOptions],
+  ["with records", optionsWithRecords],
   ["without records", optionsWithoutRecords],
 ] as const
 export type OptionsOn = (typeof PATHS)[number][1]

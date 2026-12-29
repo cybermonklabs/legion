@@ -51,6 +51,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
   Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
   A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
+  A broken row of the rollout that the thread writes is passed over, so a message that stands only there counts as not shown.
+  A broken row in the part of an older rollout that a later one goes on from makes the thread's records unavailable.
   Only a file that is still at a path can confirm a row.
 
 - A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
@@ -77,6 +79,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After a finished hook it goes back once that Codex process has ended, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
+  The server removes the notes of a take once the message has its row.
   One case can still show a card twice: in code mode, another plugin's hook on the same tool that has a limit of more than ten minutes and still runs after that time.
 
 - A person's message that Dispatch accepted just before Codex's server died, with no `codex queue` run on record, comes after the restart once, as a card and not as the person's prompt; a managed role keeps the accepted request, so there it comes as the prompt.
@@ -101,7 +104,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
   Receipts remain pending when the standing wait cannot identify their declaration.
   A PostToolUse take reserves its inbox receipt before moving the item.
-  The inbox settles the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
+  The inbox settles the take, and confirms the receipt, once the parent rollout shows the message.
+  The lifecycle never gives a take back, because it does not look for that row.
   The relay receives `done` only after the shared coordinator has also recorded the conversation row.
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
   Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
@@ -119,7 +123,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   From the last check to the add nothing gives up the thread: a close after the commit would leave an attempt that nothing sends again.
   The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
   If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
-  The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
+  The queue reply settles admission, and only exact parent consumption or the message's row in the rollout settles a managed take.
   A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
   When the reminder adopts an authenticated daemon owed response, it records the observed wait in the protected thread directory for the active launch generation.
   The bridge writes a private consumption receipt after the native app server reports the exact parent input, preserving the declaration sequence and update acknowledgment version.

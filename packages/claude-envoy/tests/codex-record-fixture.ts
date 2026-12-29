@@ -36,7 +36,6 @@ import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { confirmCodexHookTake, readCodexPhaseNews } from "../src/legion/codex-phase-news"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
@@ -828,8 +827,8 @@ exit "$(cat "$call/exit")"
       return { LEGION_CODEX_QUEUE_REMOTE: `unix://${socket}` }
     }
 
-    const managedRole = (transcript: Rollout): Readonly<Record<string, string>> => {
-      const marker = join(home, "thread-1.json")
+    const managedRole = (transcript: Rollout, generation = 1): Readonly<Record<string, string>> => {
+      const marker = join(home, `thread-${generation}.json`)
       const machineToken = join(root, "machine-token")
       const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
       const files = {
@@ -847,7 +846,7 @@ exit "$(cat "$call/exit")"
       return {
         CODEX_HOME: home,
         LEGION_CODEX_THREAD_FILE: marker,
-        LEGION_GENERATION: "1",
+        LEGION_GENERATION: String(generation),
         DISPATCH_TOKEN_BROKER: "1",
         AGENT_SECRETS_URL: services.url.origin,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
@@ -897,19 +896,6 @@ exit "$(cat "$call/exit")"
         stderr: "inherit",
       })
       if ((await hook.exited) !== 0) throw new Error("the SessionEnd hook failed")
-    }
-
-    const confirmHookTakes = async (): Promise<void> => {
-      const source = {
-        home,
-        sessionID: thread,
-        claimToken: MANAGED_ROLE,
-        generation: 1,
-        retryLockedUntil: new AbortController().signal,
-      }
-      for (const take of (await readCodexPhaseNews(source, true)).hooks) {
-        if (!(await confirmCodexHookTake(source, take))) throw new Error("no such hook take")
-      }
     }
 
     const completions = () =>
@@ -987,7 +973,6 @@ exit "$(cat "$call/exit")"
       waiting,
       postToolUse,
       managedRole,
-      confirmHookTakes,
       completions,
       recorded,
       dispatch,

@@ -979,7 +979,7 @@ interface ChannelWaitingMark {
 
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
-  notice(content: string, addressed?: string): Promise<void>
+  notice(content: string, addressed?: string, identity?: HandledIdentity): Promise<void>
   /** Shows a notice that asks nothing of the model and wakes no idle session. */
   status(content: string): Promise<void>
 }
@@ -1045,6 +1045,7 @@ interface ChannelSessionOf<Event> {
   follow(topics: readonly string[]): Promise<FollowResult>
   unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
   rememberRole(role: string): Promise<void>
+  role(): "held" | "none" | "not known"
   stopping(): boolean
   onRoleRegained(hook: RoleRegainHook): void
   capabilitiesChanged(): void
@@ -2161,7 +2162,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
     markWaitingPersonMessages() {
       return markWaitingMessages({ ...personQueuePart, input })
     },
-    notice(content, addressed) {
+    notice(content, addressed, identity) {
       return queued(async () => {
         if (input.stopping?.() === true) return
         if (addressed !== undefined && addressed !== input.identity.id) {
@@ -2169,11 +2170,9 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        if (input.notifier.card !== undefined) {
-          await input.notifier.card({ content })
-        } else {
-          await input.notifier.notification({ content })
-        }
+        const card = { content, ...(identity === undefined ? {} : { identity }) }
+        if (input.notifier.card !== undefined) await input.notifier.card(card)
+        else await input.notifier.notification(card)
       })
     },
     status(content) {
@@ -2538,8 +2537,8 @@ function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDelivery
   return {
     enqueue: (frame, lifetime) => (vars.recordDelivery ?? legacyDelivery).enqueue(frame, lifetime),
     inbox: () => (vars.recordDelivery ?? legacyDelivery).inbox(),
-    notice: (content, addressed) =>
-      (vars.recordDelivery ?? legacyDelivery).notice(content, addressed),
+    notice: (content, addressed, identity) =>
+      (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity),
     status: (content) => (vars.recordDelivery ?? legacyDelivery).status(content),
     markWaitingPersonMessages: () =>
       (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages(),
@@ -2661,7 +2660,11 @@ function installChannelSetup<Host extends object, Mod>(
       )
     })
   }
-  const tellAnswer = async (notice: string, addressed: string): Promise<void> => {
+  const tellAnswer = async (
+    notice: string,
+    addressed: string,
+    named: HandledIdentity,
+  ): Promise<void> => {
     const requireSession = (): void => {
       if (vars.shuttingDown || addressed !== identity.id) throw new DeliveryVisitEndedError()
     }
@@ -2670,7 +2673,7 @@ function installChannelSetup<Host extends object, Mod>(
       requireSession()
       let isTold = true
       try {
-        await (options.notifier.note?.(notice) ?? delivery.notice(notice, addressed))
+        await (options.notifier.note?.(notice) ?? delivery.notice(notice, addressed, named))
       } catch (error) {
         isTold = false
         if (!(error instanceof StartupDeferral || isLogged)) {
@@ -3685,7 +3688,7 @@ function installRecordRestore(
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       refused: (answer) => outage.refused(answer, file),
       answered: outage.answered,
-      tell: (notice) => tellAnswer(notice, sessionId),
+      tell: (notice, named) => tellAnswer(notice, sessionId, named),
       ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
     })
     vars.recorded = active
@@ -4054,6 +4057,7 @@ function installSessionAdoption(
       vars.stateWriter = undefined
     }
     identity.set(next)
+    noteRoleTransfer({ vars, previous })
     vars.shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     vars.directSubject = nextSubject
@@ -4067,7 +4071,6 @@ function installSessionAdoption(
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)
     vars.handoffDeliveryPending = true
     await restoreTurns()
-    noteRoleTransfer({ vars, previous })
     return previous
   }
 
@@ -4531,6 +4534,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
     topics: () => followedTopics.topics(),
+    role() {
+      if (vars.roleTransferFrom !== undefined) return "not known"
+      return vars.heldRole === undefined ? "none" : "held"
+    },
     async follow(topics) {
       if (vars.shuttingDown) return { added: [], warnings: [] }
       const sessionID = identity.id
@@ -5030,7 +5037,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     sessionId: () => identity.id,
     signal: booting.signal,
   })
-  const servedSources = claudeTranscriptSources(receiptConfigDir)
+  const servedSources = claudeTranscriptSources(configDir)
   const transcriptSources = (session: string, runtimeSession?: string): TranscriptSources =>
     servedSources(
       runtimeSession ??

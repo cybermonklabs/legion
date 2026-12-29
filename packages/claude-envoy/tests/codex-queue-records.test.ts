@@ -1,5 +1,13 @@
 import { expect, spyOn, test } from "bun:test"
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
@@ -17,6 +25,7 @@ import {
   inboxDeliveries,
   putInbox,
   recordQueued,
+  retryHookTake,
   sentRuns,
   takeInbox,
 } from "../src/codex/codex-inbox"
@@ -36,7 +45,7 @@ import {
 } from "./codex-record-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-const scratch = temporaryDirectories("codex-review-queue")
+const scratch = temporaryDirectories("codex-queue-records")
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 const QUEUE_FULL =
   "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)"
@@ -101,6 +110,7 @@ function fixture(older = false) {
       of: () => store,
       hold: () => undefined,
       process: () => ({ pid: process.pid }),
+      standing: () => ({ isPod: false, role: "none" }),
       signal: stopping.signal,
     })
   return {
@@ -152,6 +162,7 @@ test.each(["empty", "unreadable"] as const)(
     if (queue === "unreadable") writeFileSync(`${f.calls}.broken`, "")
     const takes = f.takes(f.records, () => unread.resolve())
     const delivery = createCodexDelivery({
+      answer: (current, held) => takes.answer(current, held),
       sessionId: () => THREAD,
       inboxDirectory: () => f.inbox,
       isWithCodex: (thread, item, waits) => takes.isWithCodex(f.command, thread, item, waits),
@@ -187,6 +198,7 @@ test("a recovered input seen in Codex's queue releases B before A's row arrives"
   const second = person("second")
   const takes = f.takes()
   const delivery = createCodexDelivery({
+    answer: (current, held) => takes.answer(current, held),
     sessionId: () => THREAD,
     inboxDirectory: () => f.inbox,
     isWithCodex: (thread, item, waits) => takes.isWithCodex(f.command, thread, item, waits),
@@ -212,14 +224,17 @@ test("a recovered input seen in Codex's queue releases B before A's row arrives"
   }
 })
 
-test.each(["held", "run"] as const)(
+test.each(["held", "run", "history"] as const)(
   "a %s save taking over 30 seconds leaves both queue attributions current",
   async (slow) => {
     const f = fixture()
     const item = person("first")
     const wall = Date.now.bind(Date)
     let ahead = 0
-    const clock = spyOn(Date, "now").mockImplementation(() => wall() + ahead)
+    const isHistorySlow = (): boolean => slow === "history" && existsSync(join(f.inbox, "sent"))
+    const clock = spyOn(Date, "now").mockImplementation(
+      () => wall() + ahead + (isHistorySlow() ? 31_001 : 0),
+    )
     const delayed: CodexHostRecords = {
       ...f.records,
       async recordHeld(...args) {
@@ -303,7 +318,7 @@ test("a failed inbox run cache starts no Codex command", async () => {
   }
 })
 
-test("a denied hook index restores every item and releases each reservation", async () => {
+test("a denied hook index gives every item back through the taker's own way", async () => {
   const directory = join(scratch(), "inbox")
   const names = [
     await putInbox(directory, person("first")),
@@ -312,7 +327,8 @@ test("a denied hook index restores every item and releases each reservation", as
   writeFileSync(join(directory, "contexts"), "not a directory")
   const released: string[] = []
   await expect(
-    takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES, async (name) => async () => {
+    takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES, undefined, async (name) => {
+      retryHookTake(directory, name)
       released.push(name)
     }),
   ).rejects.toThrow()
@@ -409,7 +425,7 @@ test.each(["dropped", "saved"] as const)(
     const delivery = createCodexDelivery({
       sessionId: () => THREAD,
       inboxDirectory: () => f.inbox,
-      hookTaken: (thread, item, notes) => takes.hookTaken(thread, item, notes),
+      answer: (current, held) => takes.answer(current, held),
       queue: (item) => takes.queue(f.command, THREAD, item),
       warn: () => undefined,
     })
@@ -432,7 +448,7 @@ test.each(["dropped", "saved"] as const)(
       expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
       await delivery.sessionResumed()
       expect(done).toBe(false)
-      expect(await takes.hookTaken(THREAD, item, [])).toBe("waiting")
+      expect(await takes.answer(THREAD, { thread: THREAD, item, takes: [] })).toBe("wait")
       if (outcome === "saved") f.rollout.append(hookContextRow(inboxContext([item])))
       f.rollout.append(turnEnded)
       await delivery.turnEnded()
@@ -489,7 +505,7 @@ test("a notice of the plugin itself, which no record names, is settled once the 
   const delivery = createCodexDelivery({
     sessionId: () => THREAD,
     inboxDirectory: () => f.inbox,
-    hookTaken: (thread, item, notes) => takes.hookTaken(thread, item, notes),
+    answer: (current, held) => takes.answer(current, held),
     queue: (item) => takes.queue(f.command, THREAD, item),
     warn: () => undefined,
   })
@@ -587,4 +603,27 @@ test("an unreadable sent directory is not treated as an empty queue history", as
   const directory = scratch()
   writeFileSync(join(directory, "sent"), "not a directory")
   await expect(sentRuns(directory)).rejects.toThrow()
+})
+
+test("a run is not recorded over earlier runs of its words that cannot be read, and is over a torn record of them", async () => {
+  const directory = join(scratch(), "inbox")
+  const recordFor = (dispatchMessageId: string) =>
+    recordQueued(directory, "words", { content: "words", dispatchMessageId }, 1_000)
+  const messages = async () =>
+    (await sentRuns(directory)).map((run) => ("messageId" in run ? run.messageId : undefined))
+  recordFor("first")
+  const [name = ""] = readdirSync(join(directory, "sent"))
+  const file = join(directory, "sent", name)
+  const kept = join(directory, name)
+  renameSync(file, kept)
+  symlinkSync(file, file)
+  expect(() => recordFor("unread")).toThrow()
+  rmSync(file)
+  renameSync(kept, file)
+  recordFor("second")
+  expect(await messages()).toEqual(["first", "second"])
+
+  writeFileSync(file, "{")
+  recordFor("third")
+  expect(await messages()).toEqual(["third"])
 })

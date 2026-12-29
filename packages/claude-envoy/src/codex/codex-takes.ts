@@ -24,12 +24,13 @@ import {
   queueCodexRelayDelivery,
   queueMessage,
 } from "./codex-cli"
-import type { HookHeldItem } from "./codex-delivery"
+import type { HeldMessage, HookHeldItem } from "./codex-delivery"
 import {
   type CodexHeldInput,
   type CodexHostRecords,
   type CodexQueueRun,
   inputDigest,
+  RUN_SAVE_MAX_MS,
 } from "./codex-host-records"
 import {
   type CodexInboxItem,
@@ -43,6 +44,14 @@ import {
 } from "./codex-inbox"
 import { hasProcessEnded, processStartTime } from "./codex-process-reads"
 import { codexThreadGone } from "./codex-session-record"
+import {
+  decideTake,
+  type HookFact,
+  type PlaceFact,
+  type TakeAnswer,
+  type TakeFacts,
+  type TurnFact,
+} from "./codex-take-rule"
 
 export interface CodexTakes {
   queue(
@@ -63,11 +72,7 @@ export interface CodexTakes {
     waits: () => void,
   ): Promise<boolean>
   heldByHook(item: CodexInboxItem): Promise<HookHeldItem | undefined>
-  hookTaken(
-    thread: string,
-    item: CodexInboxItem,
-    takes: readonly HookTake[],
-  ): Promise<"shown" | "waiting" | "lost">
+  answer(current: string, held: HeldMessage): Promise<TakeAnswer>
   isLost(
     command: CodexCommand,
     thread: string,
@@ -81,13 +86,13 @@ export interface CodexTakeRecords {
   readonly of: (sessionId: string) => CodexHostRecords
   readonly hold: (sessionId: string) => StoreHold | undefined
   readonly process: () => CodexHeldInput["process"]
+  readonly standing: () => Pick<TakeFacts, "isPod" | "role">
   readonly signal: AbortSignal
 }
 
 const RECORD_RETRY_MS = 250
 const LOOK_AGAIN_MS = 1_500
 const LOOK_AGAIN_MAX_MS = 10_000
-const OTHER_HOOKS_MAX_MS = 10 * 60_000
 
 const itemIdentity = ({ identity, cardIdentity }: CodexInboxItem): HandledIdentity | undefined =>
   identity ?? cardIdentity
@@ -219,37 +224,75 @@ export function codexTakes(
     }
   }
 
-  const isHookOver = async (
-    thread: string,
-    sessionId: string,
-    { id, hook, codex, turnId, toolUseId }: HookTake,
-  ): Promise<boolean> => {
-    if (!(await hasProcessEnded(hook))) return false
-    const finishedAt = await hookFinishedAt(codexInboxDirectory(stateDirectory, thread), id)
-    if (finishedAt === undefined || (await hasProcessEnded(codex))) return true
-    if (turnId === null) return false
-    const calls = (await ask(sessionId, () => records.of(sessionId).endedTurnCalls(thread, turnId)))
-      .value
-    if (calls === undefined) return false
-    return (
-      (toolUseId !== null && calls.has(toolUseId)) || Date.now() - finishedAt >= OTHER_HOOKS_MAX_MS
-    )
+  const requireMove = (identity: HandledIdentity, thread: string): void => {
+    if (identity.sessionId === records.sessionOf(thread)) return
+    const answer = decideTake({
+      row: "absent",
+      place: { kind: "waiting" },
+      thread: "older",
+      ...records.standing(),
+    })
+    if (answer !== "next") {
+      throw new StartupDeferral("the message belongs to the Codex session before this one")
+    }
   }
 
-  const hookTaken: CodexTakes["hookTaken"] = async (thread, item, takes) => {
+  const hookFact = async (
+    thread: string,
+    sessionId: string | undefined,
+    { id, hook, codex, turnId, toolUseId }: HookTake,
+  ): Promise<HookFact> => {
+    if (!(await hasProcessEnded(hook))) return { state: "runs" }
+    const finishedAt = await hookFinishedAt(codexInboxDirectory(stateDirectory, thread), id)
+    if (finishedAt === undefined) return { state: "ended without its note" }
+    const isCodexOver = await hasProcessEnded(codex)
+    const canAsk = !isCodexOver && turnId !== null && sessionId !== undefined
+    const calls = canAsk
+      ? (await ask(sessionId, () => records.of(sessionId).endedTurnCalls(thread, turnId))).value
+      : undefined
+    const turn: TurnFact = canAsk ? (calls === undefined ? "open" : "over") : "not known"
+    return {
+      state: "finished",
+      isCodexOver,
+      turn,
+      isCallInRollout: toolUseId !== null && calls?.has(toolUseId) === true,
+      sinceNoteMs: Date.now() - finishedAt,
+    }
+  }
+
+  const rowWithoutIdentity = (item: CodexInboxItem, hooks: readonly HookFact[]) => {
+    if (item.dispatchMessageId !== undefined) return "not known"
+    return hooks.length === 0 || hooks.some(({ state }) => state === "finished")
+      ? "found"
+      : "absent"
+  }
+
+  const answer: CodexTakes["answer"] = async (current, { thread, item, takes }) => {
+    const standing = { thread: thread === current ? "current" : "older" } as const
+    if (takes === undefined) {
+      const place: PlaceFact = { kind: "waiting" }
+      return decideTake({ row: "absent", place, ...standing, ...records.standing() })
+    }
     const identity = itemIdentity(item)
-    if (identity === undefined) return "shown"
-    const { sessionId } = identity
-    const over = await Promise.all(takes.map((take) => isHookOver(thread, sessionId, take)))
-    const { isShown, turn } = (
-      await ask(sessionId, () => records.of(sessionId).whereShown(identity, thread))
-    ).value
-    if (isShown) return "shown"
-    const isLost =
-      takes.length === 0
-        ? turn?.state === "ended" || turn?.state === "interrupted"
-        : over.every((isOver) => isOver)
-    return isLost ? "lost" : "waiting"
+    const hooks = await Promise.all(
+      takes.map((take) => hookFact(thread, identity?.sessionId, take)),
+    )
+    const read =
+      identity === undefined
+        ? undefined
+        : (
+            await ask(identity.sessionId, () =>
+              records.of(identity.sessionId).whereShown(identity, thread),
+            )
+          ).value
+    const state = read?.turn?.state
+    const turn: TurnFact = state === undefined ? "not known" : state === "running" ? "open" : "over"
+    return decideTake({
+      row: read === undefined ? rowWithoutIdentity(item, hooks) : read.isShown ? "found" : "absent",
+      place: { kind: "taken", hooks, turn },
+      ...standing,
+      ...records.standing(),
+    })
   }
 
   return {
@@ -257,7 +300,9 @@ export function codexTakes(
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
       const clientId = relay?.admission?.clientId
       const sessionId = records.sessionOf(thread)
-      const shown = relay === undefined ? itemIdentity(item) : undefined
+      const named = itemIdentity(item)
+      if (named !== undefined) requireMove(named, thread)
+      const shown = relay === undefined ? named : undefined
       const heldId = crypto.randomUUID()
       const held =
         shown?.sessionId === sessionId
@@ -267,23 +312,27 @@ export function codexTakes(
           : undefined
       const { identity } = item
       const runId = crypto.randomUUID()
+      const isOwnRun = identity?.person !== undefined && identity.sessionId === sessionId
       let run: CodexQueueRun | undefined
       if (held !== undefined) running.add(held)
       try {
-        run =
-          identity?.person !== undefined && identity.sessionId === sessionId
+        for (;;) {
+          run = isOwnRun
             ? await untilSaved(sessionId, () =>
                 records.of(sessionId).recordRun(identity, argument, clientId, runId),
               )
             : undefined
-        recordQueued(
-          codexInboxDirectory(stateDirectory, thread),
-          argument,
-          item,
-          undefined,
-          clientId,
-          run?.runId,
-        )
+          const savedAt = run?.at ?? Date.now()
+          recordQueued(
+            codexInboxDirectory(stateDirectory, thread),
+            argument,
+            item,
+            undefined,
+            clientId,
+            run?.runId,
+          )
+          if (Date.now() - savedAt < RUN_SAVE_MAX_MS) break
+        }
         if (relay === undefined) await queueMessage(command, thread, argument)
         else {
           const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
@@ -325,7 +374,8 @@ export function codexTakes(
       const identity = itemIdentity(item)
       if (identity === undefined) return false
       if (identity.sessionId !== records.sessionOf(thread)) {
-        throw new StartupDeferral("the plugin has not read which thread Codex went to")
+        requireMove(identity, thread)
+        return false
       }
       const end = await giftEnd(command, thread, identity, waits, records.signal)
       if (end === "not given" || end === "lost") return false
@@ -342,20 +392,22 @@ export function codexTakes(
         const inbox = codexInboxDirectory(stateDirectory, thread)
         for (const { name, item: held } of await itemsWithHooks(inbox)) {
           const own = itemIdentity(held)
-          if (own === undefined || !repeats(heldAs(own, STILL_HELD), identity, Date.now())) continue
+          if (own === undefined) continue
+          const isSought = repeats(heldAs(own, STILL_HELD), identity, Date.now())
           const { isShown } = (await ask(sessionId, () => store.whereShown(own, thread))).value
           const isRepeat = async (): Promise<boolean> =>
             (await ask(sessionId, () => store.repeatedRow(identity))).kind === "found"
-          if (isShown && !(await isRepeat())) {
+          if (isShown && !(isSought && (await isRepeat()))) {
             await forgetHookTakes(inbox, name)
             continue
           }
+          if (!isSought) continue
           return { inbox, entry: name, thread, item: held, isSame: isSameMessage(own, identity) }
         }
       }
       return undefined
     },
-    hookTaken,
+    answer,
     async isLost(command, thread, identity, signal) {
       for (;;) {
         signal.throwIfAborted()

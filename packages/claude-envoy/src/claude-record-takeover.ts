@@ -41,6 +41,7 @@ import {
   takenMessagesDirectory,
 } from "./taken-messages"
 import {
+  firstAttempts,
   readOlderUserTurnState,
   type UserTurnStateFile,
   userTurnStateFile,
@@ -221,7 +222,7 @@ export async function takeOverClaudeRecords(options: {
     const olderPosts = new Map(turns.rows.map(({ row, message_id }) => [row, message_id]))
     const commandStates = new Map(turns.commands)
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
-    const firstAttempt = new Map<string, number>()
+    const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
       const match = /^(.+)#([1-9][0-9]*)$/.exec(key)
       const id = match?.[1]
@@ -229,7 +230,6 @@ export async function takeOverClaudeRecords(options: {
       if (id === undefined || !Number.isSafeInteger(attempt))
         return { kind: "unavailable", reason: "Legacy Dispatch attempt has invalid attribution" }
       attempts.set(key, { id, attempt })
-      if (!firstAttempt.has(id)) firstAttempt.set(id, attempt)
     }
     const olderPeople = [...attempts.values()].flatMap(({ id, attempt }) =>
       (["aside", "steer"] as const).map((mode) => personIdentity(binding, id, attempt, mode)),
@@ -379,8 +379,7 @@ export async function takeOverClaudeRecords(options: {
       )
     }
     for (const row of turns.rows) {
-      const key = turns.handled.find((key) => key.startsWith(`${row.message_id}#`))
-      const attempt = Number(key?.slice(key.lastIndexOf("#") + 1) ?? 1)
+      const attempt = firstAttempt.get(row.message_id) ?? 1
       const identity = personIdentity(binding, row.message_id, attempt, "steer")
       if (identity.person !== undefined)
         imports.splice(

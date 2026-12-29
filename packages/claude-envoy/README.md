@@ -575,10 +575,17 @@ its log names the file.
   (`rollout-<time>-<thread>[_<rollout>].jsonl`, optionally `.zst`), is the `session_id`. Any
   other thread, and a call with no transcript path or one Codex would not parse, takes nothing,
   so the message waits for the root's next tool call or for the turn-end queue.
+  Envoy settles a message that a hook took only when it finds the message in the rollout.
+  While it cannot read the rollout or its own records, or a hook or a turn can still bring the
+  message, it waits. Otherwise it gives the message to the same thread again
+  (`src/codex/codex-take-rule.ts`). After `/new`, the next thread gets a message that the thread
+  before it was not shown only in a registered pod or while the session holds a role. Without
+  either, the message stays with its own session.
   The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
   Codex session. While the session's transcript is unread it is tried again each second.
-  A status line (an Envoy inbound outage, or its end) is never queued: it waits in the inbox for
-  the hook's next tool call, idle or not, so it starts no turn.
+  A status line (an Envoy inbound outage, or its end) is never queued: it goes into the inbox at
+  once, before messages that still wait to be placed, for the hook's next tool call, idle or not,
+  so it starts no turn.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout

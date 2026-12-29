@@ -1,7 +1,7 @@
 import { messageFor } from "@legion/envoy-client/errors"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import { personIdentity, takeOverClaudeRecords } from "../claude-record-takeover"
-import { readUserTurnState, userTurnStateFile } from "../user-turn-state"
+import { firstAttempts, readUserTurnState, userTurnStateFile } from "../user-turn-state"
 import type { CodexHostRecords, CodexQueueRun } from "./codex-host-records"
 import { codexInboxDirectory, sentRuns } from "./codex-inbox"
 
@@ -21,6 +21,7 @@ async function earlierRuns(
   const inboxes = threads.map((thread) => codexInboxDirectory(stateDirectory, thread))
   const runs = (await Promise.all(inboxes.map(sentRuns))).flat()
   const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, sessionId))
+  const firstAttempt = firstAttempts(handled)
   return runs
     .filter((run) => run.sessionId === undefined || run.sessionId === sessionId)
     .map(({ runId, at, digest, clientId, ...sent }): CodexQueueRun => {
@@ -33,9 +34,7 @@ async function earlierRuns(
       }
       if (sent.identity !== undefined) return { ...run, identities: [sent.identity] }
       const { messageId } = sent
-      const prefix = `${messageId}#`
-      const takenAttempt = handled.find((key) => key.startsWith(prefix))
-      const attempt = takenAttempt === undefined ? 1 : Number(takenAttempt.slice(prefix.length))
+      const attempt = firstAttempt.get(messageId) ?? 1
       return {
         ...run,
         legacy: true,

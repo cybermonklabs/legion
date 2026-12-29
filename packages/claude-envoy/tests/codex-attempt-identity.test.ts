@@ -33,12 +33,15 @@ const WORDS = "Please check the release."
 const HOUR = 3_600_000
 const binding = { sessionId: THREAD, journalId: THREAD }
 
-function attempts(state: string, numbers: readonly number[]): void {
+function attempts(state: string, numbers: readonly number[], others = 0): void {
   mkdirSync(join(state, "turns"), { recursive: true })
   writeFileSync(
     userTurnStateFile(state, THREAD),
     JSON.stringify({
-      handled: numbers.map((attempt) => `${MESSAGE}#${attempt}`),
+      handled: [
+        ...Array.from({ length: others }, (_, n) => `other-${n}#1`),
+        ...numbers.map((attempt) => `${MESSAGE}#${attempt}`),
+      ],
       commands: [],
       rows: [],
     }),
@@ -56,7 +59,7 @@ function found<T>(answer: HostRead<T>): T {
   return answer.value
 }
 
-test.each(["numbered hook", "legacy queue"] as const)(
+test.each(["numbered hook", "legacy queue", "legacy queue past the list's 1,000"] as const)(
   "an old %s of attempt one does not hide an unshown attempt two after 72 hours",
   async (source) => {
     const run = open(THREAD)
@@ -64,7 +67,8 @@ test.each(["numbered hook", "legacy queue"] as const)(
     const at = Date.now() - 73 * HOUR
     const original = run.person(MESSAGE, WORDS)
     run.dispatch.storesAccepted(original.payload)
-    attempts(run.state, [1, 2])
+    if (source === "legacy queue past the list's 1,000") attempts(run.state, [2], 999)
+    else attempts(run.state, [1, 2])
     await mark(run.state, at)
     if (source === "numbered hook") {
       journal.append({

@@ -38,8 +38,8 @@ import {
   noInterest,
   openDelivery,
   optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
-  sessionOptions,
   settled,
   useScratchState,
   waitFor,
@@ -93,7 +93,7 @@ async function boundClaim() {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
       client,
       startSignal: booting.signal,
     }),
@@ -182,7 +182,7 @@ async function followingSession(session: string, topic: string) {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
   )
   expect(await channel.follow([topic])).not.toEqual([])
   return { deleting, calls, channel }
@@ -231,7 +231,7 @@ test("control: unfollow with no stop begun drops the topic and sends its removal
 async function roleRestore(stopAtRemoval: boolean) {
   const stateDirectory = scratchState()
   const booting = new AbortController()
-  const options = sessionOptions(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
     client: recordingClient([], {
       getRole: async (role) => ({ role, holder: "ses_new", last_seen: 1, state: "live" }),
       subscribe: async (input) => noInterest(input.sessionID),
@@ -314,7 +314,7 @@ async function startWithForeignRecord(session: string, stopAtTitle: boolean) {
   await writePersistedRole(record, written)
   const booting = new AbortController()
   const calls: string[] = []
-  const options = sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
     client: recordingClient(calls),
     startSignal: booting.signal,
     title: () => {
@@ -445,7 +445,7 @@ test.each([
     const failing = held()
     const nats = new FakeNats()
     const channel = await startChannelSession(
-      sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+      optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
         connection: nats,
         notifier: {
           notification: async () => {
@@ -583,7 +583,7 @@ class UnclosableNats extends FakeNats {
 test("a shutdown whose DELETE, drain and close fail writes those three lines on stderr, and no other line", async () => {
   const connection = new UnclosableNats()
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       connection,
       client: recordingClient([], {
         unregisterSession: async () => {

@@ -30,9 +30,9 @@ import {
   type OptionsOn,
   openDelivery,
   optionsWithoutRecords,
+  optionsWithRecords,
   PATHS,
   recordingClient,
-  sessionOptions,
   testOnBothPaths as test,
   useScratchState,
   waitFor,
@@ -856,7 +856,7 @@ it("the delivery state file is private to its user and replaced whole by each wr
 
 it("the files of a session's records are private to their user", async () => {
   const directory = scratchState()
-  const session = await startOn(sessionOptions, directory, registryClient())
+  const session = await startOn(optionsWithRecords, directory, registryClient())
   try {
     const records = basename(claudeHostRecordsFile(directory, SESSION))
     const files = (await readdir(directory)).filter((name) => name.startsWith(records))

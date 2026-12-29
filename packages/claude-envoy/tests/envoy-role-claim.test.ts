@@ -215,6 +215,40 @@ test("a record another process wrote is left where it is while this process hold
   }
 })
 
+test("a session says that it holds a role, that it holds none, or that a move of the role is not settled", async () => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 788)
+  await writeSessionHandoff(handoff, "ses_old")
+  const asked = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  const client = recordingClient([], {
+    setRole: async () => {
+      asked.resolve()
+      await answered.promise
+      return { claimed: true, interest: noInterest(), warnings: [] }
+    },
+    getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: 788 }),
+  )
+
+  try {
+    expect(session.role()).toBe("none")
+    await session.rememberRole("reviewer")
+    expect(session.role()).toBe("held")
+    await writeSessionHandoff(handoff, "ses_new")
+    await asked.promise
+    expect(session.role()).toBe("not known")
+    answered.resolve()
+    await waitFor(async () => session.role() === "held", "the role to move to the next session")
+  } finally {
+    answered.resolve()
+    await session.shutdown()
+  }
+})
+
 test("a record another process wrote is pressed while this process holds no role", async () => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")

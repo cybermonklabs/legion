@@ -56,6 +56,20 @@ export function userTurnStateFile(stateDirectory: string, sessionId: string): st
   )
 }
 
+export function firstAttempts(
+  handled: readonly string[],
+  others: Iterable<string> = [],
+): ReadonlyMap<string, number> {
+  const first = new Map<string, number>()
+  for (const key of [...handled, ...others]) {
+    const end = key.lastIndexOf("#")
+    const id = key.slice(0, end)
+    if (!first.has(id)) first.set(id, Number(key.slice(end + 1)))
+  }
+  if (handled.length < HANDLED_ATTEMPTS_MAX) return first
+  return new Map([...first].filter(([, attempt]) => attempt === 1))
+}
+
 export async function readUserTurnState(file: string): Promise<UserTurnStateFile> {
   return await readStateFile(
     file,

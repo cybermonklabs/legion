@@ -155,7 +155,7 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly storeRetryMs?: number
   readonly rowPollMs?: number
   readonly answerSaveMs?: number
-  readonly tell?: (card: string) => Promise<void>
+  readonly tell?: (card: string, identity: HandledIdentity) => Promise<void>
   readonly log?: (line: string) => void
   readonly isLost?: (identity: HandledIdentity, signal: AbortSignal) => Promise<boolean>
 }
@@ -421,7 +421,7 @@ export function createClaudeRecordRuntime(
     const identity = noticeIdentity(binding, id, id)
     if ((await find(identity)) !== undefined) return
     const head = envoyNoticeText({ notice: "answer not confirmed" })
-    await options.tell(await runtime.card(identity, `${head}\n${text}`))
+    await options.tell(await runtime.card(identity, `${head}\n${text}`), identity)
     runtime.rowsChanged()
     if (beforeRecord) await runtime.row(identity, () => undefined)
   }
@@ -1351,14 +1351,14 @@ export function createClaudeRecordDelivery(
       return withdrawn.filter((id) => saved.has(id))
     },
 
-    async notice(content, addressed) {
+    async notice(content, addressed, identity) {
       if (input.stopping?.() === true) return
       if (addressed !== undefined && addressed !== input.identity.id) {
         throw new Error(
           `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
         )
       }
-      await show({ content })
+      await show({ content, ...(identity === undefined ? {} : { identity }) })
     },
 
     async status(content) {
@@ -1497,9 +1497,9 @@ export async function recordClaudeGap(
       const admitted = Promise.withResolvers<void>()
       const effect = (async (): Promise<ConfirmedOutcome> => {
         const content = await runtime.card(identity, text)
-        if (notifier.card === undefined) await notifier.notification({ content })
+        if (notifier.card === undefined) await notifier.notification({ content, identity })
         else {
-          const queued = notifier.card({ content })
+          const queued = notifier.card({ content, identity })
           admitted.resolve()
           await queued
         }

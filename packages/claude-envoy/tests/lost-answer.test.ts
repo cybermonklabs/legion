@@ -497,13 +497,16 @@ test("a sign-in notice behind a turn that does not end, on the bridge, holds up 
 for (const unread of [1, 3]) {
   test(`a Codex session whose transcript is unread at ${unread} of the notice's tries is told once`, async () => {
     const standIn = directReplyStandIn(() => "refused")
-    const { notices, reads, relay } = await start(await machineOf("Codex"), standIn, { unread })
+    const { notices, queuedCards, reads, relay } = await start(await machineOf("Codex"), standIn, {
+      unread,
+    })
 
     const answers = relay(SIDE_QUESTION)
     await passUntil("the relay's done", () => answers().includes("done"))
     await pass(MINUTE)
 
     expect(notices()).toEqual([{ as: "turn", text: expect.stringContaining(ANSWER) }])
+    expect(queuedCards()).toMatchObject([{ source: "envoy", sender: "envoy" }])
     expect(reads()).toBe(unread + 1)
   })
 }

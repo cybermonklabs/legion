@@ -33,6 +33,7 @@ import {
   FakeNats,
   noInterest,
   optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
   sessionOptions,
   settled,
@@ -1497,7 +1498,7 @@ test("with records, a topic unfollowed before the first good read of the interes
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const scheduled: Array<() => void> = []
   const session = await startChannelSession(
-    sessionOptions(identity, stateDirectory, {
+    optionsWithRecords(identity, stateDirectory, {
       client,
       heartbeatMs: 10_000,
       handoffPid: 991,

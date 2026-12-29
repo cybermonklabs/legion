@@ -2,6 +2,7 @@ import { afterEach, jest } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
@@ -33,12 +34,13 @@ import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-tu
 import {
   FakeNats,
   optionsWithoutRecords,
-  sessionOptions,
+  optionsWithRecords,
   storeCalls,
   useScratchState,
 } from "./channel-session-harness"
 import { inputRows, writeRollout } from "./codex-record-fixture"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { takenIsShown } from "./taken-is-shown"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const ANSWER = "The migration guard.\nIt waits for the second replica."
@@ -295,6 +297,7 @@ export function useAnsweringSessions() {
     const identity = new SessionIdentity(SESSION, "/tmp")
     const shown: Shown[] = []
     const heldRows: string[] = []
+    const queuedCards: (HandledIdentity | undefined)[] = []
     const isLinked = linked
     let asked = 0
     let ran = 0
@@ -341,6 +344,7 @@ export function useAnsweringSessions() {
       warn: () => undefined,
     })
     const codex = createCodexDelivery({
+      answer: takenIsShown,
       sessionId: () => identity.id,
       inboxDirectory: (session) => codexInboxDirectory(directory, session),
       synchronize: async () => {
@@ -348,8 +352,9 @@ export function useAnsweringSessions() {
         if (reads <= unread) throw new StartupDeferral("the Codex transcript is still being read")
         return () => true
       },
-      queue: async ({ content }) => {
+      queue: async ({ content, cardIdentity }) => {
         if (queueRefuses(content)) throw new Error("codex queue ended with status 1")
+        queuedCards.push(cardIdentity)
         await show("turn", content)
       },
       warn: () => undefined,
@@ -413,7 +418,7 @@ export function useAnsweringSessions() {
             ...common,
             router: (state, reply, taken, tell) => claudeRouter({ state, reply, taken, tell }),
           })
-        : sessionOptions(identity, directory, {
+        : optionsWithRecords(identity, directory, {
             ...common,
             dispatch,
             hostRecords,
@@ -457,6 +462,7 @@ export function useAnsweringSessions() {
       notices: () =>
         shown.filter(({ text }) => !text.startsWith("envoy:") || /^ {2}notice: /m.test(text)),
       ran: () => ran,
+      queuedCards: () => queuedCards,
       reads: () => reads,
       relay(raw: string, seq = 1, delivered = 1): () => readonly string[] {
         relayed += 1

@@ -23,6 +23,7 @@ import { StartupDeferral } from "../src/startup-deferral"
 import { queueAppServer } from "./codex-queue-standin"
 import { codexConversations, inputRows, NO_ANSWER, writeRollout } from "./codex-record-fixture"
 import { recordedTakes } from "./recorded-takes"
+import { takenIsShown } from "./taken-is-shown"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
@@ -117,6 +118,7 @@ const NO_PERSON_RUNS: CodexTakeRecords = {
   },
   hold: () => undefined,
   process: () => ({ pid: process.pid }),
+  standing: () => ({ isPod: false, role: "none" }),
   signal: new AbortController().signal,
 }
 
@@ -174,6 +176,7 @@ test("a queue run whose record waits when the session ends saves nothing and que
     of: () => records,
     hold: () => undefined,
     process: () => ({ pid: process.pid }),
+    standing: () => ({ isPod: false, role: "none" }),
     signal: stopping.signal,
   })
     .queue(codex.command, thread, {
@@ -245,6 +248,7 @@ test("a queue run waits while another call of its session gets no answer from th
       },
     }),
     process: () => ({ pid: process.pid }),
+    standing: () => ({ isPod: false, role: "none" }),
     signal: new AbortController().signal,
   }).queue(codex.command, thread, {
     content: "a person's words",
@@ -363,6 +367,7 @@ test("a person's queue run in a pod's thread is saved under the pod's session", 
       },
       hold: () => undefined,
       process: () => ({ pid: process.pid }),
+      standing: () => ({ isPod: false, role: "none" }),
       signal: new AbortController().signal,
     }).queue(codex.command, HOOK_THREAD, {
       content: "Ship it.",
@@ -510,6 +515,7 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
       )
       const takes = codexTakes(directory, refuseWarnings, NO_PERSON_RUNS)
       const delivery = createCodexDelivery({
+        answer: takenIsShown,
         inboxDirectory: () => inbox,
         sessionId: () => "thread",
         queue: (item) =>
@@ -598,6 +604,7 @@ test("a message that is recorded as handled while the plugin waits for Codex's q
       of: () => records,
       hold: () => undefined,
       process: () => host,
+      standing: () => ({ isPod: false, role: "none" }),
       signal: new AbortController().signal,
     }).isWithCodex(
       { executable, codexHome: directory, env: {} },

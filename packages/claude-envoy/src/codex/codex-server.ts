@@ -80,8 +80,8 @@ import {
   acceptManagedCodexAdmission,
   attemptManagedCodexAdmission,
   completeCodexHookNews,
+  confirmCodexHookTake,
   forgetManagedCodexAcceptance,
-  hasConfirmedCodexHookTake,
   hasPendingCodexHookTake,
   type ManagedCodexHandoff,
   prepareManagedCodexHandoff,
@@ -1645,6 +1645,10 @@ function startCodexThreadRuntime(
         started: record.codex_started ?? undefined,
         generation: record.generation,
       }),
+      standing: () => ({
+        isPod: podSession !== undefined,
+        role: session?.role() ?? "not known",
+      }),
       signal: stopping.signal,
     })
     let following: string | undefined
@@ -1816,21 +1820,6 @@ function startCodexThreadRuntime(
     }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
-      managedHookTaken:
-        managedSession === bound.session_id
-          ? async (sessionId, inbox, entry) =>
-              sessionId === managedSession &&
-              bound.codex_home === process.env["CODEX_HOME"] &&
-              (await hasConfirmedCodexHookTake(
-                {
-                  home: bound.codex_home,
-                  sessionID: sessionId,
-                  retryLockedUntil: stopping.signal,
-                },
-                inbox,
-                entry,
-              ))
-          : undefined,
       prepareManagedHandoff:
         phaseRole === undefined
           ? undefined
@@ -1883,6 +1872,15 @@ function startCodexThreadRuntime(
               if (receipt?.consumed !== true) return false
               await recordManagedCodexNativeTake(source, handoff.clientId)
               return true
+            },
+      confirmManagedHandoff:
+        phaseRole === undefined
+          ? undefined
+          : async ({ inbox, entry }) => {
+              const source = await phaseRole()
+              const { hooks } = await readCodexPhaseNews(source, true)
+              const take = hooks.find((hook) => hook.inbox === inbox && hook.entry === entry)
+              if (take !== undefined) await confirmCodexHookTake(source, take)
             },
       returnManagedHandoff:
         phaseRole === undefined
@@ -1947,7 +1945,7 @@ function startCodexThreadRuntime(
       queue,
       isWithCodex: (thread, item, waits) => takes.isWithCodex(command(), thread, item, waits),
       heldByHook: (item) => takes.heldByHook(item),
-      hookTaken: (thread, item, notes) => takes.hookTaken(thread, item, notes),
+      answer: (current, held) => takes.answer(current, held),
       sessionId: runningSession,
       warn,
     })

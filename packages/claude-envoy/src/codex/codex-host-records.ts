@@ -61,7 +61,7 @@ import { codexHostRecordsFile } from "./codex-thread-id"
 
 export { codexHostRecordsFile }
 
-const RUN_SAVE_MAX_MS = 10_000
+export const RUN_SAVE_MAX_MS = 10_000
 
 type CodexRunOutcome = "queued" | "refused" | "not-known"
 
@@ -500,28 +500,34 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows
-      const times = new Map(rows.value.map((row) => [row.key, row.at]))
-      const people = personRows(view, rows.value)
-      const person = findRepeat(
-        people,
-        (known) => heldAs(known.identity, times.get(rolloutRowKey(known.row)) || now()),
-        identity,
-        asOf,
-      )
-      if (person !== undefined) return { kind: "found", value: person.row }
-      const secret = view === undefined ? undefined : secretOf(view)
-      if (secret === undefined) return { kind: "absent" }
-      const wanted = new Set(marksOf(identity, secret))
-      const card = findRepeat(
-        shownCards(rows.value, people).flatMap(({ row, content }) => {
-          const marks = readCardMarks(content)
-          return marks?.some((mark) => wanted.has(mark)) ? [{ row, marks }] : []
-        }),
-        ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
-        identity,
-        asOf,
-      )
-      return card === undefined ? { kind: "absent" } : { kind: "found", value: card.row.reference }
+      try {
+        const times = new Map(rows.value.map((row) => [row.key, row.at]))
+        const people = personRows(view, rows.value)
+        const person = findRepeat(
+          people,
+          (known) => heldAs(known.identity, times.get(rolloutRowKey(known.row)) || now()),
+          identity,
+          asOf,
+        )
+        if (person !== undefined) return { kind: "found", value: person.row }
+        const secret = view === undefined ? undefined : secretOf(view)
+        if (secret === undefined) return { kind: "absent" }
+        const wanted = new Set(marksOf(identity, secret))
+        const card = findRepeat(
+          shownCards(rows.value, people).flatMap(({ row, content }) => {
+            const marks = readCardMarks(content)
+            return marks?.some((mark) => wanted.has(mark)) ? [{ row, marks }] : []
+          }),
+          ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
+          identity,
+          asOf,
+        )
+        return card === undefined
+          ? { kind: "absent" }
+          : { kind: "found", value: card.row.reference }
+      } catch (error) {
+        return unavailable(error)
+      }
     },
     async confirmRows(address, rows) {
       const synced = await rollouts.sync(rows)
