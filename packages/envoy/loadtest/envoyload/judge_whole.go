@@ -1173,12 +1173,16 @@ func (v *judgeView) copyOfIssues() []string {
 			} else if m.EventID == "" && !takeover && !m.Control {
 				issues.addf("phase %s holds the message %d of its load on %s with no event id", p.Name, m.StreamSeq, m.Subject)
 			}
+			role, _, kept := bus.ParseKeptRoleSubject(m.Subject)
+			if kept && role != m.Role {
+				issues.addf("phase %s holds message %d of the role %q on %s, the kept lane of another role", p.Name, m.StreamSeq, m.Role, m.Subject)
+			}
 			if m.Role == "" || m.EventID == "" {
 				continue
 			}
 			key := roleMessage{m.Role, m.EventID}
 			earlier, again := first[key]
-			if _, _, kept := bus.ParseKeptRoleSubject(m.Subject); kept && again && m.CopyOf == 0 {
+			if kept && again && m.CopyOf == 0 {
 				issues.addf("phase %s holds message %d on %s, which does not say that it is a copy of message %d", p.Name, m.StreamSeq, m.Subject, earlier)
 			}
 			if !again {

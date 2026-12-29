@@ -289,6 +289,7 @@ func madeEvents() *madeCase {
 
 	var sessions []R3RevokedSession
 	var sent []PathMessage
+	var calls []workloadEventLine
 	var shown []EventEvidence
 	var reloads []HarnessReload
 	pathOf := map[uint64]string{}
@@ -313,9 +314,20 @@ func madeEvents() *madeCase {
 					message.Stored = c.unread(p, id, subject, stored).Stored
 				}
 				sent, pathOf[message.Stored.StreamSeq] = append(sent, message), path
+				call := c.answer(p, "send_direct", uint64(1000+len(sent)), stored.Add(-500*time.Microsecond))
+				switch call.Control = true; path {
+				case pathDirect:
+					call.SessionID = new(madeSession(id))
+				case pathRole:
+					call.Kind, call.Topic = "send_role", new(contracts.RoleTopicPrefix+"load-paths-"+madeSession(id))
+				default:
+					continue
+				}
+				calls = append(calls, workloadEventLine{call.At, "request_answer", call})
 			}
 		}
 	}
+	p.RequestAnswers.Parts, p.RequestAnswers.Count = append(p.RequestAnswers.Parts, c.part(calls...)), p.RequestAnswers.Count+len(calls)
 	cutOff := EventRecord{Name: "revoke_credential", Fields: map[string]any{"sessions": sessions}, Evidence: append(shown, madeShown("sent_on_paths", at(17).Add(13900*time.Millisecond), sent),
 		madeShown("refused_on_paths", at(17).Add(13900*time.Millisecond), map[string]int{madeSession(revoked): 0, madeSession(revoked + 1): 0}))}
 	cutOff.Evidence = append(cutOff.Evidence, c.copies(p, at(17).Add(13900*time.Millisecond), lastCopies, revoked, revoked+1)...)
@@ -1600,6 +1612,10 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 					claim.Cause.StartedAt = claim.Cause.StartedAt.Add(-time.Hour)
 				})
 			}},
+			{"a role of the revoked credential under another name in each place of the record", "whole", "messages that no stored request of the phase sent", func(m jobj) {
+				role := "load-paths-" + madeSession(madeEventSessions-1)
+				maps.Copy(m, madeJSON[jobj](json.RawMessage(bytes.ReplaceAll(judgeRecordJSON(m), []byte(role), []byte(role+"-changed")))))
+			}},
 			{"an absence that nothing made", "whole", "the record holds 1 absences that no event and no planted fault made, the first of " + madeSession(2), func(m jobj) {
 				changes := m["recipient_changes"].(jobj)
 				changes["absences"] = append(changes["absences"].([]any), jobj{"session_id": madeSession(2), "from": phaseOf(m, 0)["ended_at"], "until": nil})
@@ -1842,6 +1858,13 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 				for _, message := range phaseOf(m, 1)["stored_messages"].([]any) {
 					if message := message.(jobj); message["CopyOf"] != nil {
 						message["SenderSession"] = madeSession(1)
+					}
+				}
+			}},
+			{"a kept copy on the lane of another role", "whole", "the kept lane of another role", func(m jobj) {
+				for _, message := range phaseOf(m, 1)["stored_messages"].([]any) {
+					if message := message.(jobj); message["CopyOf"] != nil {
+						message["Subject"] = bus.KeptRoleSubject("another")
 					}
 				}
 			}},
