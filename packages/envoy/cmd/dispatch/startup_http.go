@@ -88,20 +88,23 @@ func (state *startupState) registerBeforeLoops() bool {
 }
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
-	embedderIdentity := ""
-	if state.embedder != nil {
-		embedderIdentity = state.embedder.Identity()
-	}
 	return joinRegistry(state.ctx, state.database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     state.release.DashboardBuild,
 		SigningKeys:        state.signingKey.Fingerprints(),
 		SchemaVersion:      pmdoc.SchemaVersion(),
 		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   embedderIdentity,
+		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
 	}, state.release.DashboardAssets, state.gate)
+}
+
+func (state *startupState) embedderIdentity() string {
+	if state.embedder == nil {
+		return ""
+	}
+	return state.embedder.Identity()
 }
 
 func (state *startupState) prepareServer() {
@@ -170,6 +173,12 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
 	waitCounts := func() { waitForJob(countsStopped) }
+	runner.startJob(jobSearchCoverageReport, func() {
+		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
+			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
+			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
+		})
+	})
 	waitPush := state.startPush()
 	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
 	waitShares := func() { waitForJob(sharesStopped) }

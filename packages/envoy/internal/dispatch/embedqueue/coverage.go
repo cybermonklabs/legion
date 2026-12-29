@@ -1081,13 +1081,7 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 		place, name := embed.IdentityPlace(identity)
 		report.Identity, report.Place, report.Model = &identity, &place, &name
 	}
-	kinds := map[string]*model.SearchCoverageCounts{
-		"issue":          &report.Kinds.Issue,
-		"document_block": &report.Kinds.DocumentBlock,
-		"comment_block":  &report.Kinds.CommentBlock,
-		"message_block":  &report.Kinds.MessageBlock,
-		"ask_part":       &report.Kinds.AskPart,
-	}
+	kinds := countsByKind(&report.Kinds)
 	report.NotIndexed = make([]model.SearchCoverageNotIndexed, len(notIndexedKinds))
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
