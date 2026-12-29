@@ -204,6 +204,7 @@ type routedLists struct {
 	database            *store.Store
 	served, noListener  http.Handler
 	server              *server
+	listenerURL         string
 	listings, inSession atomic.Int32
 	ask, reply          string
 }
@@ -232,7 +233,7 @@ func newRoutedLists(t *testing.T) *routedLists {
 	storeFreshRouteRoster(t, database, listener.URL)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})
 	testwait.Receive(t, "the server's boot mark", served.bootMark)
-	lists.served, lists.server = handler, served
+	lists.served, lists.server, lists.listenerURL = handler, served, listener.URL
 	return lists
 }
 
@@ -254,10 +255,11 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []struct {
 		name       string
+		readsAgain bool
 		statements []string
 	}{
-		{"the stored answer cannot be read", []string{`alter table route_roster rename to route_roster_unreadable`}},
-		{"the connection ends at the lookup", []string{
+		{"the stored answer cannot be read", true, []string{`alter table route_roster rename to route_roster_unreadable`}},
+		{"the connection ends at the lookup", false, []string{
 			`alter table route_roster rename to route_roster_stored`,
 			`create function end_this_connection() returns boolean language plpgsql volatile as $$
 			begin
@@ -286,31 +288,74 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 					t.Errorf("%s with a failed lookup answers\n%v\nwant every route unknown and each other member as without a listener:\n%v", target, got, want)
 				}
 			}
+			snapshot := &heldSnapshot{}
+			unprepared, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: lists.database, settle: time.Hour, envoyURL: lists.listenerURL, tracer: snapshot})
+			for index, target := range routedListTargets {
+				want := lists.read(t, lists.noListener, target)
+				snapshot.act = func() {
+					edited := sessionRequest(t, lists.noListener, http.MethodPatch, "/api/v1/comments/"+lists.reply, map[string]any{
+						"body": fmt.Sprintf("[reader](dispatch://agent/reader-%d) please look.", index), "actor": sessionActor(),
+					})
+					requireRoundTripSeedResponse(t, edited, http.StatusOK, "edit the reply")
+				}
+				snapshot.armed.Store(true)
+				got := lists.read(t, unprepared, target)
+				if snapshot.armed.Load() {
+					t.Fatalf("%s never read its rows in a batch, so the reply was not edited behind its snapshot", target)
+				}
+				if failure.readsAgain {
+					want = lists.read(t, lists.noListener, target)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s with a failed lookup and a reply edited behind its snapshot answers\n%v\nwant one snapshot of the reply (read after the edit: %t):\n%v", target, got, failure.readsAgain, want)
+				}
+			}
 		})
 	}
 }
 
 func TestAFailedStatementOfTheReplyStageFailsTheRead(t *testing.T) {
 	t.Parallel()
-	lists := newRoutedLists(t)
-	if _, err := lists.database.Pool.Exec(t.Context(), `alter table comment_deliveries rename to comment_deliveries_unreadable`); err != nil {
-		t.Fatal(err)
-	}
-	for _, read := range []struct{ name, target string }{
-		{"the Inbox", routedListTargets[0]},
-		{"the ask list with threads", routedListTargets[1]},
-		{"one ask", "/api/v1/asks/" + lists.ask},
-		{"a comment thread", "/api/v1/comments/" + lists.reply},
+	for _, failure := range []struct {
+		name       string
+		replies    bool
+		statements []string
+	}{
+		{"PostgreSQL refuses to prepare it", true, []string{
+			`alter table comment_deliveries rename to comment_deliveries_unreadable`,
+		}},
+		{"it fails as it runs and no ask has a reply", false, []string{
+			`update comments set ask_id = null`,
+			`alter table comment_deliveries rename to comment_deliveries_unreadable`,
+			`create function fail_this_statement() returns boolean language plpgsql immutable as $$
+			begin
+				raise exception 'this statement fails as it runs';
+			end $$`,
+			`create view comment_deliveries as select * from comment_deliveries_unreadable where fail_this_statement()`,
+		}},
 	} {
-		t.Run(read.name, func(t *testing.T) {
-			response := dispatchRequest(t, lists.served, http.MethodGet, read.target, nil, "alice")
-			if response.Code != http.StatusInternalServerError {
-				t.Errorf("%s with no readable deliveries answers %d, want 500: %s", read.target, response.Code, response.Body.String())
+		t.Run(failure.name, func(t *testing.T) {
+			t.Parallel()
+			lists := newRoutedLists(t)
+			for _, statement := range failure.statements {
+				if _, err := lists.database.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
 			}
-			testwait.Until(t, "the failed read to give its connection back", func() (int32, bool) {
-				acquired := lists.database.Pool.Stat().AcquiredConns()
-				return acquired, acquired == 0
-			})
+			targets := routedListTargets
+			if failure.replies {
+				targets = append(slices.Clone(targets), "/api/v1/asks/"+lists.ask, "/api/v1/comments/"+lists.reply)
+			}
+			for _, target := range targets {
+				response := dispatchRequest(t, lists.served, http.MethodGet, target, nil, "alice")
+				if response.Code != http.StatusInternalServerError {
+					t.Errorf("%s with no readable deliveries answers %d, want 500: %s", target, response.Code, response.Body.String())
+				}
+				testwait.Until(t, "the failed read to give its connection back", func() (int32, bool) {
+					acquired := lists.database.Pool.Stat().AcquiredConns()
+					return acquired, acquired == 0
+				})
+			}
 		})
 	}
 }
