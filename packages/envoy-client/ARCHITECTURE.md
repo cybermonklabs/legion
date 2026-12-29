@@ -89,8 +89,9 @@ A lint rule in `biome.json` refuses them the usual globals and imports that woul
   After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
-  It waits 10 seconds for them at most, and not at all where the rights refuse the role.
   Else the service gives the message to the next holder again.
+  It waits 10 seconds for them at most, and not at all where the rights refuse the role.
+  Where the service has lost the lease and a claim since then has no answer, the library first looks for the epoch that this claim may have won.
   A release waits for nothing else: neither a `read` without an answer nor a pause that was named for another call holds it back.
 
 - What the host asked for stays asked until a claim that went for it has a definite answer.
