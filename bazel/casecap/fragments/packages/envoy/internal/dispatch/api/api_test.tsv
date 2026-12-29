@@ -861,7 +861,6 @@
 ["TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader"]	300
 ["TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession"]	300
 ["TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds"]	300
-["TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce"]	300
 ["TestAPullRequestsFormerHeadsEndWithItsOpenLifetime"]	300
 ["TestAPushShowsAFollowerNoCheckThatHoldsNoResult"]	300
 ["TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops"]	300

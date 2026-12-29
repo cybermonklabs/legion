@@ -666,15 +666,14 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "a close of a pull request deletes its former heads under every spelling and marks its issue", issues: 1,
+			name: "a close of a pull request deletes its former heads and marks its issue", issues: 1,
 			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepoCased, 70, newHeadCommit, "open", "ACME-1")
-				r.head(t, marksOwnRepo, 70, newHeadCommit, "open", "")
-				r.formerHead(t, marksOwnRepoCased, 70, headCommit)
+				r.head(t, marksOwnRepo, 70, newHeadCommit, "open", "ACME-1")
+				r.formerHead(t, marksOwnRepo, 70, headCommit)
 				r.formerHead(t, marksOwnRepo, 70, mergeCommit)
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, marksOwnRepoCased)
+				r.exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, marksOwnRepo)
 				if heads := r.formerHeads(t); len(heads) != 0 {
 					t.Fatalf("after the close the former heads are %v, want none", heads)
 				}
