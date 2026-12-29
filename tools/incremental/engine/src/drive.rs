@@ -196,7 +196,7 @@ fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[Str
     let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
     are_wanted.extend(of_project.iter().filter(|(_, makes)| seeks && **makes).map(|(unit, _)| (*unit).to_owned()));
     let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || are_wanted.contains(unit));
-    plan.add(maker, units, &reads, is_wanted)
+    plan.add(maker, &units, &reads, is_wanted)
 }
 
 /// A request to run units.
