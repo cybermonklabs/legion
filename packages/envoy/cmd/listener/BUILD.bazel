@@ -214,6 +214,15 @@ go_binary(
 
 # keep
 go_binary(
+    name = "listener_audited",
+    embed = [":listener_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
+go_binary(
     name = "listener_pack_linux_amd64",
     testonly = True,
     embed = [":listener_lib"],

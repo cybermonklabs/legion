@@ -3,7 +3,7 @@
 `@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, and the Dispatch context it adds to model requests.
 A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow.
 claude-envoy is the same design for Claude Code.
-`AGENTS.md` has the rules for working here, and `README.md` how each part behaves.
+`AGENTS.md` has the rules for working here.
 
 ## Parts
 
@@ -25,6 +25,11 @@ claude-envoy is the same design for Claude Code.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
+
+- A removal refused as `interest_order_superseded` stays followed, and no heartbeat or resume resends it: only a later explicit removal may do so.
+  A resume's own refused release restores the topic as followed, so it cannot later remove a newer process's interest.
+  An ordinary role hand-back stays in the ledger while queued or unanswered, and the stop names every hold not handed back.
+  A superseded hand-back stays separate from abandoned holds: settlement does not resend it, and the stop still names it.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
