@@ -113,13 +113,13 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	}
 	sent = undeliveredSend{
 		owner: ownerOf(event.owner()), project: event.project(), what: event.name(),
-		began: rolesend.WrittenAt(event.writtenAt), stopped: event.stopped,
+		began: rolesend.FirstTryUnknown, stopped: event.stopped,
 	}
 	if event.tellsOfAnotherProject() {
 		sent.what = ""
 	}
-	if !end.FirstKept.IsZero() {
-		sent.began = rolesend.FirstKeptAt(end.FirstKept)
+	if !end.FirstTried.IsZero() {
+		sent.began = rolesend.FirstTriedAt(end.FirstTried)
 	}
 	return sent, true, nil
 }
