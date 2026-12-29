@@ -153,6 +153,10 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	s := &Store{Pool: &Pool{}, storeSettings: storeSettings{
 		TextVersionsReachMargin:        time.Millisecond,
 		SearchItemsWorkerIdle:          4 * time.Second,
+		searchIndexStepTimeout:         5 * time.Second,
+		searchIndexStepLockTimeout:     6 * time.Second,
+		searchIndexStepIdleTimeout:     7 * time.Second,
+		beforeSearchIndexStepCommit:    func(context.Context, pgx.Tx) error { return nil },
 		afterNonTransactionalStatement: func(context.Context, *pgx.Conn) error { return nil },
 		beforeBaseline:                 hook,
 		inBaseline:                     hook,
