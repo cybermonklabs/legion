@@ -528,9 +528,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
-- Where a Claude Code role's environment holds `ANTHROPIC_API_KEY`, that environment alone decides where its model calls go, and no settings file does, the repository's included (`HoldModelRoute` in `internal/claudelaunch`).
-  This is no guard of the key: the repository's code runs as the role and can read what the role can.
-  A role that has only an `apiKeyHelper` or only `ANTHROPIC_AUTH_TOKEN` is outside it: `HoldModelRoute` acts only on `ANTHROPIC_API_KEY`, and with only a helper Claude Code would ignore that command and have no key.
+- Legion holds a configured Claude Code role's model destination and proxy to the host's route.
+  A role with `ANTHROPIC_API_KEY` uses Claude Code's native host-managed environment route.
+  For `model_key_command`, the bridge gives Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults.
+  The helper runs inside the role and Claude Code refreshes its output without putting it in the process environment.
+  Claude Code still reads the role's other settings and the repository's hooks.
+  Repository code runs as the role and can read what the role can.
 
 ## Build and deploy
 

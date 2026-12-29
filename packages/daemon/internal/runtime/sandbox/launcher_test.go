@@ -429,6 +429,61 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	}
 }
 
+func TestModelKeyCommandFilesArePrivateToClaudeLaunches(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	codexSandboxOptions(&opts)
+	opts.ListenerBroker = true
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, err := claim.AgentToken(testProject, testTree, "implementer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+	const command = "cat /private/synthetic-model-file"
+	for _, tc := range []struct {
+		name    string
+		spec    runtime.SpawnSpec
+		claude  bool
+		resumes bool
+	}{
+		{"Claude launch", claudeWorkerSpec(t), true, false},
+		{"Claude resume", claudeResumeSpec(t), true, true},
+		{"Oh My Pi", workerSpec(t), false, false},
+		{"Codex", testSpec(t, codex, claim.RoleImplementer, testTree), false, false},
+		{"controller", controllerSpec(t), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "Codex" {
+				tc.spec.Backend = runtime.BackendCodex
+				delete(tc.spec.Secrets, "ENVOY_TOKEN")
+			}
+			if tc.claude {
+				tc.spec.Secrets[key] = command
+			}
+			start := launcherCommand(launchOf(t, r, tc.spec), r)
+			env := startEnv(start)
+			file, carriesFile := start.Files[key]
+			pointer, setsPointer := env[key+"_FILE"]
+			if carriesFile != tc.claude || setsPointer != tc.claude || slices.Contains(start.Argv, "claude-bridge") != tc.claude {
+				t.Errorf("%s got command file %t, pointer %t or the wrong bridge", tc.name, carriesFile, setsPointer)
+			}
+			if tc.claude && (file != command || pointer != generationDir(tc.spec.Generation)+"/"+key) {
+				t.Error("the selected Claude role's pointer does not name its own generation's command file")
+			}
+			if _, set := env[key]; set {
+				t.Error("the command text is carried in the sandbox environment")
+			}
+			if (start.ResumeFile != "") != tc.resumes || start.ResumeFile != tc.spec.ResumeSessionFile {
+				t.Error("the start frame did not preserve the requested Claude resume")
+			}
+		})
+	}
+}
+
 func TestAPromptWhoseStartFrameNoLauncherReadsIsRefused(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())

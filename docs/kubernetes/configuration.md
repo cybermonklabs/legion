@@ -419,12 +419,13 @@ the Hawk model gateway, keyed by a projected ServiceAccount token, with a `model
 the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](operator-configuration.md#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
-A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a role the plan in force of an issue defines runs on Oh My Pi on that issue, whatever `worker_backends` names for its name), and Claude Code reads its route from its own environment:
-`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for a gateway.
-Legion adds no key and no settings file for it.
-The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
-the other two, which are not credentials, go in `runtime.kubernetes.pod.env`.
-With the key there, the repository's own Claude Code settings cannot send the role's model calls to another address ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code) says what that leaves open).
+A phase worker that `worker_backends` puts on `claude` runs Claude Code in its pod.
+A role defined by the issue's plan uses Oh My Pi.
+Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
+To use a rotating gateway credential, set `model_key_command` to a command such as `cat /path/to/projected/token`.
+Only Claude Code roles run that helper.
+For an environment key, put `ANTHROPIC_API_KEY: <the providers Secret's key>` in `provider_keys`.
+Legion holds the configured route against repository settings for either form ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code)).
 The split is `pod.env`'s own rule: it refuses a credential-shaped name outright (`entry <n> sets a credential-shaped variable: a credential comes from a
 Secret, …`), which is why the key takes the `provider_keys` route.
 A provider key reaches every role's child under this runtime, Oh My Pi's included
@@ -505,7 +506,7 @@ A `worker_backends` entry that puts a phase worker on `claude` is accepted here 
 the worker image carries the claude-envoy plugin and Claude Code's pin, and such a role's pod installs the pinned Claude Code at launch, verifies it, and runs `legion claude-bridge -- <that
 claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image);
 the refusal that named `runtime: tmux` is gone; the loader still refuses the architect, whom no harness but Oh My Pi runs).
-What an operator supplies for such a role is its model route (`provider_keys` and `pod.env`, above).
+What an operator supplies for such a role is its model route (`model_key_command` or `provider_keys`, and `pod.env`, above).
 Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.
