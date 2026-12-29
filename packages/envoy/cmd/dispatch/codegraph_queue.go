@@ -9,7 +9,6 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -36,12 +35,29 @@ const (
 func (b *codegraphBackend) normalizeCodegraphAdmission(ctx context.Context, job *batchv1.Job) (*batchv1.Job, error) {
 	name := job.Spec.Template.Annotations[codegraphWorkloadAnnotation]
 	_, prebuilt := job.Labels[codegraphPrebuiltWorkloadLabel]
-	if name == "" || prebuilt || job.UID == "" || job.Spec.ManagedBy == nil || *job.Spec.ManagedBy != codegraphMultiKueue {
+	if prebuilt || job.UID == "" || job.Spec.ManagedBy == nil || *job.Spec.ManagedBy != codegraphMultiKueue {
 		return job, nil
 	}
-	workload, err := b.workloads.Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if name == "" && job.Spec.Template.Labels[codegraphPodSetLabel] == "" {
 		return job, nil
+	}
+	var workload *unstructured.Unstructured
+	var err error
+	if name != "" {
+		workload, err = b.workloads.Get(ctx, name, metav1.GetOptions{})
+	} else {
+		var matches *unstructured.UnstructuredList
+		matches, err = b.workloads.List(ctx, metav1.ListOptions{
+			LabelSelector: labels.Set{codegraphWorkloadJobUID: string(job.UID)}.String(),
+			Limit:         2,
+		})
+		if err == nil {
+			if len(matches.Items) != 1 || matches.GetContinue() != "" {
+				return nil, fmt.Errorf("Job %s has no unique Workload for UID %s", job.Name, job.UID)
+			}
+			workload = &matches.Items[0]
+			name = workload.GetName()
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read admission for Job %s: %w", job.Name, err)
@@ -60,6 +76,13 @@ func (b *codegraphBackend) normalizeCodegraphAdmission(ctx context.Context, job 
 	if localQueue == "" || localQueue != job.Labels[codegraphQueueLabel] {
 		return job, nil
 	}
+	admitted, err := codegraphWorkloadAdmitted(*workload)
+	if err != nil {
+		return nil, fmt.Errorf("decode admission status for Job %s: %w", job.Name, err)
+	}
+	if !admitted {
+		return nil, fmt.Errorf("Job %s has admission metadata but its Workload is not admitted", job.Name)
+	}
 	if clusterQueue == "" || len(assignments) == 0 {
 		return nil, fmt.Errorf("Job %s has admission metadata but its Workload has no current assignment", job.Name)
 	}
@@ -73,15 +96,32 @@ func (b *codegraphBackend) normalizeCodegraphAdmission(ctx context.Context, job 
 	metadata := map[string]string{
 		codegraphPodSetLabel: "main", codegraphLocalQueueLabel: localQueue, codegraphClusterQueueLabel: clusterQueue,
 	}
-	normalized := job.DeepCopy()
 	for label, expected := range metadata {
 		if value, exists := job.Spec.Template.Labels[label]; exists && value != expected {
 			return job, nil
 		}
+	}
+	return withoutCodegraphAdmissionMetadata(job), nil
+}
+
+func withoutCodegraphAdmissionMetadata(job *batchv1.Job) *batchv1.Job {
+	normalized := job.DeepCopy()
+	for _, label := range []string{codegraphPodSetLabel, codegraphLocalQueueLabel, codegraphClusterQueueLabel} {
 		delete(normalized.Spec.Template.Labels, label)
 	}
 	delete(normalized.Spec.Template.Annotations, codegraphWorkloadAnnotation)
-	return normalized, nil
+	return normalized
+}
+
+func codegraphWorkloadAdmitted(workload unstructured.Unstructured) (bool, error) {
+	conditions, _, err := unstructured.NestedSlice(workload.Object, "status", "conditions")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(conditions, func(value any) bool {
+		condition, ok := value.(map[string]any)
+		return ok && condition["type"] == "Admitted" && condition["status"] == "True"
+	}), nil
 }
 
 func (b *codegraphBackend) readQueueEligibility(ctx context.Context) error {
@@ -104,14 +144,10 @@ func (b *codegraphBackend) readQueueEligibility(ctx context.Context) error {
 				return err
 			}
 			for _, workload := range page.Items {
-				conditions, _, err := unstructured.NestedSlice(workload.Object, "status", "conditions")
+				admitted, err := codegraphWorkloadAdmitted(workload)
 				if err != nil {
 					return err
 				}
-				admitted := slices.ContainsFunc(conditions, func(value any) bool {
-					condition, ok := value.(map[string]any)
-					return ok && condition["type"] == "Admitted" && condition["status"] == "True"
-				})
 				if admitted {
 					delete(waiting, workload.GetLabels()[codegraphWorkloadJobUID])
 				}

@@ -2,6 +2,7 @@ package codegraphsched
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -49,6 +50,8 @@ type fakePorts struct {
 	probeCreateErr    error
 	adoptErr          error
 	adoptHook         func(JobRequest) error
+	deleteMismatch    func(context.Context, JobRequest) error
+	builderImage      string
 	omitListedJob     string
 	afterList         func()
 	beforeCreate      func(JobRequest)
@@ -134,9 +137,13 @@ func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRe
 	return request, err
 }
 
-func (f *fakePorts) CreateJob(_ context.Context, request JobRequest, ownsLease func() error) error {
+func (f *fakePorts) RenderJob(request JobRequest) (json.RawMessage, error) {
+	return json.RawMessage(fmt.Sprintf(`{"name":%q,"image":%q}`, request.Name, f.builderImage)), nil
+}
+
+func (f *fakePorts) CreateJob(ctx context.Context, request JobRequest, ownsLease func() error) (Job, error) {
 	if err := ownsLease(); err != nil {
-		return err
+		return Job{}, err
 	}
 	if f.beforeCreate != nil {
 		f.beforeCreate(request)
@@ -144,24 +151,35 @@ func (f *fakePorts) CreateJob(_ context.Context, request JobRequest, ownsLease f
 	if request.Kind == KindFetchProbe && f.probeCreateErr != nil {
 		err := f.probeCreateErr
 		f.probeCreateErr = nil
-		return err
+		return Job{}, err
 	}
 	stop := ""
 	if request.Kind == KindFull || request.Kind == KindUpdate {
 		stop, f.stop = f.stop, ""
 	}
 	if stop == "before-create" {
-		return errStop
+		return Job{}, errStop
 	}
 	if _, exists := f.jobs[request.Name]; exists {
-		return nil
+		return f.AdoptJob(ctx, request, ownsLease)
 	}
 	f.created = append(f.created, request)
-	f.jobs[request.Name] = Job{}
+	job := Job{UID: request.Name + "-uid"}
+	f.jobs[request.Name] = job
 	if stop == "after-create" {
-		return errStop
+		return Job{}, errStop
 	}
-	return nil
+	return job, nil
+}
+
+func (f *fakePorts) DeleteMismatchedJob(ctx context.Context, request JobRequest, ownsLease func() error) error {
+	if err := ownsLease(); err != nil {
+		return err
+	}
+	if f.deleteMismatch != nil {
+		return f.deleteMismatch(ctx, request)
+	}
+	return errors.New("unexpected mismatched Job deletion")
 }
 
 func TestListedJobWithWrongSpecDoesNotMarkAttemptCreated(t *testing.T) {
@@ -212,15 +230,105 @@ func TestAdoptionUsesStatusFromTheVerifiedJob(t *testing.T) {
 	}
 	job := f.latest()
 	f.restart()
-	f.ports.jobs[job.Name] = Job{Finished: true}
+	f.ports.jobs[job.Name] = Job{UID: "listed-uid", Finished: true}
 	f.ports.afterList = func() {
-		f.ports.jobs[job.Name] = Job{}
+		f.ports.jobs[job.Name] = Job{UID: "direct-get-uid"}
 	}
 	requireOK(t, f.scheduler().Tick(f.ctx))
+	var stored JobRequest
 	var created, finished *time.Time
-	requireOK(t, f.db.QueryRow(f.ctx, `select job_created_at, finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&created, &finished))
-	if created == nil || finished != nil {
-		t.Fatalf("reconciled from deleted Job's terminal status: created=%v finished=%v", created, finished)
+	requireOK(t, f.db.QueryRow(f.ctx, `select request, job_created_at, finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&stored, &created, &finished))
+	if created == nil || finished != nil || stored.JobUID != "direct-get-uid" {
+		t.Fatalf("reconciled from deleted Job's status or UID: created=%v finished=%v UID=%q", created, finished, stored.JobUID)
+	}
+}
+
+func TestSchedulerRejectsDifferentJobUIDWithoutDeletingReplacement(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("spec-mismatch=%t", mismatch), func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			f.tick()
+			job := f.latest()
+			original := f.ports.jobs[job.Name]
+			f.ports.finish(t, job, &Result{Outcome: "source"})
+			f.ports.jobs[job.Name] = Job{UID: "replacement-uid", Finished: true}
+			if mismatch {
+				f.ports.adoptHook = func(request JobRequest) error {
+					if request.Name != job.Name {
+						return nil
+					}
+					return &JobSpecMismatch{UID: "replacement-uid", ExpectedHash: engineA, ObservedHash: engineB}
+				}
+			}
+			f.ports.deleteMismatch = func(context.Context, JobRequest) error {
+				t.Fatal("scheduler tried to delete an object with a different UID")
+				return nil
+			}
+			f.restart()
+			if err := f.scheduler().Tick(f.ctx); !errors.Is(err, ErrJobRefused) {
+				t.Fatalf("scheduler did not refuse the replacement: %v", err)
+			}
+			var stored JobRequest
+			var outcome string
+			requireOK(t, f.db.QueryRow(f.ctx, `select request, outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&stored, &outcome))
+			if outcome != "refused" || stored.JobUID != original.UID || stored.JobMismatch != nil {
+				t.Fatalf("replacement changed the original attempt: outcome=%q UID=%q mismatch=%v", outcome, stored.JobUID, stored.JobMismatch)
+			}
+		})
+	}
+}
+
+func TestJobManifestSurvivesRestartAndBuilderRollout(t *testing.T) {
+	for _, stop := range []string{"before-create", "after-create"} {
+		t.Run(stop, func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			f.ports.builderImage = "builder:v1"
+			f.ports.stop = stop
+			if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+				t.Fatalf("did not stop during create: %v", err)
+			}
+			name, created := f.openBuild()
+			sealed := f.storedRequest(name)
+			var manifest struct{ Image string }
+			requireOK(t, json.Unmarshal(sealed.JobManifest, &manifest))
+			if manifest.Image != "builder:v1" || created != nil || sealed.JobUID != "" {
+				t.Fatalf("attempt after lost create response: manifest=%s mark=%v UID=%q", sealed.JobManifest, created, sealed.JobUID)
+			}
+			f.ports.builderImage = "builder:v2"
+			f.ports.adoptHook = func(request JobRequest) error {
+				if request.Name == name && string(request.JobManifest) != string(sealed.JobManifest) {
+					t.Fatalf("adoption used %s, want %s", request.JobManifest, sealed.JobManifest)
+				}
+				return nil
+			}
+			f.restart()
+			f.tick()
+			if builds := f.ports.builds(); len(builds) != 1 || builds[0].Name != name || string(builds[0].JobManifest) != string(sealed.JobManifest) {
+				t.Fatalf("rollout changed the attempt sent to Kubernetes: %+v", builds)
+			}
+			_, marked := f.openBuild()
+			uid := f.storedRequest(name).JobUID
+			if marked == nil || uid != name+"-uid" {
+				t.Fatalf("attempt after recovery: mark=%v UID=%q", marked, uid)
+			}
+		})
+	}
+}
+
+func TestLegacyCreatedJobReceivesUIDOnAdoption(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	job := f.latest()
+	_, err := f.db.Exec(f.ctx, `update codegraph_attempts set request = request - 'JobManifest' - 'JobUID' where job_name = $1`, job.Name)
+	requireOK(t, err)
+	f.restart()
+	f.tick()
+	got := f.storedRequest(job.Name)
+	if got.JobUID != f.ports.jobs[job.Name].UID || len(got.JobManifest) == 0 || len(f.ports.builds()) != 1 {
+		t.Fatalf("legacy attempt was not bound to its existing Job: UID=%q manifest=%s builds=%d", got.JobUID, got.JobManifest, len(f.ports.builds()))
 	}
 }
 
@@ -253,16 +361,34 @@ func TestLostMismatchDeleteResponseCannotRecreateAnAttempt(t *testing.T) {
 	job := f.latest()
 	f.restart()
 	errLost := errors.New("mismatched Job deleted but the response was lost")
+	mismatch := JobSpecMismatch{
+		UID: f.ports.jobs[job.Name].UID, ExpectedHash: engineA, ObservedHash: engineB, ObservedAnnotation: engineB,
+	}
 	f.ports.adoptHook = func(request JobRequest) error {
-		delete(f.ports.jobs, request.Name)
-		f.ports.adoptHook = nil
-		return errLost
+		if request.Name == job.Name {
+			return &mismatch
+		}
+		return nil
+	}
+	var deletes int
+	f.ports.deleteMismatch = func(_ context.Context, request JobRequest) error {
+		deletes++
+		stored := f.storedRequest(request.Name)
+		if request.JobMismatch == nil || *request.JobMismatch != mismatch ||
+			stored.JobMismatch == nil || *stored.JobMismatch != mismatch {
+			t.Fatalf("mismatch deletion lacks committed intent: sent=%v stored=%v", request.JobMismatch, stored.JobMismatch)
+		}
+		if _, exists := f.ports.jobs[request.Name]; exists {
+			delete(f.ports.jobs, request.Name)
+			return errLost
+		}
+		return nil
 	}
 	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errLost) {
 		t.Fatalf("did not reproduce a lost mismatch DELETE response: %v", err)
 	}
 	f.restart()
-	_ = f.scheduler().Tick(f.ctx)
+	f.tick()
 	var creates int
 	for _, created := range f.ports.builds() {
 		if created.Name == job.Name {
@@ -270,9 +396,10 @@ func TestLostMismatchDeleteResponseCannotRecreateAnAttempt(t *testing.T) {
 		}
 	}
 	var outcome string
-	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome))
-	if creates != 1 || outcome != "refused" {
-		t.Fatalf("mismatched attempt after restart: creates=%d outcome=%q, want one create and refusal", creates, outcome)
+	var finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome, finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome, &finished))
+	if creates != 1 || deletes != 2 || finished == nil || outcome != "job-spec-mismatch" {
+		t.Fatalf("mismatched attempt after restart: creates=%d deletes=%d finished=%v outcome=%q", creates, deletes, finished, outcome)
 	}
 }
 
@@ -289,10 +416,12 @@ func (f *fakePorts) ObserveFailures(snapshot []ChainFailure)                    
 
 func (f *fakePorts) finish(t *testing.T, job JobRequest, result *Result) {
 	t.Helper()
-	if _, exists := f.jobs[job.Name]; !exists {
+	current, exists := f.jobs[job.Name]
+	if !exists {
 		t.Fatalf("job %s was never created", job.Name)
 	}
-	f.jobs[job.Name] = Job{Finished: true}
+	current.Finished = true
+	f.jobs[job.Name] = current
 	f.results[job.Name] = result
 }
 
@@ -373,20 +502,22 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{t: t, ctx: t.Context(), db: storetest.Open(t).Pool, now: time.Unix(1000000, 0).UTC(), ports: &fakePorts{
-		head:      commitA,
-		jobs:      make(map[string]Job),
-		results:   make(map[string]*Result),
-		indexes:   make(map[string]*[2][]Entry),
-		withdrawn: make(map[string]*[2][]string),
-		missing:   make(map[string]bool),
+		head:         commitA,
+		jobs:         make(map[string]Job),
+		results:      make(map[string]*Result),
+		indexes:      make(map[string]*[2][]Entry),
+		withdrawn:    make(map[string]*[2][]string),
+		missing:      make(map[string]bool),
+		builderImage: "builder:v1",
 	}}
 	f.admin = NewAdmin(f.db, f.clock)
 	f.restart()
 	f.ports.beforeCreate = func(request JobRequest) {
+		var stored JobRequest
 		var created *time.Time
-		err := f.db.QueryRow(f.ctx, `select job_created_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&created)
-		if err != nil || created != nil {
-			t.Fatalf("create %s has no committed uncreated attempt: stamp=%v error=%v", request.Name, created, err)
+		err := f.db.QueryRow(f.ctx, `select request, job_created_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&stored, &created)
+		if err != nil || created != nil || len(stored.JobManifest) == 0 || string(stored.JobManifest) != string(request.JobManifest) {
+			t.Fatalf("create %s lacks the committed uncreated manifest: sent=%s stored=%s stamp=%v error=%v", request.Name, request.JobManifest, stored.JobManifest, created, err)
 		}
 	}
 	return f
@@ -434,6 +565,13 @@ func (f *fixture) latest() JobRequest {
 		f.t.Fatal("scheduler created no build")
 	}
 	return builds[len(builds)-1]
+}
+
+func (f *fixture) storedRequest(name string) JobRequest {
+	f.t.Helper()
+	var request JobRequest
+	requireOK(f.t, f.db.QueryRow(f.ctx, `select request from codegraph_attempts where job_name = $1`, name).Scan(&request))
+	return request
 }
 
 func (f *fixture) openBuild() (name string, created *time.Time) {

@@ -1,7 +1,9 @@
 package codegraphsched
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -36,7 +38,7 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 	return s.TickOwned(ctx, nil)
 }
 
-// TickOwned reconciles work using the watched lease context and checks the exact owner before bundle writes.
+// TickOwned reconciles work using the watched lease context and checks the exact owner before external writes.
 func (s *Scheduler) TickOwned(ctx context.Context, checkOwner func(context.Context) error) error {
 	ownsLease := func() error {
 		if err := ctx.Err(); err != nil {
@@ -236,7 +238,14 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 }
 
 func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bool, now time.Time, ownsLease func() error) error {
+	if attempt.request.JobMismatch != nil {
+		return s.resolveJobMismatch(ctx, attempt, now, ownsLease)
+	}
 	job, observeErr := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
+	var mismatch *JobSpecMismatch
+	if errors.As(observeErr, &mismatch) {
+		return s.recordJobMismatch(ctx, attempt, mismatch, now, ownsLease)
+	}
 	exists := !errors.Is(observeErr, ErrJobMissing)
 	if listed && !exists {
 		// Reconcile on the next tick when both reads agree that the Job is gone.
@@ -257,7 +266,10 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 		if observeErr != nil {
 			return s.submissionError(ctx, attempt, observeErr, now, ownsLease)
 		}
-		if err := s.markJobCreated(ctx, attempt, now); err != nil || !job.Finished {
+		if err := verifyJobUID(attempt.request, job.UID); err != nil {
+			return s.submissionError(ctx, attempt, err, now, ownsLease)
+		}
+		if marked, err := s.markJobCreated(ctx, attempt, job, now, ownsLease); err != nil || !marked || !job.Finished {
 			return err
 		}
 	}
@@ -322,17 +334,33 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 			return err
 		}
 	}
-	if err := s.ports.CreateJob(ctx, request, ownsLease); err != nil {
+	if len(request.JobManifest) == 0 {
+		open, err := s.sealJobManifest(ctx, &attempt, ownsLease)
+		if err != nil {
+			return s.submissionError(ctx, attempt, err, now, ownsLease)
+		}
+		if !open {
+			return nil
+		}
+		request = attempt.request
+	}
+	job, err := s.ports.CreateJob(ctx, request, ownsLease)
+	if err != nil {
 		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
-	return s.markJobCreated(ctx, attempt, now)
+	if err := verifyJobUID(request, job.UID); err != nil {
+		return s.submissionError(ctx, attempt, err, now, ownsLease)
+	}
+	_, err = s.markJobCreated(ctx, attempt, job, now, ownsLease)
+	return err
 }
 
 func submissionPending(ctx context.Context, db queries, name string) (bool, error) {
 	var open bool
 	err := db.QueryRow(ctx, `select exists (
 		select 1 from codegraph_attempts a join codegraph_runs r using (run_id)
-		where a.job_name = $1 and a.finished_at is null and a.job_created_at is null and r.state = 'open')`, name).Scan(&open)
+		where a.job_name = $1 and a.finished_at is null and a.job_created_at is null
+		and not (a.request ? 'JobMismatch') and r.state = 'open')`, name).Scan(&open)
 	return open, err
 }
 
@@ -387,18 +415,140 @@ func (s *Scheduler) sealProbe(ctx context.Context, attempt *attemptRow, probe Jo
 }
 
 func (s *Scheduler) submissionError(ctx context.Context, attempt attemptRow, err error, now time.Time, ownsLease func() error) error {
+	var mismatch *JobSpecMismatch
+	if errors.As(err, &mismatch) {
+		return s.recordJobMismatch(ctx, attempt, mismatch, now, ownsLease)
+	}
 	if errors.Is(err, ErrJobRefused) {
 		return errors.Join(err, s.settle(ctx, attempt, &Result{Reason: err.Error()}, "refused", now, ownsLease))
 	}
 	return err
 }
 
-func (s *Scheduler) markJobCreated(ctx context.Context, attempt attemptRow, now time.Time) error {
-	if attempt.jobCreated != nil {
-		return nil
+func verifyJobUID(request JobRequest, uid string) error {
+	if uid == "" {
+		return fmt.Errorf("manager returned Job %s without a UID", request.Name)
 	}
-	return duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update codegraph_attempts set job_created_at = $2 where job_name = $1 and job_created_at is null and finished_at is null`, attempt.request.Name, now)
+	if request.JobUID != "" && request.JobUID != uid {
+		return fmt.Errorf("%w: Job %s has UID %q, expected %q", ErrJobRefused, request.Name, uid, request.JobUID)
+	}
+	return nil
+}
+
+func (s *Scheduler) jobManifest(request JobRequest) (json.RawMessage, error) {
+	if len(request.JobManifest) > 0 {
+		return request.JobManifest, nil
+	}
+	manifest, err := s.ports.RenderJob(request)
+	if err != nil {
+		return nil, err
+	}
+	manifest = bytes.TrimSpace(manifest)
+	if len(manifest) == 0 || manifest[0] != '{' || !json.Valid(manifest) {
+		return nil, fmt.Errorf("rendered Job %s has an invalid manifest", request.Name)
+	}
+	return manifest, nil
+}
+
+func (s *Scheduler) sealJobManifest(ctx context.Context, attempt *attemptRow, ownsLease func() error) (bool, error) {
+	request := attempt.request
+	manifest, err := s.jobManifest(request)
+	if err != nil {
+		return false, err
+	}
+	if err := ownsLease(); err != nil {
+		return false, err
+	}
+	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			update codegraph_attempts a
+			set request = jsonb_set(a.request, '{JobManifest}', coalesce(a.request->'JobManifest', $2::jsonb))
+			from codegraph_runs r
+			where a.job_name = $1 and a.run_id = r.run_id and r.state = 'open'
+			  and a.finished_at is null and a.job_created_at is null and not (a.request ? 'JobMismatch')
+			returning a.request`, request.Name, manifest).Scan(&request)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	attempt.request = request
+	return true, nil
+}
+
+func (s *Scheduler) markJobCreated(ctx context.Context, attempt attemptRow, job Job, now time.Time, ownsLease func() error) (bool, error) {
+	request := attempt.request
+	if attempt.jobCreated != nil && request.JobUID != "" && len(request.JobManifest) > 0 {
+		return true, nil
+	}
+	manifest, err := s.jobManifest(request)
+	if err != nil {
+		return false, err
+	}
+	if err := ownsLease(); err != nil {
+		return false, err
+	}
+	marked := false
+	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			update codegraph_attempts a set job_created_at = coalesce(a.job_created_at, $2),
+				request = jsonb_set(jsonb_set(a.request, '{JobManifest}', coalesce(a.request->'JobManifest', $4::jsonb)),
+				                    '{JobUID}', to_jsonb($3::text))
+			from codegraph_runs r
+			where a.job_name = $1 and a.run_id = r.run_id and r.state = 'open' and a.finished_at is null
+			  and (a.request->>'JobUID' is null or a.request->>'JobUID' = $3) and not (a.request ? 'JobMismatch')`,
+			request.Name, now, job.UID, manifest)
+		marked = tag.RowsAffected() > 0
 		return err
 	})
+	return marked && err == nil, err
+}
+
+func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, mismatch *JobSpecMismatch, now time.Time, ownsLease func() error) error {
+	request := attempt.request
+	if err := verifyJobUID(request, mismatch.UID); err != nil {
+		return s.submissionError(ctx, attempt, err, now, ownsLease)
+	}
+	manifest, err := s.jobManifest(request)
+	if err != nil {
+		return errors.Join(mismatch, err)
+	}
+	if err := ownsLease(); err != nil {
+		return errors.Join(mismatch, err)
+	}
+	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			update codegraph_attempts a
+			set request = jsonb_set(jsonb_set(a.request, '{JobManifest}', coalesce(a.request->'JobManifest', $2::jsonb)),
+			                        '{JobMismatch}', $3::jsonb)
+			from codegraph_runs r
+			where a.job_name = $1 and a.run_id = r.run_id and r.state = 'open' and a.finished_at is null
+			  and (a.request->>'JobUID' is null or a.request->>'JobUID' = $4) and not (a.request ? 'JobMismatch')
+			returning a.request`, request.Name, manifest, mismatch, mismatch.UID).Scan(&request)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mismatch
+	}
+	if err != nil {
+		return errors.Join(mismatch, err)
+	}
+	attempt.request = request
+	return errors.Join(mismatch, s.resolveJobMismatch(ctx, attempt, now, ownsLease))
+}
+
+func (s *Scheduler) resolveJobMismatch(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
+	request := attempt.request
+	mismatch := request.JobMismatch
+	if !s.cancelBundleStage(request.Name) {
+		return nil
+	}
+	if err := verifyJobUID(request, mismatch.UID); err != nil {
+		return err
+	}
+	if err := s.ports.DeleteMismatchedJob(ctx, request, ownsLease); err != nil {
+		return err
+	}
+	return s.settle(ctx, attempt, &Result{Reason: mismatch.Error()}, jobSpecMismatchOutcome, now, ownsLease)
 }

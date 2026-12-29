@@ -14,6 +14,8 @@ import (
 
 var retryWait = [...]time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}
 
+const jobSpecMismatchOutcome = "job-spec-mismatch"
+
 func attemptOutcome(request JobRequest, result *Result) string {
 	if result == nil {
 		return "no result"
@@ -75,7 +77,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	if request.Kind == KindWithdraw || request.Kind == KindBucketGC && outcome == "ok" {
 		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
 	}
-	if request.Kind == KindWithdraw && outcome != "refused" {
+	if request.Kind == KindWithdraw && outcome != "refused" && outcome != jobSpecMismatchOutcome {
 		if bothMarked(state, request.Generation) {
 			outcome = "ok"
 		} else if outcome == "ok" {
@@ -153,7 +155,7 @@ func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attem
 		_, err := tx.Exec(ctx, `update codegraph_chains set last_run_sequence = $3 where test = $1 and chain_id = $2`, request.Test, request.ChainID, fallback.RunSequence)
 		return false, err
 	}
-	if outcome == "refused" || request.Attempt > len(retryWait) {
+	if outcome == "refused" || outcome == jobSpecMismatchOutcome || request.Attempt > len(retryWait) {
 		return true, finishFailedBuild(ctx, tx, attempt, "failed", outcome, now)
 	}
 	return false, deferRun(ctx, tx, attempt, outcome, now)
@@ -180,7 +182,7 @@ func bothMarked(state [2]BucketState, generation string) bool {
 func finishAuxiliary(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string, state [2]BucketState, now time.Time) error {
 	request := attempt.request
 	if outcome != "ok" {
-		if outcome == "refused" || outcome == "disabled" || request.Kind == KindFetchProbe || request.Kind == KindBucketGC && request.Attempt > len(retryWait) {
+		if outcome == "refused" || outcome == jobSpecMismatchOutcome || outcome == "disabled" || request.Kind == KindFetchProbe || request.Kind == KindBucketGC && request.Attempt > len(retryWait) {
 			return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
 		}
 		return deferRun(ctx, tx, attempt, outcome, now)

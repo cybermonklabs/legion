@@ -272,6 +272,12 @@ type watchedLease struct {
 	name  string
 }
 
+// WatchedLeaseGeneration returns the generation of the current watched pass, or zero outside a pass.
+func WatchedLeaseGeneration(ctx context.Context) int64 {
+	fence, _ := ctx.Value(fenceKey{}).(heldFence)
+	return fence.generation
+}
+
 // WatchedLeaseTransaction changes state on the session that holds the watched lease.
 // Its transaction checks the owner and holds its generation until it commits.
 // A caller outside a watched pass uses the supplied ordinary writer.

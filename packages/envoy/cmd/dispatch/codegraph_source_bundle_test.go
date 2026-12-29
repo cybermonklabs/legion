@@ -441,7 +441,7 @@ func TestCodegraphLegacyBundleKeyIsOnlyUsableForExistingJobs(t *testing.T) {
 	if _, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) {
 		t.Fatalf("PrepareBundle accepted a legacy object key: %v", err)
 	}
-	if err := backend.CreateJob(t.Context(), request, func() error { return nil }); !errors.Is(err, codegraphsched.ErrJobRefused) {
+	if _, err := backend.CreateJob(t.Context(), request, func() error { return nil }); !errors.Is(err, codegraphsched.ErrJobRefused) {
 		t.Fatalf("CreateJob accepted a legacy object key: %v", err)
 	}
 	job, err := backend.render(request, false)

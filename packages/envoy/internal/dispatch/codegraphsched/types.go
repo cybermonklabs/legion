@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -158,7 +159,10 @@ type JobRequest struct {
 	ExpectedCluster string
 	List            SourceList
 	Fault           Fault
-	Bundle          *SourceBundle `json:",omitempty"`
+	Bundle          *SourceBundle    `json:",omitempty"`
+	JobManifest     json.RawMessage  `json:",omitempty"`
+	JobUID          string           `json:",omitempty"`
+	JobMismatch     *JobSpecMismatch `json:",omitempty"`
 }
 
 type ProbeStatus struct {
@@ -169,7 +173,17 @@ type ProbeStatus struct {
 }
 
 type Job struct {
+	UID      string
 	Finished bool
+}
+
+// JobSpecMismatch describes a Job owned by the attempt whose observed spec differs from the expected spec.
+type JobSpecMismatch struct {
+	UID, ExpectedHash, ObservedHash, ObservedAnnotation string
+}
+
+func (m *JobSpecMismatch) Error() string {
+	return fmt.Sprintf("%s: expected %s, observed %s (annotation %q)", jobSpecMismatchOutcome, m.ExpectedHash, m.ObservedHash, m.ObservedAnnotation)
 }
 
 type BucketResult struct {
@@ -190,17 +204,21 @@ type Result struct {
 }
 
 // Ports keeps repository, object store and Kubernetes access outside the scheduler's transactions.
+// RenderJob returns the manifest to persist before submission.
 // CreateJob checks ownership at submission and verifies the existing spec on AlreadyExists.
 // AdoptJob checks the current Job's spec and returns the status of that same object.
-// Both return ErrJobRefused for a terminal refusal.
+// Both return ErrJobRefused for a terminal refusal or JobSpecMismatch for a same-owner spec mismatch.
+// DeleteMismatchedJob uses the persisted intent and returns nil once the recorded Job no longer needs deletion.
 // RunResult returns nil, nil only after proving absence in both buckets.
 type Ports interface {
 	Head(context.Context, Source) (string, error)
 	ReadState(context.Context, Chain) ([2]BucketState, error)
 	ListJobs(context.Context) (map[string]struct{}, error)
 	PrepareProbe(context.Context, JobRequest) (JobRequest, error)
-	CreateJob(context.Context, JobRequest, func() error) error
+	RenderJob(JobRequest) (json.RawMessage, error)
+	CreateJob(context.Context, JobRequest, func() error) (Job, error)
 	AdoptJob(context.Context, JobRequest, func() error) (Job, error)
+	DeleteMismatchedJob(context.Context, JobRequest, func() error) error
 	RunResult(context.Context, JobRequest) (*Result, error)
 	ObserveLag(context.Context, Chain, string, [2]BucketState) error
 	ObserveFailure(Chain, string)

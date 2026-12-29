@@ -41,7 +41,7 @@ func TestSourceBundleLegacyAttemptCanFinishOrRetryWithoutRestagingItsKey(t *test
 			_, err := f.db.Exec(f.ctx, `update codegraph_attempts set request = $2 where job_name = $1`, request.Name, request)
 			requireOK(t, err)
 			if tc.submitted {
-				f.ports.jobs[request.Name] = Job{Finished: true}
+				f.ports.jobs[request.Name] = Job{UID: request.Name + "-uid", Finished: true}
 				f.ports.results[request.Name] = regionalSuccess()
 			}
 
@@ -504,6 +504,66 @@ func TestSourceBundleChecksTheSourceAgainAfterStaging(t *testing.T) {
 	}
 	if state := f.runState(bundles.staged[0].Name); state != "superseded" {
 		t.Fatalf("removed source left its build in state %q", state)
+	}
+}
+
+func TestJobMismatchWaitsForStagingBeforeDeleteEvenAfterSourceDisabled(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	release, finishStage := context.WithCancel(f.ctx)
+	bundles.beforeStage = func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-release.Done()
+		return ctx.Err()
+	}
+	scheduler := f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(scheduler.StopBundleStage)
+	defer finishStage()
+	f.tick()
+	awaitSourceBundleSignal(t, started)
+	request := onlyStagedSourceBundle(t, bundles)
+	mismatch := JobSpecMismatch{UID: "mismatched-uid", ExpectedHash: engineA, ObservedHash: engineB}
+	f.ports.jobs[request.Name] = Job{UID: mismatch.UID}
+	f.ports.adoptHook = func(candidate JobRequest) error {
+		if candidate.Name == request.Name {
+			return &mismatch
+		}
+		return nil
+	}
+	var deletes int
+	f.ports.deleteMismatch = func(_ context.Context, candidate JobRequest) error {
+		deletes++
+		delete(f.ports.jobs, candidate.Name)
+		return nil
+	}
+	var observed *JobSpecMismatch
+	if err := scheduler.Tick(f.ctx); !errors.As(err, &observed) {
+		t.Fatalf("same-owner spec mismatch was not reported: %v", err)
+	}
+	awaitSourceBundleSignal(t, cancelled)
+	var stored JobRequest
+	var created, finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select request, job_created_at, finished_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&stored, &created, &finished))
+	if deletes != 0 || created != nil || finished != nil || stored.JobMismatch == nil || *stored.JobMismatch != mismatch {
+		t.Fatalf("mismatch while stage stops: deletes=%d created=%v finished=%v intent=%v", deletes, created, finished, stored.JobMismatch)
+	}
+	requireOK(t, f.admin.RemoveSource(f.ctx, request.Source.Repo, true))
+	f.ports.results[request.Name] = &Result{Outcome: "source"}
+	f.tick()
+	if deletes != 0 {
+		t.Fatalf("disabled source bypassed staging cancellation: deletes=%d", deletes)
+	}
+	finishStage()
+	awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+	f.tick()
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, request.Name).Scan(&outcome))
+	if deletes != 1 || outcome != "job-spec-mismatch" || len(f.ports.builds()) != 0 {
+		t.Fatalf("disabled attempt with mismatch: deletes=%d outcome=%q builds=%d", deletes, outcome, len(f.ports.builds()))
 	}
 }
 

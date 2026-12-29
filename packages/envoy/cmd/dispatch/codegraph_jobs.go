@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -37,6 +38,7 @@ import (
 )
 
 const codegraphIOTimeout = 10 * time.Second
+const codegraphJobSpecAnnotation = "codegraph-bases.theorem.dev/spec-sha256"
 
 var codegraphRegions = [...]string{"us-west1", "us-central1"}
 
@@ -261,7 +263,7 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 	if err != nil {
 		return nil, err
 	}
-	return jobspec.Render(jobspec.Options{
+	job, err := jobspec.Render(jobspec.Options{
 		Kind: jobspec.Kind(request.Kind), Name: request.Name, Chain: request.ChainID, Attempt: request.Attempt,
 		Namespace: b.config.namespace, Image: b.config.image, ServiceAccount: b.config.serviceAccount,
 		Queue: b.config.queue, SpotClass: b.config.spotClass, OnDemandClass: b.config.onDemandClass,
@@ -269,6 +271,18 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 		WorkerCluster:     request.ExpectedCluster,
 		ComputeClass:      request.ComputeClass, Fault: request.Fault.String(), Request: body,
 	})
+	if err != nil {
+		return nil, err
+	}
+	body, err = json.Marshal(job)
+	if err != nil {
+		return nil, fmt.Errorf("encode rendered Job %s: %w", job.Name, err)
+	}
+	if job.Annotations == nil {
+		job.Annotations = make(map[string]string)
+	}
+	job.Annotations[codegraphJobSpecAnnotation] = fmt.Sprintf("%x", sha256.Sum256(body))
+	return job, nil
 }
 
 func (b *codegraphBackend) checkAdmission(ctx context.Context) error {
@@ -345,34 +359,88 @@ func codegraphJobFinished(job *batchv1.Job) bool {
 	})
 }
 
-func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) error {
-	if request.HasLegacySourceBundle() {
-		return fmt.Errorf("%w: creating a Job requires a source bundle key tied to the pinned inputs", codegraphsched.ErrJobRefused)
-	}
+func (b *codegraphBackend) RenderJob(request codegraphsched.JobRequest) (json.RawMessage, error) {
 	job, err := b.render(request, false)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	return json.Marshal(job)
+}
+
+func (b *codegraphBackend) sealedJob(request codegraphsched.JobRequest) (*batchv1.Job, error) {
+	if len(request.JobManifest) == 0 {
+		return b.render(request, false)
+	}
+	var job batchv1.Job
+	if err := json.Unmarshal(request.JobManifest, &job); err != nil {
+		return nil, fmt.Errorf("decode sealed Job %s: %w", request.Name, err)
+	}
+	if job.Name != request.Name || job.Namespace != b.config.namespace || job.Annotations[codegraphJobSpecAnnotation] == "" {
+		return nil, fmt.Errorf("sealed Job %s has an invalid identity or missing manifest hash", request.Name)
+	}
+	return &job, nil
+}
+
+func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) (codegraphsched.Job, error) {
+	if request.HasLegacySourceBundle() {
+		return codegraphsched.Job{}, fmt.Errorf("%w: creating a Job requires a source bundle key tied to the pinned inputs", codegraphsched.ErrJobRefused)
+	}
+	if len(request.JobManifest) == 0 {
+		return codegraphsched.Job{}, fmt.Errorf("%w: creating Job %s requires its sealed manifest", codegraphsched.ErrJobRefused, request.Name)
+	}
+	if _, err := b.buckets(request.Test); err != nil {
+		return codegraphsched.Job{}, err
+	}
+	if request.Bundle != nil {
+		if err := b.validateSourceBundle(request); err != nil {
+			return codegraphsched.Job{}, err
+		}
+	}
+	if request.Kind == codegraphsched.KindFetchProbe &&
+		(!request.Test || !slices.Contains(b.config.privateSources, request.Source.Repo) || !b.config.matchesProbeWorker(request)) {
+		return codegraphsched.Job{}, fmt.Errorf("%w: fetch probe no longer matches the allowed source or worker inventory", codegraphsched.ErrJobRefused)
+	}
+	job, err := b.sealedJob(request)
+	if err != nil {
+		return codegraphsched.Job{}, err
 	}
 	create, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
 	if request.Test {
+		if err := b.verifySealedCodegraphTestTargets(job); err != nil {
+			return codegraphsched.Job{}, err
+		}
 		if err := testguard.VerifyMarkers(create, b.store.Client, b.config.test); err != nil {
-			return fmt.Errorf("verify test buckets before creating %s: %w", request.Name, err)
+			return codegraphsched.Job{}, fmt.Errorf("verify test buckets before creating %s: %w", request.Name, err)
 		}
 	}
 	if err := ownsLease(); err != nil {
-		return err
+		return codegraphsched.Job{}, err
 	}
-	_, err = b.jobs.Create(context.WithValue(create, codegraphLeaseCheckKey{}, ownsLease), job, metav1.CreateOptions{})
-	if !apierrors.IsAlreadyExists(err) {
-		return err
+	existing, err := b.jobs.Create(context.WithValue(create, codegraphLeaseCheckKey{}, ownsLease), job, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		return b.AdoptJob(create, request, ownsLease)
 	}
-	existing, err := b.jobs.Get(create, job.Name, metav1.GetOptions{})
 	if err != nil {
-		return err
+		return codegraphsched.Job{}, err
 	}
-	_, err = b.adoptJob(create, job, existing, ownsLease)
-	return err
+	return b.verifyCodegraphJob(create, request, job, existing)
+}
+
+func (b *codegraphBackend) verifySealedCodegraphTestTargets(job *batchv1.Job) error {
+	containers := job.Spec.Template.Spec.Containers
+	if len(containers) != 1 || len(containers[0].Args) < 4 || containers[0].Args[2] != "--request" {
+		return fmt.Errorf("%w: sealed Job %s has no builder request", codegraphsched.ErrJobRefused, job.Name)
+	}
+	var builderRequest builder.Request
+	if err := json.Unmarshal([]byte(containers[0].Args[3]), &builderRequest); err != nil {
+		return fmt.Errorf("%w: invalid builder request for sealed Job %s: %v", codegraphsched.ErrJobRefused, job.Name, err)
+	}
+	if !builderRequest.Test || !maps.Equal(builderRequest.Buckets, b.config.test) ||
+		!maps.Equal(builderRequest.TestBuckets, b.config.test) || !maps.Equal(builderRequest.ProductionBuckets, b.config.production) {
+		return fmt.Errorf("%w: sealed Job %s uses a different test or production bucket scope", codegraphsched.ErrJobRefused, job.Name)
+	}
+	return nil
 }
 
 func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) (codegraphsched.Job, error) {
@@ -385,52 +453,113 @@ func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	job, err := b.render(request, false)
+	job, err := b.sealedJob(request)
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	return b.adoptJob(read, job, existing, ownsLease)
+	observed, err := b.verifyCodegraphJob(read, request, job, existing)
+	var mismatch *codegraphsched.JobSpecMismatch
+	if len(request.JobManifest) == 0 && errors.As(err, &mismatch) {
+		return codegraphsched.Job{}, fmt.Errorf("%w: cannot verify Job %s without the original sealed manifest", codegraphsched.ErrJobRefused, request.Name)
+	}
+	if err != nil {
+		return codegraphsched.Job{}, err
+	}
+	if existing.Spec.ManagedBy != nil && *existing.Spec.ManagedBy == codegraphMultiKueue &&
+		existing.Spec.Template.Annotations[codegraphWorkloadAnnotation] == "" && existing.Spec.Template.Labels[codegraphPodSetLabel] == "" {
+		return codegraphsched.Job{}, fmt.Errorf("Job %s has no Kueue admission metadata yet", request.Name)
+	}
+	return observed, nil
 }
 
-func (b *codegraphBackend) adoptJob(ctx context.Context, job, existing *batchv1.Job, ownsLease func() error) (codegraphsched.Job, error) {
+func (b *codegraphBackend) verifyCodegraphJob(ctx context.Context, request codegraphsched.JobRequest, job, existing *batchv1.Job) (codegraphsched.Job, error) {
 	if existing.Name != job.Name || existing.Namespace != job.Namespace ||
 		existing.Labels[jobspec.ChainLabel] != job.Labels[jobspec.ChainLabel] ||
 		existing.Labels[jobspec.AttemptLabel] != job.Labels[jobspec.AttemptLabel] ||
-		existing.Spec.Template.Spec.ServiceAccountName != b.config.serviceAccount {
+		existing.Spec.Template.Spec.ServiceAccountName != job.Spec.Template.Spec.ServiceAccountName ||
+		(request.JobUID != "" && string(existing.UID) != request.JobUID) {
 		return codegraphsched.Job{}, fmt.Errorf("%w: Job %s exists with another owner", codegraphsched.ErrJobRefused, job.Name)
+	}
+	if existing.UID == "" {
+		return codegraphsched.Job{}, fmt.Errorf("manager returned Job %s without a UID", job.Name)
 	}
 	want, err := codegraphJobSpecHash(job)
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	observed, err := b.normalizeCodegraphAdmission(ctx, existing)
-	if err != nil {
-		return codegraphsched.Job{}, err
+	expectedAnnotation := job.Annotations[codegraphJobSpecAnnotation]
+	foundAnnotation := existing.Annotations[codegraphJobSpecAnnotation]
+	observed := existing
+	var admissionErr error
+	if foundAnnotation == expectedAnnotation {
+		observed, admissionErr = b.normalizeCodegraphAdmission(ctx, existing)
+		if admissionErr != nil {
+			observed = withoutCodegraphAdmissionMetadata(existing)
+		}
 	}
 	found, err := codegraphJobSpecHash(observed)
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	if found != want {
-		slog.WarnContext(ctx, "job-spec-mismatch", "job", job.Name, "uid", existing.UID,
-			"expected", fmt.Sprintf("%x", want), "observed", fmt.Sprintf("%x", found))
-		if existing.UID == "" || existing.ResourceVersion == "" {
-			return codegraphsched.Job{}, fmt.Errorf("cannot delete mismatched Job %s without its UID and resource version", job.Name)
+	if foundAnnotation != expectedAnnotation || found != want {
+		return codegraphsched.Job{}, &codegraphsched.JobSpecMismatch{
+			UID: string(existing.UID), ExpectedHash: expectedAnnotation,
+			ObservedHash: fmt.Sprintf("%x", found), ObservedAnnotation: foundAnnotation,
 		}
-		if err := ownsLease(); err != nil {
-			return codegraphsched.Job{}, err
-		}
-		remove := context.WithValue(ctx, codegraphLeaseCheckKey{}, ownsLease)
-		err := b.jobs.Delete(remove, existing.Name, metav1.DeleteOptions{
-			Preconditions:     &metav1.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion},
-			PropagationPolicy: new(metav1.DeletePropagationBackground),
-		})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return codegraphsched.Job{}, fmt.Errorf("delete mismatched Job %s: %w", job.Name, err)
-		}
-		return codegraphsched.Job{}, fmt.Errorf("%w: job-spec-mismatch: Job %s expected=%x observed=%x", codegraphsched.ErrJobRefused, job.Name, want, found)
 	}
-	return codegraphsched.Job{Finished: codegraphJobFinished(existing)}, nil
+	if admissionErr != nil {
+		return codegraphsched.Job{}, admissionErr
+	}
+	return codegraphsched.Job{UID: string(existing.UID), Finished: codegraphJobFinished(existing)}, nil
+}
+
+func (b *codegraphBackend) DeleteMismatchedJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) error {
+	mismatch := request.JobMismatch
+	if mismatch == nil || mismatch.UID == "" || len(request.JobManifest) == 0 {
+		return fmt.Errorf("cannot delete Job %s without its recorded UID and manifest", request.Name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	existing, err := b.jobs.Get(ctx, request.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if string(existing.UID) != mismatch.UID {
+		return nil
+	}
+	job, err := b.sealedJob(request)
+	if err != nil {
+		return err
+	}
+	_, err = b.verifyCodegraphJob(ctx, request, job, existing)
+	var current *codegraphsched.JobSpecMismatch
+	if !errors.As(err, &current) {
+		if errors.Is(err, codegraphsched.ErrJobRefused) {
+			return nil
+		}
+		return err
+	}
+	if existing.ResourceVersion == "" {
+		return fmt.Errorf("cannot delete mismatched Job %s without its resource version", job.Name)
+	}
+	if err := ownsLease(); err != nil {
+		return err
+	}
+	slog.WarnContext(ctx, "job-spec-mismatch", "job", job.Name, "namespace", job.Namespace, "uid", existing.UID,
+		"found_annotation", current.ObservedAnnotation, "expected", current.ExpectedHash, "observed", current.ObservedHash,
+		"run", request.RunID, "attempt", request.Attempt, "lease_generation", duty.WatchedLeaseGeneration(ctx))
+	remove := context.WithValue(ctx, codegraphLeaseCheckKey{}, ownsLease)
+	err = b.jobs.Delete(remove, existing.Name, metav1.DeleteOptions{
+		Preconditions:     &metav1.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion},
+		PropagationPolicy: new(metav1.DeletePropagationBackground),
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete mismatched Job %s: %w", job.Name, err)
+	}
+	return nil
 }
 
 func codegraphJobSpecHash(job *batchv1.Job) ([sha256.Size]byte, error) {

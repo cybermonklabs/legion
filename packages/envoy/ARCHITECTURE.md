@@ -77,10 +77,11 @@ The three share one module, which pins their dependency versions, and one image;
 - The standalone `codegraph-bases` role serves health and metrics and runs the scheduler on a dedicated database pool and lease.
   The scheduler submits builder Jobs only after every Job kind passes a server-side admission dry run.
   The workers that process GitHub pushes mark matching chains due in Postgres, and the scheduler repairs missed pushes by reading branch tips and usable bases.
-  It commits an attempt and its Job name before submitting to Kubernetes, so a restart adopts that same Job or reads its stored result.
-  The scheduler marks creation and closes attempts in transactions on the session that owns the advisory lock, with the current lease generation checked in the transaction.
-  It checks ownership again just before sending the Kubernetes create.
-  A lease lost after that check can still submit one identical Job, and a successor adopts it only when the owner and Job specification match.
+  It records the Job name and rendered manifest before submitting to Kubernetes, then saves the returned Job UID with the creation mark.
+  It checks ownership immediately before an outbound create, and a request already in flight can reach Kubernetes after the lease ends.
+  The successor checks the sealed manifest hash and the observed specification before it adopts a Job, and reads status only from that verified object.
+  It records a specification mismatch before it requests a deletion conditioned on the observed UID and resource version.
+  It writes mismatch intent, creation and closure on the advisory-lock session in transactions that check the current lease generation.
   Private-source Jobs normally fetch from GitHub with a repository-scoped token from the broker.
   With bundle fallback enabled for a repository, the scheduler seals an object address derived from the repository, commit, engine and bundle format, and stages the pinned source in a dedicated bucket using a repository-scoped GitHub App token.
   One staging task can run while the lease holder continues reconciliation, and lease loss cancels that task.
