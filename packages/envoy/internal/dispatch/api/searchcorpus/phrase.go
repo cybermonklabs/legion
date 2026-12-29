@@ -32,7 +32,8 @@ const PhraseKey = "searchcorpus phrase: 200 fillers of 1,500 characters, 40 post
 // apart in each of the chaff, together in the needle. A post edited before the cut
 // (PhraseReplacedEvery) has its first version replaced at the cut, and each edit after the cut
 // starts a version no search at the cut may read, so most of the versions that hold the words are no
-// version at the cut, and each of them is long enough to store its vector out of line.
+// version at the cut.
+// Each word-bearing version is long enough to store its search vector out of line.
 const (
 	PhraseChaff         = 40
 	PhraseNeedles       = 1
@@ -114,6 +115,9 @@ type Phrase struct {
 	// once the write settled them, which a restored copy must hold (CheckRestored).
 	Census    PhraseCensus `json:"census"`
 	Relations []Relation   `json:"relations"`
+	// Digest covers the searched tables' rows, omitting the random and physical identifiers
+	// named by the package's Digest function.
+	Digest string `json:"digest"`
 }
 
 // CutAt is the corpus's cut.
@@ -123,6 +127,39 @@ func (p Phrase) CutAt() (asof.Cut, error) {
 		return asof.Cut{}, fmt.Errorf("the phrase corpus's cut %q: %w", p.Cut, err)
 	}
 	return cut, nil
+}
+
+// CheckNeedles requires an expectation for every word-bearing post in the corpus.
+func (p Phrase) CheckNeedles(sizes PhraseSizes) error {
+	count := 0
+	for _, needle := range p.Needles {
+		if needle {
+			count++
+		}
+	}
+	if posts := sizes.Chaff + PhraseNeedles; len(p.Needles) != posts || count != PhraseNeedles {
+		return fmt.Errorf("the phrase corpus lists %d posts and %d needles; its sizes name %d posts and %d needles",
+			len(p.Needles), count, posts, PhraseNeedles)
+	}
+	return nil
+}
+
+var phraseDigestTables = []string{
+	"artifact_deletions", "artifact_versions", "artifacts", "asks", "comments", "document_blocks",
+	"document_search", "events", "graph_nodes", "graph_tuples", "issues", "messages", "projects",
+	"search_coverage_issues", "search_text_versions", "search_text_versions_fill", "search_text_versions_spec",
+}
+
+// CheckDigest compares the clone's keyword corpus with the census from the writer.
+func (p Phrase) CheckDigest(ctx context.Context, database *store.Store) error {
+	digest, err := Digest(ctx, database, phraseDigestTables)
+	if err != nil {
+		return err
+	}
+	if digest != p.Digest {
+		return fmt.Errorf("the phrase corpus content digest is %s; the census names %q", digest, p.Digest)
+	}
+	return nil
 }
 
 // Server starts a Dispatch API server on database for a write's requests.
@@ -140,11 +177,15 @@ type API interface {
 const ReachMargin = 50 * time.Millisecond
 
 // PhraseFilled is the full phrase corpus's template. A Bazel action writes it once, through
-// server, on the stepped clock of its PostgreSQL server (cmd/buildsearchcorpus); a test elsewhere
-// writes it through its own server on the real clock (WaitClock).
+// server, on the stepped clock of its PostgreSQL server (cmd/buildsearchcorpus), and archives
+// the template for the measured case to clone.
 func PhraseFilled(server Server, clock Clock) storetest.Filled {
 	return storetest.Filled{Key: PhraseKey, Snapshot: true, Fill: func(ctx context.Context, database *store.Store) error {
 		corpus, err := WritePhrase(ctx, database, server, clock, PhraseFull)
+		if err != nil {
+			return err
+		}
+		corpus.Digest, err = Digest(ctx, database, phraseDigestTables)
 		if err != nil {
 			return err
 		}
@@ -233,7 +274,10 @@ func WritePhrase(ctx context.Context, database *store.Store, server Server, cloc
 	if _, err := SettleKeywordTable(ctx, database); err != nil {
 		return Phrase{}, err
 	}
-	if corpus.Census, err = CheckPhrase(ctx, database, cut); err != nil {
+	if corpus.Census, err = CheckPhrase(ctx, database, cut, sizes); err != nil {
+		return Phrase{}, err
+	}
+	if err := corpus.CheckNeedles(sizes); err != nil {
 		return Phrase{}, err
 	}
 	if corpus.Relations, err = keywordRelations(ctx, database); err != nil {
@@ -364,10 +408,9 @@ func (c PhraseCensus) String() string {
 		c.Versions, c.Pages, c.Holding, c.After, c.Replaced, c.Holding-c.After-c.Replaced, c.OutOfLine, c.Size)
 }
 
-// CheckPhrase reads the keyword table's versions of PhraseWords and fails unless the corpus is the
-// one the bound is about: most of the versions that hold the words are no version at the cut, and
-// every one of them stores its vector out of line.
-func CheckPhrase(ctx context.Context, database *store.Store, cut asof.Cut) (PhraseCensus, error) {
+// CheckPhrase requires the word-bearing versions that sizes name and checks that their vectors
+// are stored out of line.
+func CheckPhrase(ctx context.Context, database *store.Store, cut asof.Cut, sizes PhraseSizes) (PhraseCensus, error) {
 	var census PhraseCensus
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*),
@@ -385,8 +428,17 @@ func CheckPhrase(ctx context.Context, database *store.Store, cut asof.Cut) (Phra
 		&census.Size, &census.Versions, &census.Pages); err != nil {
 		return census, fmt.Errorf("read the keyword table's versions of the phrase's words: %w", err)
 	}
-	if census.Holding == 0 || 2*(census.After+census.Replaced) <= census.Holding || census.OutOfLine != census.Holding {
-		return census, fmt.Errorf("the corpus is not the one the bound is about: want most of the versions that hold the words to be no version at the cut, and every one of them stored out of line; %s", census)
+	return census, census.check(sizes)
+}
+
+func (c PhraseCensus) check(sizes PhraseSizes) error {
+	posts := sizes.Chaff + PhraseNeedles
+	after := posts * sizes.EditsAfter
+	replaced := (posts + PhraseReplacedEvery - 1) / PhraseReplacedEvery
+	holding := posts + after + replaced
+	if c.Holding != holding || c.After != after || c.Replaced != replaced || c.OutOfLine != holding {
+		return fmt.Errorf("the phrase sizes name %d word-bearing versions, %d after the cut, %d replaced at or before the cut and %d stored out of line; %s",
+			holding, after, replaced, holding, c)
 	}
-	return census, nil
+	return nil
 }
