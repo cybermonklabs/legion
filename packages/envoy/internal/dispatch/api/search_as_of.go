@@ -469,7 +469,7 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, neares
     ) w`
 }
 
-const searchWholeTexts = 28_000
+const searchWholeTexts = 28_500
 
 func searchAsOfFewTexts(cut string, kinds searchKinds) string {
 	few := func(kind int, texts string) string {

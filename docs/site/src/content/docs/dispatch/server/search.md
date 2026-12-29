@@ -202,8 +202,9 @@ A search by meaning at a past time takes the embedded texts nearest first, and t
 For one project it compares every embedded text of a kind (issues, asks or messages) up to `searchWholeTexts` of them at that time, and above that number it walks the vector index of the kind.
 To compare them all it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would take it in place of the sort wherever the estimated cost of the tests hides the difference between the two.
-The number is 28,000: on a generated database of production's size (December 2026), PostgreSQL still sorted the asks of the largest project at about 25,400 texts and walked at 26,700 when it chose by itself, so 28,000 stands a tenth above.
-That project held 29,000 texts of asks and 35,000 of messages at the newest time, and to sort them took more time and more blocks from the disk than the walk; a project that grows past the number walks from then on.
+The number is 28,500: on a generated database of production's size (December 2026), PostgreSQL chose by itself to sort up to 26,662 texts of a kind in one project and to walk from 28,387, so no search compares fewer texts than before.
+A higher number costs time and blocks from the disk: that project held 29,000 texts of asks and 35,000 of messages at the newest time, and to sort every kind read 12% more blocks from an empty cache than before.
+A kind that grows past the number walks from then on.
 The search counts the texts first (`searchAsOfFewTexts`): by the index of kind and project, and by the rows at the past time only for a kind that holds more than the number today.
 A search of every project leaves the choice to PostgreSQL, so keep the test of one text cheap.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
