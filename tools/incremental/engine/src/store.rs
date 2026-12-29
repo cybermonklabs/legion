@@ -526,8 +526,11 @@ impl Store {
     /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
+        if matches!(kind, Kind::Tree | Kind::Link) {
+            return None;
+        }
         let object = self.object_of_any(digest);
-        if kind == Kind::Tree || !object.exists() {
+        if !object.exists() {
             return None;
         }
         if !self.checked.borrow().contains(digest) {
@@ -587,8 +590,14 @@ impl Store {
     }
 
     /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
-    /// answers it, or `None` where nothing is there.
+    /// answers it, or `None` where nothing is there. A symbolic link is kept as the link, where it leads in its content: what
+    /// it leads to is no part of the output, and whoever reads through it asks for that.
     pub fn put(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
+        if fs::symlink_metadata(path).is_ok_and(|there| there.is_symlink()) {
+            let to = fs::read_link(path).on(path.display())?;
+            search.whole(to.as_os_str().as_bytes());
+            return Ok(Some(world::link_content(to.as_os_str().as_bytes())));
+        }
         match world::content(path, &mut |object| self.put_object(object, search)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -643,9 +652,10 @@ impl Store {
         Ok(restored)
     }
 
-    /// Whether the store has the object of this content, without a look at what is in it.
+    /// Whether the store has the object of this content, without a look at what is in it. A link needs none.
     pub fn has_object(&self, content: &str) -> bool {
-        self.object_of_any(world::kind_of(content).1).exists()
+        let (kind, digest) = world::kind_of(content);
+        kind == Kind::Link || self.object_of_any(digest).exists()
     }
 
     /// What lies at the place of an output and below it once this content is put there, each by its path below it, the
@@ -656,6 +666,10 @@ impl Store {
     }
 
     fn entries_into(&self, content: &str, at: PathBuf, entries: &mut Vec<(PathBuf, Entry)>) -> io::Result<bool> {
+        if let Some(to) = world::link_target(content) {
+            entries.push((at, Entry::Link(to)));
+            return Ok(true);
+        }
         let (kind, digest) = world::kind_of(content);
         if kind != Kind::Tree {
             entries.push((at, Entry::File(content.to_owned())));
@@ -687,6 +701,9 @@ impl Store {
 
     fn has_whole(&self, content: &str) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
+        if kind == Kind::Link {
+            return Ok(true);
+        }
         let object = self.object_of_any(digest);
         if !object.exists() {
             return Ok(false);
@@ -798,7 +815,9 @@ impl Store {
         if !self.build(content, beside).map_err(named)? {
             return Ok(false);
         }
-        if fs::symlink_metadata(path).is_ok_and(|there| there.is_dir()) || beside.is_dir() {
+        // Not through a link: a link that is put back replaces what is at the path, and nothing where it leads.
+        let is_dir = |at: &Path| fs::symlink_metadata(at).is_ok_and(|there| there.is_dir());
+        if is_dir(path) || is_dir(beside) {
             remove_refused(path)?;
         }
         fs::rename(beside, path).map_err(|error| Refused::of(path, error))?;
@@ -806,6 +825,10 @@ impl Store {
     }
 
     fn build(&self, content: &str, path: &Path) -> std::result::Result<bool, Refused> {
+        if let Some(to) = world::link_target(content) {
+            std::os::unix::fs::symlink(OsStr::from_bytes(&to), path).map_err(|error| Refused::of(path, error))?;
+            return Ok(true);
+        }
         let (kind, digest) = world::kind_of(content);
         let object = self.object_of_any(digest);
         if !object.exists() {
@@ -988,10 +1011,10 @@ impl Store {
         Ok(Collected { records, objects })
     }
 
-    /// Adds the digests that this content names.
+    /// Adds the digests that this content names. A link names none.
     fn name(&self, content: &str, named: &mut HashSet<String>) -> Result<()> {
         let (kind, digest) = world::kind_of(content);
-        if !named.insert(digest.to_owned()) || kind != Kind::Tree {
+        if kind == Kind::Link || !named.insert(digest.to_owned()) || kind != Kind::Tree {
             return Ok(());
         }
         let list = match fs::read(self.object(digest)) {
