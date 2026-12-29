@@ -12,7 +12,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -278,6 +278,32 @@ describe("a subagent's transcript", () => {
     ).toBeVisible();
     view.frame(subagents(2, scout({ state: "completed" })));
     expect(await within(child).findByText("Nothing is recorded for this subagent.")).toBeVisible();
+  });
+
+  test("a read that gets no answer or fails says so in words, and Try again reads the page again", async () => {
+    const answers: (() => PageAnswer)[] = [
+      () => {
+        throw new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" });
+      },
+      () => {
+        throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+      },
+      () => page([CHILD_PROMPT, CHILD_ANSWER]),
+    ];
+    const view = openLiveView(() => (answers.shift() ?? answers.at(-1) ?? (() => page([])))());
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    expect(
+      await within(child).findByText("The session did not send this subagent's transcript.")
+    ).toBeVisible();
+    await userEvent.click(within(child).getByRole("button", { name: "Try again" }));
+    expect(
+      await within(child).findByText("Could not read this subagent's transcript.")
+    ).toBeVisible();
+    await userEvent.click(within(child).getByRole("button", { name: "Try again" }));
+    await within(child).findByText("The relay passes pages through.");
+    expect(within(child).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(view.reads()).toEqual([CURSOR, CURSOR, CURSOR]);
   });
 
   test("a subagent whose session sends no cursor is a plain row, as before", async () => {
