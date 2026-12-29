@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -33,7 +34,7 @@ func nativeStepSQLPhase(sql string) string {
 }
 
 const nativeStepSettingsSQL = `select current_setting('transaction_isolation'), current_setting('transaction_read_only'),
-	current_setting('plan_cache_mode'), pg_size_bytes(current_setting('work_mem'))`
+	current_setting('plan_cache_mode'), current_setting('work_mem')`
 
 type nativeStepPlanSettings struct {
 	isolation string
@@ -103,6 +104,7 @@ func checkMountedNativeStepPlans(t *testing.T, rig taskWorkflowRig, steps native
 		"set auto_explain.log_settings = on",
 		"set auto_explain.log_timing = off",
 		"set auto_explain.log_parameter_max_length = 0",
+		"set work_mem = '4MB'",
 		"set plan_cache_mode = auto")
 	handler, _, _ := newTestServer(t, testServerOptions{store: serving, admins: []string{"alice"}})
 	mounted := mountedNativeStepPlans{serving, handler, trace, notices, backend}
@@ -111,7 +113,7 @@ func checkMountedNativeStepPlans(t *testing.T, rig taskWorkflowRig, steps native
 		t.Fatalf("filtered serving backend starts with plan_cache_mode %s, want auto", session.cacheMode)
 	}
 	auto := nativeStepPlanSettings{"repeatable read", "on", "auto", session.workMem}
-	plain := nativeStepPlanSettings{"repeatable read", "on", "force_custom_plan", "33554432"}
+	plain := nativeStepPlanSettings{"repeatable read", "on", "force_custom_plan", session.workMem}
 	routes := []struct{ name, path string }{
 		{"global", "/api/v2/issues"},
 		{"project", "/api/v2/projects/" + legionProjectOf(rig.issue.Key) + "/issues"},
@@ -283,6 +285,14 @@ func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, 
 	if len(probes) != len(phases)-1 {
 		t.Fatalf("read effective settings for %d native statements, want %d", len(probes), len(phases)-1)
 	}
+	plainWorkMem := ""
+	if want.cacheMode == "force_custom_plan" {
+		plainWorkMem = probes[0].settings.workMem
+		if plainWorkMem == "" || plainWorkMem == want.workMem {
+			t.Errorf("%s did not override the serving session's work_mem %q", target, want.workMem)
+		}
+		want.workMem = plainWorkMem
+	}
 	after := mounted.preparedRuns(t, phases)
 	allGeneric := true
 	for index, phase := range phases {
@@ -317,7 +327,7 @@ func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, 
 			t.Logf("%s backend %d in repeatable-read, read-only transaction, effective settings %+v, prepared counters %+v to %+v",
 				phase.name, mounted.backend, probe.settings, old, now)
 		}
-		checkMountedNativeStepPhase(t, target, mounted.backend, phase, notices, attempts)
+		checkMountedNativeStepPhase(t, target, mounted.backend, phase, notices, attempts, plainWorkMem)
 	}
 	for _, notice := range notices {
 		if nativeStepSQLPhase(notice.text) != "" && !slices.ContainsFunc(phases, func(phase nativeStepPhase) bool {
@@ -329,7 +339,7 @@ func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, 
 	return allGeneric
 }
 
-func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, phase nativeStepPhase, notices []explainedStatement, attempts int) {
+func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, phase nativeStepPhase, notices []explainedStatement, attempts int, workMem string) {
 	t.Helper()
 	var matching []explainedStatement
 	for _, notice := range notices {
@@ -341,6 +351,14 @@ func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, ph
 		t.Fatalf("%s needs one matching %s notice on backend %d, got %d: %+v", target, phase.name, backend, len(matching), matching)
 	}
 	statement := matching[0]
+	if workMem != "" {
+		var settings struct {
+			WorkMem string `json:"work_mem"`
+		}
+		if err := json.Unmarshal(statement.settings, &settings); err != nil || settings.WorkMem != workMem {
+			t.Errorf("%s %s plan work_mem %q, want the request's %q: %v", target, phase.name, settings.WorkMem, workMem, err)
+		}
+	}
 	plan := statement.plan
 	blocks, diskSorts := planSpills(t, plan)
 	t.Logf("%s %s backend %d temp written blocks %.0f disk sorts %d, planner settings %s\nSQL: %s\nPlan: %s",
