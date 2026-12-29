@@ -73,17 +73,6 @@ export async function inspectDeployment(
   const unresolved = { reason: "unresolved" as const, evidence: source.item.ref };
   if (due.step === "replacement_or_reply") {
     const run = runOf(current);
-    if (
-      attempt > original.attempt &&
-      run.started &&
-      later(run.started, due.since) &&
-      original.jobName
-    ) {
-      const proof = await gateProof(source, run, original.environment, false);
-      if (proof.job?.name === original.jobName) {
-        return { progress: { at: run.started, ref: `${source.item.root}/attempts/${attempt}` } };
-      }
-    }
     if (!original.jobName) {
       const proof = await gateProof(
         source,
@@ -94,6 +83,13 @@ export async function inspectDeployment(
       if (!proof.job)
         throw new Error(`GitHub lacks a unique environment-to-job binding for ${source.item.ref}`);
       original.jobName = proof.job.name;
+    }
+    const rejectedBy = due.decision.interval?.upper ?? due.since;
+    if (attempt > original.attempt && run.started && later(run.started, rejectedBy)) {
+      const proof = await gateProof(source, run, original.environment, false);
+      if (proof.job?.name === original.jobName) {
+        return { progress: { at: run.started, ref: `${source.item.root}/attempts/${attempt}` } };
+      }
     }
     const progress = await newerWorkflowRun(
       source,

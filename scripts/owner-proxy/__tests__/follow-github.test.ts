@@ -242,6 +242,34 @@ test.each([
   expect(result.action).toBeUndefined();
 });
 
+test.each([
+  ["in_progress", null],
+  ["completed", "failure"],
+] as const)(
+  "a deployment approval with a %s job does not complete follow-through",
+  async (status, conclusion) => {
+    const adapter = fixture({
+      [runPath]: run(1, status, conclusion),
+      [jobsPath]: { total_count: 1, jobs: [job(55, 1, conclusion)] },
+    });
+    expect(await adapter.inspectGitHub(deploymentDue, "follow-27", config, true)).toEqual({});
+  }
+);
+
+test("the original rejected run is not its own successor", async () => {
+  const adapter = fixture({
+    [runPath]: { ...run(1, "completed", "failure"), pull_requests: [] },
+    "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
+      { total_count: 0, workflow_runs: [] },
+  });
+  const due: FollowDue = {
+    ...deploymentDue,
+    step: "replacement_or_reply",
+    decision: { ...deploymentDue.decision, outcome: "rejected" },
+  };
+  expect((await adapter.inspectGitHub(due, "follow-27", config, true)).progress).toBeUndefined();
+});
+
 test("an unrelated successful job cannot clear the stalled deployment in a progress check", async () => {
   const adapter = fixture({
     [runPath]: run(1, "completed", "failure"),
@@ -320,6 +348,68 @@ test("a run on an unrelated branch cannot satisfy a rejected deployment", async 
   expect(observed.progress).toBeUndefined();
   expect(observed.action).toBeUndefined();
 });
+
+test.each([true, false])(
+  "a same-run rerun must start after a bounded rejection (job bound: %s)",
+  async (bound) => {
+    const upper = "2026-03-02T20:10:00Z";
+    const after = "2026-03-02T20:11:00Z";
+    const responses = {
+      [runPath]: { ...run(2, "in_progress"), run_started_at: completed, pull_requests: [] },
+      "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
+        { total_count: 0, workflow_runs: [] },
+      [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
+      "/repos/example/deploy/actions/runs/42/attempts/2/jobs?per_page=100": {
+        total_count: 1,
+        jobs: [job(56, 2, null)],
+      },
+      [`/repos/example/deploy/deployments?sha=${head}&environment=production&per_page=100`]: [
+        { id: 105, sha: head, environment: "production" },
+      ],
+      "/repos/example/deploy/deployments/105/statuses?per_page=100": [
+        {
+          id: 106,
+          environment: "production",
+          state: "in_progress",
+          creator: { login: "github-actions[bot]", type: "Bot" },
+          log_url: "https://github.com/example/deploy/actions/runs/42/job/56",
+          target_url: jobUrl,
+        },
+      ],
+    };
+    const due: FollowDue = {
+      ...deploymentDue,
+      step: "replacement_or_reply",
+      decision: {
+        ...deploymentDue.decision,
+        outcome: "rejected",
+        revision: bound
+          ? deploymentDue.decision.revision
+          : {
+              run_id: 42,
+              run_attempt: 1,
+              environment_id: 8,
+              environment: "production",
+              head,
+            },
+        interval: {
+          lower: decided,
+          upper,
+          pending_receipt: `${runPath}/pending_deployments`,
+          reviewed_receipt: `${runPath}/approvals`,
+        },
+      },
+    };
+    const adapter = fixture(responses);
+    expect((await adapter.inspectGitHub(due, "follow-27", config, true)).progress).toBeUndefined();
+    responses[runPath].run_started_at = upper;
+    expect((await adapter.inspectGitHub(due, "follow-27", config, true)).progress).toBeUndefined();
+    responses[runPath].run_started_at = after;
+    expect(await adapter.inspectGitHub(due, "follow-27", config, true)).toEqual({
+      progress: { at: after, ref: `${runUrl}/attempts/2` },
+    });
+  }
+);
 
 test("a successful deployment job needs no restart even when a different workflow job failed", async () => {
   const adapter = fixture({
