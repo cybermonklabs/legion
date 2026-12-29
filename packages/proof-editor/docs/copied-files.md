@@ -247,6 +247,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
 72. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`, and right after it `caretOnFocusPlugin` from `./caret-on-focus`.
+    Behind them it installs `breakBeforeTheLastKeymap` from `./break-before-the-last`.
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
@@ -358,8 +359,6 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 96. `src/lib.ts` installs `dispatchLinkOpenPlugin` when the host supplies an opener, in place of the fork's hover action card.
     The editor interprets the gesture and the host chooses the destination.
     `src/lib.css` omits the fork's hover action card styles.
-
-97. `src/lib.ts` installs `breakBeforeTheLastKeymap` from `./break-before-the-last`, legion's own, right after the commonmark preset.
 
 ## The two micromark copies
 
