@@ -87,6 +87,7 @@ Move in this order, so that each program finds what it uses:
 2. The listeners.
    Wait until one has `envoy_listener_role_pass_subscribed` at 1.
    A listener that ran before the auth service's upgrade gets there when it signs in to NATS again, within 15 minutes, or at once after a restart.
+   An edge listener never gets there, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`): the auth service gives them no such right.
    The listeners write the presence records by which this service judges whether a role's holder is alive.
    A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
    Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
