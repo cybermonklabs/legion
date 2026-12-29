@@ -1,26 +1,19 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { Button, PaletteScope } from "@legion/design/ui";
+import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { focusVisibleRing, pageInkText } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { HELP_LINES, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import { HELP_LINES, pageChrome, pressLine } from "./page-structure";
+import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const ON_PAGE = {
   box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-  cancel: `${pageQuietText} not-refused:hover:text-page-muted`,
   failure: pageFailedText,
-  save: `${pageLineBorder} ${pagePaperBg} ${pageMutedText} not-refused:hover:text-page-ink refused:text-page-quiet`,
 } as const;
 
 export type IssueField = "parent" | "route";
@@ -64,40 +57,34 @@ export function IssueFieldForms({
 
 export function FormActions({
   cancel,
+  refusal,
   saveLabel,
   saving,
   waiting = false,
 }: {
   cancel: () => void;
+  refusal?: ComponentProps<typeof Button>["refused"];
   saveLabel: string;
   saving: boolean;
   waiting?: boolean;
 }): ReactNode {
   return (
-    <>
-      <button
-        aria-disabled={saving || undefined}
-        className={`min-h-11 rounded border px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.save} ${focusVisibleRing}`}
-        onClick={(event) => {
-          if (saving) event.preventDefault();
-        }}
-        type="submit"
-        {...pageChrome}
-      >
-        {saveLabel}
-      </button>
-      <button
-        aria-disabled={waiting || undefined}
-        className={`min-h-11 rounded px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.cancel} ${focusVisibleRing}`}
-        onClick={() => {
-          if (!waiting) cancel();
-        }}
-        type="button"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.cancel}
-      </button>
-    </>
+    <PaletteScope name="page">
+      <span className={`flex items-center gap-2 ${pressLine}`}>
+        <Button
+          pending={saving}
+          refused={refusal}
+          type="submit"
+          variant="secondary"
+          {...pageChrome}
+        >
+          {saveLabel}
+        </Button>
+        <Button onClick={cancel} pending={waiting} variant="ghost" {...pageChrome}>
+          {CONTROL_LABELS.cancel}
+        </Button>
+      </span>
+    </PaletteScope>
   );
 }
 
@@ -173,8 +160,15 @@ function RouteForm({
       />
       <FormActions
         cancel={cancel}
+        refusal={
+          isClosed
+            ? STATE_LINES.closed
+            : drafts.routeIsValid
+              ? undefined
+              : { id: "issue-route-help", words: HELP_LINES.route_shape }
+        }
         saveLabel={CONTROL_LABELS.save_route}
-        saving={isClosed || !drafts.routeIsValid || saving}
+        saving={saving}
       />
       <span
         className={drafts.routeIsValid ? "sr-only" : `text-sm ${ON_PAGE.failure}`}
@@ -232,8 +226,9 @@ function ParentForm({
       />
       <FormActions
         cancel={cancel}
+        refusal={isClosed ? STATE_LINES.closed : undefined}
         saveLabel={CONTROL_LABELS.save_parent}
-        saving={isClosed || saving}
+        saving={saving}
       />
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {issue.project} or another project; leave empty to clear the parent.

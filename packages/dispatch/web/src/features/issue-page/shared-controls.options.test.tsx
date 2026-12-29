@@ -71,8 +71,8 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
+import { AUTHOR_TEXT_ATTRIBUTE, HELP_LINES, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
+import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import {
   architecture,
@@ -2733,13 +2733,21 @@ const fieldIssue: IssueDetails = {
 
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
+function OpenFieldForm({
+  field,
+  isClosed = false,
+  onClose,
+}: {
+  field: IssueField;
+  isClosed?: boolean;
+  onClose: () => void;
+}): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
   const [open, setOpen] = useState<IssueField | null>(field);
   return (
     <IssueFieldForms
       field={open}
-      isClosed={false}
+      isClosed={isClosed}
       issue={fieldIssue}
       onClose={() => {
         onClose();
@@ -2749,6 +2757,67 @@ function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => v
     />
   );
 }
+
+test("a field editor's Save is refused with its reason, and says it is busy only while it saves", async () => {
+  const user = userEvent.setup();
+  for (const [field, label, saveLabel] of [
+    ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
+    ["parent", PROPERTY_LABELS.parent, CONTROL_LABELS.save_parent],
+  ] as const) {
+    const closed: string[] = [];
+    const view = draw(
+      <OpenFieldForm field={field} isClosed onClose={() => closed.push("box")} />,
+      "inside"
+    );
+    try {
+      const save = within(view.container).getByRole("button", { name: saveLabel });
+      expect(save, `${field}: a closed issue's Save says it is busy`).not.toHaveAttribute(
+        "aria-busy"
+      );
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      expect(save).toHaveAccessibleDescription(STATE_LINES.closed);
+      await user.click(save);
+      expect(closed, `${field}: a refused Save closed the editor`).toEqual([]);
+    } finally {
+      undraw(view);
+    }
+
+    const open = draw(<OpenFieldForm field={field} onClose={() => closed.push("box")} />, "inside");
+    try {
+      const box = within(open.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const save = within(open.container).getByRole("button", { name: saveLabel });
+      expect(save, `${field}: an open editor refuses its Save`).not.toHaveAttribute(
+        "aria-disabled"
+      );
+      expect(save).not.toHaveAccessibleDescription();
+    } finally {
+      undraw(open);
+    }
+  }
+});
+
+test("a half-written route refuses Save, and names the line that says the shape", async () => {
+  const user = userEvent.setup();
+  const closed: string[] = [];
+  const view = draw(<OpenFieldForm field="route" onClose={() => closed.push("box")} />, "inside");
+  try {
+    const box = within(view.container).getByRole("textbox", { name: PROPERTY_LABELS.route });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.type(box, "not-an-address");
+    const save = within(view.container).getByRole("button", { name: CONTROL_LABELS.save_route });
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).not.toHaveAttribute("aria-busy");
+    expect(save).toHaveAccessibleDescription(HELP_LINES.route_shape);
+    await user.click(save);
+    expect(closed, "a refused Save closed the editor").toEqual([]);
+    await user.clear(box);
+    await user.type(box, "role:reviewer");
+    expect(save).not.toHaveAttribute("aria-disabled");
+  } finally {
+    undraw(view);
+  }
+});
 
 async function escapeInFieldBox(field: IssueField, label: string): Promise<void> {
   const user = userEvent.setup();
