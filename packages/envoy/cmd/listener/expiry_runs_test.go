@@ -366,15 +366,15 @@ func (r *listenerRun) register() (told bool) {
 }
 
 // hear waits until the session has heard so many notices. It registers and the listener goes on with its cycles, as both
-// do in turn: one cycle can read the consumer's place before the last delivery shows in it.
+// do in turn: one cycle can read the consumer's place before the last delivery shows in it. A cycle waits up to the end of
+// the test's time, so this wait has an end before it.
 func (r *listenerRun) hear(when string, notices int) {
 	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("%s: the session to hear of its loss, as notice %d", when, notices), func() (int, bool) {
+	testwait.Eventually(r.t, fmt.Sprintf("%s: the session to hear of its loss, as notice %d", when, notices), func() bool {
 		if len(r.host.notices()) < notices && !r.register() {
 			r.cycle()
 		}
-		heard := len(r.host.notices())
-		return heard, heard >= notices
+		return len(r.host.notices()) >= notices
 	})
 	r.requireHeard(when, notices)
 }
