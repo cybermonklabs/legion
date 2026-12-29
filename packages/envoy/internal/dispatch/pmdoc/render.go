@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
@@ -147,6 +148,7 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
+		r.layout.census = &[]blockCarryUnit{}
 	}
 	r.blocks(doc.Children, "")
 	if r.err != nil {
@@ -232,9 +234,18 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
+		census := r.layout != nil && r.layout.census != nil
+		if census {
+			r.beginCarryBlock()
+		}
 		r.block(n, prefix)
 		if r.layout != nil {
+			start := r.carryStart
 			r.layout.record(r, n, otherMarkers[i], spans)
+			if census {
+				own := r.b.Bytes()[start:]
+				r.layout.recordCarryUnit(i, n, r, unsafe.String(unsafe.SliceData(own), len(own)))
+			}
 		}
 	}
 	if len(nodes) > 0 {

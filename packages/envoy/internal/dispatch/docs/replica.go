@@ -40,6 +40,7 @@ type roomRendering struct {
 	notes       [][]byte
 	resident    residentRendering
 	verdict     atomic.Uint64
+	approvedCarry approvedCarryCache
 
 	paths  *renderPathCounts
 	hooks  *commitHooks

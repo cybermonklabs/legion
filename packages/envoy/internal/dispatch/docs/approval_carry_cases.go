@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -16,10 +15,12 @@ import (
 type carryCase struct {
 	change  string
 	neutral func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool)
+	mask    pmdoc.CarryMask
 }
 
 var answerCase = carryCase{
 	change: "the approver's answers to its ask blocks, given after the approval",
+	mask:   pmdoc.CarryAnswer,
 	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
 		if len(input.approverAnswered) == 0 {
 			return tree, false
@@ -32,13 +33,15 @@ var answerCase = carryCase{
 
 var readingCase = carryCase{
 	change: "the readings of its decisions and of its answered asks, which change no decision",
+	mask:   pmdoc.CarryReading,
 	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
-		return withoutReadings(tree, input.answered)
+		return pmdoc.WithoutCarryReadings(tree, input.answered)
 	},
 }
 
 var attributeRemovalCase = carryCase{
 	change: "the server-owned attributes of its ask blocks, which hold no answer",
+	mask:   pmdoc.CarryAttributes,
 	neutral: func(tree *pmdoc.Node, _ carryInput, _ bool) (*pmdoc.Node, bool) {
 		return withoutAskServerAttributes(tree)
 	},
@@ -46,6 +49,7 @@ var attributeRemovalCase = carryCase{
 
 var checkMarksCase = carryCase{
 	change: "the marks its check blocks gained, subject or program, that the approved blocks lacked",
+	mask:   pmdoc.CarryCheckMarks,
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
 		if approved {
 			return tree, false
@@ -147,88 +151,34 @@ func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool 
 }
 
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
-	return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		var stripped pmdoc.BlockValues
-		for _, name := range pmdoc.ServerAttributes(node.Type) {
-			if _, held := node.Attrs.Block[name]; held {
-				if stripped == nil {
-					stripped = maps.Clone(node.Attrs.Block)
-				}
-				delete(stripped, name)
-			}
-		}
-		if stripped == nil {
-			return node, false
-		}
-		shown := *node
-		shown.Attrs.Block = stripped
-		return &shown, true
-	})
+	return pmdoc.WithoutCarryAskAttributes(tree)
 }
 
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	blocks := approvedCheckMarks(approved)
-	if len(blocks) == 0 {
-		return version, false
-	}
-	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		earlier, exists := blocks[node.ID()]
-		if !exists {
-			return node, false
-		}
-		return withoutNewCheckMarks(node, earlier)
-	})
+	return pmdoc.WithoutCarryCheckMarks(version, approvedCheckMarks(approved))
 }
 
 // CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
 func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
-	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
-	return approved.Equal(shown)
-}
-
-func withoutNewCheckMarks(node *pmdoc.Node, earlier checkMarks) (*pmdoc.Node, bool) {
-	now := checkMarksOf(node)
-	gainedSubject := !earlier.subject && now.subject
-	gainedProgram := !earlier.program && now.program
-	if !gainedSubject && !gainedProgram {
-		return node, false
+	gained := pmdoc.CheckMarksOf(proposed) &^ pmdoc.CheckMarksOf(approved)
+	if gained == 0 {
+		return approved.Equal(proposed)
 	}
-	shown := *node
-	shown.Attrs.Block = maps.Clone(node.Attrs.Block)
-	view := pmdoc.CheckOf(&shown)
-	if gainedSubject {
-		view.ClearSubject()
-	}
-	if gainedProgram {
-		view.ClearProgram()
-	}
-	return &shown, true
+	return approved.Equal(pmdoc.WithoutGainedCheckMarks(proposed, gained))
 }
 
-type checkMarks struct {
-	subject bool
-	program bool
-}
-
-func checkMarksOf(node *pmdoc.Node) checkMarks {
-	view := pmdoc.CheckOf(node)
-	_, subject := view.Subject()
-	_, program := view.Program()
-	return checkMarks{subject: subject, program: program}
-}
-
-func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
-	var blocks map[string]checkMarks
+func approvedCheckMarks(tree *pmdoc.Node) map[string]pmdoc.CheckMarks {
+	var blocks map[string]pmdoc.CheckMarks
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
-		marks := checkMarksOf(node)
-		if marks.subject && marks.program {
+		marks := pmdoc.CheckMarksOf(node)
+		if marks == pmdoc.CheckSubjectMark|pmdoc.CheckProgramMark {
 			return true
 		}
 		if blocks == nil {
-			blocks = map[string]checkMarks{}
+			blocks = map[string]pmdoc.CheckMarks{}
 		}
 		blocks[node.ID()] = marks
 		return true
@@ -239,89 +189,18 @@ func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
 func holdsCheckMark(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "check" && checkBlockMarked(node)
+		held = node.Type == "check" && pmdoc.CheckMarksOf(node) != 0
 		return !held
 	})
 	return held
 }
 
-func checkBlockMarked(node *pmdoc.Node) bool {
-	marks := checkMarksOf(node)
-	return marks.subject || marks.program
-}
-
-func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, bool) {
-	if tree.Type == "text" || len(tree.Children) == 0 {
-		return tree, false
-	}
-	children, took := tree.Children, false
-	if tree.Type == decisionType || pmdoc.TypeWaitsOnPerson(tree.Type) && answered[tree.ID()] {
-		if content, admitted := pmdoc.TypedContent(tree); len(admitted) > 0 {
-			children, took = slices.Clip(content), true
-		}
-	}
-	var below []*pmdoc.Node
-	for index, child := range children {
-		next, tookBelow := withoutReadings(child, answered)
-		if !tookBelow {
-			continue
-		}
-		if below == nil {
-			below = slices.Clone(children)
-		}
-		below[index] = next
-	}
-	if below != nil {
-		children, took = below, true
-	}
-	if !took {
-		return tree, false
-	}
-	copied := *tree
-	copied.Children = children
-	return &copied, true
-}
-
 func withoutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
-	return cutBlocks(tree, drop, false)
+	return pmdoc.CutCarryBlocks(tree, drop, false)
 }
 
 func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
-	return cutBlocks(tree, drop, true)
-}
-
-func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc.Node, bool) {
-	if tree.Type == "text" || len(tree.Children) == 0 {
-		return tree, false
-	}
-	var children []*pmdoc.Node
-	took := false
-	for index, child := range tree.Children {
-		if drop(child) {
-			if children == nil {
-				children = slices.Clone(tree.Children[:index])
-			}
-			took = true
-			continue
-		}
-		next, tookBelow := cutBlocks(child, drop, fill)
-		if tookBelow && children == nil {
-			children = slices.Clone(tree.Children[:index])
-		}
-		if children != nil {
-			children = append(children, next)
-		}
-		took = took || tookBelow
-	}
-	if !took {
-		return tree, false
-	}
-	if fill && len(children) == 0 {
-		children = append(children, &pmdoc.Node{Type: "paragraph"})
-	}
-	copied := *tree
-	copied.Children = children
-	return &copied, true
+	return pmdoc.CutCarryBlocks(tree, drop, true)
 }
 
 func carryVerdict(input carryInput) (string, bool, error) {
@@ -393,7 +272,8 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		}
 		tree = parsed
 	}
-	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
+	nodes, readable := askNodes(tree)
+	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, nodes, readable)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}

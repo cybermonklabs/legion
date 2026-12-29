@@ -2,13 +2,10 @@ package pmdoc
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 )
 
-// carryPiece borrows a substring of the original rendering or of a recorded writing. Base ranges
-// let neighbouring kept blocks coalesce, including their separators.
 type carryPiece struct {
 	text     string
 	from, to int
@@ -20,34 +17,28 @@ type carryPiece struct {
 // caller asks for them (TypedIDs), once its pieces compare equal: a comparison that tells two
 // renderings apart builds no set of ids at all.
 type CarryStream struct {
-	pieces []carryPiece
-	Took   bool
-	typed   map[string]struct{}
-	offsets []BlockOffset
-	removed map[string]struct{}
+	pieces  []carryPiece
+	Took    bool
+	units   []blockCarryUnit
+	removed map[string]int
 }
 
-// TypedIDs is the exact set of the stream's surviving typed ids: the caller's ids, or the typed
-// blocks the offsets name, less each id a case took out. Where no case took an id out of the
-// caller's map, it answers that map itself, which the caller must not modify.
+// TypedIDs is the exact set of the stream's surviving typed ids: each typed block the census holds,
+// less the ones a case took out, an id that two blocks carry surviving while either does.
 func (s CarryStream) TypedIDs() map[string]struct{} {
-	if s.typed != nil {
-		if len(s.removed) == 0 {
-			return s.typed
+	held := make(map[string]int)
+	for _, block := range s.units {
+		for _, node := range block.unit.nodes {
+			held[node.id]++
+			for _, reading := range node.removes().admittedReadings {
+				held[reading]++
+			}
 		}
-		ids := maps.Clone(s.typed)
-		for id := range s.removed {
-			delete(ids, id)
-		}
-		return ids
 	}
-	ids := make(map[string]struct{})
-	for _, offset := range s.offsets {
-		if !IsTypedBlock(offset.Type) {
-			continue
-		}
-		if _, gone := s.removed[offset.ID]; !gone {
-			ids[offset.ID] = struct{}{}
+	ids := make(map[string]struct{}, len(held))
+	for id, count := range held {
+		if count > s.removed[id] {
+			ids[id] = struct{}{}
 		}
 	}
 	return ids
@@ -129,8 +120,6 @@ func (s CarryStream) String() string {
 	return b.String()
 }
 
-// closesFrontmatter scans the borrowed pieces with parseFrontmatterBlock's exact line rule: a
-// later line of three hyphens followed only by spaces or tabs closes the opener.
 func (s CarryStream) closesFrontmatter() bool {
 	first, valid, hyphens := true, true, 0
 	cursor := carryCursor{pieces: s.pieces}
@@ -211,8 +200,6 @@ func (s *CarryStream) patched(block string, flips []uint32, escapes []carryEscap
 	s.appendUnescaped(block, flips, escapes, labels)
 }
 
-// appendUnescaped appends a recorded writing: each listed top-level marker is flipped, and each
-// recorded backslash that labels no longer calls for is left out. Both lists are in byte order.
 func (s *CarryStream) appendUnescaped(text string, flips []uint32, escapes []carryEscape, labels footnoteLabelSet) {
 	cursor, fi, ei := 0, 0, 0
 	for {
@@ -268,8 +255,6 @@ func carryActions(node carryNode, opts CarryOptions) uint8 {
 		action |= actionAttributes
 	}
 	if opts.Mask&CarryCheckMarks != 0 && opts.Version && node.marks != 0 {
-		// A missing id gained nothing: the approved check held both marks, or no approved
-		// check holds that id, which differs from one that held no mark.
 		if approved, held := opts.ApprovedMarks[node.id]; held {
 			action |= uint8(node.marks&^approved) << actionMarkShift
 		}
@@ -277,7 +262,7 @@ func carryActions(node carryNode, opts CarryOptions) uint8 {
 	return action
 }
 
-func (unit *carryUnit) vector(opts CarryOptions, removed map[string]struct{}) (string, bool, bool) {
+func (unit *carryUnit) vector(opts CarryOptions, removed map[string]int) (string, bool, bool) {
 	vector := make([]byte, len(unit.nodes))
 	took, drop := false, false
 	for index, node := range unit.nodes {
@@ -289,13 +274,13 @@ func (unit *carryUnit) vector(opts CarryOptions, removed map[string]struct{}) (s
 		vector[index] = action
 		took = took || action != 0
 		if action&actionDrop != 0 {
-			node.dropIDs(func(id string) { removed[id] = struct{}{} })
+			node.dropIDs(func(id string) { removed[id]++ })
 			if index == 0 && unit.root {
 				drop = true
 			}
 		} else if action&actionReadings != 0 {
 			for _, id := range node.removes().readingIDs {
-				removed[id] = struct{}{}
+				removed[id]++
 			}
 		}
 	}
@@ -306,9 +291,9 @@ func (unit *carryUnit) vector(opts CarryOptions, removed map[string]struct{}) (s
 // that made l. It reads no Yjs block or ProseMirror node, calls no renderer or parser, and retains
 // no cache indexed by carry options. A whole-render case answers CarryWholeError with its cause.
 // The enclosing operation's schema check must guard these schema-dependent facts.
-func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptions) (answer CarryStream, err error) {
+func (l *Layout) CarryStream(text string, opts CarryOptions) (answer CarryStream, err error) {
 	defer recoverPanic(&answer, &err, "composing an approval carry")
-	stream := CarryStream{typed: opts.Typed, offsets: offsets}
+	var stream CarryStream
 	if l == nil || len(l.ends) == 0 {
 		return stream, fmt.Errorf("carry has no layout")
 	}
@@ -322,7 +307,8 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 	if !held {
 		return stream, &CarryWholeError{Cause: causeNoCarryCensus}
 	}
-	removed := make(map[string]struct{})
+	stream.units = units
+	removed := make(map[string]int)
 	var labels []string
 	labelsChanged := false
 	if opts.Mask&CarryAnswer != 0 {

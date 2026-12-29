@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// carryHead is the syntax on a leaf's line before its first byte, not document content: each
-// container adds its opening syntax or starts a line at its prefix.
 type carryHead struct {
 	line, footnote       string
 	footnoteAt, checkbox int
@@ -33,9 +31,6 @@ type carryEscape struct {
 	label string
 }
 
-// carryLeaf is a record's leaf written after one of the line starts it can follow (head), once
-// for each slot of its context: a typed block around it fenced with three colons (1) and an empty
-// code block written with its fences alone (2).
 type carryLeaf struct {
 	head     carryHead
 	writings [4]carryWriting
@@ -57,11 +52,6 @@ func (r *renderer) cutCarryEscapes(from int) {
 	}
 }
 
-// recordCarryEscape records, while a carry unit is read off a writing, the backslash that
-// writeInlineText writes before the `[` at byteOffset of value, whose segment starts at
-// segmentStart, where it escapes that bracket only because the document defines the footnote
-// label the reference after it names: a carry that drops the label's definition drops the
-// backslash.
 func (r *renderer) recordCarryEscape(value string, byteOffset, segmentStart int, context *escapeContext) {
 	if r.carryEscapes == nil || value[byteOffset] != '[' || len(context.footnoteLabels.keys) == 0 {
 		return
@@ -77,8 +67,6 @@ func (r *renderer) recordCarryEscape(value string, byteOffset, segmentStart int,
 	})
 }
 
-// shiftCarryEscapes moves by bytes each recorded escape past after, as shiftOffsets moves the
-// inline run's other offsets.
 func (r *renderer) shiftCarryEscapes(after, by int) {
 	if r.carryEscapes == nil {
 		return
@@ -90,18 +78,12 @@ func (r *renderer) shiftCarryEscapes(after, by int) {
 	}
 }
 
-// noteCarryListLine marks the top-level list whose item is being recorded as one whose markers
-// cannot flip (carryUnit.flipOpaque) where the item's text holds a `-` or `*` as a line start on
-// its marker's line, which reads otherwise beside the other marker.
 func (r *renderer) noteCarryListLine(char rune, position *inlinePosition) {
 	if r.carryRecording && len(r.scopes) == 1 && r.scopes[0].node.renderType() == "list_item" && !position.afterLine && (char == '-' || char == '*') {
 		r.carryOpaque = true
 	}
 }
 
-// recordCarryMarker records, while a top-level list is recorded, the offset of the character of
-// item's marker that the other marker changes (carryUnit.flip), and marks the list as one whose
-// markers cannot flip where item writes a rule on its marker's line, which the marker spells.
 func (r *renderer) recordCarryMarker(item *Node, marker string) {
 	if !r.carryRecording || len(r.scopes) != 0 {
 		return
@@ -112,9 +94,6 @@ func (r *renderer) recordCarryMarker(item *Node, marker string) {
 	}
 }
 
-// carryRecord keeps a block's container facts and the writings of its leaves. No record holds a
-// node, inline content or a transformed document. A typed record's attrs and attrErr hold its
-// opening's attributes for each carrySlot.
 type carryRecord struct {
 	typ                                 string
 	children                            []*carryRecord
@@ -151,8 +130,6 @@ func (n *carrySelection) renderLevel() int             { return n.record.level }
 var carryEmptyRecord = carryRecord{typ: "paragraph", fact: -1}
 var carryEmptySelection = carrySelection{record: &carryEmptyRecord}
 
-// selectCarryRecord applies the action of each typed node in NeutralCarry's order: CutCarryBlocks,
-// filling the containers it empties, then WithoutCarryReadings.
 func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 	selected := &carrySelection{record: record}
 	if record.fact >= 0 {
@@ -185,8 +162,6 @@ func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 	return selected
 }
 
-// closingColons follows closingColons over a selection: code lines were reduced to their four
-// tab alignments when recorded, and a surviving typed child supplies its own fence.
 func (n *carrySelection) closingColons(column, at int) int {
 	longest := 0
 	for _, child := range n.children {
@@ -248,8 +223,6 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 	return writeCarryBlock(r, node, prefix)
 }
 
-// neutralTypedAttrs renders node's typed attributes as a carry case leaves them: an ask's without
-// its server-owned attributes, or a check's without the marks gained names.
 func neutralTypedAttrs(node *Node, typ BlockTypeSchema, gained CheckMarks) (string, error) {
 	switch {
 	case TypeWaitsOnPerson(node.Type):
@@ -312,7 +285,6 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 			r.attrs[attributes], r.attrErr[attributes] = neutralTypedAttrs(node, typ, 0)
 			r.attrs[both], r.attrErr[both] = r.attrs[attributes], r.attrErr[attributes]
 		case node.Type == "check":
-			// Only marks the check holds can be gained, so a slot naming another is never selected.
 			held := CheckMarksOf(node)
 			for gained := CheckSubjectMark; gained <= CheckSubjectMark|CheckProgramMark; gained++ {
 				if gained&^held == 0 {
@@ -508,7 +480,6 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 		}
 		return r
 	default:
-		// A typed block's opening fence always ends with "\n" and its prefix.
 		childHeads := []carryHead{{line: prefix}}
 		context.enterTyped(node, prefix, typedFence(node, len(prefix)))
 		defer context.leave()
@@ -531,9 +502,6 @@ func appendUniqueRef(refs []string, label string) []string {
 	return refs
 }
 
-// carryComposer writes only recorded writings and structural syntax. Its context renderer
-// answers the renderer's spacing and scope rules and renders nothing: no node, and so no
-// renderer entry point, is reachable from a record.
 type carryComposer struct {
 	context renderer
 	stream  *CarryStream
@@ -550,8 +518,6 @@ func (c *carryComposer) syntax(text string) {
 	c.head = c.head.syntax(text)
 }
 
-// writing appends a leaf's recorded writing, whose line start the stream has just written,
-// without the escapes the carried labels no longer call for (appendUnescaped).
 func (c *carryComposer) writing(writing carryWriting) {
 	if writing.err != nil {
 		c.err = writing.err
@@ -631,8 +597,6 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 				c.head.checkbox = len(c.head.line)
 			}
 			indent := prefix + strings.Repeat(" ", len(marker))
-			// An empty first paragraph is written as nothing, with the next block on the
-			// marker's line (renderer.list).
 			from := 0
 			if opensWithUnwrittenParagraph(item) {
 				from = 1

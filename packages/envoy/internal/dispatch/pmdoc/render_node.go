@@ -1,9 +1,5 @@
 package pmdoc
 
-// renderNode is what the container writer reads of a block: a node of the tree the renderer
-// writes, or a selection of a carry record that the carry composer writes (carrySelection), which
-// holds no node. The renderer's spacing and scope rules read a block through it, so both writers
-// follow one rule.
 type renderNode interface {
 	renderType() string
 	renderLen() int
@@ -41,9 +37,6 @@ func opensWithUnwrittenParagraph(item renderNode) bool {
 	return item.renderLen() > 1 && opensWithEmptyParagraph(item)
 }
 
-// spreadElsewhere reports whether a blank line between two of container's blocks from from on
-// spreads it wherever it stands: one after a block that is neither a list nor a footnote
-// definition, whose blank lines after them can be their own.
 func spreadElsewhere(container renderNode, from int) bool {
 	for i := from + 1; i < container.renderLen(); i++ {
 		previous := container.renderChild(i - 1)

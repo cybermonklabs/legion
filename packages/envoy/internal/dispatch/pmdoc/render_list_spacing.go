@@ -129,8 +129,6 @@ func spacedAfter(list renderNode, quoted bool) renderNode {
 	}
 }
 
-// quotedListBlanks is how many quote lines end a quoted container whose last block is last, a
-// list that a blank line inside the quote would otherwise spread.
 func (r *renderer) quotedListBlanks(last renderNode, atFence bool) int {
 	if !isList(last) || r.inFootnote() || r.scope().quotes == 0 {
 		return 0
@@ -239,10 +237,6 @@ func opensWithListThatCannotInterrupt(block renderNode) bool {
 	return false
 }
 
-// itemSeparation is how many blank lines the container writer puts between previous and child,
-// two blocks of a list item, a tight footnote definition or a typed block written tight; spread
-// says the item is spread, and elsewhere that a blank line between its blocks spreads it
-// wherever it stands (spreadElsewhere). The renderer and the carry composer both ask it.
 func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere bool) (blanks int) {
 	afterParagraph := previous.renderType() == "paragraph"
 	if spread || afterParagraph && child.renderType() == "paragraph" || previous.renderType() == "table" && continuesTable(child) ||

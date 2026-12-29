@@ -19,21 +19,16 @@ const (
 
 // CarryOptions holds the facts of a carry that the rendered document does not hold. Version
 // tells the new version, whose gained check marks a carry takes off, from the approved one.
+// ApprovedMarks is the marks each check block of the approved version held, by id, for the
+// blocks that lack one: a check of the new version takes off only marks its approved block
+// lacked, and none where no approved check holds its id.
 type CarryOptions struct {
 	Mask                       CarryMask
 	ApproverAnswered, Answered map[string]bool
-	// ApprovedMarks is the marks each check block of the approved version held, by id, for the
-	// blocks that lack one (docs' approvedCheckMarks). A check of the new version takes off only
-	// marks its approved block lacked, and none where no approved check holds its id.
-	ApprovedMarks map[string]CheckMarks
-	// Typed may supply the approved version's typed ids. The stream only borrows this map.
-	Typed   map[string]struct{}
-	Version bool
+	ApprovedMarks              map[string]CheckMarks
+	Version                    bool
 }
 
-// carryNode is what a carry reads of one typed node that a unit holds: its identity, its parent
-// among the unit's nodes, the facts its cases read, and, for a decision, an ask or a node that
-// closes with readings, the rest of what it holds (carryHeld).
 type carryNode struct {
 	id, typ                         string
 	parent                          int32
@@ -43,9 +38,6 @@ type carryNode struct {
 	held                            *carryHeld
 }
 
-// carryHeld is what a decision's or an ask's node holds beside a check's: its attributes, its
-// block values as name-ordered pairs, an ask's agreement facts (parts), and the ids a carry
-// removes with the node (ids), nil where it removes the node's own id alone.
 type carryHeld struct {
 	attrs Attrs
 	block []carryAttr
@@ -58,33 +50,22 @@ type carryAttr struct {
 	value any
 }
 
-// carryIDs is the ids a carry removes with a typed node beside its own: every typed id an ask
-// holds, itself included, nil where that is its own id alone (dropIDs); the typed ids under the
-// readings it closes with (readingIDs); those readings' own ids (admittedReadings); and the
-// footnote labels an ask defines (defs).
 type carryIDs struct {
 	dropIDs, readingIDs, admittedReadings, defs []string
 }
 
 var noCarryIDs carryIDs
 
-// carryAskPart is one content child of an ask as its agreement facts hold it: its type, a
-// paragraph's text and a bullet list's items.
 type carryAskPart struct {
 	typ, text string
 	options   []carryAskOption
 }
 
-// carryAskOption is one item of an ask's bullet list: its type and its first child's text, where
-// it holds a child.
 type carryAskOption struct {
 	typ, text string
 	held      bool
 }
 
-// carryWriting is one writing of a block, or of a record's leaf: its bytes, the offsets of the
-// escapes it wrote against the document's footnote labels, the error the renderer answered, and
-// whether it wrote a blank empty code block, which a carry answers with the whole rendering.
 type carryWriting struct {
 	text    string
 	escapes []carryEscape
@@ -92,8 +73,6 @@ type carryWriting struct {
 	blank   bool
 }
 
-// carryUnit is what a carry reads of one top-level block: its typed nodes, the offsets of the
-// list markers a flip changes, and the writings or structural record a carry composes from.
 type carryUnit struct {
 	nodes                          []carryNode
 	flip                           []uint32
@@ -103,9 +82,6 @@ type carryUnit struct {
 	browserDrops                  bool
 }
 
-// carryUnitMore is what few units hold: the footnote labels the block defines (defs) and refers
-// to (refs), the escapes its own writing wrote against them, its structural record, and leading,
-// the writing of the block where a content U+FEFF moves to or from the document's first byte.
 type carryUnitMore struct {
 	defs, refs []string
 	escapes    []carryEscape
@@ -161,7 +137,6 @@ type CarryWholeError struct{ Cause string }
 
 func (e *CarryWholeError) Error() string { return "carry needs the whole rendering: " + e.Cause }
 
-// causeNoCarryCensus is the cause where a layout records no carry census (Layout.carryUnits).
 const causeNoCarryCensus = "the layout records no carry census"
 
 func carryTypedIDs(node *Node) []string {
@@ -225,9 +200,6 @@ func carryAskParts(node *Node) []carryAskPart {
 	return parts
 }
 
-// askFactsTree is the agreement facts of an ask: its type, attributes and content parts, closing
-// with a reading where readings says so, as nodes made for the caller. It is read for agreement
-// and never rendered.
 func askFactsTree(typ string, attrs Attrs, parts []carryAskPart, readings bool) *Node {
 	fact := &Node{Type: typ, Attrs: attrs}
 	fact.Children = askFactParts(parts)
@@ -324,7 +296,6 @@ func (n *carryNode) removes() *carryIDs {
 	return n.held.ids
 }
 
-// dropIDs visits every typed id the carry removes with n where it drops n, n's own included.
 func (n *carryNode) dropIDs(visit func(id string)) {
 	if ids := n.removes().dropIDs; ids != nil {
 		for _, id := range ids {
@@ -350,8 +321,6 @@ func (n *carryNode) askFacts() *Node {
 	return askFactsTree(n.typ, n.attributes(), n.held.parts, n.closesWithReadings)
 }
 
-// carryUnits is the carry unit of each top-level block a carry reads something of, in document
-// order, from the census the render or splice that made l recorded; false where l holds none.
 func (l *Layout) carryUnits() ([]blockCarryUnit, bool) {
 	if l == nil || l.census == nil {
 		return nil, false
@@ -375,10 +344,6 @@ func carryDefinitions(node *Node) []string {
 	return labels
 }
 
-// carryUnitOf is the carry unit of top-level block index, block being the block as written,
-// read off r, a renderer that has just written it with its carry recording on (beginCarryBlock),
-// own being the bytes that writing wrote for the block: nil for a block a carry reads nothing
-// of.
 func carryUnitOf(index int, block *Node, r *renderer, own string) *carryUnit {
 	defer func() {
 		r.carryEscapes = nil
@@ -407,8 +372,6 @@ func carryUnitOf(index int, block *Node, r *renderer, own string) *carryUnit {
 			}
 		}
 	}
-	// Empty inline nodes can come before the first written text, and flanking can spell a
-	// leading content mark as a reference, so the written prefix alone does not show one.
 	leading := block.Type == "paragraph" && (strings.HasPrefix(own, text.ByteOrderMark) ||
 		index == 0 && strings.HasPrefix(own, leadingMarkReference))
 	if !leading && block.Type == "paragraph" && len(block.Children) > 0 {
@@ -531,18 +494,12 @@ func renderCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*
 		spanBudget:      maxSpanCells,
 		bareEmptyCode:   bare,
 	}
-	// A later block's separator gives every inline writer that looks back the context of a whole
-	// document. At byte zero the writer spells a content U+FEFF as a reference, which can change
-	// the inline escapes the read-back chooses, so both spellings are recorded.
 	if !first {
 		r.b.WriteString("\n\n")
 	}
 	return writeCarryBlock(r, node, "")
 }
 
-// writeCarryBlock writes node at prefix with r, a renderer its caller set up with the context the
-// writing stands in and the bytes before it, and answers that writing. A table whose spans ran
-// past the budget answers the whole rendering's path, as a panic answers ErrPanic.
 func writeCarryBlock(r *renderer, node *Node, prefix string) (writing carryWriting) {
 	defer recoverPanic(&writing, &writing.err, "writing an approval carry block")
 	var escapes []carryEscape
@@ -618,16 +575,4 @@ func (l *Layout) MarkedCheckIDs() (ids []string, ok bool) {
 		}
 	}
 	return ids, ok
-}
-
-// CarryTypedIDs is the id of each typed block the offsets name, the set a carry stream's
-// surviving ids are compared with.
-func CarryTypedIDs(offsets []BlockOffset) map[string]struct{} {
-	ids := make(map[string]struct{})
-	for _, offset := range offsets {
-		if IsTypedBlock(offset.Type) {
-			ids[offset.ID] = struct{}{}
-		}
-	}
-	return ids
 }

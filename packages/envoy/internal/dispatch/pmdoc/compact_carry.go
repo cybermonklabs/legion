@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// compactCarryShape reports whether root, a typed top-level block, is one whose carry variants
-// differ from its own writing only in its opening's attributes and its closing readings: no other
-// typed block and no empty code block below it, and no empty paragraph that writes nothing.
 func compactCarryShape(root *Node) bool {
 	if opensWithUnwrittenParagraph(root) {
 		return false
