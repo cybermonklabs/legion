@@ -598,6 +598,7 @@
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	medium	moderate	120
 //packages/envoy/cmd/listener:listener_dispatch_role_route_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_23
 //packages/envoy/cmd/listener:listener_dispatch_store_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_24
+//packages/envoy/cmd/listener:listener_expiry_runs_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/cmd/listener:listener_group1_test	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group1_test_shard_2	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group1_test_shard_3	medium	moderate	270
@@ -639,7 +640,6 @@
 //packages/envoy/cmd/listener:listener_test_shard_2	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_20	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_21	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_22	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_3	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_4	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_5	medium	moderate	270

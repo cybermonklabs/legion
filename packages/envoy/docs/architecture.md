@@ -58,6 +58,14 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Silence sends no consumer reset, ACK or NAK, and replies to a retained probe never invoke the old acker directly from the receipt callback.
   Before a full rewind at the acknowledgement floor, the relay honors any recorded NAK delay, retires the probe token, and acknowledges a recorded `done` only when the consumer incarnation, stream identity and exact stored message still match.
   If that reply owes a take receipt, the relay publishes the receipt before acknowledging the matching frame.
+  Every acknowledgement of a message that the session answered passes `sessionRelays.acknowledgeAnswered` (`cmd/listener/relay_answered.go`).
+  The first answer after a notice of missing messages is acknowledged only once the write that removes that notice's mark from the known-session record is stored, since a mark that stayed would keep a later loss untold.
+  If that write fails, the message stays unacknowledged and comes again, once its ack wait has passed or at the relay's next restart.
+  The listener remembers that the session answered it: it tries the write again and acknowledges the message, and sends the host nothing.
+  At most one message of a session waits like this, and every other answer is acknowledged whether its write succeeded or not, so a store that takes no write does not stop the session's mail.
+  After two ack waits (`heldAnswerLapse`) another message can take the place, since one that the stream has removed never comes again.
+  A take receipt goes out without waiting for the write.
+  A listener that stops tries the write once more within its stop; where that fails too, or the listener crashed, the next listener sends the host the message again.
   The probe's read and receipt share one call deadline under the session lock.
   A retryable receipt failure asks the consumer to redeliver after a delay.
   The relay releases the session lock and waits from the end of that request before it rewinds.
@@ -1029,7 +1037,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
-3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
+3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExistsRepeated`), within the listener's limit of reads by number ("The expiry walk", below).
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
@@ -1052,23 +1060,36 @@ Every listener shares one place, the key `expiry.walk` of `envoy_known_sessions`
 A cycle records every recipient of a message before the place passes it, so a listener that ends between the two reads the same message again and records the same evidence.
 A known-session store that is closed, incomplete or unreadable holds the place, and so does a copy that has not caught up with its bucket when the walk begins: a store that names no session is no proof that nobody was owed the message.
 
-- **How far one cycle goes:** a cycle has a 20 s budget (`expiryWalkBudget`), walks in the first half of it and keeps the rest for saving the place and for the sessions the listener runs.
+- **How far one cycle goes:** a cycle has a 40 s budget (`expiryWalkBudget`), walks in the first 30 s of it (`expiryWalkTime`) and keeps the rest for the calls that it has begun, for saving the place and for the sessions the listener runs, so it ends 20 s before the next presence cycle.
   The walk stops at any recipient, and the place moves through the last message whose recipients are all recorded, whether the budget, an error or the last old message ended the walk.
-  A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left: the walk records the recipients of each 64 floors that it reads before it reads the next ones.
+  A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left: the walk records the recipients of each 4 floors that it reads before it reads the next ones.
   A recipient whose record already names an unsettled message of the same access facts, stored no later, costs no read (`session.KnownExpiry.Covers`).
-  While walking, the listener keeps up to 64 stored-message reads in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, stops the place before the first read that fails even when later reads have answered, and cancels leftover reads when the walk ends.
-  A listener that is not walking reads only the single oldest unpassed message.
+  While walking, the listener keeps up to 4 reads by number in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, stops the place before the first read that fails even when later reads have answered, and waits for none of the reads left over when the walk ends.
+  A listener that is not walking reads only the number after the place.
 
-- **What lets the place pass a sequence that no answer named:** an answer of "no message", or of a later message than the one asked for, does not show that a message is gone, since the server gives both for a message it cannot load.
-  So the walk asks for each skipped sequence by itself, up to 64 at once, and then reads the stream's first sequence (`sessionRelays.proveExpiryNext`).
-  A sequence before that first sequence left unseen.
+- **How the listener reads the stream by number:** each read of the walk names one sequence and no subject, so the server searches nothing (`bus.Client.StoredMessageAt`, `bus.Client.StoredMessageExists`).
+  These and the presence observer's reads pass one gate for the whole listener: at most 4 are open at once (`bus.StoredReadsAtOnce`), and one starts each millisecond at most, so 1,000 a second in even steps, whether a number holds a message or not.
+  The position of a session without a consumer passes that gate too: it is the session's resume record, read by its subject (`bus.Client.SessionReadFloorInTurn`).
+  The server loads one block for it, as for a read by number, and a publish waits for that load in both cases; for this read the server also keeps the store's lock through the load.
+  The other readers of that record, such as the create of a consumer and the takeover of a role, pass no gate (`bus.Client.SessionReadFloor`).
+  A walk that is behind passes up to 30,000 numbers in a cycle that way.
+  A read is sent once, and it keeps its place until the server answers, also where its caller has left.
+  One that gets no answer in 10 s holds back every later read by number until the listener's next presence cycle, since the server can still be at work on it.
+  Only the presence observer, which reads one number at a time, sends its request again: after 1 s, and then after twice as long each time.
+  A registration makes no such read, so it never waits for the walk.
+  All it has for the notice is 1 s (`knownRecordWriteBound`): where that runs out, the registration is answered without what the record holds, one WARN says so, and the session's next registration asks again.
+
+- **What lets the place pass a number that holds no message:** an answer of "no message" does not show that a message is gone, since the server gives it for a message that it cannot load too.
+  So the walk reads on through such numbers, up to 256 in a row, and then proves them together (`sessionRelays.passGoneExpiry`).
+  A number before the stream's first sequence, read after those answers, left unseen.
   One at or behind it is passed only where the stream lists it as deleted (`STREAM.INFO` with `deleted_details`, `bus.Client.DeletedSequences`), a list that names no message the server holds and cannot load.
-  Any other is a message that the server cannot load: the place waits before it, and the place's age goes on rising.
-  The server builds that list under the stream's lock and sends it whole, so the walk keeps it and reads it again only for a skipped sequence that it lacks, at most once in a cycle.
+  The first number with neither proof is read once more, since a server that loses its lead of the stream gives the answer for any message.
+  If the server has no message for it again, it is one that the server cannot load: the place waits before it, and the place's age goes on rising.
+  The server builds that list under the stream's lock and sends it whole, so the walk keeps it and reads it again only for a number that it lacks, at most once in a cycle.
   Where the stream's `num_deleted` is 0 it needs no list, since nothing was deleted.
-  Above 65,536 deleted sequences (`expiryDeletedListed`) it does not ask, and a sequence that both reads missed counts as deleted, so there a message that the server cannot load can be lost with nobody told: the list takes up to 11 bytes for each sequence, and a leaf node drops its connection for an answer over the hub's `max_payload`, 1 MiB by default.
+  Above 65,536 deleted sequences (`expiryDeletedListed`) it does not ask, and a number whose read found no message counts as deleted, so there a message that the server cannot load can be lost with nobody told: the list takes up to 11 bytes for each sequence, and a leaf node drops its connection for an answer over the hub's `max_payload`, 1 MiB by default.
   One WARN gives the count each time it passes that number.
-  In the same way, an owed message counts as expired only where the stream's first sequence, read after the miss, is past it (`readExpiryMisses`).
+  In the same way, an owed message counts as expired only where the stream's first sequence is past it.
 
 - **A message that the server cannot load:** the server does not remove it by its age either, since its age limit finds messages with the same read that steps over this one.
   So once such a message is the stream's first, the front stands still at it, and nothing behind it counts as expired.
@@ -1077,10 +1098,10 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   What ends the state is a leader with a good copy, or a purge through that message, which comes last, since it can delete mail that another server still has.
 
 - **Which listener walks:** the one that saved the place last goes on walking, and it knows its own save by the revision that save returned.
-  Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 80 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
+  Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
   Only a claim or a message passed renews the place, so a listener that hangs, or that a record stops, loses the walk to the next one.
   Every cycle ends with the sessions the listener runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
-  A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since the search on its topics runs beside the cycle (below).
+  A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
 
 - **How far behind the walk is:** `envoy_expiry_walk_place_age_seconds` is the age of the oldest message the place has not passed, never the age of the place.
   Each listener reads that message each cycle, walking or not, and the age grows between the reads.
@@ -1088,6 +1109,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   At five sixths of `max_age` (60 of 72 hours), half of what the walk has left, each listener logs one WARN until the age falls below it again.
   It is 0 when the walk has passed every stored message, and on a stream with no age limit.
   Nobody can read the time of a message that the server cannot load, so in front of one it is the age of the last message that the walk has passed, which the place keeps: a listener that has just started serves it too.
+  A listener that does not walk serves the same age where the number after the place holds no message.
 
 - **How long the front stands:** `envoy_expiry_front_overdue_seconds` is 0 while the stream's first message has a time and is younger than `max_age`, and on an empty stream.
   Otherwise it is the time since this listener first saw that message there, so a minute of the server's own delay stays a minute.
@@ -1117,11 +1139,12 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **What settles a message:** the host's `done`, a frame the listener withheld, a role message the listener copied to its role's lane, or a floor read while the message was still stored.
   The listener records each of the first three before it acknowledges the message, so a message that expires a moment later is not taken for a loss.
   A floor alone settles nothing.
-  The walk reads the floors of up to 64 recipients at once and keeps them for the cycle.
+  The walk reads the floors of up to 4 recipients at once (`expiryPositionReadsAtOnce`) and keeps them for the cycle.
+  It keeps that of a stopped session, one with neither a registration nor a consumer, for as long as the session stays away (`expiryPlaces`), so many messages owed to one such session cost one read.
+  These places are in memory only, so a listener that starts and walks reads anew that of each stopped session that it has mail to record for: N sessions take N/1,000 seconds of the pace that the messages need too, once, and few messages pass in that time.
   A floor that was answered before the message's own read was sent needs no more, since the message was still stored then; for any other, one more read shows whether the message still is.
-  Before a consumer's delete, the listener saves its floor with the stream's first sequence at that read (`sessionDelivery.keepSettledPosition`), and that pair settles only the messages between the two.
-  It reads the stream's identity before the floor and again after it, and saves nothing where the two differ.
-  The same write opens each set whose owed message that position settles, and the search for the set's next message runs beside the delete.
+  Before a consumer's delete, the listener judges the session's record by that consumer's position, and saves its floor for the mail that the walk has still to pass (`sessionDelivery.keepSettledPosition`).
+  It reads the stream's identity before the position and again after it, and saves nothing where the two differ.
   A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
 
 - **What other writes of the record do:** once no listener of an earlier build runs, each keeps this evidence, read from the bucket's leader and not from the listener's copy.
@@ -1141,48 +1164,82 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
   Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
-  A set whose owed message was read, withheld or lost is open until its next message is found.
-  Of an open set the record holds the facts, one sequence, the last that is accounted for, and whether a loss of the set was recorded since the session's last answer (`session.ExpiryOpenSet`).
+  A set whose owed message was read, withheld or lost is open: old mail of it can wait that the record does not name.
+  Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).
+  The session has answered each message of the set through the place, or a loss is recorded that stands for it, and no message after the place was stored before that time.
   The rules are functions of the record alone (`internal/session/known_expiry_rule.go`), and the listener feeds them what it has read.
-  `TestNoOrderOfEventsLosesALossOrTellsOneTwice` walks through every order of the events around two messages, with a restart, a stop or a lost access, against a truth of its own.
+  `TestNoOrderOfEventsLeavesALossUntold` walks through every order of the steps around two and three messages against a truth of its own, the server's own steps among them, with a restart of the listener, a relay that restarts or a session that stops while a judgement goes on, and a failed write.
+  `TestEachPartOfTheRuleIsNeeded` takes one part of the rule out at a time and finds an order that then leaves a loss untold.
 
-- **How an open set finds its next message:** a search asks the stream's leader for the next message on each of the session's filters, up to 64 at once, always going on with the filters furthest behind (`sessionRelays.searchExpiry`).
-  No cycle, registration, settling write or consumer's delete waits for it.
-  At most four searches run at once on a listener, whatever began them (`expirySearchesAtOnce`), and the others wait their turn.
-  It reads whole messages, since the facts come from the body, and lets each go once it is judged, so a search holds at most the 64 of its last reads.
-  A filter is read to its end where the leader lists no more of its mail (`bus.Client.NextStoredMessage`), or at a message behind the walk's saved place that is younger than two thirds of `max_age` less an hour.
-  It does not end at the saved place: a cycle that runs can be past it, and it leaves a message there to the older one of its set by the listener's copy alone, so the search that follows the older one's answer has to find that message.
-  No cycle has passed a message that is behind the place and that young, so the walk still comes to it; the hour is what the listener's clock can be off.
-  A set closes once every filter is read through its next message, or to the end where it has none, since an older message can stand on another filter.
-  A try has 5 s for its reads (`expirySearchBudget`), and one that runs out moves the set's sequence on to the lowest that every filter is read through, so each try gets further and the record holds nothing more.
-  Each cycle gives each open session one try, side by side with the others: the session's own listener while one runs it, and else the listener that walks.
-  A session whose search has not ended for an hour is named in one WARN.
-  That happens to a session of more than about 2,200 filters at round trips of 10 ms, as a try that ends before it has read each filter once begins again: the session can then be told of a gap that is none after each of its answers, and no other session waits; the widest session on 27 December 2026 had 598 filters, and the widest registration on record can have at most 1,604.
-  Where the server cannot load the next message of a filter, the try keeps the sequence that it asked from, and the next one asks again.
+- **What proves that a session has read its mail:** the listener searches nothing for that.
+  A relay keeps each message that it takes until the session answers it, whatever its age, and counts the consumer's delivery numbers without a gap (`session.ExpiryProgress`).
+  The consumer's position then says how far it has handed out mail (`bus.SessionConsumers.Position`).
+  Where the relay has taken every delivery through that position, the session has answered all mail through it, up to the first message that still waits for its answer.
+  A delivery that is missing can be on its way, lost, or one that an earlier relay took: the proof then ends at the consumer's floor until that floor has passed it.
+  A message that an earlier relay was handed and that does not come again was answered, or it expired, and only its age tells which.
 
-- **What leaves the stream while a set is open:** after a search the listener reads the stream's first sequence, and judges it against the set's sequence before that sequence moves.
-  What left between the two is a loss of the set, unless a saved position covers all of it.
-  No message names such a loss, so it is recorded under `after:` with the stream's identity: the listener knows of it from the front that moved, and it can have been other sessions' mail.
-  The front can also pass the sequence that a search asked from while the message that the server cannot load is still stored, and the session is then told of a loss that is none; telling is the safe side.
-  Once a loss of an open set is recorded, what leaves the stream joins its notice until the session's next answer, so a front that moves on tells no second one.
-  Any answer of the session ends that for each open set, and moves the set's sequence up to the last one before the front.
-  No event moves the sequence of an open set back: a search can have read far ahead of the front, and a step back would tell the session of mail that it had read, and begin the search again.
-  A `done` that comes after its message was recorded as lost leaves the loss on the record, since that loss can stand for others that left with it.
-  Before a search records what it found, it asks again whether the session has answered it: an answered message is not owed, and the set goes on from it.
+- **What a position counts for:** it is one answer of the server and is used whole, with the stream's identity, the consumer's creation time and the server's time in it (`bus.SessionPosition`).
+  It proves something only to the relay that ran when the listener asked, on the same consumer (`session.ExpiryAnswer`).
+  A relay that has started since does not know what the one before it was handed, and a consumer that was made again counts its deliveries from 1 again.
+  There the answer proves nothing, the set stays open, and the next judgement asks anew.
+  A session can also answer a message while a judgement that counts it as waiting is being written: the listener looks once more after the write and takes such a message off the record (`sessionRelays.expiryJudged`).
+
+- **Why the position alone is no proof:** a consumer passes a message that expired unread without a trace.
+  So the listener reads the position first and the stream's first sequence after it: the other way round, a message that expired between the two reads would count as read.
+  The servers also remove a message each on its own clock.
+  A position therefore moves a set's place only where the first message after that place had more than 5 s to live (`session.ExpiryFrontMargin`) at the time that the consumer's own server wrote on its answer.
+  The listener's clock proves nothing there.
+
+- **When an open set closes:** once the session has caught up, which is where no old message waits for its answer and the position has passed all old mail.
+  For mail that lives 72 hours, three times belong together, and all three scale with the stream's `max_age`:
+  - The walk passes a message at 48 hours.
+  - A message counts as old at 47 hours, an hour before. A listener's clock can be off by as much of that hour as the next time leaves.
+  - "Caught up" is written only within 10 minutes of the server's time on the position (`session.ExpiryRead.WrittenAt`), since it ages: young mail grows old, the walk records it, and once the first of it is answered the open set alone stands for the rest.
+    The listener compares the clocks after it has read the record, at each try of the write, so after a sleep of the machine it says no more that the session has caught up, and the next cycle asks anew.
+    A clock that is further off the server's closes no set.
+  It is not written either where the walk has passed a message that the judgement counts as young and the session has not answered all that the walk has passed (`sessionRelays.writtenExpiry`).
+  One listener walks for the sessions of every machine, and one whose clock runs more than an hour ahead takes that over: `leadExpiryWalk` compares its clock with a time that the other listener wrote.
+  It passes mail early and records the first message of a set for all behind it.
+  The walk's saved place names when its last message was stored, so the session's own listener sees that and keeps the set open.
+  Two moments stay outside, and both need a clock that is wrong by more than that hour: before the listener's copy has the walk's new place, and on a virtual machine whose clock stood still with its host and is not set right yet.
+  The server has dropped the connection of such a machine long before, so its write should not arrive.
+  The listener knows a sequence that all old mail lies before: the stream's last one of up to 36 hours ago.
+  This rests on one fact: a message that is stored after that sequence is young, because the stream stores each message with the server's own stamp and takes over none from elsewhere, and a restored stream has another identity.
+  A source that brings mail with old stamps into the stream would break it, and a set could close over old mail that still waits (`sessionRelays.expiryYoung`).
+  On a consumer with one copy the server reports the last delivery as the position, however far it has looked, and a skip over exactly one message of another session is not stored either.
+  There a set stays open until later mail moves the position, which can end in a notice that is none, and never in a loss that nobody hears of.
+  With one copy, the default of `ENVOY_NATS_REPLICAS`, a session can be told of such a loss with nothing lost where its last message was over 48 hours old when it answered it, or expired unread.
+  In the first case it is told once, about a day later. In both it is told at most once more at each return after a stop, until it answers a new message.
+
+- **What leaves the stream while a set is open:** where the front passes the set's place before a position has moved it, a message can have expired before it was handed out.
+  No message names such a possible loss, so it is recorded under `after:` with the stream's identity, together with the time at which it is due.
+  A message that was handed out and expires unanswered is a loss under its own number, and is told at once.
+
+- **When a possible loss is told:** once the session has caught up, one hour after the listener found it (`session.ExpiryLossPatience`), or at the session's return after a stop, whichever comes first.
+  A later one joins it and keeps its time, so a session that catches up on old mail hears of what the listener cannot prove at most once an hour, and once more when it has caught up.
+  The record holds that time, so a restarted listener, or another one, goes on with it.
+
+- **One notice until the session takes mail:** after a notice the listener records further losses and tells none, until the session answers a message or comes back after a stop.
+  What was lost in between is then told once, together.
+  The first answer after a notice is acknowledged only once the record holds it, and where that write fails the message comes again and the write is tried again.
+  An answer settles only its own message: what lies before it can still have left unseen.
+
+- **When the listener asks about the consumer:** in each presence cycle for the sessions that it runs and whose record something can change, after the last answer to old mail, and before the consumer's delete.
+  No answer waits for that question: the listener writes the answer and acknowledges the message first, and asks beside it, one question at a time for each session (`sessionRelays.judgeAfterAnswer`).
+  A registration asks nothing about it, and neither does a relay's start: the server answers such a question only once its search for the session's next message has ended, so the question would hold that message back.
+  A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
+  No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
+  A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
+  Where the session answers that frame before the write ends, the wait for a further notice is over with it.
+  A notice that is ready only after the session's one waiting message went out is told by its next registration.
 
 - **Notices with no loss behind them:** a session can be told once of a message whose `done` was lost before it was recorded, or came only after the message had left the stream.
-  While the listener is still looking for a set's next message, it can tell such a gap once, and once more after each message that the session takes, for each set.
+  A session that catches up on old mail can be told of a possible loss that was none, as above.
 
-- **When an answer counts, and the second loss right at it:** an answer counts from the moment it is on the record, not from the moment the listener hears it.
-  Where a set is open and the session was told of a loss of it, a message of the set that leaves the stream between the two is never told: the listener takes it as covered by that notice, though the session answered since.
-  That is a few round trips, and at most the 5 s that the write has.
-  Where the write fails or the listener ends before it, this lasts until the session's next answer, and a failed write logs a WARN that says so.
-  It ends sooner where the set's search ends.
-  The listener judges by its own copy of the record whether an answer has anything to write, and it brings that copy up to date with each notice that it tells, also where the notice wrote nothing (`session.KnownSessions.UpdateExpiry`).
-  In a rolling deploy two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
-  A loss that the other one tells is known to the relay only once its own copy catches up: if the session answers before that, a loss between that answer and its next one stays untold for good, since the next answer moves the set's sequence past it.
+- **Two listeners in a rolling deploy:** two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
+  Each judges by its own copy whether an answer has anything to write, and it brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
 
-- **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`, which the walk and the search both ask).
+- **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
 - **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
 
 ### Gap notices
@@ -1225,7 +1282,14 @@ A frame writes nothing, so it carries a notice only while the session may read a
 It checks that again before a frame with a key is sent again after a pause; a frame without a key keeps its gap then, unchecked.
 Where the session may not, the notice comes later, with its next registration, and no loss goes untold.
 A registration judges this within 1 s of what is left of its 4.5 s (`knownRecordWriteBound`); where that is too short, it answers without the notice, and the next one judges again (`tellExpiry`).
-It tells the losses that the record names and waits for no search.
+It tells the losses that are due, and it asks the server nothing about the session's consumer.
+While the server still makes the session's consumer, a registration judges nothing and sends no request for it (`sessionDelivery.inFlight`).
+The server answers a read of that consumer only once the create has ended, so the read would hold back the answer for its whole second.
+What the session is owed stays on the record, and the relay's start after the create judges it.
+Where the create fails, passes its limit or outlives the listener, the session's next registration does.
+A new consumer starts at the place that the listener gives it, which can lie past a message that expired unread, so its position is no proof that the session read that message.
+Such a registration still writes the session's record once, and that write ends the notice that `delivery.confirmed_gap` names.
+For a client that confirms, it also keeps a gap of the stream's front, which the answer leaves out and a later notice tells under its key.
 
 Its key is `report` and the revision of the record that the notice was written over: `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
 One write lands over a revision, so no two notices of a session share a key, which matters since a client shows nothing for a key it has confirmed.

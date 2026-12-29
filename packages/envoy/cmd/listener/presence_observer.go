@@ -35,7 +35,7 @@ func (r streamPresenceReads) StreamPresence(ctx context.Context) (bus.StreamPres
 }
 
 func (r streamPresenceReads) StoredMessageExists(ctx context.Context, seq uint64) (bool, error) {
-	return r.client.StoredMessageExists(ctx, seq)
+	return r.client.StoredMessageExistsRepeated(ctx, seq)
 }
 
 type presenceObserver struct {
