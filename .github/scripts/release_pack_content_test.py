@@ -546,34 +546,57 @@ class PackContentControlTest(unittest.TestCase):
 
     def test_missing_baseline_one_family_fails(self):
         """Removing one family's baseline from an identity or mutation check
-        raises AssertionError, proving the check is not blind."""
-        saved = dict(_stage["baselines"])
+        raises AssertionError naming the missing family."""
+        _ensure_stage(stage_families=_GROUP_A)
+        baselines = _stage["baselines"]
+        staged = [f for f in FAMILIES if f[0] in _GROUP_A]
+        # Deterministic victim: first GROUP_A family in FAMILIES order.
+        victim = staged[0][0]
+        # Preflight: every required key is present.
+        for family, _, _, _ in staged:
+            self.assertIn(family, baselines,
+                          f"preflight: {family} baseline missing before test")
+        saved = dict(baselines)
         try:
-            victim = next(iter(_GROUP_A))
-            _stage["baselines"].pop(victim, None)
+            del baselines[victim]
+            remaining_a = {k for k in baselines if k in _GROUP_A}
+            self.assertEqual(len(remaining_a), len(_GROUP_A) - 1,
+                             f"expected {len(_GROUP_A) - 1} GROUP_A baselines after removing {victim}")
             Ident = type("_Id", (_IdentityTestBase, unittest.TestCase),
                          {"STAGE_FAMILIES": _GROUP_A})
-            with self.assertRaises(AssertionError, msg=f"identity should fail when {victim} baseline is missing"):
+            with self.assertRaisesRegex(AssertionError, f"no baseline for {victim}"):
                 Ident("test_identity_unchanged").test_identity_unchanged()
             Mut = type("_Mu", (_MutationTestBase, unittest.TestCase),
                        {"STAGE_FAMILIES": _GROUP_A, "MUTATION_INDEX": 0})
-            with self.assertRaises(AssertionError, msg=f"mutation should fail when {victim} baseline is missing"):
+            with self.assertRaisesRegex(AssertionError, f"no baseline for {victim}"):
                 Mut("test_mutation_detects_correct_families").test_mutation_detects_correct_families()
         finally:
             _stage["baselines"] = saved
 
     def test_missing_baseline_all_families_fails(self):
-        """Removing every family's baseline raises AssertionError."""
-        saved = dict(_stage["baselines"])
+        """Removing every baseline raises AssertionError naming the first
+        missing family."""
+        _ensure_stage(stage_families=_GROUP_A)
+        baselines = _stage["baselines"]
+        staged = [f for f in FAMILIES if f[0] in _GROUP_A]
+        first_victim = staged[0][0]
+        # Preflight: every required key is present.
+        for family, _, _, _ in staged:
+            self.assertIn(family, baselines,
+                          f"preflight: {family} baseline missing before test")
+        saved = dict(baselines)
         try:
-            _stage["baselines"].clear()
+            for family, _, _, _ in staged:
+                del baselines[family]
+            self.assertEqual(len({k for k in baselines if k in _GROUP_A}), 0,
+                             "expected no GROUP_A baselines after clearing")
             Ident = type("_Id", (_IdentityTestBase, unittest.TestCase),
                          {"STAGE_FAMILIES": _GROUP_A})
-            with self.assertRaises(AssertionError, msg="identity should fail when all baselines are missing"):
+            with self.assertRaisesRegex(AssertionError, f"no baseline for {first_victim}"):
                 Ident("test_identity_unchanged").test_identity_unchanged()
             Mut = type("_Mu", (_MutationTestBase, unittest.TestCase),
                        {"STAGE_FAMILIES": _GROUP_A, "MUTATION_INDEX": 0})
-            with self.assertRaises(AssertionError, msg="mutation should fail when all baselines are missing"):
+            with self.assertRaisesRegex(AssertionError, f"no baseline for {first_victim}"):
                 Mut("test_mutation_detects_correct_families").test_mutation_detects_correct_families()
         finally:
             _stage["baselines"] = saved
