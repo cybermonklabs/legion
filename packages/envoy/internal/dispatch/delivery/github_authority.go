@@ -113,6 +113,9 @@ func applyGitHubAuthority(ctx context.Context, pool *store.Pool, broker *events.
 		if event.Action == "revoked" {
 			change.GitHubUserID = event.GitHubUserID
 			change.ConnectionsWrittenBy = connectionsWrittenBy(ctx)
+			if change.ConnectionsWrittenBy.IsZero() {
+				change.ConnectionsWrittenBy = envelopeReceivedAt(envelope)
+			}
 		}
 	}
 	applied, ended, err := endGitHubAuthority(ctx, pool, broker, change)

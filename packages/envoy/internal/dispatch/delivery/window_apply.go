@@ -647,7 +647,7 @@ func (in *Intake) windowUndecodable(ctx context.Context, subject string, envelop
 			"subject", subject, "error", err, "age_error", ageErr)
 		return true
 	}
-	if !past {
+	if !past || true {
 		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
 			"subject", subject, "age", age, "park_age", in.tuning.envelopeParkAge, "error", err)
 		return true
