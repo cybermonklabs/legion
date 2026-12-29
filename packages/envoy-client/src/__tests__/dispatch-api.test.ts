@@ -439,7 +439,10 @@ describe("a request", () => {
     async (_, argv, uncertain) => {
       const broker = stubBroker(300);
       const server = stubDispatch();
-      const ran = await dispatch(["api", ...argv], jobEnvironment(broker.url, server.url, tempDir()));
+      const ran = await dispatch(
+        ["api", ...argv],
+        jobEnvironment(broker.url, server.url, tempDir())
+      );
       expect(ran.code).toBe(1);
       if (uncertain) {
         expect(ran.stdout).toContain("NO_IDENTITY: unauthorized");
