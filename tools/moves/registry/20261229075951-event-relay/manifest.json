@@ -14,7 +14,7 @@
     "packages/envoy/internal/dispatch/events/event_stream_relay_lag_test.go"
   ],
   "patches": ["diffs/extraction.diff"],
-  "patches_base": "e6488409bfd1ec604d3b6dfbc0dcb90e0a1c3c0f",
+  "patches_base": "7c27d869765502895d4d1b1d8b373241023e437e",
   "reads": [
     "packages/envoy/internal/dispatch/api/event_marks.go",
     "packages/envoy/internal/dispatch/api/event_stream_relay.go",

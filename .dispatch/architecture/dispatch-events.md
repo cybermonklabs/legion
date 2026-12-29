@@ -5,6 +5,7 @@ depends_on:
   clock: build
   contracts: build
   dispatch-duty: build
+  dispatch-github: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-store: build
