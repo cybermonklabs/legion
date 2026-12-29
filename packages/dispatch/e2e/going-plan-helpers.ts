@@ -1,4 +1,4 @@
-import { getIssue } from "./api";
+import { createIssue, getIssue } from "./api";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, test } from "./test";
@@ -30,6 +30,24 @@ export function planRow(plan: Locator, key: string): Locator {
 
 export async function priorityOf(key: string): Promise<number | null | undefined> {
   return (await getIssue(key)).priority;
+}
+
+export async function issuesOf(
+  project: string,
+  titles: readonly string[]
+): Promise<readonly string[]> {
+  const keys: string[] = [];
+  for (const title of titles) keys.push((await createIssue({ project, title })).key);
+  return keys;
+}
+
+export async function ask(page: Page, words: string): Promise<string> {
+  await box(page).fill(words);
+  const started = runStart(page);
+  await page.keyboard.press("Enter");
+  const id = await started;
+  expect(id, `the run the bar started for “${words}”`).toEqual(expect.any(String));
+  return id ?? "";
 }
 
 export async function closeBar(page: Page): Promise<void> {
