@@ -366,18 +366,26 @@ func (m *sessionDelivery) confirmRegisteredFromPlan(
 				}
 				switch _, err := d.sessions.RefreshFromLeader(ctx, sessionID); {
 				case errors.Is(err, nats.ErrKeyNotFound):
-					if _, _, deleteErr := m.consumers.DeleteAnswered(ctx, sessionID, nil); deleteErr != nil {
+					_, _, deleteErr := m.consumers.DeleteAnswered(ctx, sessionID, nil)
+					if deleteErr != nil {
 						m.logger.Warn("listener could not delete the orphan consumer of a session whose entry the plan-based confirmation found gone",
 							slog.String("session_id", sessionID), slog.String("error", deleteErr.Error()))
+					}
+					switch _, entryErr := d.sessions.RefreshFromLeader(ctx, sessionID); {
+					case entryErr == nil:
+						planCreated = false
+						continue
+					case !errors.Is(entryErr, nats.ErrKeyNotFound):
+						m.logger.Warn("listener could not confirm the session entry is still gone after the orphan delete",
+							slog.String("session_id", sessionID), slog.String("error", entryErr.Error()))
+						planCreated = false
+						continue
 					}
 					m.registrations.mark(sessionID)
 				case err != nil:
 					m.logger.Warn("listener could not read the session entry to decide whether the plan-based consumer is an orphan",
 						slog.String("session_id", sessionID), slog.String("error", err.Error()))
 				default:
-					// The entry was recreated by another registration. The consumer
-					// the plan-based pass created is not an orphan: that registration
-					// owns it, and nothing here deletes it.
 				}
 				planCreated = false
 			}
@@ -454,8 +462,6 @@ func (m *sessionDelivery) repairRegisteredFromPlan(
 		case start2.Updated:
 			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", filter))
-		default:
-			return 0, filterWriteSettled
 		}
 		return rowRevision, filterWriteLanded
 	})
