@@ -58,7 +58,7 @@ fi
 pack_claude() {
   local source=$1 dest=$2 path skill name
   mkdir -p "$dest/stage/packages" "$dest/packed" "$dest/plugin"
-  bun "$source/packages/claude-envoy/scripts/build.ts" --out "$dest/stage/packages/claude-envoy" --reads "$dest/build-reads.json" >"$dest/build-plugin.log" 2>&1 || fail "build the production Claude plugin from $source"
+  bun "$source/packages/claude-envoy/scripts/build.ts" --out "$dest/stage/packages/claude-envoy" >"$dest/build-plugin.log" 2>&1 || fail "build the production Claude plugin from $source"
   shopt -s dotglob nullglob
   for path in "$source"/*; do [ "${path##*/}" = packages ] || ln -s "$path" "$dest/stage/${path##*/}"; done
   for path in "$source"/packages/*; do [ "${path##*/}" = claude-envoy ] || ln -s "$path" "$dest/stage/packages/${path##*/}"; done
@@ -70,7 +70,7 @@ pack_claude() {
     [ -d "$skill" ] || fail 'the built plugin has an unreadable skill'
     name=${skill##*/}
     rm -rf -- "$skill"
-    ln -s "../../../skills/$name" "$skill"
+    [ ! -L "$source/packages/claude-envoy/skills/$name" ] || ln -s "../../../skills/$name" "$skill"
   done
   (cd "$dest/stage/packages/claude-envoy" && bun pm pack --destination "$dest/packed") >"$dest/pack-plugin.log" 2>&1 || fail 'pack the production Claude plugin'
   local tarballs=("$dest/packed/"*.tgz)

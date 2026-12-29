@@ -1,78 +1,7 @@
-name: E2E proofs
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title.
-run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
-
-# One live proof of scripts/e2e/ or one package's named Go tests per job, on a GitHub-hosted runner.
-#
-# Most of those scripts need a devbox, a throwaway kind cluster or the production cluster, and
-# each says so in its own header. .github/e2e-scripts.json holds both lists: the scripts a hosted
-# runner can run, with what each one takes, and every other script with what its header says it
-# needs. The select job refuses a script of the second list by name, with that text, and that
-# refusal is a failed job, never a silent pass. Both lists together must name every
-# scripts/e2e/*.sh, so a new script joins one of them or the select job fails.
-#
-# Starts:
-#
-#   * `workflow_dispatch` with a script name: `gh workflow run e2e.yaml -f script=<name>`, with
-#     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
-#   * `workflow_dispatch` with go_test and expected_sha: run only those named tests at the exact
-#     requested commit, with PostgreSQL and NATS JetStream only by request.
-#   * a nightly schedule, which runs every hosted proof but the `dispatch_only` rows. GitHub starts
-#     a scheduled run from the default branch alone, so the nightly is main's copy of this file, of
-#     the list beside it and of the scripts, never a pull request's.
-#
-# A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
-# --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
-# main's head. release.yaml builds the worker image on every main push, but pushes its `sha-` tag
-# only for a tested tree. The tag may not exist when the nightly starts. A proof that uses its
-# checkout's own image (shared-clone-kind.sh) therefore needs a dispatch. A proof that holds
-# the head's whole answer to a frozen baseline commit's (results-many-heads.sh) also needs a
-# dispatch. An intended change of that answer on main is not a defect.
-#
-# No hosted proof here needs a secret, and none may: no API key goes into
-# cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on
-# workload identity federation.
-# dispatch-session-settings.sh, which drives two real models, is therefore in the refused list
-# with that reason, not in the hosted one.
-#
-# Every job uploads its evidence directory as an artifact, `if: always()`, so a failed run
-# uploads its evidence too. A reader takes the result with `gh run view` and the directory with
-# `gh run download` (scripts/e2e/docs/github-hosted-runner.md).
-
+name: 'INFRA-8612 #14615 with the packed hosts · e93ae7ad3361'
 on:
-  workflow_dispatch:
-    inputs:
-      script:
-        description: The scripts/e2e proof to run, with or without its .sh (child-adoption, say)
-        type: string
-        required: false
-        default: ""
-      go_test:
-        description: One module:./package:TestName[,OtherName]; do not set script
-        type: string
-        required: false
-        default: ""
-      expected_sha:
-        description: Full commit SHA that the pushed ref must resolve to for go_test
-        type: string
-        required: false
-        default: ""
-      services:
-        description: Give named Go tests PostgreSQL 18 and NATS JetStream
-        type: boolean
-        required: false
-        default: false
-      race:
-        description: Build named Go tests or a proof's daemon test driver with the Go race detector
-        type: boolean
-        required: false
-        default: false
-      request_id:
-        description: Optional unique request ID carried in the run title, also used by legion gh
-        type: string
-        required: false
-        default: ""
+  push:
+    branches: ['scratch/INFRA-8612-tester-14615']
 
 # The jobs clone, download pinned tools and modules, and upload an artifact of the run's own.
 permissions:
@@ -89,7 +18,14 @@ env:
 
 jobs:
   host-control:
-    if: ${{ inputs.script == 'host-records-tester' }}
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'claude-loss', runs: 'new=e93ae7ad3361e3b09d29eedd9de5af3d5babaf85 old=3a7ca6e5255213a35c34a0a53f0d148a06c9da9f new:claude:tester:restart new:claude:tester:reconnect' }
+          - { name: 'claude-control', runs: 'new=e93ae7ad3361e3b09d29eedd9de5af3d5babaf85 old=3a7ca6e5255213a35c34a0a53f0d148a06c9da9f old:claude:tester:restart' }
+          - { name: 'codex-third', runs: 'new=e93ae7ad3361e3b09d29eedd9de5af3d5babaf85 old=3a7ca6e5255213a35c34a0a53f0d148a06c9da9f new:codex:tester:second-third' }
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     cache-mode: none
@@ -135,7 +71,7 @@ jobs:
         env:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable
           TESTER_OUT: ${{ runner.temp }}/tester
-          TESTER_RUNS: ${{ inputs.go_test }}
+          TESTER_RUNS: ${{ matrix.runs }}
         run: |
           mkdir -p "$TESTER_OUT"
           read -r -a runs <<<"$TESTER_RUNS"
@@ -145,5 +81,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tester-${{ github.run_id }}-${{ github.run_attempt }}
+          name: tester-${{ matrix.name }}
           path: ${{ runner.temp }}/tester

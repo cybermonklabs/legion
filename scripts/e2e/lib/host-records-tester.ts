@@ -298,13 +298,13 @@ async function secondThird(bench: Bench, host: Side): Promise<void> {
   await host.comeBack();
   const told = await bench.expect(host, 1, "(c) a second loss, before the session takes a message");
   await bench.handle(host, "taken");
-  await bench.expect(host, told, "(c) after the session took a message");
+  await bench.expect(host, told + 1, "(c) after the session took a message");
   await host.leave();
   await bench.lose(host.id, "third");
   await host.comeBack();
   await bench.expect(host, told + 1, "(c) a third loss, after the session took a message");
   await bench.handle(host, "at-the-end");
-  await bench.expect(host, told + 1, "(c) at the end");
+  await bench.expect(host, told + 2, "(c) at the end");
 }
 
 async function owed(bench: Bench, host: Side, quiet: Side): Promise<void> {
