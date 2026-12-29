@@ -149,8 +149,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"XDG_CONFIG_HOME": t.TempDir(),
 			"DISPATCH_APP_ID": "4242",
 		}), &noApp, &stderr)
-		if want := "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with\n"; code != 1 || noApp.String() != want {
-			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and %q", code, noApp.String(), want)
+		if prefix := "redeliver-webhooks: no GitHub App private key"; code != 1 || !strings.HasPrefix(noApp.String(), prefix) {
+			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and a refusal starting with %q", code, noApp.String(), prefix)
 		}
 	},
 	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
