@@ -215,9 +215,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       ? undefined
       : ((activeValue === undefined
           ? undefined
-          : rows.find((row) => normalizeValue(row) === normalizeValue(activeValue))) ?? rows[0]);
+          : (rows.find((row) => row === activeValue) ??
+            rows.find((row) => normalizeValue(row) === normalizeValue(activeValue)))) ?? rows[0]);
   useLayoutEffect(() => {
-    if (open && activeValue !== null && activeRow !== undefined && activeRow !== activeValue) {
+    if (open && activeValue === undefined && activeRow !== undefined) {
       setActiveValue(activeRow);
     }
   });
@@ -242,7 +243,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   };
   opensOn.current =
-    open && props.mode === "single" ? (options.find(isPicked) ?? props.value) : undefined;
+    open && props.mode === "single"
+      ? (options.find((option) => option === props.value) ?? options.find(isPicked) ?? props.value)
+      : undefined;
   const choose = (value: string, pointer: boolean) => {
     setActiveValue(value);
     if (props.mode === "single") {

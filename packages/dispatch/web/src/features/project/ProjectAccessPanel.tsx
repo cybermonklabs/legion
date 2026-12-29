@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
   ApiError,
@@ -28,7 +28,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, useWriteSelection, useWrites } from "../writes/write-store";
+import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
@@ -83,6 +83,43 @@ function peopleAfter(people: readonly string[], input: AccessChange): readonly s
   if (input.kind !== "add-person" && input.kind !== "remove-person") return people;
   const others = people.filter((person) => person !== input.email);
   return input.kind === "add-person" ? [...others, input.email] : others;
+}
+
+function storeAccess(
+  client: QueryClient,
+  project: string,
+  answer: ProjectAccess | null,
+  input: AccessChange
+): void {
+  const { queryKey } = projectAccessQuery(project);
+  replaceQueryData<ProjectAccess>(client, queryKey, (cached) => {
+    if (answer !== null) return answer;
+    if (cached === undefined) return undefined;
+    return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
+  });
+}
+
+const accessLine = "access:";
+const watchedClients = new WeakSet<QueryClient>();
+
+function watchUnawaitedLandings(client: QueryClient, writes: Writes): void {
+  if (watchedClients.has(client)) return;
+  watchedClients.add(client);
+  const refused = new Set<number>();
+  writes.onOutcome((outcome) => {
+    const { write } = outcome;
+    if (!write.target?.startsWith(accessLine)) return;
+    if (outcome.kind === "refused") {
+      refused.add(write.id);
+      return;
+    }
+    const pressedAgain = refused.delete(write.id);
+    if (outcome.kind !== "landed" || outcome.request === undefined) return;
+    if (!write.resumed && !pressedAgain) return;
+    const project = write.target.slice(accessLine.length);
+    const answer = outcome.answer as ProjectAccess | null;
+    storeAccess(client, project, answer, accessChange(outcome.request));
+  });
 }
 
 function asWanted(record: ProjectAccess, input: AccessChange): boolean {
@@ -166,11 +203,12 @@ export function ProjectAccessPanel({
       ) {
         focusNoScroll(accessHeading.current);
       }
-      if (record !== null) replaceQueryData(queryClient, query.queryKey, () => record);
+      storeAccess(queryClient, project, record, input);
     },
     request: (input) => accessRequest(project, input),
     target: () => `access:${project}`,
   });
+  useLayoutEffect(() => watchUnawaitedLandings(queryClient, writes), [queryClient, writes]);
   const waiting = useWriteSelection(
     `access:${project}`,
     [{ target: `access:${project}` }],

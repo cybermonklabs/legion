@@ -8,7 +8,7 @@ import {
   waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -21,7 +21,7 @@ import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
+import { membersQuery, projectAccessQuery, projectAsksWaitingCountQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -484,27 +484,54 @@ function signedIn(...logins: string[]) {
   return spyOn(api, "listUsers").mockResolvedValue(logins.map((login) => ({ login })));
 }
 
-interface HeldChange {
-  readonly change: string;
-  readonly answer: (refusal?: { readonly code: string; readonly error: string }) => void;
+interface Refusal {
+  readonly code: string;
+  readonly error: string;
+  readonly status?: number;
 }
 
-function heldAccess(first = coreAccess) {
+interface HeldChange {
+  readonly change: string;
+  readonly answer: (refusal?: Refusal) => void;
+}
+
+interface HeldAccess {
+  readonly answer: (at: number, refusal?: Refusal) => Promise<void>;
+  readonly answerReads: () => Promise<void>;
+  readonly changes: () => string[];
+  readonly holdReads: () => void;
+  readonly readsOut: () => number;
+  readonly release: () => void;
+}
+
+function heldAccess(first = coreAccess): HeldAccess {
   let record = first;
   const out: HeldChange[] = [];
+  const reads = Promise.withResolvers<void>();
+  let holdingReads = false;
+  let readsOut = 0;
   const hold =
     (after: (people: string[], email: string) => string[]) =>
     async ({ params, request }: { params: Record<string, unknown>; request: Request }) => {
       const email = String(params.email);
-      const answered = Promise.withResolvers<Parameters<HeldChange["answer"]>[0]>();
+      const answered = Promise.withResolvers<Refusal | undefined>();
       out.push({ answer: answered.resolve, change: `${request.method} ${email}` });
       const refusal = await answered.promise;
-      if (refusal !== undefined) return Response.json(refusal, { status: 409 });
+      if (refusal !== undefined) {
+        const { status = 409, ...body } = refusal;
+        return Response.json(body, { status });
+      }
       record = { ...record, people: after(record.people, email).sort() };
       return Response.json(record);
     };
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.get("/api/v2/projects/CORE/access", async () => {
+      if (holdingReads) {
+        readsOut += 1;
+        await reads.promise;
+      }
+      return Response.json(record);
+    }),
     http.put(
       "/api/v2/projects/CORE/access/persons/:email",
       hold((people, email) => [...new Set([...people, email])])
@@ -514,14 +541,20 @@ function heldAccess(first = coreAccess) {
       hold((people, email) => people.filter((person) => person !== email))
     )
   );
-  const answer = async (at: number, refusal?: { code: string; error: string }) => {
+  const answer = async (at: number, refusal?: Refusal) => {
     await waitFor(() => expect(out.length).toBeGreaterThan(at));
     await act(async () => out[at]?.answer(refusal));
   };
   return {
     answer,
+    answerReads: () => act(async () => reads.resolve()),
     changes: () => out.map(({ change }) => change),
+    holdReads: () => {
+      holdingReads = true;
+    },
+    readsOut: () => readsOut,
     release: () => {
+      reads.resolve();
       for (const change of out) change.answer();
     },
   };
@@ -647,6 +680,137 @@ test("after a reload the access ticks follow recovered writes in order and a que
     listUsers.mockRestore();
   }
 });
+
+interface KeptChange {
+  readonly answered?: Refusal;
+  readonly change: string;
+  readonly closed?: true;
+  readonly person: string;
+  readonly refusal: Refusal;
+  readonly reversed: string;
+  readonly saved: string[];
+}
+
+const keptAdd: KeptChange = {
+  change: "Add",
+  person: "alan@example.com",
+  refusal: { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" },
+  reversed: "DELETE alan@example.com",
+  saved: ["alan@example.com", "guest@example.com"],
+};
+
+const keptRemove: KeptChange = {
+  change: "Remove",
+  person: "guest@example.com",
+  refusal: { code: "MACHINE_LOGIN_APPROVAL_IN_FLIGHT", error: "an approval is being sent" },
+  reversed: "PUT guest@example.com",
+  saved: [],
+};
+
+const removeAnsweredGone: KeptChange = {
+  ...keptRemove,
+  answered: { code: "PROJECT_NOT_FOUND", error: "project not found", status: 404 },
+  change: "Remove answered with no record,",
+};
+
+const keptChanges = [keptAdd, keptRemove, removeAnsweredGone].flatMap((kept): KeptChange[] => [
+  kept,
+  { ...kept, change: `${kept.change} saved with Access closed,`, closed: true },
+]);
+
+async function landThenReverseBeforeTheRead(
+  user: UserEvent,
+  access: HeldAccess,
+  client: QueryClient,
+  { answered, closed, person, reversed, saved }: KeptChange
+) {
+  const before = await openAddPeople(user);
+  const { queryKey } = projectAccessQuery("CORE");
+  await waitFor(() => expect(client.isFetching({ queryKey })).toBe(0));
+  expect(before.ticked()).toEqual(saved);
+  const sent = access.changes().length;
+  if (closed) {
+    await user.click(screen.getByRole("tab", { name: "Issues" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+    await access.answer(sent - 1, answered);
+    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    access.holdReads();
+    await user.click(screen.getByRole("tab", { name: "Access" }));
+  } else {
+    access.holdReads();
+    await access.answer(sent - 1, answered);
+  }
+  await waitFor(() => expect(access.readsOut()).toBeGreaterThan(0));
+  const { row, ticked } = closed ? await openAddPeople(user) : before;
+  expect(ticked()).toEqual(saved);
+
+  await user.click(row(person));
+  await waitFor(() => expect(access.changes().slice(sent)).toEqual([reversed]));
+  expect(ticked()).toEqual(coreAccess.people);
+  await access.answer(sent);
+  await access.answerReads();
+  await waitFor(() => expect(onTheList()).toEqual(coreAccess.people));
+  expect(ticked()).toEqual(coreAccess.people);
+}
+
+test.each(keptChanges)(
+  "$change recovered after a reload stays as saved, and can be reversed, before the next access read answers",
+  async (kept) => {
+    const user = userEvent.setup();
+    const access = heldAccess();
+    const listUsers = signedIn("alan@example.com", "guest@example.com");
+    let page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const { row } = await openAddPeople(user);
+      await user.click(row(kept.person));
+      await waitFor(() => expect(access.changes()).toHaveLength(1));
+      const oldWrites = writesOf(page.queryClient);
+      reloadKeepingWrites(() => {
+        page.restore();
+        oldWrites.clear();
+      });
+      page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+      await act(async () => writesOf(page.queryClient).resume(coreAccess.owner));
+      await waitFor(() => expect(access.changes()).toHaveLength(2));
+      await landThenReverseBeforeTheRead(user, access, page.queryClient, kept);
+    } finally {
+      access.release();
+      page.restore();
+      listUsers.mockRestore();
+    }
+  }
+);
+
+test.each(keptChanges.filter(({ answered }) => answered === undefined))(
+  "$change retried from Pending changes stays as saved, and can be reversed, before the next access read answers",
+  async (kept) => {
+    const user = userEvent.setup();
+    const access = heldAccess();
+    const listUsers = signedIn("alan@example.com", "guest@example.com");
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    const corner = render(
+      <QueryClientProvider client={page.queryClient}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    try {
+      const { row } = await openAddPeople(user);
+      await user.click(row(kept.person));
+      await user.click(screen.getByRole("tab", { name: "Issues" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+      await access.answer(0, kept.refusal);
+      await user.click(await within(corner.container).findByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(access.changes()).toHaveLength(2));
+      await user.click(screen.getByRole("tab", { name: "Access" }));
+      await landThenReverseBeforeTheRead(user, access, page.queryClient, kept);
+    } finally {
+      access.release();
+      corner.unmount();
+      page.restore();
+      listUsers.mockRestore();
+    }
+  }
+);
 
 test("a tick that Dispatch refuses goes back and says why, while the tick after it lands", async () => {
   const user = userEvent.setup();
