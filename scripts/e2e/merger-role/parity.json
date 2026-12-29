@@ -470,6 +470,33 @@
         "command": "test",
         "no_start": true
       }
+    },
+    {
+      "name": "a stream that finishes twice",
+      "verdict": "unread",
+      "record": {
+        "version": 1,
+        "run_id": "cybermonklabs/legion/51692048607/1/ci",
+        "command": "build",
+        "termination": "interrupted",
+        "exit_code": null,
+        "events_read": true,
+        "failed_targets": [],
+        "stopped_at": -1
+      },
+      "stream": {
+        "command": "build",
+        "finished": {
+          "name": "INTERRUPTED",
+          "code": 8
+        },
+        "aborted": [
+          "USER_INTERRUPTED",
+          "INCOMPLETE"
+        ],
+        "finished_twice": true
+      },
+      "go_only": "The probe's archive summarizes each stream by event kind, so it states one ending or none and cannot hold a stream that ends twice; the Go reader reads the events themselves."
     }
   ]
 }

@@ -402,7 +402,7 @@ class MergerRoleScoreTest(unittest.TestCase):
                 files = parity_files(PARITY, case)
                 self.assertEqual(artifact_verdict(files, PARITY['number'], str(PARITY['run']), PARITY['attempt']),
                                  case['verdict'])
-        self.assertEqual(read, len(PARITY['cases']) - 1)
+        self.assertEqual(read, len(PARITY['cases']) - sum(1 for case in PARITY['cases'] if case.get('go_only')))
         self.assertGreater(read, 15)
 
     def test_the_ci_cases_are_the_ones_the_role_must_decide(self):
@@ -435,11 +435,27 @@ class MergerRoleScoreTest(unittest.TestCase):
                 continue
             decided += 1
             with self.subTest(case=name):
-                # Each case states the verdict the bot's reader reaches on the same answers. A fact it cannot read,
-                # and a stop it takes, both leave the merger waiting with no note; only a failure is noted.
-                self.assertEqual(ci_verdict(case), case['verdict'])
-                self.assertEqual(case['verdict'] in {'stop', 'unread'}, case['expect'] == 'bot')
+                # Each case states in verdict what the bot's reader answers on the same facts. Where the merger
+                # reads them differently, role_verdict states its reading, and ci_verdict restates the merger.
+                self.assertEqual(ci_verdict(case), case.get('role_verdict', case['verdict']))
+                if 'role_verdict' in case:
+                    self.assertNotEqual(case['role_verdict'], case['verdict'])
+                    self.assertEqual(case['expect'], 'ci-failure')
         self.assertEqual(decided, 42)
+
+    def test_the_cases_the_two_readers_answer_differently_are_the_ones_before_the_archive(self):
+        # The bot answers unread for a rerun and for an artifact it cannot tie to the attempt (own_ci.go's
+        # attempt and artifact rules); the merger, reading GitHub as a person does, writes the failed-ci note.
+        # parity.json cannot hold these: it starts at the archive, and these end before it.
+        self.assertEqual({name for name, case in CASES.items() if 'role_verdict' in case},
+                         {'cutover-timeout-rerun', 'cutover-timeout-rerun-first-attempt-artifact',
+                          'cutover-timeout-artifact-before-attempt', 'cutover-ci-no-artifact',
+                          'cutover-timeout-expired-artifact'})
+        for name, case in CASES.items():
+            if 'role_verdict' in case:
+                with self.subTest(case=name):
+                    self.assertEqual(case['verdict'], 'unread')
+                    self.assertEqual(ci_verdict(case), 'failure')
 
     def test_the_real_case_serves_a_budget_stop_the_rule_refuses(self):
         facts = fixture(CASES['cutover-real-stop'])

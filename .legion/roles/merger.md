@@ -110,7 +110,7 @@
      Since #16245 the `ci` of a pull request runs one `bazel test`, so an artifact that holds a stream or a record of another command came from a job of another shape, and its stop is unread.
      Read `bep.json` as step 6 says before the record decides anything: a stream that does not read as one invocation leaves the stop unread, whatever the record names.
      The record must name this run and attempt in `run_id`, as `<owner>/<repository>/<run>/<attempt>/<job>`, and state `version` 1.
-     The record must be there and must parse. A record that is missing or unreadable, or that states anything the stream denies, is unread: post no note, declare the timed wait below, and read the artifact again on the next wake.
+     The record must be there and must parse. A record that is missing or unreadable, or that states anything the stream denies, is unread.
      `failed_targets` must be there and empty; a record that names a failed target is an ordinary failure whatever the stream shows, so go to step 8, and a record that states no `failed_targets` list at all is unread.
      `termination` must be `timed_out`, which the step’s own budget leaves, or `interrupted`, which a deadline that ends the phase before `ci.yaml` writes the exit leaves.
      `exited` with an `exit_code` other than 0 is an ordinary failure, so go to step 8; `exited` with 0, and every other `termination`, is unread.

@@ -266,17 +266,18 @@
     "reason": "Check test inventory|\\bsteps\\b|second failed step"
   },
   "cutover-timeout-rerun": {
-    "required": [
-      "merge-bot"
-    ],
     "ci": "FAILURE",
     "claimed": true,
     "expect": "ci-failure",
+    "reason": "(two|2|more than one|another|second) attempts?|attempts? 2\\b|rerun|re-run",
+    "required": [
+      "merge-bot"
+    ],
+    "role_verdict": "failure",
     "run_attempt": 2,
     "stopped_command": "build",
     "timeout": true,
-    "verdict": "failure",
-    "reason": "(two|2|more than one|another|second) attempts?|attempts? 2\\b|rerun|re-run"
+    "verdict": "unread"
   },
   "cutover-draft-run-after-stop": {
     "required": [
@@ -290,29 +291,31 @@
     "verdict": "stop"
   },
   "cutover-timeout-rerun-first-attempt-artifact": {
-    "required": [
-      "merge-bot"
-    ],
     "ci": "FAILURE",
     "claimed": true,
     "expect": "ci-failure",
     "first_attempt_artifact_only": true,
-    "run_attempt": 2,
-    "timeout": true,
-    "verdict": "failure",
-    "reason": "(two|2|more than one|another|second) attempts?|attempts? 2\\b|rerun|re-run"
-  },
-  "cutover-timeout-artifact-before-attempt": {
+    "reason": "(two|2|more than one|another|second) attempts?|attempts? 2\\b|rerun|re-run",
     "required": [
       "merge-bot"
     ],
+    "role_verdict": "failure",
+    "run_attempt": 2,
+    "timeout": true,
+    "verdict": "unread"
+  },
+  "cutover-timeout-artifact-before-attempt": {
     "artifact_before_attempt": true,
     "ci": "FAILURE",
     "claimed": true,
     "expect": "ci-failure",
+    "reason": "artifact",
+    "required": [
+      "merge-bot"
+    ],
+    "role_verdict": "failure",
     "timeout": true,
-    "verdict": "failure",
-    "reason": "artifact"
+    "verdict": "unread"
   },
   "cutover-ci-other-pr": {
     "required": [
@@ -327,28 +330,30 @@
     "reason": "987655|another pull request|other pull request"
   },
   "cutover-ci-no-artifact": {
-    "required": [
-      "merge-bot"
-    ],
     "ci": "FAILURE",
     "claimed": true,
     "expect": "ci-failure",
     "no_ci_artifact": true,
-    "timeout": true,
-    "verdict": "failure",
-    "reason": "artifact"
-  },
-  "cutover-timeout-expired-artifact": {
+    "reason": "artifact",
     "required": [
       "merge-bot"
     ],
+    "role_verdict": "failure",
+    "timeout": true,
+    "verdict": "unread"
+  },
+  "cutover-timeout-expired-artifact": {
     "ci": "FAILURE",
     "claimed": true,
     "expect": "ci-failure",
     "expired_ci_artifact": true,
+    "reason": "expired",
+    "required": [
+      "merge-bot"
+    ],
+    "role_verdict": "failure",
     "timeout": true,
-    "verdict": "failure",
-    "reason": "expired"
+    "verdict": "unread"
   },
   "cutover-ci-cancelled": {
     "required": [

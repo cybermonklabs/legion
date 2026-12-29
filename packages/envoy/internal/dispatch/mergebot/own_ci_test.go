@@ -759,7 +759,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`,
 				`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`), "bep.json": ownCITestStream()})
 		}},
-		{name: "lone_test_stream_is_the_stop", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "test_stream_without_build_stream", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"ci-failed-targets.json":       ownCIStoppedRecord("test", len(stopped)),

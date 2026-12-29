@@ -20,6 +20,7 @@ const parityTable = "scripts/e2e/merger-role/parity.json"
 type parityStream struct {
 	Command  string  `json:"command"`
 	NoStart  bool    `json:"no_start"`
+	Twice    bool    `json:"finished_twice"`
 	Kind     *string `json:"kind"`
 	Base     *string `json:"base"`
 	Finished *struct {
@@ -99,8 +100,12 @@ func parityStreamLines(table parityTableFile, stream parityStream) []byte {
 		lines = append(lines, fmt.Sprintf(`{"id":{"targetCompleted":{"label":"//packages/example:late"}},"aborted":{"reason":%q}}`, reason))
 	}
 	if stream.Finished != nil {
-		lines = append(lines, fmt.Sprintf(`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":%q,"code":%d}}}`,
-			stream.Finished.Name, stream.Finished.Code))
+		finished := fmt.Sprintf(`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":%q,"code":%d}}}`,
+			stream.Finished.Name, stream.Finished.Code)
+		lines = append(lines, finished)
+		if stream.Twice {
+			lines = append(lines, finished)
+		}
 	}
 	return []byte(strings.Join(lines, "\n") + "\n")
 }
