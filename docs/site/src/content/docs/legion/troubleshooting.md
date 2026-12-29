@@ -978,7 +978,7 @@ processes go on; nothing is held. Each kill is a notice of its own, and a report
 sends twice is still one notice. The notice's own reason tells the controller what to do: not to
 run the same program again unchanged, but to bound its output or send heavy work where the
 deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution; completion is uncertain` at that moment is that kill.
+`Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its

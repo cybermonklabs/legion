@@ -186,9 +186,9 @@ test.skipIf(skip)(
     await gone(pane, runner.pid);
 
     const after = await pane.until("the turn that answers the call's result", () =>
-      pane.turns().find((turn) => conversation(turn).includes("Kernel died"))
+      pane.turns().find((turn) => /kernel died/i.test(conversation(turn)))
     );
-    expect(conversation(after)).toContain("Kernel died");
+    expect(conversation(after)).toMatch(/kernel died/i);
     await pane.settled();
     expect(ofKind(await pane.records(), "step").map((record) => record.step)).toEqual([
       "end-processes",
