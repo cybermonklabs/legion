@@ -3881,6 +3881,97 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 	return read && now == pod
 }
 
+var errIssueSuspensionSuperseded = errors.New("the issue suspension no longer holds for its task Pod")
+
+func (r *outbox) checkNativeTaskScopes(ctx context.Context, issue, target string) (string, error) {
+	reader, ok := r.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
+	if !ok {
+		return "", nil
+	}
+	census, ok := r.trees.(interface {
+		NativeIssueTaskScopes(context.Context, string, string) ([]store.SavedTaskLaunch, error)
+	})
+	if !ok {
+		return "", errors.New("issue suspension cannot read its native task launches")
+	}
+	launches, err := census.NativeIssueTaskScopes(ctx, r.project, issue)
+	if err != nil || len(launches) == 0 {
+		return "", err
+	}
+	var pod string
+	var scopes []store.SavedTaskLaunch
+	for _, launch := range launches {
+		loc := launch.ProcessLocator
+		if loc == nil || loc.Claim != launch.Claim || loc.Sandbox == nil || loc.Sandbox.PodUID == "" {
+			return "", wait.Errorf("issue %s suspension cannot read the Pod of native task claim %s", issue, launch.Claim)
+		}
+		if target != "" && target != loc.Sandbox.PodUID {
+			continue
+		}
+		if pod != "" && pod != loc.Sandbox.PodUID {
+			return "", wait.Errorf("issue %s suspension cannot identify one Pod for its native task scopes", issue)
+		}
+		pod = loc.Sandbox.PodUID
+		scopes = append(scopes, launch)
+	}
+	if len(scopes) == 0 {
+		return "", nil
+	}
+	for _, launch := range scopes {
+		ended, err := reader.NativeTaskScopeEnd(ctx, *launch.ProcessLocator, launch.ProcessGeneration)
+		if errors.Is(err, runtime.ErrPodGone) {
+			return "", errIssueSuspensionSuperseded
+		}
+		if err != nil {
+			return "", err
+		}
+		if !ended {
+			return "", wait.Errorf("issue %s suspension waits for native task scope of claim %s in Pod %s", issue, launch.Claim, pod)
+		}
+	}
+	return pod, r.waitForNativeTaskAssignments(ctx, issue, scopes)
+}
+
+func (r *outbox) waitForNativeTaskAssignments(ctx context.Context, issue string, launches []store.SavedTaskLaunch) error {
+	reader, ok := r.dispatch.(interface {
+		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+	})
+	if !ok {
+		return wait.Errorf("issue %s suspension cannot read its native task assignments", issue)
+	}
+	snapshot, err := reader.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return fmt.Errorf("read native task assignments before suspending %s: %w", issue, err)
+	}
+	if snapshot.Issue != issue || snapshot.Project != r.dispatchProject {
+		return fmt.Errorf("received workflow %s in %s for suspension of %s in %s",
+			snapshot.Issue, snapshot.Project, issue, r.dispatchProject)
+	}
+	for _, launch := range launches {
+		if !nativeTaskFinishedOrRemoved(snapshot, launch) {
+			return wait.Errorf("issue %s suspension waits for native task %s to finish or leave the plan", issue, launch.Task)
+		}
+	}
+	return nil
+}
+
+func nativeTaskFinishedOrRemoved(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {
+	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
+	if !found || attempt.TaskKey != launch.Task || attempt.TeamRun != launch.TeamRun {
+		return false
+	}
+	if attempt.PassStands {
+		return true
+	}
+	for _, slot := range taskSlots(snapshot) {
+		if slot.Key == launch.Task {
+			return slot.Cancelled || slot.CompletedWithoutCommit
+		}
+	}
+	return !attempt.Current && snapshot.Plan != nil && attempt.Definition.ID != "" &&
+		!slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == attempt.Definition.ID })
+}
+
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) (runErr error) {
 	var authorized bool
 	if r.releaseOutsideForTeam != nil {
@@ -3901,6 +3992,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
 	ended := true
+	var nativePod string
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
 		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
 			r.log.Info("outbox suspension finished without acting: the runtime did not confirm the target pod",
@@ -3909,15 +4001,48 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 			return false, nil
 		}
 		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
-		ended = act
-		authorized = act && err == nil
-		if authorized && r.releaseOutsideForTeam != nil {
+		if err != nil || !act {
+			ended = false
+			return false, err
+		}
+		nativePod, err = r.checkNativeTaskScopes(ctx, row.Issue, value.PodUID)
+		if err != nil {
+			return false, err
+		}
+		if nativePod != "" {
+			act, err = r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
+			if err != nil || !act {
+				ended = false
+				return false, err
+			}
+		}
+		authorized = true
+		if r.releaseOutsideForTeam != nil {
 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return false, err
 			}
 		}
-		return act, err
-	}); err != nil {
+		return true, nil
+	}, func(ctx context.Context, read runtime.ActRead) error {
+		if nativePod == "" {
+			return nil
+		}
+		state, err := read(ctx, runtime.PodAct(nativePod))
+		if err != nil {
+			return err
+		}
+		switch state {
+		case runtime.ActNotMade:
+			return nil
+		case runtime.ActMade:
+			return errIssueSuspensionSuperseded
+		default:
+			return wait.Errorf("issue %s suspension cannot confirm its native task Pod %s", row.Issue, nativePod)
+		}
+	}); errors.Is(err, errIssueSuspensionSuperseded) {
+		r.log.Info("outbox suspension finished without acting: the native task Pod changed", "issue", row.Issue)
+		ended, authorized = false, false
+	} else if err != nil {
 		return err
 	}
 	if ended {
