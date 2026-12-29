@@ -117,7 +117,7 @@ The directory is relative to the repository root; optional `.` and empty path co
 Package queries and test-name discovery use the nearest `go.work` inside that checkout, or `GOWORK=off` when it has none; a workspace above the checkout does not govern the run.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
-It also builds the change-base migration fixtures of the Dispatch store (`DISPATCH_MIGRATION_BASE_STATE`) and the daemon store (`DAEMON_MIGRATION_BASE_STATE`), and the Legion executable declared by the stream tests.
+It also builds the change-base migration fixture of the daemon store (`DAEMON_MIGRATION_BASE_STATE`) and the Legion executable declared by the stream tests.
 The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
 The fixture builder leaves unsupported runfile variables unset unless the caller supplies them with `--env`.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
