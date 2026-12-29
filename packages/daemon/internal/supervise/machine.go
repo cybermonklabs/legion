@@ -635,6 +635,7 @@ type Machine struct {
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
+	cancelRow             int64
 	startStopped          bool
 	stopRow               int64
 	storeFaultTold        time.Time
@@ -901,7 +902,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		if m.deps.BeforeStartCut != nil {
 			m.deps.BeforeStartCut(ctx, request)
 		}
-		if m.stopStart("an end of the claim's session is waiting for its start", nil) {
+		if m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow) {
 			startCancelled(ctx)
 		}
 	}
@@ -2778,7 +2779,7 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
-	m.cancelStart, m.startStopped = cancel, false
+	m.cancelStart, m.cancelRow, m.startStopped = cancel, m.claim.LastStartRow, false
 	m.startMu.Unlock()
 	return starting, func() {
 		m.startMu.Lock()
@@ -2791,9 +2792,18 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 var ErrStartStopped = errors.New("a stop of the claim cut its start short")
 
 func (m *Machine) stopStart(why string, cause error) bool {
+	return m.stopStartBefore(why, cause, 0)
+}
+
+func (m *Machine) stopStartBefore(why string, cause error, row int64) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if m.cancelStart == nil {
+		return false
+	}
+	if row > 0 && row < m.cancelRow {
+		m.log.Info("supervise: this end comes from an outbox row older than the start in flight, so that start goes on", "why", why,
+			"row", row, "startRow", m.cancelRow)
 		return false
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
